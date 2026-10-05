@@ -1,5 +1,17 @@
 # 版本记录
 
+## 2026-09-30 — 项目台账收尾与未完成任务审计
+
+完成恢复准备台账的证据校准。当前本地分支为 `main`，`HEAD` 与本地远端引用 `origin/main` 均为 `4ffa3a00baebc9177db8e84bb3676df7d204ccda`；恢复指南已经提交推送，已有 GitHub Actions run `36528546898` 的成功记录，本次验收已通过 GitHub API 实时复核该 run 与提交的完整 SHA 关联及成功结论。2026-09-30 的远端刷新因当时环境无法连接 GitHub 而未完成；该历史情况不作为本次远端验收结论。
+
+离线门禁重新执行并通过：Django 104 项测试、系统检查、迁移漂移检查、Vben typecheck 与 production build 均为退出码 0；三个真实网络开关保持为 `0`。构建仍有既有 `%VITE_APP_TITLE%` 未定义提示，不影响退出码。
+
+备份审计未发现台账记录的 `bot-pre-reinstall-20260929.bundle`、SHA-256 或 manifest；`/Volumes/` 另有一个与项目无关的只读安装盘挂载，但没有独立备份目标，Time Machine 也没有配置目的地，因此本轮没有在同一台电脑上新建 bundle 冒充异机备份。独立介质复制、目标端散列复核和 bundle 恢复演练保持 `blocked`。旧 BotFather Token 是否已撤销或轮换同样等待用户在外部系统确认，本项目没有读取或操作真实 Token。
+
+生产认证审计确认后端仍全局使用 DRF `AllowAny`，Vben 路由守卫仍注入 `local-starter` 身份。推荐的最小兼容方向是复用 Django 内置 User，以短期 JWT access token 配合 Secure、HttpOnly、SameSite refresh cookie，并同步补齐登录、刷新、退出、用户信息、权限码、后端权限、前端守卫、契约和测试。角色矩阵、是否强制 TOTP、管理员初始化方式及会话策略尚未确定，因此认证实施保持 `planned`，本轮不改变 API 行为。
+
+真实 Telegram Bot API、Telethon、TRONGrid、浏览器生产流程、真实数据库恢复和生产部署均未运行，继续标记为 `not-run`。
+
 ## 2026-09-29 — 重装系统恢复准备
 
 新增 `docs/reinstall-recovery.md` 并在 README 提供入口。恢复步骤区分公开 Git 代码、被忽略的本地配置与数据库、机密/加密密钥及整机其他资料；重装前必须将备份移出待抹盘电脑，在目标介质核对 SHA-256。本项只是恢复文档与备份准备，不包含整机备份、真实业务数据迁移或生产验收。

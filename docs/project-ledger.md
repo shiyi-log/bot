@@ -120,3 +120,18 @@
 - 利用 / Reuse: 重装时从公开仓库克隆并按指南安装锁定依赖；若远端不可用，可使用最终 Git bundle，但被忽略数据和机密必须单独从安全备份恢复。文档回退不恢复被抹盘的数据。
 - 限制 / Limits: GitHub 推送、CI 和外部介质复制尚待完成；清单与 bundle 仍留在待重装电脑，尚无整机备份。其他项目存在未提交/未推送状态，本任务未改动它们。
 - 下一步 / Next: 提交推送本文档，重建最终 Git bundle 并校验；抹盘前由用户把所有需要的资料备份到独立介质并验证。
+
+## 2026-09-30T00:47:14+08:00 — 项目台账收尾与未完成任务审计
+
+- 状态 / Status: 部分完成；代码提交、推送、既有 CI 与离线门禁为 `verified`，独立介质备份和旧 BotFather Token 轮换为 `blocked`，生产认证为 `planned`，真实 Telegram/Telethon/TRONGrid、生产数据恢复与生产部署为 `not-run`。
+- 目标 / Goal: 追加证据关闭 2026-09-29 恢复指南条目中已经完成的提交、推送和 CI，不改写历史记录；同时审计备份、凭据轮换、生产认证和真实网络验收的剩余边界。
+- 基线 / Baseline: 仓库 `/Users/shiyi/Documents/ChatGPT/bot`，分支 `main`；`HEAD` 与本地远端引用 `origin/main` 均为 `4ffa3a00baebc9177db8e84bb3676df7d204ccda`（`docs: add reinstall recovery guide`）。初始工作树仅有未跟踪 `.idea/`，本轮不读取其内容、不修改、不提交。系统时钟为 `Asia/Shanghai`，记录时间对应 UTC `2026-09-29T16:47:14Z`。
+- 已完成 / Verified: 恢复指南已在提交 `4ffa3a0` 中提交并推送；本次验收通过 GitHub API 实时确认 Actions run `36528546898` 对应同一完整 SHA，状态为 `completed`、结论为 `success`。2026-09-30 本轮尝试 `git fetch --prune origin`/GitHub 刷新时环境无法连接 `github.com:443`，该历史刷新未完成，不把本地远端引用相等或历史绿灯描述成当时新的实时远端验收。
+- 备份审计 / Backup audit: 只读检查 `/Users/a399/Desktop/data/`、`/Users/shiyi/Desktop/`、`/Users/shiyi/Documents/` 与 `/Volumes/` 中约定名称的 bundle、SHA-256 和 manifest，未找到 `bot-pre-reinstall-20260929` 备份文件；`/Volumes/` 可见系统盘链接及一个与项目无关的只读安装盘挂载，未发现独立备份目标，`tmutil destinationinfo` 返回未配置目的地。仓库存在被忽略的本地 `db.sqlite3`，根目录 `.env` 不存在。没有用户指定的独立介质目标，因此未新建同机 bundle，也无法执行 `git bundle verify`、目标端散列复核或临时恢复克隆；这些项目保持 `blocked`。
+- 凭据外部事项 / Credential gate: 旧 BotFather Token 是否已在 BotFather 撤销或轮换没有仓库内证据，保持 `blocked` 并等待用户在外部系统确认。本轮没有读取、打印、传输或操作任何真实 Token、API Key、Telegram session、数据库密钥或私钥。
+- 认证审计 / Authentication audit: `config/settings.py` 仍将 DRF 全局权限设为 `AllowAny`，后端没有 `/api/auth/login`、refresh、logout、codes 或 `/api/admin/user/info`；Vben 已有 Bearer 请求骨架和这些调用路径，但路由守卫会注入 `local-starter` 本地管理员，登录页还展示未接通的 Google 动态验证码字段。推荐方向为 Django 内置 User + JWT：短期 access token，refresh token 使用 Secure/HttpOnly/SameSite cookie，全局 `IsAuthenticated`，仅登录/刷新显式匿名，并在一次原子变更中同步后端端点、前端守卫、旧缓存迁移、API 契约和测试。单管理员或多角色权限矩阵、TOTP、管理员初始化与会话策略仍需产品决定，所以状态为 `planned`，本轮不修改认证行为。
+- 修改 / Write: `docs/project-ledger.md` — 追加本条收尾与审计证据；`docs/version-record.md`、`CHANGELOG.md` — 记录相同的 verified/blocked/planned/not-run 边界。未修改业务代码、API 契约、数据库、工作流、网络开关或 `.idea/`。这些文档增量可单独反向应用，不改变历史台账条目。
+- 验证 / Verification: 显式设置 `ENABLE_TELEGRAM_NETWORK=0`、`ENABLE_TELEGRAM_ACCOUNT_NETWORK=0`、`ENABLE_TRON_NETWORK=0` 后，`uv run --no-sync python manage.py test botcore.tests` → 0，发现并通过 104 项测试；`python manage.py check` → 0，零问题；`python manage.py makemigrations --check --dry-run` → 0、`No changes detected`。`pnpm --filter @vben/web-antd typecheck` → 0；`pnpm --filter @vben/web-antd build` → 0，Vite 完成 7889 个模块并保留既有 `%VITE_APP_TITLE%` 未定义警告。验证前后工作树除 `.idea/` 外无业务文件变化。
+- 未运行 / Not run: 没有开启或调用真实 Telegram Bot API、Telethon 或 TRONGrid；没有执行浏览器生产验收、生产部署、真实数据库恢复、整机恢复、外部介质散列复核或 bundle 恢复演练。离线测试和构建不能替代这些验收。
+- 限制 / Limits: 2026-09-30 刷新时环境无法访问 GitHub；本次验收已完成该 run/job 的实时复核。当前仍没有独立备份介质路径；Token 轮换状态只能由用户在 BotFather 确认；认证实施缺少角色、TOTP、初始化和会话产品决策。
+- 下一步 / Next: 用户先提供并挂载独立备份目标，随后创建最新 `git bundle --all`、SHA-256 和不含秘密值的 manifest，在目标介质重新计算散列并做临时恢复克隆；同时在 BotFather 确认旧 Token 已撤销/轮换。若要推进生产认证，最小决策是确认“单一 `is_staff` 管理员、暂不强制 TOTP、仅由 `createsuperuser` 初始化”或提供正式角色权限矩阵。

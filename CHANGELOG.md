@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 完成项目台账收尾与未完成任务审计：确认恢复指南提交 `4ffa3a0` 已与本地 `origin/main` 对齐；本次实时 GitHub API 复核确认 Actions run `36528546898` 对应该提交且成功，并重新通过 104 项 Django 测试、系统检查、迁移漂移检查、Vben typecheck 与生产构建。
+- 明确剩余边界：未发现独立备份目标（现有只读安装盘不作为备份介质），独立介质备份及恢复演练、旧 BotFather Token 撤销/轮换仍为 `blocked`；生产认证为 `planned`；真实 Telegram、Telethon、TRONGrid 与生产数据恢复继续标记为 `not-run`。
 - 新增重装系统恢复指南：区分 Git 代码备份与本地数据库、凭据、加密密钥，列出独立介质校验和离线重建步骤；不改变业务代码。
 - 新增 TRON 资源、授权与账户权限变动提醒：轮询 Energy/Bandwidth 资源基线并比较变化，扫块器解析成功的标准 TRC20 `approve` 与 `AccountPermissionUpdateContract`，链上提醒幂等落库且保持只读。
 - 新增只读 `/api/tron/alerts/` 和 TRON 管理页提醒列表，支持类型/地址/区块筛选、搜索、分页以及前后快照展示；当前不向 Telegram 外发提醒。
