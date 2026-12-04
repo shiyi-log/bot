@@ -373,30 +373,29 @@ onMounted(loadAccounts);
     description="管理本地保存的 Telegram 用户账号登录会话"
     title="Telegram 账号"
   >
-    <Alert
-      class="mb-4"
-      message="登录前请先在“运行设置”配置 Telegram API ID 和 API Hash；服务端还必须显式设置 ENABLE_TELEGRAM_ACCOUNT_NETWORK=1。页面不会显示或控制真实网络开关。"
-      show-icon
-      type="info"
-    />
+    <div class="mb-4">
+      <Alert
+        message="登录前请先在“运行设置”配置 Telegram API ID 和 API Hash；服务端还必须显式设置 ENABLE_TELEGRAM_ACCOUNT_NETWORK=1。页面不会显示或控制真实网络开关。"
+        show-icon
+        type="info"
+      />
+    </div>
     <Card>
-      <template #title>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span>账号列表</span>
-          <Space wrap>
-            <Input.Search
-              v-model:value="keyword"
-              allow-clear
-              enter-button="搜索"
-              placeholder="搜索标签、手机号、用户名或姓名"
-              style="width: 320px"
-              @search="search"
-            />
-            <Button :loading="loading" @click="loadAccounts">刷新</Button>
-            <Button type="primary" @click="openLogin">登录账号</Button>
-          </Space>
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <h2 class="text-base font-semibold">账号列表</h2>
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <Input.Search
+            v-model:value="keyword"
+            allow-clear
+            class="w-80 max-w-full"
+            enter-button="搜索"
+            placeholder="搜索标签、手机号、用户名或姓名"
+            @search="search"
+          />
+          <Button :loading="loading" @click="loadAccounts">刷新</Button>
+          <Button type="primary" @click="openLogin">登录账号</Button>
         </div>
-      </template>
+      </div>
 
       <Table
         :columns="columns"
