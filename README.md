@@ -4,8 +4,8 @@
 
 ## 已实现
 
-- 多机器人独立启停、欢迎文案与 URL 按钮配置
-- 机器人可独立开启克隆权限；克隆复制安全配置和按钮，自动生成新的令牌环境变量名，并预留收费接口
+- 多机器人独立启停、令牌管理、欢迎文案与 URL 按钮配置
+- 机器人可独立开启克隆权限。克隆复制欢迎配置和按钮，新机器人单独配置令牌，并预留收费接口
 - Telegram `/start`、`/id`、`/chatid`，首次私聊及新成员入群欢迎
 - Telegram 用户与群组公开信息持久化、搜索、分页和列表展示
 - 群组成员仅在群组内发言时采集，用户名和姓名随下一次发言动态更新
@@ -22,7 +22,7 @@
 - 后端：Python 3.11+、Django 5.2、Django REST Framework 3.16、django-filter、SQLite（默认数据库）
 - Telegram：Telegram Bot API（自研只读 HTTP transport）、Telethon 1.43+（个人账号登录，独立开关控制）
 - TRON：TRONGrid HTTP API，只读查询账户余额、Energy/Bandwidth 资源、交易和区块事件；使用 Python 标准库 `urllib`，不执行签名、转账、授权或支付
-- 安全与配置：`cryptography`/Fernet 加密 Telegram 账号敏感字段，`python-dotenv` 加载本地环境变量
+- 安全与配置：`cryptography`/Fernet 加密机器人令牌和 Telegram 账号敏感字段，`python-dotenv` 加载本地环境变量
 - 前端：Vue 3、Vben Admin 5.7.0、Ant Design Vue、Pinia、Vue Router、Vite、TypeScript
 - 前端工程化：pnpm 10.33.0 workspace、Node.js 22.22.0、vue-tsc、Turbo 任务编排
 - 质量保障：Django 测试、系统检查、迁移漂移检查、Vben typecheck 与生产构建；普通 CI 使用 GitHub 托管 `ubuntu-latest`，可信 `main` 可用一次性 macOS ARM64 自托管 Runner 做完整验收
@@ -55,7 +55,9 @@ pnpm --filter @vben/web-antd dev --host 127.0.0.1
 
 ## 机器人与监控
 
-复制 `.env.example` 为 `.env`，为每个机器人填写其后台配置的令牌环境变量。TRON API Key 可直接在“运行设置”中录入明文，或仅配置环境变量名作为兜底；页面和接口只显示脱敏预览，日志与提交内容不会包含 Key。真实网络功能仍需后台启用机器人并显式开启环境变量：
+在管理后台的“机器人”页面录入、替换或清除令牌。保存后由后端加密，页面只显示配置状态和来源。已有机器人可以继续使用原令牌环境变量。数据库令牌优先，清除后会回退到仍有效的环境变量，无法解密已保存的令牌时该机器人不会启动。已运行的轮询进程需要重启才会读取新的令牌配置。
+
+机器人令牌使用 `CONFIG_ENCRYPTION_KEY` 加密，未设置时从 Django `SECRET_KEY` 派生密钥。录入真实令牌前，请配置并保留自己的密钥。恢复数据库时使用同一密钥。TRON API Key 可在“运行设置”中录入，或使用配置的环境变量作为兜底。运行真实网络功能需提供相应凭据和启用配置，并显式开启网络环境变量。
 
 ```bash
 ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot
@@ -68,7 +70,7 @@ ENABLE_TRON_NETWORK=1 uv run python manage.py scan_tron_blocks --once
 
 `run_bot` 默认并发运行全部已启用且凭据已配置的机器人，`--bot-id` 可重复指定多个机器人；运行命令支持 `--once`。TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设置”配置；Key 支持换行、逗号或分号分隔并在 401 时轮换，数据库值优先于环境变量。`monitor_tron` 首次保存资源基线，后续 Energy/Bandwidth 快照变化会写入提醒流。`scan_tron_blocks` 支持 `--confirmations` 与 `--batch-size`，扫描游标保存在数据库中，转账与链上提醒按交易 ID、合约索引和类型幂等。当前提醒展示在管理页，不主动向 Telegram 外发消息。按钮为 URL 类型的 Telegram 内联键盘，仅随 `/start`、首次私聊欢迎和新成员欢迎发送。TRON 功能仅进行只读查询，不包含私钥、签名、转账、链上授权或支付执行。
 
-机器人列表的“克隆”操作只复制欢迎配置和按钮，克隆结果默认停用且必须单独配置 Telegram 令牌环境变量。`POST /api/bots/{id}/clone/` 已预留 `billing_plan` 字段和计费状态返回，当前不执行收费或支付。
+机器人列表的“克隆”操作只复制欢迎配置和按钮。克隆结果默认停用，编辑时可录入自己的令牌。`POST /api/bots/{id}/clone/` 已预留 `billing_plan` 字段和计费状态返回，当前不执行收费或支付。
 
 ## 验证
 
@@ -100,4 +102,4 @@ pnpm --filter @vben/web-antd build
 
 本项目根目录代码以 MIT License 发布，详见 [`LICENSE`](LICENSE)。前端目录保留 Vben Admin 的上游 MIT License（见 [`frontend/LICENSE`](frontend/LICENSE)），第三方依赖继续遵循各自许可证。
 
-仓库不包含 Telegram Bot Token、Telegram API Hash、TRON API Key、私钥或账号会话。真实网络功能默认关闭，运行前请使用本地 `.env` 或部署平台密钥管理器配置凭据；不要把凭据写入源代码、日志、Issue 或 Pull Request。
+真实网络功能默认关闭。机器人令牌可通过管理页保存，其他凭据按对应的运行设置或环境变量配置。不要把凭据写入源代码、日志、Issue 或 Pull Request。

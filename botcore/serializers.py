@@ -3,6 +3,7 @@ import re
 
 from rest_framework import serializers
 
+from .crypto import encrypt_text
 from .models import (
     BotSettings,
     TelegramBot,
@@ -151,7 +152,12 @@ class BotSettingsSerializer(serializers.ModelSerializer):
 
 
 class TelegramBotSerializer(serializers.ModelSerializer):
+    token = serializers.CharField(
+        source="token_ciphertext", write_only=True, required=False, allow_blank=True,
+        max_length=256,
+    )
     credential_configured = serializers.SerializerMethodField()
+    credential_source = serializers.SerializerMethodField()
     button_count = serializers.SerializerMethodField()
     clone_count = serializers.SerializerMethodField()
     cloned_from = serializers.PrimaryKeyRelatedField(read_only=True)
@@ -159,14 +165,22 @@ class TelegramBotSerializer(serializers.ModelSerializer):
     class Meta:
         model = TelegramBot
         fields = [
-            "id", "name", "username", "telegram_id", "token_env_var", "enabled",
-            "welcome_enabled", "welcome_message", "clone_enabled", "credential_configured", "button_count",
+            "id", "name", "username", "telegram_id", "token_env_var", "token", "enabled",
+            "welcome_enabled", "welcome_message", "clone_enabled", "credential_configured",
+            "credential_source", "button_count",
             "clone_count", "cloned_from", "created_at", "updated_at",
         ]
-        read_only_fields = ["credential_configured", "button_count", "created_at", "updated_at"]
+        read_only_fields = ["created_at", "updated_at"]
 
     def get_credential_configured(self, obj):
-        return bool(os.getenv(obj.token_env_var, "").strip())
+        return bool(obj.resolve_token())
+
+    def get_credential_source(self, obj):
+        if obj.token_ciphertext:
+            return "stored"
+        if obj.resolve_token():
+            return "environment"
+        return None
 
     def get_button_count(self, obj):
         if hasattr(obj, "button_count"):
@@ -176,8 +190,21 @@ class TelegramBotSerializer(serializers.ModelSerializer):
     def get_clone_count(self, obj):
         return obj.clones.count()
 
+    def update(self, instance, validated_data):
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance.save(update_fields=[*validated_data, "updated_at"])
+        instance.refresh_from_db()
+        return instance
+
+    def validate_token(self, value):
+        if value and not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", value):
+            raise serializers.ValidationError("Enter a valid Telegram bot token.")
+        return encrypt_text(value)
+
     def validate_token_env_var(self, value):
-        value = value.strip()
+        if not value:
+            return None
         if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", value):
             raise serializers.ValidationError("Use an uppercase environment variable name, for example BOT_MAIN_TOKEN.")
         return value

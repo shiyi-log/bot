@@ -9,6 +9,8 @@ from django.utils.text import slugify
 from django.utils import timezone
 from rest_framework import generics, mixins, serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.parsers import JSONParser
+from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
 from .models import (
@@ -511,6 +513,8 @@ class TelegramLoginAccountViewSet(
 class TelegramBotViewSet(viewsets.ModelViewSet):
     queryset = TelegramBot.objects.annotate(button_count=Count("buttons")).order_by("name", "id")
     serializer_class = TelegramBotSerializer
+    parser_classes = [JSONParser]
+    renderer_classes = [JSONRenderer]
     filterset_fields = ["enabled"]
     search_fields = ["name", "username", "telegram_id", "token_env_var"]
     ordering_fields = ["name", "created_at", "updated_at"]

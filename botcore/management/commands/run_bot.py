@@ -34,17 +34,17 @@ class Command(BaseCommand):
 
         configured: list[tuple[TelegramBot, str]] = []
         for bot in bots:
-            token = os.getenv(bot.token_env_var, "").strip()
+            token = bot.resolve_token()
             if token:
                 configured.append((bot, token))
             else:
                 self.stderr.write(
                     self.style.WARNING(
-                        f"Skipping bot {bot.id} ({bot.name}): {bot.token_env_var} is not configured."
+                        f"Skipping bot {bot.id} ({bot.name}): no usable token."
                     )
                 )
         if not configured:
-            raise CommandError("No enabled Telegram bot has a configured token environment variable.")
+            raise CommandError("No enabled Telegram bot has a usable token.")
         return configured
 
     def _poll_once(self, bot: TelegramBot, token: str, timeout: int) -> None:
@@ -86,8 +86,8 @@ class Command(BaseCommand):
             try:
                 for bot, token in bots:
                     self._poll_once(bot, token, timeout)
-            except Exception as exc:
-                raise CommandError("Telegram polling failed.") from exc
+            except Exception:
+                raise CommandError("Telegram polling failed.") from None
             return
 
         stop_event = threading.Event()

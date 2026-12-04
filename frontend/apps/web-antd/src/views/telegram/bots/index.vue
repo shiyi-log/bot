@@ -15,6 +15,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Form,
   FormItem,
   Input,
@@ -46,13 +47,14 @@ const keyword = ref('');
 const enabledFilter = ref<'' | 'disabled' | 'enabled'>('');
 const items = ref<TelegramBot[]>([]);
 const formRef = ref<FormInstance>();
+const tokenInput = ref('');
+const clearStoredToken = ref(false);
 const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
 const form = reactive<TelegramBotPayload>({
   clone_enabled: true,
   enabled: false,
   name: '',
   telegram_id: null,
-  token_env_var: '',
   username: '',
   welcome_enabled: true,
   welcome_message: '欢迎 {first_name} 加入 {group_title}！',
@@ -60,6 +62,9 @@ const form = reactive<TelegramBotPayload>({
 
 const modalTitle = computed(() =>
   editingId.value ? '编辑机器人' : '新增机器人',
+);
+const editingBot = computed(() =>
+  items.value.find((bot) => bot.id === editingId.value),
 );
 const columns: TableColumnsType<TelegramBot> = [
   { title: '名称', dataIndex: 'name', key: 'name', fixed: 'left', width: 180 },
@@ -71,16 +76,10 @@ const columns: TableColumnsType<TelegramBot> = [
     width: 180,
   },
   {
-    title: '令牌环境变量',
-    dataIndex: 'token_env_var',
-    key: 'token_env_var',
-    width: 210,
-  },
-  {
-    title: '凭据',
+    title: '机器人令牌',
     dataIndex: 'credential_configured',
     key: 'credential_configured',
-    width: 110,
+    width: 150,
   },
   { title: '运行状态', dataIndex: 'enabled', key: 'enabled', width: 110 },
   {
@@ -125,13 +124,13 @@ async function loadData() {
 }
 
 function openCreate() {
+  resetTokenForm();
   editingId.value = null;
   Object.assign(form, {
     clone_enabled: true,
     enabled: false,
     name: '',
     telegram_id: null,
-    token_env_var: '',
     username: '',
     welcome_enabled: true,
     welcome_message: '欢迎 {first_name} 加入 {group_title}！',
@@ -141,6 +140,7 @@ function openCreate() {
 }
 
 function openEdit(record: Record<string, any>) {
+  resetTokenForm();
   editingId.value = record.id;
   Object.assign(form, {
     clone_enabled: record.clone_enabled,
@@ -148,7 +148,6 @@ function openEdit(record: Record<string, any>) {
     name: record.name,
     telegram_id:
       record.telegram_id === null ? null : String(record.telegram_id),
-    token_env_var: record.token_env_var,
     username: record.username,
     welcome_enabled: record.welcome_enabled,
     welcome_message: record.welcome_message,
@@ -157,29 +156,53 @@ function openEdit(record: Record<string, any>) {
   modalOpen.value = true;
 }
 
+function tokenStatus(
+  configured: boolean,
+  source: TelegramBot['credential_source'],
+) {
+  if (source === 'stored') {
+    return configured ? '已保存' : '已保存，当前不可用';
+  }
+  return configured ? '使用环境变量' : '未配置';
+}
+
+function resetTokenForm() {
+  tokenInput.value = '';
+  clearStoredToken.value = false;
+}
+
 async function saveBot() {
-  await formRef.value?.validate();
+  if (saving.value) return;
   saving.value = true;
   try {
+    await formRef.value?.validate();
     const telegramId = String(form.telegram_id ?? '').trim();
+    const token = tokenInput.value.trim();
     const payload: TelegramBotPayload = {
       clone_enabled: form.clone_enabled,
       enabled: form.enabled,
       name: form.name.trim(),
       telegram_id: telegramId || null,
-      token_env_var: form.token_env_var.trim(),
       username: form.username.trim().replace(/^@/, ''),
       welcome_enabled: form.welcome_enabled,
       welcome_message: form.welcome_message.trim(),
     };
+    if (clearStoredToken.value) {
+      payload.token = '';
+    } else if (token) {
+      payload.token = token;
+    }
     if (editingId.value) {
       await updateTelegramBotApi(editingId.value, payload);
     } else {
       await createTelegramBotApi(payload);
     }
     message.success(editingId.value ? '机器人已更新' : '机器人已创建');
+    resetTokenForm();
     modalOpen.value = false;
     await loadData();
+  } catch {
+    // 表单和请求拦截器已提示错误，避免向控制台抛出可能带令牌的请求对象。
   } finally {
     saving.value = false;
   }
@@ -232,7 +255,7 @@ onMounted(loadData);
 
 <template>
   <Page
-    description="每个机器人独立配置运行状态、令牌环境变量和欢迎消息"
+    description="每个机器人独立配置运行状态、令牌和欢迎消息"
     title="机器人管理"
   >
     <Card>
@@ -254,7 +277,7 @@ onMounted(loadData);
               v-model:value="keyword"
               allow-clear
               enter-button="搜索"
-              placeholder="搜索名称、用户名或环境变量"
+              placeholder="搜索名称、用户名或 Telegram ID"
               style="width: 320px"
               @search="search"
             />
@@ -276,7 +299,7 @@ onMounted(loadData);
           showTotal: (total: number) => `共 ${total} 条`,
         }"
         row-key="id"
-        :scroll="{ x: 1730 }"
+        :scroll="{ x: 1550 }"
         sticky
         @change="handleTableChange"
       >
@@ -289,7 +312,12 @@ onMounted(loadData);
           </template>
           <template v-else-if="column.key === 'credential_configured'">
             <Tag :color="record.credential_configured ? 'success' : 'warning'">
-              {{ record.credential_configured ? '已配置' : '未配置' }}
+              {{
+                tokenStatus(
+                  record.credential_configured,
+                  record.credential_source,
+                )
+              }}
             </Tag>
           </template>
           <template v-else-if="column.key === 'enabled'">
@@ -344,13 +372,18 @@ onMounted(loadData);
 
     <Modal
       v-model:open="modalOpen"
+      :after-close="resetTokenForm"
+      :cancel-button-props="{ disabled: saving }"
+      :closable="!saving"
       :confirm-loading="saving"
+      :keyboard="!saving"
+      :mask-closable="!saving"
       :title="modalTitle"
       ok-text="保存"
       width="680px"
       @ok="saveBot"
     >
-      <Form ref="formRef" :model="form" layout="vertical">
+      <Form ref="formRef" :disabled="saving" :model="form" layout="vertical">
         <FormItem
           label="名称"
           name="name"
@@ -376,29 +409,44 @@ onMounted(loadData);
             @update:value="form.telegram_id = $event || null"
           />
         </FormItem>
-        <FormItem
-          label="令牌环境变量"
-          name="token_env_var"
-          :rules="[
-            { required: true, message: '请输入令牌环境变量名' },
-            {
-              pattern: /^[A-Z][A-Z0-9_]{2,63}$/,
-              message: '请输入大写环境变量名，例如 BOT_MAIN_TOKEN',
-            },
-          ]"
-        >
-          <Input
-            v-model:value="form.token_env_var"
-            :maxlength="64"
-            placeholder="BOT_MAIN_TOKEN"
+        <FormItem html-for="telegram-bot-token" label="机器人令牌">
+          <Input.Password
+            id="telegram-bot-token"
+            v-model:value="tokenInput"
+            :disabled="clearStoredToken"
+            :visibility-toggle="false"
+            autocomplete="new-password"
+            :placeholder="
+              editingBot
+                ? '输入新令牌，留空则保留当前配置'
+                : '粘贴 BotFather 提供的令牌（可选）'
+            "
           />
+          <div v-if="editingBot" class="mt-2">
+            <Tag
+              :color="editingBot.credential_configured ? 'success' : 'warning'"
+            >
+              {{
+                tokenStatus(
+                  editingBot.credential_configured,
+                  editingBot.credential_source,
+                )
+              }}
+            </Tag>
+            <Checkbox
+              v-if="editingBot.credential_source === 'stored'"
+              v-model:checked="clearStoredToken"
+            >
+              保存时清除已存令牌
+            </Checkbox>
+          </div>
+          <div class="mt-2 text-sm text-gray-500">
+            <template v-if="clearStoredToken && editingBot?.token_env_var">
+              清除后会使用仍有效的环境变量令牌。
+            </template>
+            已启动的轮询进程在重启后读取令牌变更。
+          </div>
         </FormItem>
-        <Alert
-          class="mb-4"
-          message="这里只保存环境变量名。机器人令牌必须在服务端环境中配置。"
-          show-icon
-          type="info"
-        />
         <FormItem label="启用机器人">
           <Switch v-model:checked="form.enabled" />
         </FormItem>
