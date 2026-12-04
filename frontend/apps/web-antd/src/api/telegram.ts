@@ -91,11 +91,12 @@ export interface TelegramBot {
   cloned_from: null | number;
   created_at: string;
   credential_configured: boolean;
+  credential_source: 'environment' | 'stored' | null;
   enabled: boolean;
   id: number;
   name: string;
   telegram_id: null | number | string;
-  token_env_var: string;
+  token_env_var: null | string;
   updated_at: string;
   username: string;
   welcome_enabled: boolean;
@@ -122,7 +123,8 @@ export interface TelegramBotPayload {
   enabled: boolean;
   name: string;
   telegram_id: null | number | string;
-  token_env_var: string;
+  token?: string;
+  token_env_var?: null | string;
   username: string;
   welcome_enabled: boolean;
   welcome_message: string;

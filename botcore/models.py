@@ -1,3 +1,5 @@
+import os
+
 from django.db import models
 
 from botcore.crypto import decrypt_text, encrypt_text
@@ -10,7 +12,8 @@ class TelegramBot(models.Model):
     name = models.CharField(max_length=128)
     username = models.CharField(max_length=64, blank=True)
     telegram_id = models.BigIntegerField(null=True, blank=True, unique=True)
-    token_env_var = models.CharField(max_length=64, unique=True, default="TELEGRAM_BOT_TOKEN")
+    token_env_var = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    token_ciphertext = models.TextField(blank=True, editable=False)
     enabled = models.BooleanField(default=False)
     welcome_enabled = models.BooleanField(default=True)
     welcome_message = models.TextField(default=DEFAULT_WELCOME_MESSAGE)
@@ -35,6 +38,13 @@ class TelegramBot(models.Model):
             defaults={"name": "默认机器人"},
         )
         return bot
+
+    def resolve_token(self) -> str:
+        if self.token_ciphertext:
+            return decrypt_text(self.token_ciphertext)
+        if self.token_env_var:
+            return os.getenv(self.token_env_var, "").strip()
+        return ""
 
     def __str__(self) -> str:
         return self.name

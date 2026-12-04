@@ -4,6 +4,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from botcore.crypto import decrypt_text, encrypt_text
 from botcore.models import BotSettings, TelegramBot, TelegramGroup, TelegramGroupMember, TelegramUser, TronAddress, TronAlert
 
 VALID_ADDRESS = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
@@ -206,10 +207,101 @@ class ApiContractTests(TestCase):
         self.assertEqual(listed.data["count"], 1)
         self.assertEqual(listed.data["results"][0]["text"], "Help")
 
+    def test_bot_token_can_be_created_replaced_and_cleared_without_exposing_it(self):
+        initial_token = "1:fake-initial-token-for-local-tests"
+        replacement_token = "1:fake-replacement-token-for-tests"
+        created = self.client.post("/api/bots/", {
+            "name": "Stored token bot",
+            "token": initial_token,
+        }, format="json")
+
+        self.assertEqual(created.status_code, 201)
+        self.assertTrue(created.data["credential_configured"])
+        self.assertEqual(created.data["credential_source"], "stored")
+        self.assertIsNone(created.data["token_env_var"])
+        bot = TelegramBot.objects.get(pk=created.data["id"])
+        detail_url = f"/api/bots/{bot.pk}/"
+        initial_ciphertext = bot.token_ciphertext
+        self.assertNotEqual(initial_ciphertext, initial_token)
+        self.assertEqual(decrypt_text(initial_ciphertext), initial_token)
+        detail = self.client.get(detail_url)
+        listed = self.client.get("/api/bots/")
+        for response, status_code in ((created, 201), (detail, 200), (listed, 200)):
+            self.assertNotContains(response, initial_token, status_code=status_code)
+            self.assertNotContains(response, initial_ciphertext, status_code=status_code)
+            self.assertNotContains(response, '"token"', status_code=status_code)
+            self.assertNotContains(response, '"token_ciphertext"', status_code=status_code)
+
+        omitted = self.client.patch(detail_url, {"name": "Renamed"}, format="json")
+        self.assertEqual(omitted.status_code, 200)
+        bot.refresh_from_db()
+        self.assertEqual(bot.token_ciphertext, initial_ciphertext)
+
+        invalid = self.client.patch(detail_url, {"token": "not-a-token"}, format="json")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertNotContains(invalid, "not-a-token", status_code=400)
+        bot.refresh_from_db()
+        self.assertEqual(bot.token_ciphertext, initial_ciphertext)
+
+        replaced = self.client.patch(detail_url, {"token": f"  {replacement_token}  "}, format="json")
+        self.assertEqual(replaced.status_code, 200)
+        self.assertTrue(replaced.data["credential_configured"])
+        self.assertEqual(replaced.data["credential_source"], "stored")
+        self.assertNotContains(replaced, replacement_token)
+        bot.refresh_from_db()
+        self.assertEqual(decrypt_text(bot.token_ciphertext), replacement_token)
+
+        cleared = self.client.patch(detail_url, {"token": ""}, format="json")
+        self.assertEqual(cleared.status_code, 200)
+        self.assertFalse(cleared.data["credential_configured"])
+        self.assertIsNone(cleared.data["credential_source"])
+        bot.refresh_from_db()
+        self.assertEqual(bot.token_ciphertext, "")
+
+    def test_multiple_bots_can_be_created_without_token_environment_variables(self):
+        for index in (1, 2):
+            response = self.client.post("/api/bots/", {
+                "name": f"Bot {index}",
+                "token": f"{index}:fake-token-for-local-tests-only",
+            }, format="json")
+            self.assertEqual(response.status_code, 201)
+            self.assertIsNone(response.data["token_env_var"])
+            self.assertEqual(response.data["credential_source"], "stored")
+
+    def test_bot_api_does_not_render_submitted_token_in_an_html_form(self):
+        submitted_token = "1:fake-browser-token-for-local-tests"
+        response = self.client.post("/api/bots/", {"token": submitted_token}, HTTP_ACCEPT="text/html")
+        self.assertNotContains(response, submitted_token, status_code=406)
+
+    @patch.dict(os.environ, {"LEGACY_BOT_TOKEN": "fake-legacy-token"}, clear=False)
+    def test_bot_token_preserves_legacy_fallback_and_fails_closed_if_unreadable(self):
+        bot = TelegramBot.objects.create(name="Legacy bot", token_env_var="LEGACY_BOT_TOKEN")
+        detail_url = f"/api/bots/{bot.pk}/"
+        legacy = self.client.get(detail_url)
+        self.assertTrue(legacy.data["credential_configured"])
+        self.assertEqual(legacy.data["credential_source"], "environment")
+        self.assertNotContains(legacy, "fake-legacy-token")
+
+        saved = self.client.patch(detail_url, {"token": "1:fake-legacy-replacement-token"}, format="json")
+        self.assertEqual(saved.status_code, 200)
+        self.assertTrue(saved.data["credential_configured"])
+        self.assertEqual(saved.data["credential_source"], "stored")
+
+        with self.settings(CONFIG_ENCRYPTION_KEY="different-local-test-key"):
+            unreadable = self.client.get(detail_url)
+            self.assertFalse(unreadable.data["credential_configured"])
+            self.assertEqual(unreadable.data["credential_source"], "stored")
+
+        cleared = self.client.patch(detail_url, {"token": ""}, format="json")
+        self.assertEqual(cleared.status_code, 200)
+        self.assertTrue(cleared.data["credential_configured"])
+        self.assertEqual(cleared.data["credential_source"], "environment")
+
     def test_bot_clone_copies_safe_configuration_and_buttons(self):
         source = TelegramBot.objects.create(
             name="Main",
             token_env_var="MAIN_BOT_TOKEN",
+            token_ciphertext=encrypt_text("1:fake-clone-source-token-for-tests"),
             enabled=True,
             welcome_enabled=False,
             welcome_message="Hello {first_name}",
@@ -231,6 +323,9 @@ class ApiContractTests(TestCase):
         self.assertFalse(clone.enabled)
         self.assertIsNone(clone.telegram_id)
         self.assertNotEqual(clone.token_env_var, source.token_env_var)
+        self.assertEqual(clone.token_ciphertext, "")
+        self.assertNotIn("token", response.data)
+        self.assertNotContains(response, source.token_ciphertext, status_code=201)
         self.assertEqual(clone.buttons.count(), 1)
         self.assertEqual(response.data["billing"]["status"], "reserved")
         self.assertEqual(response.data["billing"]["plan"], "pro")
