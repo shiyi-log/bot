@@ -87,9 +87,11 @@ REDIS_CACHE_KEY_PREFIX=telegram-tron-bot:local
 
 机器人列表提供「启动」和「停止」按钮。先用 `python3 run.py --with-bot` 或下面的独立命令显式启动常驻 `run_bot`，之后可在页面独立启停机器人，或更新令牌而无需重启轮询进程。常驻进程约每 2 秒读取一次配置，没有可运行的机器人时继续等待。停止或替换令牌时，已开始的请求或更新处理可能先完成。页面显示启用配置，实际轮询取决于常驻进程和有效令牌。
 
-每次开始常驻轮询时，机器人先通过 Telegram `getMe` 获取身份。首次 `getUpdates` 成功返回后，即使结果为空，普通 Run 控制台也会打印一条启动成功日志，包含机器人数据库 ID、Telegram 显示名称、`@用户名`（有配置时）和 Telegram ID。身份信息只用于本次日志。身份查询或轮询失败时，终端记录 HTTP 状态码或异常类型，进程按原有间隔重试。`--once` 仍直接请求一批更新。
+每次开始常驻轮询时，机器人先通过 Telegram `getMe` 获取公开身份。首次 `getUpdates` 成功返回后，即使结果为空，普通 Run 控制台也会打印一条启动成功日志，包含机器人数据库 ID、Telegram 显示名称、`@用户名`（有配置时）和 Telegram ID。公开机器人 ID 也用于区分更新来源。身份查询或轮询失败时，终端记录 HTTP 状态码或异常类型，进程按原有间隔重试。`--once` 仍直接请求一批更新。
 
 轮询终端也记录空闲等待、停止请求、令牌变更触发重启和实际退出。实际处理一条消息后，默认输出处理时间、识别到的命令和成功发送的回复数。日志省略令牌、聊天内容和聊天中的用户或群组标识。通过 `--debug` 启动或给独立的 `run_bot` 命令传入 `--verbosity 2`，可查看每批轮询的请求耗时、更新和回复数量，包括没有收到更新的请求。
+
+轮询进程持久化更新处理和回复进度。重放不会重复增加用户、群组或成员计数，部分发送失败时会继续处理尚未确认的回复。超时或进程中断可能使 Telegram 已接收的那一条回复再次发送。状态、保存周期和失败语义见[后端 API 契约](docs/backend-api.md#runtime-boundaries)。
 
 机器人令牌使用 `CONFIG_ENCRYPTION_KEY` 加密，未设置时从 Django `SECRET_KEY` 派生密钥。录入真实令牌前，请配置并保留自己的密钥。恢复数据库时使用同一密钥。TRON API Key 可在“运行设置”中录入，或使用配置的环境变量作为兜底。运行真实网络功能需提供相应凭据和启用配置，并显式开启网络环境变量。
 
@@ -118,6 +120,7 @@ uv run python manage.py check
 uv run python manage.py makemigrations --check --dry-run
 cd frontend
 pnpm --filter @vben/web-antd typecheck
+pnpm exec vitest run apps/web-antd/src/views/telegram apps/web-antd/src/api/bot-api-error.test.ts
 pnpm --filter @vben/web-antd build
 ```
 
@@ -126,7 +129,7 @@ pnpm --filter @vben/web-antd build
 `.github/workflows/ci.yml` 在向 `main` 推送、提交拉取请求或手动触发时运行两个独立任务，并使用 GitHub 托管的 `ubuntu-latest` Runner：
 
 - Django：Python 3.12、`uv sync --locked`、`botcore.tests`、系统检查和迁移漂移检查。
-- Vben：仓库指定的 Node 22.22.0 和 pnpm 10.33.0、冻结锁文件安装、`@vben/web-antd` 类型检查及生产构建。
+- Vben：仓库指定的 Node 22.22.0 和 pnpm 10.33.0、冻结锁文件安装、`@vben/web-antd` 类型检查、管理流程定向测试及生产构建。
 
 工作流只请求只读仓库权限，不注入业务密钥；Telegram Bot、Telegram 个人账号和 TRON 网络开关均显式关闭。CI 仅执行无真实凭据的离线逻辑与构建，不等于真实 Telegram、TRON、浏览器或生产验收。公开仓库的外部 PR 使用 GitHub 托管 Runner，避免不受信任代码接触长期复用的自托管主机。当前默认分支为 `main`。
 
