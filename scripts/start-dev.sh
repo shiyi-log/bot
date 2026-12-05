@@ -11,17 +11,28 @@ MAX_PORT=2020
 WITH_BOT=0
 DEBUG_LOGS=0
 
+# 项目自有事件保持单行，Django 与 Vite 的原生输出继续直通终端。
+runtime_log() {
+  local level="$1" event="$2" message="$3" fields=''
+  shift 3
+  if (($#)); then
+    printf -v fields ' %s' "$@"
+  fi
+  printf '%s %s launcher %s%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
+    "${level}" "${event}" "${fields}" "${message}"
+}
+
 for option in "$@"; do
   case "${option}" in
     --with-bot) WITH_BOT=1 ;;
     --debug) DEBUG_LOGS=1 ;;
-    *) echo "[启动] 不支持的参数：${option}" >&2; exit 2 ;;
+    *) runtime_log ERROR launcher.invalid_argument '不支持的启动参数。' >&2; exit 2 ;;
   esac
 done
 
 debug_log() {
   if ((DEBUG_LOGS)); then
-    printf '[调试] %s\n' "$1" >&2
+    runtime_log DEBUG "$@" >&2
   fi
 }
 
@@ -41,7 +52,7 @@ select_port() {
     echo "${preferred}"
     return
   fi
-  debug_log "首选端口 ${preferred} 不可用，正在查找空闲端口。"
+  debug_log launcher.port_fallback '首选端口不可用，正在查找空闲端口。' "preferred_port=${preferred}"
   for ((port = MIN_PORT; port <= MAX_PORT; port++)); do
     if [[ "${port}" != "${reserved}" ]] && ! port_in_use "${port}"; then
       echo "${port}"
@@ -56,24 +67,26 @@ valid_port() {
 }
 
 if ! valid_port "${PREFERRED_BACKEND_PORT}" || ! valid_port "${PREFERRED_FRONTEND_PORT}"; then
-  echo "[启动] BACKEND_PORT 和 FRONTEND_PORT 必须在 ${MIN_PORT}–${MAX_PORT} 之间。" >&2
+  runtime_log ERROR launcher.invalid_port 'BACKEND_PORT 和 FRONTEND_PORT 必须在允许的范围内。' \
+    "min_port=${MIN_PORT}" "max_port=${MAX_PORT}" >&2
   exit 1
 fi
 
 # 为前端保留首选端口，并保证两个服务使用不同的端口。
 if ! BACKEND_PORT=$(select_port "${PREFERRED_BACKEND_PORT}" "${PREFERRED_FRONTEND_PORT}") ||
    ! FRONTEND_PORT=$(select_port "${PREFERRED_FRONTEND_PORT}" "${BACKEND_PORT}"); then
-  echo "[启动] ${MIN_PORT}–${MAX_PORT} 内至少需要两个空闲端口。" >&2
+  runtime_log ERROR launcher.ports_unavailable '允许范围内至少需要两个空闲端口。' \
+    "min_port=${MIN_PORT}" "max_port=${MAX_PORT}" >&2
   exit 1
 fi
 
 cd "${ROOT_DIR}"
-echo '[Django] 正在检查并应用数据库迁移。'
+runtime_log INFO launcher.migration_started '正在检查并应用数据库迁移。'
 if "${PYTHON[@]}" -u manage.py migrate --noinput; then
-  echo '[Django] 数据库迁移检查完成。'
+  runtime_log INFO launcher.migration_finished '数据库迁移检查完成。'
 else
   status=$?
-  echo "[Django] 数据库迁移失败，退出码 ${status}。" >&2
+  runtime_log ERROR launcher.migration_failed '数据库迁移失败。' "exit_code=${status}" >&2
   exit "${status}"
 fi
 
@@ -82,7 +95,7 @@ services=()
 cleanup() {
   trap - EXIT
   trap '' INT TERM
-  echo '[启动] 正在停止本次启动的服务。'
+  runtime_log INFO launcher.stopping '正在停止本次启动的服务。'
   # 先记录子进程，避免 Django 重载器或 pnpm 退出后留下仍在监听的进程。
   local descendants pid
   if ((${#services[@]})); then
@@ -112,8 +125,9 @@ trap 'exit 143' TERM
 "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" &
 pids+=("$!")
 services+=(Django)
-echo "[Django] 后端地址 http://${BACKEND_HOST}:${BACKEND_PORT}/"
-debug_log "Django 进程 PID ${pids[0]}。"
+runtime_log INFO launcher.backend_starting 'Django 后端地址。' "port=${BACKEND_PORT}" \
+  "$(printf 'url=%q' "http://${BACKEND_HOST}:${BACKEND_PORT}/")"
+debug_log launcher.child_started 'Django 进程已创建。' 'service=Django' "pid=${pids[0]}"
 
 # 本机代理通过回环地址访问绑定到所有接口的后端。
 proxy_host="${BACKEND_HOST}"
@@ -128,21 +142,23 @@ esac
 ) &
 pids+=("$!")
 services+=(Vite)
-echo "[Vite] 前端地址 http://${FRONTEND_HOST}:${FRONTEND_PORT}/"
-debug_log "Vite 启动进程 PID ${pids[1]}，/api 代理到 http://${proxy_host}:${BACKEND_PORT}。"
+runtime_log INFO launcher.frontend_starting 'Vite 前端地址。' "port=${FRONTEND_PORT}" \
+  "$(printf 'url=%q' "http://${FRONTEND_HOST}:${FRONTEND_PORT}/")"
+debug_log launcher.child_started 'Vite 进程已创建。' 'service=Vite' "pid=${pids[1]}" \
+  "$(printf 'api_proxy=%q' "http://${proxy_host}:${BACKEND_PORT}")"
 
 if ((WITH_BOT)); then
   verbosity=1
   if ((DEBUG_LOGS)); then verbosity=2; fi
-  echo '[机器人] 正在启动 Telegram 轮询，日志将显示在本终端。'
+  runtime_log INFO launcher.bot_starting '正在启动 Telegram 轮询，日志将显示在本终端。'
   ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py run_bot --verbosity "${verbosity}" &
   pids+=("$!")
-  services+=(机器人)
-  debug_log "机器人轮询进程 PID ${pids[2]}。"
+  services+=(Telegram)
+  debug_log launcher.child_started 'Telegram 轮询进程已创建。' 'service=Telegram' "pid=${pids[2]}"
 else
-  echo '[机器人] 本次未启动轮询。运行 python3 run.py --with-bot 可同时查看机器人日志。'
+  runtime_log INFO launcher.bot_disabled '本次未启动轮询。运行 python3 run.py --with-bot 可同时查看机器人日志。'
 fi
-echo '[启动] 按 Ctrl+C 停止本次启动的服务。'
+runtime_log INFO launcher.waiting '按 Ctrl+C 停止本次启动的服务。'
 
 # macOS 的 Bash 3.2 没有 wait -n，轮询子进程以发现退出。
 while true; do
@@ -151,7 +167,13 @@ while true; do
     if ! kill -0 "${pid}" 2>/dev/null; then
       status=0
       wait "${pid}" || status=$?
-      echo "[${services[i]}] 进程已退出，退出码 ${status}。" >&2
+      if ((status)); then
+        runtime_log ERROR launcher.child_failed '服务进程异常退出。' \
+          "service=${services[i]}" "exit_code=${status}" >&2
+      else
+        runtime_log INFO launcher.child_exited '服务进程已退出。' \
+          "service=${services[i]}" "exit_code=${status}"
+      fi
       exit "${status}"
     fi
   done

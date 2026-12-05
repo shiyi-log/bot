@@ -4,24 +4,25 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.error import HTTPError
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connections
-from django.utils import timezone
 
 from botcore.models import TelegramBot
-from botcore.services.telegram import TelegramBotAPITransport, TelegramTransport, handle_update
+from botcore.runtime_logging import (
+    RuntimeLogValue,
+    RuntimeWarningLimiter,
+    elapsed_ms,
+    format_runtime_event,
+    runtime_error_fields,
+    write_runtime_event,
+)
+from botcore.services.telegram import SUPPORTED_COMMANDS, TelegramBotAPITransport, TelegramTransport, handle_update
 
 
 BOT_REFRESH_INTERVAL = 2
-
-
-def error_summary(error: Exception) -> str:
-    # 异常正文可能包含带令牌的 Telegram 请求地址。
-    if isinstance(error, HTTPError):
-        return f"HTTP {error.code}"
-    return type(error).__name__
+BOT_RETRY_INTERVAL = 5
+LOG_COMPONENT = "botcore.telegram"
 
 
 @dataclass(repr=False)
@@ -35,6 +36,19 @@ class BotPoller:
 class Command(BaseCommand):
     help = "Run one or more Telegram bots (network access is disabled by default)."
     debug_logs = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.warnings = RuntimeWarningLimiter()
+
+    def _event(self, level: str, event: str, message: str, **fields: RuntimeLogValue) -> None:
+        if level == "DEBUG" and not self.debug_logs:
+            return
+        output = self.stderr if level in {"WARNING", "ERROR"} else self.stdout
+        write_runtime_event(output, LOG_COMPONENT, level, event, message, **fields)
+
+    def _command_error(self, event: str, message: str, **fields: RuntimeLogValue) -> CommandError:
+        return CommandError(format_runtime_event(LOG_COMPONENT, "ERROR", event, message, **fields))
 
     def add_arguments(self, parser):
         parser.add_argument("--once", action="store_true", help="Fetch one update batch per bot and exit.")
@@ -57,9 +71,11 @@ class Command(BaseCommand):
         if bot_ids and len(bots) != len(set(bot_ids)):
             found = {bot.id for bot in bots}
             missing = sorted(set(bot_ids) - found)
-            raise CommandError(f"找不到以下已启用的机器人：{', '.join(map(str, missing))}。")
+            raise self._command_error(
+                "bot.selection_unavailable", "找不到指定的已启用机器人。", bot_ids=",".join(map(str, missing)),
+            )
         if not bots:
-            raise CommandError("当前没有已启用的 Telegram 机器人。")
+            raise self._command_error("bot.selection_empty", "当前没有已启用的 Telegram 机器人。")
 
         configured: list[tuple[TelegramBot, str]] = []
         for bot in bots:
@@ -67,13 +83,9 @@ class Command(BaseCommand):
             if token:
                 configured.append((bot, token))
             else:
-                self.stderr.write(
-                    self.style.WARNING(
-                        f"机器人 #{bot.id} 没有可用令牌，已跳过。"
-                    )
-                )
+                self._event("WARNING", "bot.credential_unavailable", "没有可用令牌，已跳过。", bot_id=bot.id)
         if not configured:
-            raise CommandError("已启用的 Telegram 机器人均没有可用令牌。")
+            raise self._command_error("bot.credentials_empty", "已启用的 Telegram 机器人均没有可用令牌。")
         return configured
 
     def _poll_once(self, bot: TelegramBot, token: str, timeout: int) -> None:
@@ -88,39 +100,35 @@ class Command(BaseCommand):
     def _process_update(
         self, update: dict[str, Any], transport: TelegramTransport, bot: TelegramBot,
     ) -> int:
+        started = time.monotonic()
         result = handle_update(update, transport, bot=bot)
         if result.user_id is not None:
-            event = result.command or "Telegram 消息"
-            timestamp = timezone.localtime()
-            self.stdout.write(
-                f"[机器人] {timestamp:%Y-%m-%d %H:%M:%S} 机器人 #{bot.id} "
-                f"已处理 {event}，发送 {result.replies_sent} 条回复。"
+            self._event(
+                "INFO", "bot.message_processed", "已处理 Telegram 消息。", bot_id=bot.id,
+                command=result.command if result.command in SUPPORTED_COMMANDS else None,
+                replies_sent=result.replies_sent, duration_ms=elapsed_ms(started),
             )
-            self.stdout.flush()
         return result.replies_sent
-
-    def _debug(self, message: str) -> None:
-        self.stdout.write(f"[机器人调试] {message}")
-        self.stdout.flush()
 
     def _get_updates(
         self, transport: TelegramBotAPITransport, bot_id: int, offset: int | None, timeout: int,
     ) -> list[dict[str, Any]]:
         if not self.debug_logs:
             return transport.get_updates(offset=offset, timeout=timeout)
-        self._debug(f"机器人 #{bot_id} 开始请求 Telegram 更新，长轮询超时 {timeout} 秒。")
+        self._event("DEBUG", "bot.poll_started", "开始请求 Telegram 更新。", bot_id=bot_id, timeout_s=timeout)
         started = time.monotonic()
         updates = transport.get_updates(offset=offset, timeout=timeout)
-        self._debug(
-            f"机器人 #{bot_id} 收到 {len(updates)} 条更新，请求耗时 {time.monotonic() - started:.2f} 秒。"
+        self._event(
+            "DEBUG", "bot.poll_finished", "更新请求完成。" if updates else "空轮询完成。",
+            bot_id=bot_id, updates=len(updates), duration_ms=elapsed_ms(started),
         )
         return updates
 
     def _log_batch_result(self, bot_id: int, count: int, replies: int, started: float) -> None:
         if self.debug_logs and count:
-            self._debug(
-                f"机器人 #{bot_id} 已处理 {count} 条更新，发送 {replies} 条回复，"
-                f"处理耗时 {time.monotonic() - started:.2f} 秒。"
+            self._event(
+                "DEBUG", "bot.batch_processed", "已处理本批更新。", bot_id=bot_id, updates=count,
+                replies_sent=replies, duration_ms=elapsed_ms(started),
             )
 
     def _poll_forever(self, poller: BotPoller, timeout: int) -> None:
@@ -131,28 +139,33 @@ class Command(BaseCommand):
         try:
             transport = TelegramBotAPITransport(poller.token)
             while not stop_event.is_set():
+                phase = "identity" if identity is None else "poll"
+                started = time.monotonic()
                 try:
                     if identity is None:
                         identity = transport.get_me()
                         if stop_event.is_set():
                             return
                     # An immediate first request confirms polling before the normal long polls.
+                    phase = "poll"
+                    started = time.monotonic()
                     updates = self._get_updates(transport, poller.bot.id, offset, timeout if ready else 0)
                     # The successful request already acknowledged the previous offset.
                     offset = None
                     if stop_event.is_set():
                         return
                     if not ready:
-                        username = repr(f"@{identity.username}") if identity.username else "未设置"
-                        self.stdout.write(
-                            f"[机器人] 机器人 #{poller.bot.id} 启动成功，"
-                            f"名称 {identity.name!r}，用户名 {username}，Telegram ID {identity.telegram_id}。"
+                        self._event(
+                            "INFO", "bot.started", "机器人启动成功。", bot_id=poller.bot.id,
+                            telegram_bot_id=identity.telegram_id,
+                            username=f"@{identity.username}" if identity.username else None,
+                            name=identity.name,
                         )
-                        self.stdout.flush()
                         ready = True
+                    phase = "process_update"
+                    started = time.monotonic()
                     if updates:
                         close_old_connections()
-                    started = time.monotonic()
                     replies = 0
                     for update in updates:
                         if stop_event.is_set():
@@ -161,15 +174,16 @@ class Command(BaseCommand):
                         offset = int(update["update_id"]) + 1
                     self._log_batch_result(poller.bot.id, len(updates), replies, started)
                 except Exception as exc:
-                    action = "轮询" if ready else "启动检查"
-                    self.stderr.write(
-                        f"机器人 #{poller.bot.id} {action}失败（{error_summary(exc)}），将在 5 秒后重试。"
-                    )
-                    stop_event.wait(5)
+                    fields = runtime_error_fields(exc)
+                    if self.warnings.permits("poll", poller.bot.id, phase, *fields.values()):
+                        self._event(
+                            "WARNING", "bot.retry_scheduled", "机器人操作失败，将重试。", bot_id=poller.bot.id,
+                            phase=phase, retry_in_s=BOT_RETRY_INTERVAL, duration_ms=elapsed_ms(started), **fields,
+                        )
+                    stop_event.wait(BOT_RETRY_INTERVAL)
         finally:
             connections.close_all()
-            self.stdout.write(f"机器人 #{poller.bot.id} 的轮询已停止。")
-            self.stdout.flush()
+            self._event("INFO", "bot.stopped", "机器人轮询已停止。", bot_id=poller.bot.id)
 
     def _reconcile_pollers(
         self, pollers: dict[int, BotPoller], bot_ids: list[int] | None, timeout: int,
@@ -182,7 +196,11 @@ class Command(BaseCommand):
                 if token:
                     desired[bot.id] = (bot, token)
         except DatabaseError as exc:
-            self.stderr.write(f"刷新 Telegram 机器人配置失败（{type(exc).__name__}）。")
+            if self.warnings.permits("refresh", type(exc).__name__):
+                self._event(
+                    "WARNING", "bot.config_refresh_failed", "刷新 Telegram 机器人配置失败，将重试。",
+                    retry_in_s=BOT_REFRESH_INTERVAL, **runtime_error_fields(exc),
+                )
             return None
 
         for bot_id, poller in list(pollers.items()):
@@ -195,14 +213,14 @@ class Command(BaseCommand):
                 if poller.stop_event.is_set():
                     continue
                 if bot is None:
-                    self.stdout.write(
-                        f"正在停止机器人 #{bot_id} 的轮询。机器人已停用、已删除或没有可用令牌。"
+                    self._event(
+                        "INFO", "bot.stop_requested", "机器人已停用、已删除或没有可用令牌，正在停止轮询。",
+                        bot_id=bot_id,
                     )
                 else:
-                    self.stdout.write(
-                        f"机器人 #{bot_id} 的令牌已变更，轮询将在旧线程退出后重启。"
+                    self._event(
+                        "INFO", "bot.restart_requested", "令牌已变更，轮询将在旧线程退出后重启。", bot_id=bot_id,
                     )
-                self.stdout.flush()
                 poller.stop_event.set()
             else:
                 poller.bot = bot
@@ -228,8 +246,7 @@ class Command(BaseCommand):
             while not stop_event.is_set():
                 idle = self._reconcile_pollers(pollers, bot_ids, timeout)
                 if idle and not was_idle:
-                    self.stdout.write("当前没有可轮询的机器人，正在等待启用并配置可用令牌。")
-                    self.stdout.flush()
+                    self._event("WARNING", "bot.config_waiting", "当前没有可轮询的机器人，正在等待配置。")
                 if idle is not None:
                     was_idle = idle
                 stop_event.wait(BOT_REFRESH_INTERVAL)
@@ -241,30 +258,36 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         if os.getenv("ENABLE_TELEGRAM_NETWORK", "0") != "1":
-            raise CommandError("Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。")
+            raise self._command_error(
+                "bot.network_disabled", "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
+            )
 
         self.debug_logs = options["verbosity"] >= 2
         try:
             timeout = max(1, int(os.getenv("TELEGRAM_POLL_TIMEOUT", "30")))
         except ValueError:
-            raise CommandError("TELEGRAM_POLL_TIMEOUT 必须为整数。") from None
+            raise self._command_error("bot.invalid_poll_timeout", "TELEGRAM_POLL_TIMEOUT 必须为整数。") from None
 
         if options["once"]:
             bots = self._load_bots(options["bot_ids"])
-            self.stdout.write(f"开始单次轮询，共 {len(bots)} 个 Telegram 机器人。")
+            self._event("INFO", "bot.once_started", "开始单次轮询。", bots=len(bots))
             for bot, token in bots:
                 try:
                     self._poll_once(bot, token, timeout)
                 except Exception as exc:
-                    self.stderr.write(f"机器人 #{bot.id} 单次轮询失败（{error_summary(exc)}）。")
-                    raise CommandError("Telegram 单次轮询失败。") from None
+                    raise self._command_error(
+                        "bot.once_failed", "Telegram 单次轮询失败。", bot_id=bot.id, **runtime_error_fields(exc),
+                    ) from None
+            self._event("INFO", "bot.once_finished", "单次轮询已完成。", bots=len(bots))
             return
 
-        self.stdout.write("Telegram 轮询管理进程已启动。")
-        self.stdout.flush()
+        self._event("INFO", "bot.supervisor_started", "Telegram 轮询管理进程已启动。")
         if self.debug_logs:
-            scope = ", ".join(map(str, options["bot_ids"] or ())) or "全部机器人"
-            self._debug(f"轮询范围：{scope}。配置刷新间隔 {BOT_REFRESH_INTERVAL} 秒，长轮询超时 {timeout} 秒。")
+            scope = ",".join(map(str, options["bot_ids"] or ())) or "all"
+            self._event(
+                "DEBUG", "bot.supervisor_configured", "Telegram 轮询管理配置。", bot_ids=scope,
+                refresh_interval_s=BOT_REFRESH_INTERVAL, timeout_s=timeout,
+            )
         stop_event = threading.Event()
         previous_sigterm = None
         if threading.current_thread() is threading.main_thread():
@@ -276,5 +299,4 @@ class Command(BaseCommand):
         finally:
             if previous_sigterm is not None:
                 signal.signal(signal.SIGTERM, previous_sigterm)
-            self.stdout.write("Telegram 轮询管理进程已停止。")
-            self.stdout.flush()
+            self._event("INFO", "bot.supervisor_stopped", "Telegram 轮询管理进程已停止。")

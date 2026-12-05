@@ -5,6 +5,8 @@ import argparse
 import os
 from pathlib import Path
 
+from botcore.runtime_logging import format_runtime_event
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -25,7 +27,9 @@ def main() -> None:
         # 让 Bash 接管当前进程，直接接收终端信号并返回脚本的退出状态。
         os.execlp("bash", "bash", str(script), *arguments)
     except FileNotFoundError:
-        parser.exit(1, "启动开发服务需要 Bash。\n")
+        parser.exit(1, format_runtime_event(
+            "launcher", "ERROR", "launcher.bash_missing", "启动开发服务需要 Bash。",
+        ) + "\n")
 
 
 if __name__ == "__main__":
