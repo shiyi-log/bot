@@ -2,6 +2,7 @@ import threading
 import traceback
 from io import StringIO
 from unittest.mock import call, patch
+from urllib.error import HTTPError
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -11,6 +12,7 @@ from rest_framework.test import APIClient
 from botcore.crypto import encrypt_text
 from botcore.management.commands.run_bot import Command
 from botcore.models import TelegramBot
+from botcore.services.telegram import UpdateResult
 
 
 class FailClosedCommandTests(TestCase):
@@ -84,6 +86,64 @@ class FailClosedCommandTests(TestCase):
             call_command("run_bot", "--once", stdout=StringIO())
 
         self.assertNotIn(stored_token, "".join(traceback.format_exception(raised.exception)))
+
+    @patch("botcore.management.commands.run_bot.handle_update")
+    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
+    def test_run_bot_once_debug_logs_polling_progress_without_private_data(
+        self, transport_class, handle_update,
+    ):
+        token = "fake-token-for-debug-log-test"
+        bot_name = "private-bot-display-name"
+        message_text = "private-chat-message"
+        update = {"update_id": 42, "message": {"text": message_text}}
+        bot = TelegramBot.objects.create(
+            name=bot_name, token_ciphertext=encrypt_text(token), enabled=True,
+        )
+        transport = transport_class.return_value
+        transport.get_updates.return_value = [update]
+        handle_update.return_value = UpdateResult(replies_sent=1)
+
+        stdout, stderr = StringIO(), StringIO()
+        call_command("run_bot", "--once", "--verbosity", "2", stdout=stdout, stderr=stderr)
+
+        debug_output = stdout.getvalue()
+        for phrase in (
+            "[机器人调试]", f"机器人 #{bot.pk}", "开始请求 Telegram 更新",
+            "收到 1 条更新", "已处理 1 条更新，发送 1 条回复",
+        ):
+            self.assertIn(phrase, debug_output)
+        for private_value in (token, bot_name, message_text):
+            self.assertNotIn(private_value, debug_output + stderr.getvalue())
+        handle_update.assert_called_once_with(update, transport, bot=bot)
+
+        stdout = StringIO()
+        call_command("run_bot", "--once", stdout=stdout, stderr=StringIO())
+        self.assertIn("开始单次轮询", stdout.getvalue())
+        self.assertNotIn("[机器人调试]", stdout.getvalue())
+
+    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
+    def test_run_bot_once_debug_reports_http_status_without_url_or_response(
+        self, transport_class,
+    ):
+        token = "fake-telegram-token-for-http-status-test"
+        response_text = "private-upstream-error-detail"
+        TelegramBot.objects.create(
+            name="Configured", token_ciphertext=encrypt_text(token), enabled=True,
+        )
+        transport_class.return_value.get_updates.side_effect = HTTPError(
+            f"https://example.test/bot{token}/getUpdates", 429, response_text, None, None,
+        )
+
+        stdout, stderr = StringIO(), StringIO()
+        with self.assertRaisesMessage(CommandError, "Telegram 单次轮询失败。") as raised:
+            call_command("run_bot", "--once", "--verbosity", "2", stdout=stdout, stderr=stderr)
+
+        self.assertIn("HTTP 429", stderr.getvalue())
+        logs = stdout.getvalue() + stderr.getvalue() + "".join(traceback.format_exception(raised.exception))
+        for private_value in (token, response_text, "https://example.test"):
+            self.assertNotIn(private_value, logs)
 
 
 class PendingPoll:
