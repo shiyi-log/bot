@@ -53,6 +53,8 @@ The clone endpoint requires `clone_enabled=true` and copies the welcome configur
 
 Button writable fields are `bot`, `text`, `url`, `row`, `position`, and `enabled`. Buttons are URL-only Telegram inline keyboard buttons. Enabled buttons are grouped by row and ordered by position, and are attached only to `/start`, first-private-interaction welcomes, and new-member welcomes. Bot filters: `enabled`. Button filters: `bot`, `enabled`.
 
+The management page's Start and Stop buttons write `enabled` on `PATCH /api/bots/{id}/`. The response confirms the saved configuration. A running `run_bot` process applies it on its next configuration check.
+
 ## Telegram Users and Groups
 
 - `GET /api/users/`
@@ -103,7 +105,7 @@ Alerts are persisted and displayed in the TRON address management page. This tem
 
 `GET /api/tron/events/` provides a read-only paginated view of scanner events. It supports `currency`, `block_number`, `from_address`, `to_address`, and search by transaction/address.
 
-`python manage.py run_bot` requires `ENABLE_TELEGRAM_NETWORK=1` and at least one enabled bot with an available token. It resolves credentials at startup and concurrently runs all eligible bots. Restart a running poller after replacing or clearing a token. Use repeatable `--bot-id ID` to select enabled bots. It persists the public user/group identity from updates, tracks first interaction per bot, records speaking membership per bot, supports `/start`, `/id`, and `/chatid`, welcomes a first private interaction, and welcomes new group members.
+`python manage.py run_bot` requires `ENABLE_TELEGRAM_NETWORK=1`. In continuous mode it checks bot configuration about every two seconds, runs eligible bots concurrently and waits when none are eligible. It applies enable, disable and token changes per bot. An in-flight request or update handler may finish before the worker exits, and a replacement worker waits for the previous one to exit. Use repeatable `--bot-id ID` to limit the managed bots. In `--once` mode the command reads a single configuration snapshot, requires at least one enabled bot with a usable token and fetches one batch per eligible bot. Polling persists the public user/group identity from updates, tracks first interaction per bot, records speaking membership per bot, supports `/start`, `/id`, and `/chatid`, welcomes a first private interaction, and welcomes new group members.
 
 `python manage.py monitor_tron` requires `ENABLE_TRON_NETWORK=1`, a configured database Key or the environment variable named by `tron_api_key_env_var`, and `tron_monitor_enabled=true`. It uses `tron_api_url`, performs read-only balance/transaction/account-resource polling, rotates multiple keys, and retries the next key on HTTP 401. Provider failures remain isolated per monitored address. The first resource snapshot is a baseline; later Energy/Bandwidth changes create `TronAlert` records. Both commands support `--once`. Without the explicit network flag they stop with an error before making a request.
 

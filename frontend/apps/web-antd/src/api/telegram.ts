@@ -300,7 +300,10 @@ export function createTelegramBotApi(payload: TelegramBotPayload) {
   return requestClient.post<TelegramBot>('/bots/', payload);
 }
 
-export function updateTelegramBotApi(id: number, payload: TelegramBotPayload) {
+export function updateTelegramBotApi(
+  id: number,
+  payload: Partial<TelegramBotPayload>,
+) {
   return requestClient.request<TelegramBot>(`/bots/${id}/`, {
     data: payload,
     method: 'PATCH',

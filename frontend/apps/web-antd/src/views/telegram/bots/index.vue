@@ -49,7 +49,10 @@ const items = ref<TelegramBot[]>([]);
 const formRef = ref<FormInstance>();
 const tokenInput = ref('');
 const clearStoredToken = ref(false);
+const updatingEnabledIds = reactive(new Set<number>());
 const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
+let latestListRequest = 0;
+let originalEnabled = false;
 const form = reactive<TelegramBotPayload>({
   clone_enabled: true,
   enabled: false,
@@ -81,7 +84,7 @@ const columns: TableColumnsType<TelegramBot> = [
     key: 'credential_configured',
     width: 150,
   },
-  { title: '运行状态', dataIndex: 'enabled', key: 'enabled', width: 110 },
+  { title: '启用状态', dataIndex: 'enabled', key: 'enabled', width: 110 },
   {
     title: '欢迎消息',
     dataIndex: 'welcome_enabled',
@@ -101,10 +104,11 @@ const columns: TableColumnsType<TelegramBot> = [
     width: 90,
   },
   { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 180 },
-  { title: '操作', key: 'actions', fixed: 'right', width: 260 },
+  { title: '操作', key: 'actions', fixed: 'right', width: 280 },
 ];
 
 async function loadData() {
+  const request = ++latestListRequest;
   loading.value = true;
   try {
     const result = await getTelegramBotsApi({
@@ -116,10 +120,14 @@ async function loadData() {
       page_size: pagination.pageSize,
       search: keyword.value.trim(),
     });
-    items.value = result.results;
-    pagination.total = result.count;
+    if (request === latestListRequest) {
+      items.value = result.results;
+      pagination.total = result.count;
+    }
   } finally {
-    loading.value = false;
+    if (request === latestListRequest) {
+      loading.value = false;
+    }
   }
 }
 
@@ -142,6 +150,7 @@ function openCreate() {
 function openEdit(record: Record<string, any>) {
   resetTokenForm();
   editingId.value = record.id;
+  originalEnabled = record.enabled;
   Object.assign(form, {
     clone_enabled: record.clone_enabled,
     enabled: record.enabled,
@@ -178,9 +187,8 @@ async function saveBot() {
     await formRef.value?.validate();
     const telegramId = String(form.telegram_id ?? '').trim();
     const token = tokenInput.value.trim();
-    const payload: TelegramBotPayload = {
+    const payload: Omit<TelegramBotPayload, 'enabled'> = {
       clone_enabled: form.clone_enabled,
-      enabled: form.enabled,
       name: form.name.trim(),
       telegram_id: telegramId || null,
       username: form.username.trim().replace(/^@/, ''),
@@ -193,9 +201,12 @@ async function saveBot() {
       payload.token = token;
     }
     if (editingId.value) {
-      await updateTelegramBotApi(editingId.value, payload);
+      await updateTelegramBotApi(editingId.value, {
+        ...payload,
+        ...(form.enabled !== originalEnabled && { enabled: form.enabled }),
+      });
     } else {
-      await createTelegramBotApi(payload);
+      await createTelegramBotApi({ ...payload, enabled: form.enabled });
     }
     message.success(editingId.value ? '机器人已更新' : '机器人已创建');
     resetTokenForm();
@@ -205,6 +216,44 @@ async function saveBot() {
     // 表单和请求拦截器已提示错误，避免向控制台抛出可能带令牌的请求对象。
   } finally {
     saving.value = false;
+  }
+}
+
+async function toggleBotEnabled(id: number) {
+  const bot = items.value.find((item) => item.id === id);
+  if (!bot) return;
+  if (updatingEnabledIds.has(bot.id)) return;
+  const enabled = !bot.enabled;
+  if (enabled && !bot.credential_configured) {
+    message.warning('请先在「编辑」中配置可用的机器人令牌');
+    return;
+  }
+
+  updatingEnabledIds.add(bot.id);
+  try {
+    const updated = await updateTelegramBotApi(bot.id, { enabled });
+    if (
+      enabledFilter.value &&
+      (enabledFilter.value === 'enabled') !== updated.enabled
+    ) {
+      const currentlyVisible = items.value.some(
+        (item) => item.id === updated.id,
+      );
+      items.value = items.value.filter((item) => item.id !== updated.id);
+      if (currentlyVisible && !items.value.length && pagination.page > 1) {
+        pagination.page -= 1;
+      }
+    } else {
+      items.value = items.value.map((item) =>
+        item.id === updated.id ? updated : item,
+      );
+    }
+    message.success(updated.enabled ? '启动配置已保存' : '停止配置已保存');
+    await loadData();
+  } catch {
+    // 请求拦截器已显示错误。
+  } finally {
+    updatingEnabledIds.delete(bot.id);
   }
 }
 
@@ -254,10 +303,13 @@ onMounted(loadData);
 </script>
 
 <template>
-  <Page
-    description="每个机器人独立配置运行状态、令牌和欢迎消息"
-    title="机器人管理"
-  >
+  <Page title="机器人管理">
+    <template #description>
+      <p class="text-muted-foreground">
+        启停和令牌变更由常驻轮询进程应用。首次使用时，在服务端运行
+        <code>ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot</code>。
+      </p>
+    </template>
     <Card>
       <template #title>
         <div class="flex flex-wrap items-center justify-between gap-3">
@@ -266,7 +318,7 @@ onMounted(loadData);
             <Select
               v-model:value="enabledFilter"
               allow-clear
-              placeholder="运行状态"
+              placeholder="启用状态"
               style="width: 130px"
               @change="search"
             >
@@ -299,7 +351,7 @@ onMounted(loadData);
           showTotal: (total: number) => `共 ${total} 条`,
         }"
         row-key="id"
-        :scroll="{ x: 1550 }"
+        :scroll="{ x: 1570 }"
         sticky
         @change="handleTableChange"
       >
@@ -344,7 +396,16 @@ onMounted(loadData);
             {{ formatDate(record.updated_at) }}
           </template>
           <template v-else-if="column.key === 'actions'">
-            <Space>
+            <Space :size="4">
+              <Button
+                :danger="record.enabled"
+                :loading="updatingEnabledIds.has(record.id)"
+                size="small"
+                type="link"
+                @click="toggleBotEnabled(record.id)"
+              >
+                {{ record.enabled ? '停止' : '启动' }}
+              </Button>
               <Button size="small" type="link" @click="openEdit(record)"
                 >编辑</Button
               >
@@ -440,11 +501,11 @@ onMounted(loadData);
               保存时清除已存令牌
             </Checkbox>
           </div>
-          <div class="mt-2 text-sm text-gray-500">
-            <template v-if="clearStoredToken && editingBot?.token_env_var">
-              清除后会使用仍有效的环境变量令牌。
-            </template>
-            已启动的轮询进程在重启后读取令牌变更。
+          <div
+            v-if="clearStoredToken && editingBot?.token_env_var"
+            class="mt-2 text-sm text-gray-500"
+          >
+            清除后会使用仍有效的环境变量令牌。
           </div>
         </FormItem>
         <FormItem label="启用机器人">

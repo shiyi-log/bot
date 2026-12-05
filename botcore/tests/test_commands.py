@@ -1,12 +1,15 @@
+import threading
 import traceback
 from io import StringIO
 from unittest.mock import call, patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
+from rest_framework.test import APIClient
 
 from botcore.crypto import encrypt_text
+from botcore.management.commands.run_bot import Command
 from botcore.models import TelegramBot
 
 
@@ -20,8 +23,9 @@ class FailClosedCommandTests(TestCase):
             enabled=True,
         )
 
-        with self.assertRaisesMessage(CommandError, "Telegram network is disabled"):
-            call_command("run_bot", "--once", stdout=StringIO())
+        for arguments in ((), ("--once",)):
+            with self.assertRaisesMessage(CommandError, "Telegram network is disabled"):
+                call_command("run_bot", *arguments, stdout=StringIO())
 
         transport_class.assert_not_called()
 
@@ -77,3 +81,108 @@ class FailClosedCommandTests(TestCase):
             call_command("run_bot", "--once", stdout=StringIO())
 
         self.assertNotIn(stored_token, "".join(traceback.format_exception(raised.exception)))
+
+
+class PendingPoll:
+    def __init__(self, updates=()):
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.thread = None
+        self.updates = updates
+
+    def get_updates(self, offset, timeout):
+        self.thread = threading.current_thread()
+        self.started.set()
+        self.release.wait(5)
+        return self.updates
+
+
+class TelegramBotSupervisorTests(TransactionTestCase):
+    @patch("botcore.management.commands.run_bot.handle_update")
+    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    def test_running_supervisor_applies_start_stop_restart_and_token_rotation(
+        self, transport_class, handle_update,
+    ):
+        initial_token = "1:fake-initial-test-token"
+        replacement_token = "1:fake-replacement-test-token"
+        bot = TelegramBot.objects.create(
+            name="Controlled",
+            token_ciphertext=encrypt_text(initial_token),
+        )
+        TelegramBot.objects.create(
+            name="Outside worker scope",
+            token_ciphertext=encrypt_text("2:fake-other-test-token"),
+            enabled=True,
+        )
+        client = APIClient()
+        detail_url = f"/api/bots/{bot.pk}/"
+        command = Command(stdout=StringIO(), stderr=StringIO())
+        stop = threading.Event()
+        first = PendingPoll([{"update_id": 1}])
+        restarted = PendingPoll([{"update_id": 2}])
+        rotated = PendingPoll()
+        polls = (first, restarted, rotated)
+        transport_class.side_effect = polls
+
+        def patch_bot(**payload):
+            response = client.patch(detail_url, payload, format="json")
+            self.assertEqual(response.status_code, 200)
+            return response.data
+
+        def finish_poll(poll):
+            poll.release.set()
+            poll.thread.join(3)
+            self.assertFalse(poll.thread.is_alive())
+            handle_update.assert_not_called()
+
+        def exercise_controls():
+            transport_class.assert_not_called()
+            self.assertTrue(patch_bot(enabled=True)["enabled"])
+            yield
+
+            self.assertTrue(first.started.wait(3))
+            transport_class.assert_called_once_with(initial_token)
+            self.assertFalse(patch_bot(enabled=False)["enabled"])
+            yield
+
+            transport_class.assert_called_once_with(initial_token)
+            finish_poll(first)
+            self.assertTrue(patch_bot(enabled=True)["enabled"])
+            yield
+
+            self.assertTrue(restarted.started.wait(3))
+            self.assertEqual(transport_class.call_args_list, [call(initial_token)] * 2)
+            patch_bot(token=replacement_token)
+            yield
+
+            self.assertEqual(transport_class.call_args_list, [call(initial_token)] * 2)
+            finish_poll(restarted)
+            yield
+
+            self.assertTrue(rotated.started.wait(3))
+            self.assertEqual(
+                transport_class.call_args_list,
+                [call(initial_token), call(initial_token), call(replacement_token)],
+            )
+            stop.set()
+            rotated.release.set()
+            yield
+
+        steps = exercise_controls()
+
+        def advance_refresh(_interval):
+            # Run edits between supervisor reads while the fake long polls are held.
+            try:
+                next(steps)
+            except Exception:
+                for poll in polls:
+                    poll.release.set()
+                raise
+            return stop.is_set()
+
+        with patch.object(stop, "wait", side_effect=advance_refresh):
+            command._supervise([bot.pk], timeout=1, stop_event=stop)
+
+        self.assertTrue(stop.is_set())
+        self.assertFalse(rotated.thread.is_alive())
+        handle_update.assert_not_called()

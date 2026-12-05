@@ -42,7 +42,7 @@ pnpm --filter @vben/web-antd build
 
 ## Runtime Boundaries
 
-- Start Telegram polling only with `ENABLE_TELEGRAM_NETWORK=1` and an enabled bot with an available token. Use the stored token when configured and resolve the legacy environment fallback only when no stored token exists.
+- Run the Telegram polling supervisor only with `ENABLE_TELEGRAM_NETWORK=1`. It stays alive when idle and polls enabled bots with available tokens as their configuration changes. Use the stored token when configured and resolve the legacy environment fallback only when no stored token exists.
 - Start personal Telegram account login only with `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1` and valid API ID/API Hash; tests must use fake Telethon clients.
 - Keep account login state resumable across `code_sent` and `password_required`, but do not run session checks against those temporary states.
 - Keep welcome messages and URL inline buttons scoped per bot. Attach buttons only to `/start` and welcome messages.
