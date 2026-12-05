@@ -35,6 +35,13 @@ class TelegramTransport(Protocol):
     def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]: ...
 
 
+@dataclass(frozen=True)
+class TelegramBotIdentity:
+    telegram_id: int
+    name: str
+    username: str | None
+
+
 class TelegramBotAPITransport:
     def __init__(self, token: str, api_base: str = "https://api.telegram.org"):
         self.base_url = f"{api_base.rstrip('/')}/bot{token}"
@@ -64,12 +71,31 @@ class TelegramBotAPITransport:
             payload["offset"] = offset
         return self._request("getUpdates", payload) or []
 
+    def get_me(self) -> TelegramBotIdentity:
+        profile = self._request("getMe", {})
+        if not isinstance(profile, dict) or profile.get("is_bot") is not True:
+            raise ValueError("Invalid Telegram bot profile")
+        telegram_id = profile.get("id")
+        first_name = profile.get("first_name")
+        last_name = profile.get("last_name") or ""
+        username = profile.get("username")
+        if (
+            type(telegram_id) is not int or telegram_id <= 0
+            or not isinstance(first_name, str) or not first_name.strip()
+            or not isinstance(last_name, str)
+            or (username is not None and not isinstance(username, str))
+        ):
+            raise ValueError("Invalid Telegram bot profile")
+        name = f"{first_name} {last_name}".strip()
+        return TelegramBotIdentity(telegram_id, name, username or None)
+
 
 @dataclass(frozen=True)
 class UpdateResult:
     user_id: int | None = None
     group_id: int | None = None
     replies_sent: int = 0
+    command: str | None = None
 
 
 def _persist_user(data: dict[str, Any], bot: TelegramBot) -> tuple[TelegramUser, bool]:
@@ -180,6 +206,7 @@ def handle_update(
     replies = 0
     text = (message.get("text") or "").split("@", 1)[0].strip().lower()
 
+    command = text
     if text == "/start":
         transport.send_message(
             int(chat["id"]),
@@ -193,6 +220,8 @@ def handle_update(
     elif text == "/chatid":
         transport.send_message(int(chat["id"]), f"群组 ID: {chat['id']}")
         replies += 1
+    else:
+        command = None
 
     welcome_users = message.get("new_chat_members") or []
     if bot.welcome_enabled:
@@ -215,4 +244,9 @@ def handle_update(
             )
             replies += 1
 
-    return UpdateResult(user_id=user.telegram_id, group_id=group.telegram_id if group else None, replies_sent=replies)
+    return UpdateResult(
+        user_id=user.telegram_id,
+        group_id=group.telegram_id if group else None,
+        replies_sent=replies,
+        command=command,
+    )

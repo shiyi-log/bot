@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from django.test import TestCase
 
 from botcore.models import (
@@ -8,7 +10,7 @@ from botcore.models import (
     TelegramGroupMember,
     TelegramUser,
 )
-from botcore.services.telegram import handle_update
+from botcore.services.telegram import TelegramBotAPITransport, TelegramBotIdentity, handle_update
 
 
 class FakeTransport:
@@ -17,6 +19,29 @@ class FakeTransport:
 
     def send_message(self, chat_id, text, reply_markup=None):
         self.messages.append((chat_id, text, reply_markup))
+
+
+class TelegramBotAPITransportTests(TestCase):
+    def test_get_me_returns_public_bot_identity(self):
+        transport = TelegramBotAPITransport("fake-token-for-identity-test")
+        with patch.object(transport, "_request", return_value={
+            "id": 12345678901, "is_bot": True, "first_name": "Example", "last_name": "Bot",
+            "username": "example_bot", "can_join_groups": True,
+        }) as request:
+            self.assertEqual(transport.get_me(), TelegramBotIdentity(12345678901, "Example Bot", "example_bot"))
+        request.assert_called_once_with("getMe", {})
+
+    def test_get_me_rejects_missing_identity_or_non_bot_profile(self):
+        transport = TelegramBotAPITransport("fake-token-for-invalid-profile-test")
+        for response in (
+            None,
+            {"id": 12345678901, "is_bot": False, "first_name": "Example"},
+            {"id": True, "is_bot": True, "first_name": "Example"},
+            {"id": 12345678901, "is_bot": True, "first_name": " "},
+        ):
+            with self.subTest(response=response), patch.object(transport, "_request", return_value=response):
+                with self.assertRaisesMessage(ValueError, "Invalid Telegram bot profile"):
+                    transport.get_me()
 
 
 class TelegramUpdateTests(TestCase):
