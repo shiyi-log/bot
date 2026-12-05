@@ -7,4 +7,4 @@ pnpm install --frozen-lockfile
 pnpm --filter @vben/web-antd dev --host 127.0.0.1
 ```
 
-前端监听 `127.0.0.1:5173`，并将 `/api` 代理到 `127.0.0.1:8010`。业务页面位于 `apps/web-antd/src/views/telegram/`，API 客户端位于 `apps/web-antd/src/api/telegram.ts`。
+前端监听 `127.0.0.1:2000`，并将 `/api` 代理到 `127.0.0.1:2001`。如需在 `2000–2020` 内自动选端口，请在仓库根目录运行 `python3 run.py`。业务页面位于 `apps/web-antd/src/views/telegram/`，API 客户端位于 `apps/web-antd/src/api/telegram.ts`。

@@ -35,12 +35,14 @@
 python3 run.py
 ```
 
-`run.py` 调用 `./scripts/start-dev.sh`，仅启动 Web 服务。默认访问 `http://127.0.0.1:5173/`，后端为 `http://127.0.0.1:8010/`。端口被占用时会提示并退出。可通过 `BACKEND_PORT`、`FRONTEND_PORT`、`BACKEND_HOST` 和 `FRONTEND_HOST` 覆盖默认值。
+`run.py` 调用 `./scripts/start-dev.sh`，仅启动 Web 服务。默认前端为 `http://127.0.0.1:2000/`，后端为 `http://127.0.0.1:2001/`。首选端口被占用时，启动器会在 `2000–2020` 内为两个服务挑选不同的空闲端口、更新 `/api` 代理并打印实际地址。空闲端口少于两个时，启动器会报错退出。
+
+`BACKEND_PORT` 和 `FRONTEND_PORT` 可指定范围内的首选端口。`BACKEND_HOST` 和 `FRONTEND_HOST` 可指定监听地址。也可以按下面的命令分别启动两个服务。
 
 ```bash
 uv sync
 uv run python manage.py migrate
-uv run python manage.py runserver 127.0.0.1:8010
+uv run python manage.py runserver 127.0.0.1:2001
 ```
 
 另开终端：
@@ -51,7 +53,7 @@ pnpm install --frozen-lockfile
 pnpm --filter @vben/web-antd dev --host 127.0.0.1
 ```
 
-访问 `http://127.0.0.1:5173/`。Vite 会把 `/api` 代理到 `http://127.0.0.1:8010`。
+手动启动时访问 `http://127.0.0.1:2000/`。如果手动更改了 Django 监听地址，启动 Vite 时设置 `BOT_DEV_BACKEND_URL` 为对应的后端 URL。
 
 ## 机器人与监控
 

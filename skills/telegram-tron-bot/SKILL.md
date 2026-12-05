@@ -16,7 +16,7 @@ Work from the repository root. Keep Django at the root and Vben under `frontend/
 5. Create or refresh group membership only from normal content messages in groups and supergroups. Do not infer membership from join/service updates, private chats, channels, or anonymous `sender_chat` messages.
 6. Keep TRON polling read-only. Do not add signing, transfers, private keys, wallet authorization, or payment execution to this starter.
    Resource monitoring may persist Energy/Bandwidth baselines and change alerts. The block scanner may parse successful standard TRC20 `approve` calls and `AccountPermissionUpdateContract` values into a read-only alert feed, but it must never submit either operation.
-7. Use `[IP]:8010` for Django and `[IP]:5173` for Vben development so this project does not collide with neighboring workspaces.
+7. Use `[IP]:2001` for Django and `[IP]:2000` for Vben by default. The root launcher selects alternate ports within `2000–2020`.
 8. Add focused backend tests for bot/runtime changes. Run frontend typecheck and build for UI/API changes.
 9. Record user-visible changes in `CHANGELOG.md` and `docs/version-record.md`.
 10. Keep Telegram client-account login separate from Bot API bot polling. Use Telethon only behind `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`; encrypt API Hash, phone-code hash, and StringSession with the project encryption helper, and never return or log them.
@@ -26,7 +26,7 @@ Work from the repository root. Keep Django at the root and Vben under `frontend/
 ```bash
 uv sync
 uv run python manage.py migrate
-uv run python manage.py runserver [IP]:8010
+uv run python manage.py runserver [IP]:2001
 uv run python manage.py test botcore.tests
 uv run python manage.py check
 uv run python manage.py makemigrations --check --dry-run

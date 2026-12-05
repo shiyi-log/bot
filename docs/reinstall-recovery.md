@@ -33,6 +33,6 @@ pnpm --filter @vben/web-antd typecheck
 pnpm --filter @vben/web-antd build
 ```
 
-上述命令只验证离线逻辑与构建，不验证真实 Telegram/TRON、生产环境或数据恢复。开发启动入口为 `./scripts/start-dev.sh`，默认前端 `5173`、后端 `8010`；其运行前会执行迁移，恢复旧数据库前不要先启动它。
+上述命令只验证离线逻辑与构建，不验证真实 Telegram/TRON、生产环境或数据恢复。开发启动入口为 `python3 run.py`，默认前端 `2000`、后端 `2001`，遇到占用会在 `2000–2020` 内选择空闲端口。启动前会执行迁移，恢复旧数据库前不要先启动它。
 
 如 GitHub 不可用，可从校验通过的 bundle 恢复：`git clone /安全的备份位置/bot.bundle bot`。Git bundle 的本地分支可用 `git bundle list-heads /安全的备份位置/bot.bundle` 核对；克隆后需重新配置远端，再审慎恢复其他分支。若备份的是历史清理前的旧 bundle，它可能含已从公开仓库移除的敏感日志，必须当机密材料保管，不可重新推送到公开远端。

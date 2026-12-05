@@ -8,10 +8,11 @@ export default defineConfig(async () => {
         proxy: {
           '/api': {
             changeOrigin: true,
-            target: 'http://127.0.0.1:8010',
+            target: process.env.BOT_DEV_BACKEND_URL || 'http://127.0.0.1:2001',
             ws: true,
           },
         },
+        strictPort: true,
       },
     },
   };
