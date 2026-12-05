@@ -138,6 +138,8 @@ class Command(BaseCommand):
                             return
                     # An immediate first request confirms polling before the normal long polls.
                     updates = self._get_updates(transport, poller.bot.id, offset, timeout if ready else 0)
+                    # The successful request already acknowledged the previous offset.
+                    offset = None
                     if stop_event.is_set():
                         return
                     if not ready:

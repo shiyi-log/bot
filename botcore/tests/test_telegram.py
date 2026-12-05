@@ -1,6 +1,10 @@
+from datetime import timedelta
 from unittest.mock import patch
+from urllib.error import HTTPError
+from uuid import uuid4
 
 from django.test import TestCase
+from django.utils import timezone
 
 from botcore.models import (
     TelegramBot,
@@ -8,9 +12,16 @@ from botcore.models import (
     TelegramBotUser,
     TelegramGroup,
     TelegramGroupMember,
+    TelegramUpdateReceipt,
     TelegramUser,
 )
-from botcore.services.telegram import TelegramBotAPITransport, TelegramBotIdentity, handle_update
+from botcore.services.telegram import (
+    TelegramBotAPITransport,
+    TelegramBotIdentity,
+    TelegramReplyInProgress,
+    TelegramReplyRejected,
+    handle_update,
+)
 
 
 class FakeTransport:
@@ -22,6 +33,15 @@ class FakeTransport:
 
 
 class TelegramBotAPITransportTests(TestCase):
+    def test_get_updates_requires_ids_even_for_unrecognized_messages(self):
+        transport = TelegramBotAPITransport("fake-token-for-poll-test")
+        for response in (None, {}, [None], [{}], [{"update_id": True}], [{"update_id": "35"}]):
+            with self.subTest(response=response), patch.object(transport, "_request", return_value=response):
+                with self.assertRaisesMessage(ValueError, "Invalid Telegram update batch"):
+                    transport.get_updates(offset=None, timeout=0)
+        with patch.object(transport, "_request", return_value=[{"update_id": 35}]):
+            self.assertEqual(transport.get_updates(offset=None, timeout=0), [{"update_id": 35}])
+
     def test_get_me_returns_public_bot_identity(self):
         transport = TelegramBotAPITransport("fake-token-for-identity-test")
         with patch.object(transport, "_request", return_value={
@@ -30,6 +50,7 @@ class TelegramBotAPITransportTests(TestCase):
         }) as request:
             self.assertEqual(transport.get_me(), TelegramBotIdentity(12345678901, "Example Bot", "example_bot"))
         request.assert_called_once_with("getMe", {})
+        self.assertEqual(transport.telegram_bot_id, 12345678901)
 
     def test_get_me_rejects_missing_identity_or_non_bot_profile(self):
         transport = TelegramBotAPITransport("fake-token-for-invalid-profile-test")
@@ -43,10 +64,180 @@ class TelegramBotAPITransportTests(TestCase):
                 with self.assertRaisesMessage(ValueError, "Invalid Telegram bot profile"):
                     transport.get_me()
 
+    def test_permanent_rejection_is_distinct_from_an_uncertain_failure(self):
+        transport = TelegramBotAPITransport("1:fake-token-for-send-test")
+        cases = (
+            (400, TelegramReplyRejected), (403, TelegramReplyRejected), (429, HTTPError), (502, HTTPError),
+        )
+        for status, error in cases:
+            with self.subTest(status=status), patch.object(transport, "_request", side_effect=HTTPError(
+                transport.base_url, status, "private detail", None, None,
+            )):
+                with self.assertRaises(error):
+                    transport.send_message(42, "Reply")
+
 
 class TelegramUpdateTests(TestCase):
     def setUp(self):
         self.transport = FakeTransport()
+
+    def test_retry_after_send_timeout_does_not_repeat_message_counters(self):
+        bot = TelegramBot.load_default()
+        update = {"update_id": 71, "message": {
+            "from": {"id": 42, "first_name": "Alice"},
+            "chat": {"id": -42, "type": "supergroup", "title": "Team"},
+            "text": "/start",
+        }}
+        with patch.object(self.transport, "send_message", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                handle_update(update, self.transport, bot=bot)
+
+        restarted_transport = FakeTransport()
+        self.assertEqual(handle_update(update, restarted_transport, bot=bot).replies_sent, 1)
+        self.assertEqual(handle_update(update, restarted_transport, bot=bot).replies_sent, 0)
+        self.assertEqual(len(restarted_transport.messages), 1)
+        self.assertEqual(TelegramUser.objects.get(telegram_id=42).message_count, 1)
+        self.assertEqual(TelegramBotUser.objects.get(bot=bot, user__telegram_id=42).message_count, 1)
+        self.assertEqual(TelegramGroup.objects.get(telegram_id=-42).message_count, 1)
+        self.assertEqual(TelegramGroupMember.objects.get(bot=bot, group__telegram_id=-42).message_count, 1)
+
+    def test_first_private_welcome_survives_a_send_failure(self):
+        update = {"update_id": 72, "message": {
+            "from": {"id": 42, "first_name": "Alice"},
+            "chat": {"id": 42, "type": "private"},
+            "text": "hello",
+        }}
+        with patch.object(self.transport, "send_message", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                handle_update(update, self.transport)
+        self.assertEqual(handle_update(update, self.transport).replies_sent, 1)
+        self.assertEqual(handle_update(update, self.transport).replies_sent, 0)
+        self.assertEqual(TelegramUser.objects.get(telegram_id=42).message_count, 1)
+
+    def test_partial_member_welcomes_resume_at_the_unconfirmed_reply(self):
+        bot = TelegramBot.objects.create(name="Greeter", welcome_message="Welcome {first_name}")
+        TelegramBotButton.objects.create(bot=bot, text="Docs", url="https://example.com/old")
+        update = {"update_id": 73, "message": {
+            "from": {"id": 1, "first_name": "Admin"},
+            "chat": {"id": -42, "type": "group", "title": "Team"},
+            "text": "/chatid",
+            "new_chat_members": [
+                {"id": 2, "first_name": "Alice"},
+                {"id": 3, "first_name": "Bob"},
+                {"id": 4, "first_name": "Charlie"},
+                {"id": 5, "first_name": "Other bot", "is_bot": True},
+            ],
+        }}
+
+        def send(chat_id, text, reply_markup):
+            self.transport.send_message(chat_id, text, reply_markup)
+            if text == "Welcome Bob":
+                raise TimeoutError
+
+        interrupted = FakeTransport()
+        with patch.object(interrupted, "send_message", side_effect=send):
+            with self.assertRaises(TimeoutError):
+                handle_update(update, interrupted, bot=bot)
+        bot.welcome_message = "Updated {first_name}"
+        bot.save(update_fields=["welcome_message"])
+        TelegramBotButton.objects.filter(bot=bot).update(url="https://example.com/new")
+
+        restarted = FakeTransport()
+        self.assertEqual(handle_update(update, restarted, bot=bot).replies_sent, 2)
+        self.assertEqual(handle_update(update, restarted, bot=bot).replies_sent, 0)
+        self.assertEqual([reply[1] for reply in self.transport.messages], ["群组 ID: -42", "Welcome Alice", "Welcome Bob"])
+        self.assertEqual([reply[1] for reply in restarted.messages], ["Welcome Bob", "Welcome Charlie"])
+        self.assertEqual(restarted.messages[0][2], {
+            "inline_keyboard": [[{"text": "Docs", "url": "https://example.com/old"}]],
+        })
+        self.assertEqual(dict(TelegramUser.objects.values_list("telegram_id", "message_count")), {1: 1, 2: 1, 3: 1, 4: 1})
+        self.assertEqual(set(TelegramBotUser.objects.filter(bot=bot).values_list("message_count", flat=True)), {1})
+        self.assertEqual(TelegramGroup.objects.get(telegram_id=-42).message_count, 1)
+        self.assertEqual(TelegramGroupMember.objects.get(bot=bot).message_count, 1)
+        receipt = TelegramUpdateReceipt.objects.get(bot=bot)
+        self.assertEqual(receipt.pending_replies, [])
+        self.assertIsNone(receipt.send_lease_id)
+
+    def test_conflicting_delivery_claim_does_not_send_and_expiry_allows_recovery(self):
+        bot = TelegramBot.load_default()
+        update = {"update_id": 74, "message": {
+            "from": {"id": 42}, "chat": {"id": 42, "type": "private"}, "text": "/id",
+        }}
+        with patch.object(self.transport, "send_message", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                handle_update(update, self.transport, bot=bot)
+
+        now = timezone.now()
+        TelegramUpdateReceipt.objects.filter(bot=bot).update(
+            send_lease_id=uuid4(), send_lease_until=now + timedelta(minutes=1),
+        )
+        with self.assertRaises(TelegramReplyInProgress):
+            handle_update(update, self.transport, bot=bot)
+        self.assertEqual(self.transport.messages, [])
+
+        TelegramUpdateReceipt.objects.filter(bot=bot).update(send_lease_until=now)
+        self.assertEqual(handle_update(update, self.transport, bot=bot).replies_sent, 1)
+        self.assertEqual(TelegramUser.objects.get(telegram_id=42).message_count, 1)
+
+    def test_rejection_is_logged_and_acknowledged_without_repeating(self):
+        update = {"update_id": 75, "message": {
+            "from": {"id": 42}, "chat": {"id": 42, "type": "private"}, "text": "/id",
+        }}
+        with patch.object(self.transport, "send_message", side_effect=TelegramReplyRejected(403)) as send:
+            with self.assertLogs("botcore.services.telegram", level="ERROR") as logs:
+                self.assertEqual(handle_update(update, self.transport).replies_sent, 0)
+            self.assertIn("http_status=403", logs.output[0])
+            self.assertEqual(handle_update(update, self.transport).replies_sent, 0)
+        send.assert_called_once()
+
+    def test_receipt_and_counters_roll_back_together_before_sending(self):
+        update = {"update_id": 76, "message": {
+            "from": {"id": 42}, "chat": {"id": -42, "type": "group"}, "text": "/start",
+        }}
+        with patch("botcore.services.telegram._build_reply_markup", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                handle_update(update, self.transport)
+        self.assertFalse(TelegramUpdateReceipt.objects.exists())
+        self.assertFalse(TelegramUser.objects.exists())
+        self.assertFalse(TelegramGroup.objects.exists())
+        self.assertFalse(TelegramGroupMember.objects.exists())
+        self.assertEqual(self.transport.messages, [])
+        self.assertEqual(handle_update(update, self.transport).replies_sent, 1)
+
+    def test_shared_update_id_deduplicates_only_within_same_bot_and_stream(self):
+        bot = TelegramBot.load_default()
+        other = TelegramBot.objects.create(name="Second bot")
+        update = {"update_id": 77, "message": {
+            "from": {"id": 42}, "chat": {"id": 42, "type": "private"}, "text": "/id",
+        }}
+        with patch.object(TelegramBotAPITransport, "send_message") as send:
+            for config, token, expected_replies in (
+                (bot, "17:fake-first-token", 1),
+                (bot, "17:fake-rotated-token", 0),
+                (bot, "18:fake-other-identity-token", 1),
+                (other, "17:fake-first-token", 1),
+            ):
+                with self.subTest(config=config.pk, expected_replies=expected_replies):
+                    transport = TelegramBotAPITransport(token)
+                    result = handle_update(update, transport, bot=config)
+                    self.assertEqual(result.replies_sent, expected_replies)
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(TelegramUser.objects.get(telegram_id=42).message_count, 3)
+        self.assertEqual(TelegramBotUser.objects.get(bot=bot).message_count, 2)
+        self.assertEqual(TelegramBotUser.objects.get(bot=other).message_count, 1)
+
+    def test_expired_receipts_do_not_block_ids_reused_after_an_idle_period(self):
+        bot = TelegramBot.load_default()
+        old_receipt = TelegramUpdateReceipt.objects.create(bot=bot, update_id=71)
+        recent_receipt = TelegramUpdateReceipt.objects.create(bot=bot, update_id=72)
+        TelegramUpdateReceipt.objects.filter(pk=old_receipt.pk).update(created_at=timezone.now() - timedelta(days=7))
+        message = {"from": {"id": 42}, "chat": {"id": 42, "type": "private"}, "text": "/id"}
+
+        self.assertEqual(handle_update({"update_id": 71, "message": message}, self.transport, bot=bot).replies_sent, 1)
+        self.assertEqual(handle_update({"update_id": 72, "message": message}, self.transport, bot=bot).replies_sent, 0)
+        self.assertFalse(TelegramUpdateReceipt.objects.filter(pk=old_receipt.pk).exists())
+        self.assertTrue(TelegramUpdateReceipt.objects.filter(pk=recent_receipt.pk).exists())
+        self.assertEqual(TelegramUser.objects.get(telegram_id=42).message_count, 1)
 
     def test_first_private_interaction_persists_user_and_welcomes(self):
         result = handle_update({"message": {

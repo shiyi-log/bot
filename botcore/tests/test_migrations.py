@@ -72,3 +72,38 @@ class TelegramLoginAccountPhoneMigrationTests(TransactionTestCase):
             account_model.objects.create(label="Duplicate", phone="+12025550100")
         with self.assertRaises(IntegrityError), transaction.atomic():
             account_model.objects.create(label="Blank", phone="")
+
+
+class TelegramUpdateReceiptMigrationTests(TransactionTestCase):
+    def test_existing_counts_survive_receipt_schema_upgrade_and_rollback(self):
+        previous = [("botcore", "0013_telegrambot_managed_token")]
+        target = [("botcore", "0014_telegram_update_receipt")]
+        executor = MigrationExecutor(connection)
+        self.addCleanup(self.restore_latest_schema)
+        executor.migrate(previous)
+        old_apps = executor.loader.project_state(previous).apps
+        user_model = old_apps.get_model("botcore", "TelegramUser")
+        bot_model = old_apps.get_model("botcore", "TelegramBot")
+        bot_user_model = old_apps.get_model("botcore", "TelegramBotUser")
+        bot = bot_model.objects.create(name="Existing bot")
+        user = user_model.objects.create(telegram_id=42, message_count=8)
+        bot_user_model.objects.create(bot=bot, user=user, message_count=7)
+
+        executor = MigrationExecutor(connection)
+        executor.migrate(target)
+        new_apps = executor.loader.project_state(target).apps
+        receipt_model = new_apps.get_model("botcore", "TelegramUpdateReceipt")
+        self.assertFalse(receipt_model.objects.exists())
+        receipt_model.objects.create(bot_id=bot.pk, telegram_bot_id=19, update_id=51)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            receipt_model.objects.create(bot_id=bot.pk, telegram_bot_id=19, update_id=51)
+        self.assertEqual(new_apps.get_model("botcore", "TelegramUser").objects.get(pk=user.pk).message_count, 8)
+
+        executor = MigrationExecutor(connection)
+        executor.migrate(previous)
+        self.assertEqual(bot_user_model.objects.get(bot=bot, user=user).message_count, 7)
+
+    @staticmethod
+    def restore_latest_schema():
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())

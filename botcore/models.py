@@ -50,6 +50,25 @@ class TelegramBot(models.Model):
         return self.name
 
 
+class TelegramUpdateReceipt(models.Model):
+    bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="update_receipts")
+    telegram_bot_id = models.PositiveBigIntegerField(default=0)
+    update_id = models.PositiveBigIntegerField()
+    pending_replies = models.JSONField(default=list)
+    send_lease_id = models.UUIDField(null=True)
+    send_lease_until = models.DateTimeField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["bot", "created_at"], name="tg_update_bot_created_idx")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bot", "telegram_bot_id", "update_id"],
+                name="unique_telegram_update_in_bot_stream",
+            ),
+        ]
+
+
 class TelegramUser(models.Model):
     telegram_id = models.BigIntegerField(unique=True, db_index=True)
     username = models.CharField(max_length=64, blank=True)
