@@ -10,7 +10,7 @@ from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 
 from botcore.crypto import encrypt_text
-from botcore.management.commands.run_bot import Command
+from botcore.management.commands.run_bot import BotPoller, Command
 from botcore.models import TelegramBot
 from botcore.services.telegram import UpdateResult
 
@@ -71,6 +71,7 @@ class FailClosedCommandTests(TestCase):
         self.assertEqual(transport_class.call_args_list, [call("test-main-token"), call(stored_token)])
         self.assertEqual(transport_class.return_value.get_updates.call_count, 2)
         self.assertIn("开始单次轮询，共 2 个 Telegram 机器人。", stdout.getvalue())
+        self.assertNotIn("[机器人]", stdout.getvalue())
         self.assertIn("没有可用令牌，已跳过。", stderr.getvalue())
 
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
@@ -86,6 +87,39 @@ class FailClosedCommandTests(TestCase):
             call_command("run_bot", "--once", stdout=StringIO())
 
         self.assertNotIn(stored_token, "".join(traceback.format_exception(raised.exception)))
+
+    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
+    def test_run_bot_once_logs_processed_messages_and_replies_at_default_verbosity(self, transport_class):
+        token = "fake-token-for-runtime-log-test"
+        bot = TelegramBot.objects.create(
+            name="private-bot-name", token_ciphertext=encrypt_text(token), enabled=True,
+        )
+        sender = {"id": 353533505, "first_name": "private-sender-name"}
+        chat = {"id": -353533506, "type": "supergroup", "title": "private-chat-title"}
+        transport_class.return_value.get_updates.return_value = [
+            {"message": {"from": sender, "chat": chat, "text": "/START@private-bot-username"}},
+            {"message": {"from": sender, "chat": chat, "text": "/private-message-text"}},
+            {"message": {"chat": chat}},
+        ]
+
+        stdout, stderr = StringIO(), StringIO()
+        call_command("run_bot", "--once", stdout=stdout, stderr=stderr)
+
+        logs = stdout.getvalue()
+        self.assertRegex(
+            logs, rf"\[机器人\] \d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}:\d{{2}} 机器人 #{bot.pk} "
+            r"已处理 /start，发送 1 条回复。",
+        )
+        self.assertIn(f"机器人 #{bot.pk} 已处理 Telegram 消息，发送 0 条回复。", logs)
+        self.assertEqual(logs.count("[机器人]"), 2)
+        self.assertEqual(transport_class.return_value.send_message.call_count, 1)
+        for private_value in (
+            token, bot.name, "private-bot-username", "private-message-text",
+            str(sender["id"]), sender["first_name"], str(chat["id"]), chat["title"],
+        ):
+            self.assertNotIn(private_value, logs + stderr.getvalue())
+        self.assertNotIn("[机器人调试]", logs)
 
     @patch("botcore.management.commands.run_bot.handle_update")
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
@@ -161,6 +195,31 @@ class PendingPoll:
 
 
 class TelegramBotSupervisorTests(TransactionTestCase):
+    @patch("botcore.management.commands.run_bot.handle_update")
+    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    def test_continuous_polling_logs_processed_updates_at_default_verbosity(self, transport_class, handle_update):
+        bot = TelegramBot.objects.create(name="Runtime log bot")
+        poller = BotPoller(bot, "fake-token-for-continuous-runtime-log-test")
+        update = {"update_id": 17}
+        handle_update.return_value = UpdateResult(user_id=54321, replies_sent=1, command="/id")
+        transport = transport_class.return_value
+
+        def get_updates(offset, timeout):
+            if transport.get_updates.call_count == 1:
+                return [update]
+            poller.stop_event.set()
+            return []
+
+        transport.get_updates.side_effect = get_updates
+        stdout = StringIO()
+
+        Command(stdout=stdout, stderr=StringIO())._poll_forever(poller, timeout=1)
+
+        self.assertEqual(transport.get_updates.call_args_list, [call(offset=None, timeout=1), call(offset=18, timeout=1)])
+        handle_update.assert_called_once_with(update, transport, bot=bot)
+        self.assertIn(f"机器人 #{bot.pk} 已处理 /id，发送 1 条回复。", stdout.getvalue())
+        self.assertNotIn("[机器人调试]", stdout.getvalue())
+
     @patch("botcore.management.commands.run_bot.handle_update")
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
     def test_running_supervisor_applies_start_stop_restart_and_token_rotation(

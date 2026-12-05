@@ -1,5 +1,9 @@
 # 版本记录
 
+## 未发布 — Telegram 机器人运行日志
+
+`python3 run.py --with-bot` 在普通终端或 PyCharm Run 控制台默认输出消息处理时间、机器人数据库 ID、识别的命令和成功发送的回复数。空轮询、请求开始和批次耗时通过 `--debug` 查看。真实 Telegram Bot API 仍需显式启用。以假 Telegram 传输验证单次和常驻轮询的日志输出，覆盖命令、无回复消息、空批次和敏感字段省略。
+
 ## 未发布 — 一键启动与轮询调试日志
 
 一键启动以中文记录数据库迁移、服务监听地址、进程 PID 和退出状态。`python3 run.py --with-bot --debug` 在同一终端启动并显示 Django、Vite 和 Telegram 轮询输出，同时记录端口选择和轮询批次诊断。`--with-bot` 显式启用 Telegram Bot API，默认启动只运行 Web 服务。

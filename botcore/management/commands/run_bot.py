@@ -8,9 +8,10 @@ from urllib.error import HTTPError
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connections
+from django.utils import timezone
 
 from botcore.models import TelegramBot
-from botcore.services.telegram import TelegramBotAPITransport, handle_update
+from botcore.services.telegram import TelegramBotAPITransport, TelegramTransport, handle_update
 
 
 BOT_REFRESH_INTERVAL = 2
@@ -81,8 +82,22 @@ class Command(BaseCommand):
         started = time.monotonic()
         replies = 0
         for update in updates:
-            replies += handle_update(update, transport, bot=bot).replies_sent
+            replies += self._process_update(update, transport, bot)
         self._log_batch_result(bot.id, len(updates), replies, started)
+
+    def _process_update(
+        self, update: dict[str, Any], transport: TelegramTransport, bot: TelegramBot,
+    ) -> int:
+        result = handle_update(update, transport, bot=bot)
+        if result.user_id is not None:
+            event = result.command or "Telegram 消息"
+            timestamp = timezone.localtime()
+            self.stdout.write(
+                f"[机器人] {timestamp:%Y-%m-%d %H:%M:%S} 机器人 #{bot.id} "
+                f"已处理 {event}，发送 {result.replies_sent} 条回复。"
+            )
+            self.stdout.flush()
+        return result.replies_sent
 
     def _debug(self, message: str) -> None:
         self.stdout.write(f"[机器人调试] {message}")
@@ -127,7 +142,7 @@ class Command(BaseCommand):
                     for update in updates:
                         if stop_event.is_set():
                             return
-                        replies += handle_update(update, transport, bot=poller.bot).replies_sent
+                        replies += self._process_update(update, transport, poller.bot)
                         offset = int(update["update_id"]) + 1
                     self._log_batch_result(poller.bot.id, len(updates), replies, started)
                 except Exception as exc:

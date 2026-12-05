@@ -70,6 +70,7 @@ class UpdateResult:
     user_id: int | None = None
     group_id: int | None = None
     replies_sent: int = 0
+    command: str | None = None
 
 
 def _persist_user(data: dict[str, Any], bot: TelegramBot) -> tuple[TelegramUser, bool]:
@@ -180,6 +181,7 @@ def handle_update(
     replies = 0
     text = (message.get("text") or "").split("@", 1)[0].strip().lower()
 
+    command = text
     if text == "/start":
         transport.send_message(
             int(chat["id"]),
@@ -193,6 +195,8 @@ def handle_update(
     elif text == "/chatid":
         transport.send_message(int(chat["id"]), f"群组 ID: {chat['id']}")
         replies += 1
+    else:
+        command = None
 
     welcome_users = message.get("new_chat_members") or []
     if bot.welcome_enabled:
@@ -215,4 +219,9 @@ def handle_update(
             )
             replies += 1
 
-    return UpdateResult(user_id=user.telegram_id, group_id=group.telegram_id if group else None, replies_sent=replies)
+    return UpdateResult(
+        user_id=user.telegram_id,
+        group_id=group.telegram_id if group else None,
+        replies_sent=replies,
+        command=command,
+    )
