@@ -56,7 +56,7 @@ class Command(BaseCommand):
             else:
                 self.stderr.write(
                     self.style.WARNING(
-                        f"Skipping bot {bot.id} ({bot.name}): no usable token."
+                        f"Skipping bot {bot.id}: no usable token."
                     )
                 )
         if not configured:
@@ -73,6 +73,8 @@ class Command(BaseCommand):
         offset = None
         try:
             transport = TelegramBotAPITransport(poller.token)
+            self.stdout.write(f"Telegram polling started for bot {poller.bot.id}.")
+            self.stdout.flush()
             while not stop_event.is_set():
                 try:
                     updates = transport.get_updates(offset=offset, timeout=timeout)
@@ -92,10 +94,12 @@ class Command(BaseCommand):
                     stop_event.wait(5)
         finally:
             connections.close_all()
+            self.stdout.write(f"Telegram polling stopped for bot {poller.bot.id}.")
+            self.stdout.flush()
 
     def _reconcile_pollers(
         self, pollers: dict[int, BotPoller], bot_ids: list[int] | None, timeout: int,
-    ) -> None:
+    ) -> bool | None:
         close_old_connections()
         try:
             desired: dict[int, tuple[TelegramBot, str]] = {}
@@ -105,7 +109,7 @@ class Command(BaseCommand):
                     desired[bot.id] = (bot, token)
         except DatabaseError as exc:
             self.stderr.write(f"Could not refresh Telegram bot configuration: {type(exc).__name__}")
-            return
+            return None
 
         for bot_id, poller in list(pollers.items()):
             if not poller.thread.is_alive():
@@ -114,6 +118,18 @@ class Command(BaseCommand):
             # A stopping thread remains registered until it has finished its request.
             bot, token = desired.get(bot_id, (None, ""))
             if bot is None or poller.token != token:
+                if poller.stop_event.is_set():
+                    continue
+                if bot is None:
+                    self.stdout.write(
+                        f"Stopping Telegram polling for bot {bot_id}: "
+                        "bot disabled, removed, or missing a usable token."
+                    )
+                else:
+                    self.stdout.write(
+                        f"Telegram polling restart requested for bot {bot_id}: token changed."
+                    )
+                self.stdout.flush()
                 poller.stop_event.set()
             else:
                 poller.bot = bot
@@ -128,14 +144,21 @@ class Command(BaseCommand):
             )
             poller.thread.start()
             pollers[bot_id] = poller
+        return not pollers
 
     def _supervise(
         self, bot_ids: list[int] | None, timeout: int, stop_event: threading.Event,
     ) -> None:
         pollers: dict[int, BotPoller] = {}
+        was_idle = False
         try:
             while not stop_event.is_set():
-                self._reconcile_pollers(pollers, bot_ids, timeout)
+                idle = self._reconcile_pollers(pollers, bot_ids, timeout)
+                if idle and not was_idle:
+                    self.stdout.write("Waiting for an enabled Telegram bot with a usable token.")
+                    self.stdout.flush()
+                if idle is not None:
+                    was_idle = idle
                 stop_event.wait(BOT_REFRESH_INTERVAL)
         finally:
             for poller in pollers.values():
@@ -160,7 +183,8 @@ class Command(BaseCommand):
             return
 
         self.stdout.write("Telegram polling supervisor started.")
+        self.stdout.flush()
         try:
             self._supervise(options["bot_ids"], timeout, threading.Event())
         except KeyboardInterrupt:
-            self.stdout.write("Telegram polling stopped.")
+            self.stdout.write("Telegram polling supervisor stopped.")

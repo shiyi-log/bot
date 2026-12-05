@@ -116,7 +116,8 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         )
         client = APIClient()
         detail_url = f"/api/bots/{bot.pk}/"
-        command = Command(stdout=StringIO(), stderr=StringIO())
+        stdout, stderr = StringIO(), StringIO()
+        command = Command(stdout=stdout, stderr=stderr)
         stop = threading.Event()
         first = PendingPoll([{"update_id": 1}])
         restarted = PendingPoll([{"update_id": 2}])
@@ -137,12 +138,17 @@ class TelegramBotSupervisorTests(TransactionTestCase):
 
         def exercise_controls():
             transport_class.assert_not_called()
+            yield
+
             self.assertTrue(patch_bot(enabled=True)["enabled"])
             yield
 
             self.assertTrue(first.started.wait(3))
             transport_class.assert_called_once_with(initial_token)
             self.assertFalse(patch_bot(enabled=False)["enabled"])
+            yield
+
+            # The request is still in flight across a second refresh.
             yield
 
             transport_class.assert_called_once_with(initial_token)
@@ -186,3 +192,17 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         self.assertTrue(stop.is_set())
         self.assertFalse(rotated.thread.is_alive())
         handle_update.assert_not_called()
+        self.assertEqual(stdout.getvalue().splitlines(), [
+            "Waiting for an enabled Telegram bot with a usable token.",
+            f"Telegram polling started for bot {bot.pk}.",
+            f"Stopping Telegram polling for bot {bot.pk}: bot disabled, removed, or missing a usable token.",
+            f"Telegram polling stopped for bot {bot.pk}.",
+            f"Telegram polling started for bot {bot.pk}.",
+            f"Telegram polling restart requested for bot {bot.pk}: token changed.",
+            f"Telegram polling stopped for bot {bot.pk}.",
+            f"Telegram polling started for bot {bot.pk}.",
+            f"Telegram polling stopped for bot {bot.pk}.",
+        ])
+        logs = stdout.getvalue() + stderr.getvalue()
+        self.assertNotIn(initial_token, logs)
+        self.assertNotIn(replacement_token, logs)
