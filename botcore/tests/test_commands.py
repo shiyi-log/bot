@@ -24,7 +24,7 @@ class FailClosedCommandTests(TestCase):
         )
 
         for arguments in ((), ("--once",)):
-            with self.assertRaisesMessage(CommandError, "Telegram network is disabled"):
+            with self.assertRaisesMessage(CommandError, "Telegram 网络访问未启用"):
                 call_command("run_bot", *arguments, stdout=StringIO())
 
         transport_class.assert_not_called()
@@ -63,10 +63,13 @@ class FailClosedCommandTests(TestCase):
         )
         transport_class.return_value.get_updates.return_value = []
 
-        call_command("run_bot", "--once", stdout=StringIO())
+        stdout, stderr = StringIO(), StringIO()
+        call_command("run_bot", "--once", stdout=stdout, stderr=stderr, no_color=True)
 
         self.assertEqual(transport_class.call_args_list, [call("test-main-token"), call(stored_token)])
         self.assertEqual(transport_class.return_value.get_updates.call_count, 2)
+        self.assertIn("开始单次轮询，共 2 个 Telegram 机器人。", stdout.getvalue())
+        self.assertIn("没有可用令牌，已跳过。", stderr.getvalue())
 
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
@@ -77,7 +80,7 @@ class FailClosedCommandTests(TestCase):
         )
         transport_class.return_value.get_updates.side_effect = RuntimeError(f"Failed URL: /bot{stored_token}/")
 
-        with self.assertRaisesMessage(CommandError, "Telegram polling failed.") as raised:
+        with self.assertRaisesMessage(CommandError, "Telegram 单次轮询失败。") as raised:
             call_command("run_bot", "--once", stdout=StringIO())
 
         self.assertNotIn(stored_token, "".join(traceback.format_exception(raised.exception)))
@@ -193,15 +196,15 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         self.assertFalse(rotated.thread.is_alive())
         handle_update.assert_not_called()
         self.assertEqual(stdout.getvalue().splitlines(), [
-            "Waiting for an enabled Telegram bot with a usable token.",
-            f"Telegram polling started for bot {bot.pk}.",
-            f"Stopping Telegram polling for bot {bot.pk}: bot disabled, removed, or missing a usable token.",
-            f"Telegram polling stopped for bot {bot.pk}.",
-            f"Telegram polling started for bot {bot.pk}.",
-            f"Telegram polling restart requested for bot {bot.pk}: token changed.",
-            f"Telegram polling stopped for bot {bot.pk}.",
-            f"Telegram polling started for bot {bot.pk}.",
-            f"Telegram polling stopped for bot {bot.pk}.",
+            "当前没有可轮询的机器人，正在等待启用并配置可用令牌。",
+            f"机器人 #{bot.pk} 已开始轮询。",
+            f"正在停止机器人 #{bot.pk} 的轮询。机器人已停用、已删除或没有可用令牌。",
+            f"机器人 #{bot.pk} 的轮询已停止。",
+            f"机器人 #{bot.pk} 已开始轮询。",
+            f"机器人 #{bot.pk} 的令牌已变更，轮询将在旧线程退出后重启。",
+            f"机器人 #{bot.pk} 的轮询已停止。",
+            f"机器人 #{bot.pk} 已开始轮询。",
+            f"机器人 #{bot.pk} 的轮询已停止。",
         ])
         logs = stdout.getvalue() + stderr.getvalue()
         self.assertNotIn(initial_token, logs)

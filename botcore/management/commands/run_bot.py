@@ -44,9 +44,9 @@ class Command(BaseCommand):
         if bot_ids and len(bots) != len(set(bot_ids)):
             found = {bot.id for bot in bots}
             missing = sorted(set(bot_ids) - found)
-            raise CommandError(f"Enabled Telegram bot not found: {', '.join(map(str, missing))}.")
+            raise CommandError(f"找不到以下已启用的机器人：{', '.join(map(str, missing))}。")
         if not bots:
-            raise CommandError("No enabled Telegram bots are configured.")
+            raise CommandError("当前没有已启用的 Telegram 机器人。")
 
         configured: list[tuple[TelegramBot, str]] = []
         for bot in bots:
@@ -56,11 +56,11 @@ class Command(BaseCommand):
             else:
                 self.stderr.write(
                     self.style.WARNING(
-                        f"Skipping bot {bot.id}: no usable token."
+                        f"机器人 #{bot.id} 没有可用令牌，已跳过。"
                     )
                 )
         if not configured:
-            raise CommandError("No enabled Telegram bot has a usable token.")
+            raise CommandError("已启用的 Telegram 机器人均没有可用令牌。")
         return configured
 
     def _poll_once(self, bot: TelegramBot, token: str, timeout: int) -> None:
@@ -73,7 +73,7 @@ class Command(BaseCommand):
         offset = None
         try:
             transport = TelegramBotAPITransport(poller.token)
-            self.stdout.write(f"Telegram polling started for bot {poller.bot.id}.")
+            self.stdout.write(f"机器人 #{poller.bot.id} 已开始轮询。")
             self.stdout.flush()
             while not stop_event.is_set():
                 try:
@@ -89,12 +89,12 @@ class Command(BaseCommand):
                         offset = int(update["update_id"]) + 1
                 except Exception as exc:
                     self.stderr.write(
-                        f"Telegram polling error for bot {poller.bot.id}: {type(exc).__name__}"
+                        f"机器人 #{poller.bot.id} 轮询失败（{type(exc).__name__}），将在 5 秒后重试。"
                     )
                     stop_event.wait(5)
         finally:
             connections.close_all()
-            self.stdout.write(f"Telegram polling stopped for bot {poller.bot.id}.")
+            self.stdout.write(f"机器人 #{poller.bot.id} 的轮询已停止。")
             self.stdout.flush()
 
     def _reconcile_pollers(
@@ -108,7 +108,7 @@ class Command(BaseCommand):
                 if token:
                     desired[bot.id] = (bot, token)
         except DatabaseError as exc:
-            self.stderr.write(f"Could not refresh Telegram bot configuration: {type(exc).__name__}")
+            self.stderr.write(f"刷新 Telegram 机器人配置失败（{type(exc).__name__}）。")
             return None
 
         for bot_id, poller in list(pollers.items()):
@@ -122,12 +122,11 @@ class Command(BaseCommand):
                     continue
                 if bot is None:
                     self.stdout.write(
-                        f"Stopping Telegram polling for bot {bot_id}: "
-                        "bot disabled, removed, or missing a usable token."
+                        f"正在停止机器人 #{bot_id} 的轮询。机器人已停用、已删除或没有可用令牌。"
                     )
                 else:
                     self.stdout.write(
-                        f"Telegram polling restart requested for bot {bot_id}: token changed."
+                        f"机器人 #{bot_id} 的令牌已变更，轮询将在旧线程退出后重启。"
                     )
                 self.stdout.flush()
                 poller.stop_event.set()
@@ -155,7 +154,7 @@ class Command(BaseCommand):
             while not stop_event.is_set():
                 idle = self._reconcile_pollers(pollers, bot_ids, timeout)
                 if idle and not was_idle:
-                    self.stdout.write("Waiting for an enabled Telegram bot with a usable token.")
+                    self.stdout.write("当前没有可轮询的机器人，正在等待启用并配置可用令牌。")
                     self.stdout.flush()
                 if idle is not None:
                     was_idle = idle
@@ -168,23 +167,23 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         if os.getenv("ENABLE_TELEGRAM_NETWORK", "0") != "1":
-            raise CommandError("Telegram network is disabled; set ENABLE_TELEGRAM_NETWORK=1 explicitly.")
+            raise CommandError("Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。")
 
         timeout = max(1, int(os.getenv("TELEGRAM_POLL_TIMEOUT", "30")))
 
         if options["once"]:
             bots = self._load_bots(options["bot_ids"])
-            self.stdout.write(f"Telegram polling started for {len(bots)} bot(s).")
+            self.stdout.write(f"开始单次轮询，共 {len(bots)} 个 Telegram 机器人。")
             try:
                 for bot, token in bots:
                     self._poll_once(bot, token, timeout)
             except Exception:
-                raise CommandError("Telegram polling failed.") from None
+                raise CommandError("Telegram 单次轮询失败。") from None
             return
 
-        self.stdout.write("Telegram polling supervisor started.")
+        self.stdout.write("Telegram 轮询管理进程已启动。")
         self.stdout.flush()
         try:
             self._supervise(options["bot_ids"], timeout, threading.Event())
         except KeyboardInterrupt:
-            self.stdout.write("Telegram polling supervisor stopped.")
+            self.stdout.write("Telegram 轮询管理进程已停止。")
