@@ -1,10 +1,8 @@
-import os
 import time
 
 from django.core.management.base import BaseCommand, CommandError
 
-from botcore.models import BotSettings
-from botcore.services.tron import TronGridProvider, scan_blocks
+from botcore.services.tron import TronConfigurationError, configure_tron_provider, scan_blocks
 
 
 class Command(BaseCommand):
@@ -16,13 +14,10 @@ class Command(BaseCommand):
         parser.add_argument("--batch-size", type=int, default=20)
 
     def handle(self, *args, **options):
-        if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
-            raise CommandError("TRON network is disabled; set ENABLE_TRON_NETWORK=1 explicitly.")
-        settings = BotSettings.load()
-        api_key = settings.tron_api_key.strip() or os.getenv(settings.tron_api_key_env_var, "").strip()
-        if not api_key:
-            raise CommandError(f"{settings.tron_api_key_env_var} is required.")
-        provider = TronGridProvider(settings.tron_api_url, api_key, os.getenv("TRON_USDT_CONTRACT", ""))
+        try:
+            provider, settings = configure_tron_provider()
+        except TronConfigurationError as exc:
+            raise CommandError(str(exc)) from None
         while True:
             result = scan_blocks(provider, confirmations=options["confirmations"], batch_size=options["batch_size"])
             self.stdout.write(str(result))

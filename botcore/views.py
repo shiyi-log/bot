@@ -1,10 +1,8 @@
-import os
 import re
 
 from django.db import transaction
 from django.db.models import Count
 from django.utils.text import slugify
-from django.utils import timezone
 from rest_framework import generics, mixins, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import JSONParser
@@ -41,7 +39,13 @@ from .serializers import (
 from .services import telegram_account_login
 from .services.dashboard import get_dashboard_summary
 from .services.telegram_accounts import TelegramAccountError
-from .services.tron import TronGridProvider, apply_snapshot
+from .services.tron import (
+    TronAddressChanged,
+    TronConfigurationError,
+    TronSnapshotFetchError,
+    check_address,
+    configure_tron_provider,
+)
 
 
 class DashboardSummaryView(generics.GenericAPIView):
@@ -262,22 +266,16 @@ class TronAddressViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def check(self, request, pk=None):
-        if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
-            return Response({"detail": "TRON network is disabled; set ENABLE_TRON_NETWORK=1 explicitly."}, status=503)
-        settings = BotSettings.load()
-        api_key = settings.tron_api_key.strip() or os.getenv(settings.tron_api_key_env_var, "").strip()
-        if not api_key:
-            return Response({"detail": f"{settings.tron_api_key_env_var} is required."}, status=503)
-        address = self.get_object()
         try:
-            snapshot = TronGridProvider(settings.tron_api_url, api_key, os.getenv("TRON_USDT_CONTRACT", "")).get_snapshot(address.address)
-            apply_snapshot(address, snapshot)
-        except Exception as exc:
-            address.status = TronAddress.Status.ERROR
-            address.last_error = str(exc)[:1000]
-            address.last_checked_at = timezone.now()
-            address.save(update_fields=["status", "last_error", "last_checked_at", "updated_at"])
-            return Response({"detail": "TRON address check failed."}, status=502)
+            provider, _ = configure_tron_provider()
+        except TronConfigurationError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        try:
+            address = check_address(self.get_object(), provider)
+        except TronAddressChanged as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except TronSnapshotFetchError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         return Response(self.get_serializer(address).data)
 
 

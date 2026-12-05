@@ -3,8 +3,7 @@ import time
 
 from django.core.management.base import BaseCommand, CommandError
 
-from botcore.models import BotSettings
-from botcore.services.tron import TronGridProvider, poll_enabled_addresses
+from botcore.services.tron import TronConfigurationError, configure_tron_provider, poll_enabled_addresses
 
 
 class Command(BaseCommand):
@@ -14,20 +13,10 @@ class Command(BaseCommand):
         parser.add_argument("--once", action="store_true", help="Poll once and exit.")
 
     def handle(self, *args, **options):
-        if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
-            raise CommandError("TRON network is disabled; set ENABLE_TRON_NETWORK=1 explicitly.")
-        settings = BotSettings.load()
-        api_key = settings.tron_api_key.strip() or os.getenv(settings.tron_api_key_env_var, "").strip()
-        if not api_key:
-            raise CommandError(f"{settings.tron_api_key_env_var} is required.")
-        if not settings.tron_monitor_enabled:
-            raise CommandError("TRON monitoring is disabled in settings.")
-
-        provider = TronGridProvider(
-            settings.tron_api_url,
-            api_key,
-            os.getenv("TRON_USDT_CONTRACT", ""),
-        )
+        try:
+            provider, settings = configure_tron_provider(require_monitoring=True)
+        except TronConfigurationError as exc:
+            raise CommandError(str(exc)) from None
         interval = settings.tron_poll_interval or max(5, int(os.getenv("TRON_POLL_INTERVAL", "30")))
         self.stdout.write("TRON monitoring started.")
         while True:

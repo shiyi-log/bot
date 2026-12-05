@@ -1,13 +1,26 @@
-from unittest.mock import patch
+import os
 import urllib.error
+from datetime import timedelta
+from io import StringIO
+from unittest.mock import patch
 
-from django.test import SimpleTestCase, TestCase
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import connection
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
+from django.utils import timezone
+from rest_framework.test import APITestCase
 
-from botcore.models import TronAddress, TronAlert, TronBlockCursor, TronTransferEvent
+from botcore.models import BotSettings, TronAddress, TronAlert, TronBlockCursor, TronTransferEvent
+from botcore.serializers import TronAddressSerializer
 from botcore.services.tron import (
+    TronAddressChanged,
+    TronConfigurationError,
     TronGridProvider,
     TronSnapshot,
     apply_snapshot,
+    check_address,
+    configure_tron_provider,
     is_valid_tron_address,
     normalize_tron_resource_state,
     parse_tron_api_keys,
@@ -27,7 +40,7 @@ class FakeProvider:
 
 class FailingProvider:
     def get_snapshot(self, address):
-        raise RuntimeError("provider unavailable")
+        raise RuntimeError("sensitive-provider-payload")
 
 
 class TronMonitorTests(TestCase):
@@ -51,7 +64,7 @@ class TronMonitorTests(TestCase):
         monitored.refresh_from_db()
         self.assertEqual(result["errors"], 1)
         self.assertEqual(monitored.status, TronAddress.Status.ERROR)
-        self.assertIn("provider unavailable", monitored.last_error)
+        self.assertEqual(monitored.last_error, "TRON provider error (RuntimeError).")
 
     def test_resource_baseline_is_silent_then_change_creates_alert(self):
         monitored = TronAddress.objects.create(address=VALID_ADDRESS)
@@ -86,6 +99,163 @@ class TronMonitorTests(TestCase):
         self.assertEqual(alert.previous_value, initial)
         self.assertEqual(alert.current_value, changed)
 
+    def test_identical_resource_updates_from_stale_instances_create_one_alert(self):
+        monitored = TronAddress.objects.create(address=VALID_ADDRESS, resource_snapshot={"energy_used": 10})
+        stale = TronAddress.objects.get(pk=monitored.pk)
+        snapshot = TronSnapshot(balance_sun=1, resource_state={"energy_used": 25})
+
+        apply_snapshot(monitored, snapshot)
+        apply_snapshot(stale, snapshot)
+
+        self.assertEqual(TronAlert.objects.filter(address=monitored).count(), 1)
+
+    def test_polling_snapshot_preserves_permissions_written_after_it_was_loaded(self):
+        stale = TronAddress.objects.create(address=VALID_ADDRESS)
+        scanner_permissions = {"owner_permission": {"threshold": 2}}
+        TronAddress.objects.filter(pk=stale.pk).update(permission_snapshot=scanner_permissions)
+
+        apply_snapshot(stale, TronSnapshot(balance_sun=1, permission_state={"owner_permission": {"threshold": 1}}))
+
+        stale.refresh_from_db()
+        self.assertEqual(stale.permission_snapshot, scanner_permissions)
+
+    def test_snapshot_and_resource_alert_roll_back_together(self):
+        monitored = TronAddress.objects.create(address=VALID_ADDRESS, resource_snapshot={"energy_used": 10})
+        snapshot = TronSnapshot(balance_sun=1, resource_state={"energy_used": 25})
+
+        with patch.object(TronAddress, "save", side_effect=RuntimeError("write failed")):
+            with self.assertRaisesRegex(RuntimeError, "write failed"):
+                apply_snapshot(monitored, snapshot)
+
+        monitored.refresh_from_db()
+        self.assertEqual(monitored.resource_snapshot, {"energy_used": 10})
+        self.assertEqual(monitored.balance_sun, 0)
+        self.assertFalse(TronAlert.objects.exists())
+
+    def test_check_keeps_newer_snapshot_when_earlier_provider_call_finishes_last(self):
+        monitored = TronAddress.objects.create(address=VALID_ADDRESS, resource_snapshot={"energy_used": 10})
+        earlier = timezone.now()
+        later = earlier + timedelta(seconds=1)
+        newer_snapshot = TronSnapshot(balance_sun=2, resource_state={"energy_used": 25})
+
+        class LateProvider:
+            def get_snapshot(self, address):
+                apply_snapshot(monitored, newer_snapshot, checked_at=later)
+                return TronSnapshot(balance_sun=1, resource_state={"energy_used": 20})
+
+        with patch("botcore.services.tron.timezone.now", return_value=earlier):
+            current = check_address(monitored, LateProvider())
+
+        self.assertEqual(current.last_checked_at, later)
+        self.assertEqual(current.balance_sun, 2)
+        self.assertEqual(TronAlert.objects.get().current_value, {"energy_used": 25})
+
+    def test_check_does_not_apply_result_to_an_edited_address(self):
+        monitored = TronAddress.objects.create(address=VALID_ADDRESS)
+
+        class ChangedAddressProvider:
+            def get_snapshot(self, address):
+                TronAddress.objects.filter(pk=monitored.pk).update(address="changed")
+                return TronSnapshot(balance_sun=1, resource_state={"energy_used": 20})
+
+        with self.assertRaises(TronAddressChanged):
+            check_address(monitored, ChangedAddressProvider())
+
+        monitored.refresh_from_db()
+        self.assertEqual(monitored.address, "changed")
+        self.assertEqual(monitored.balance_sun, 0)
+        self.assertFalse(TronAlert.objects.exists())
+
+    def test_configuration_edit_preserves_monitor_fields_from_a_newer_snapshot(self):
+        stale = TronAddress.objects.create(address=VALID_ADDRESS)
+        apply_snapshot(stale, TronSnapshot(balance_sun=8, resource_state={"energy_used": 10}))
+
+        serializer = TronAddressSerializer(stale, data={"label": "New label"}, partial=True)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+
+        stale.refresh_from_db()
+        self.assertEqual(stale.label, "New label")
+        self.assertEqual(stale.balance_sun, 8)
+        self.assertEqual(stale.resource_snapshot, {"energy_used": 10})
+
+
+class TronConfigurationTests(APITestCase):
+    def test_configuration_prefers_database_keys_and_uses_environment_fallback(self):
+        settings = BotSettings.load()
+        settings.tron_api_url = "https://example.test/tron/"
+        settings.tron_api_key_env_var = "CUSTOM_TRON_KEY"
+        settings.tron_api_key = "database1,database2"
+        settings.save()
+        with patch.dict(os.environ, {
+            "ENABLE_TRON_NETWORK": "1", "CUSTOM_TRON_KEY": "environment", "TRON_USDT_CONTRACT": VALID_ADDRESS,
+        }):
+            provider, _ = configure_tron_provider()
+            self.assertEqual(provider.api_url, "https://example.test/tron")
+            self.assertEqual(provider.usdt_contract, VALID_ADDRESS)
+            self.assertEqual(provider.api_keys, ["database1", "database2"])
+            settings.tron_api_key = " "
+            settings.save(update_fields=["tron_api_key"])
+            provider, _ = configure_tron_provider()
+            self.assertEqual(provider.api_keys, ["environment"])
+
+    def test_monitor_requires_monitoring_enabled_but_scanner_and_manual_check_do_not(self):
+        settings = BotSettings.load()
+        settings.tron_api_key = "configured"
+        settings.save(update_fields=["tron_api_key"])
+        address = TronAddress.objects.create(address=VALID_ADDRESS, enabled=False)
+
+        with patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"}):
+            with self.assertRaisesRegex(TronConfigurationError, "monitoring is disabled"):
+                configure_tron_provider(require_monitoring=True)
+            with self.assertRaisesRegex(CommandError, "monitoring is disabled"):
+                call_command("monitor_tron", "--once", stdout=StringIO())
+            with patch.object(TronGridProvider, "get_latest_block_number", return_value=0):
+                call_command("scan_tron_blocks", "--once", stdout=StringIO())
+            with patch.object(TronGridProvider, "get_snapshot", FakeProvider.get_snapshot):
+                response = self.client.post(f"/api/tron/addresses/{address.pk}/check/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["balance_sun"], 1_500_000)
+
+    def test_manual_check_reports_provider_failure_with_sanitized_persisted_error(self):
+        settings = BotSettings.load()
+        settings.tron_api_key = "configured"
+        settings.save(update_fields=["tron_api_key"])
+        address = TronAddress.objects.create(address=VALID_ADDRESS)
+        with (
+            patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"}),
+            patch.object(TronGridProvider, "get_snapshot", FailingProvider.get_snapshot),
+        ):
+            response = self.client.post(f"/api/tron/addresses/{address.pk}/check/")
+
+        self.assertEqual(response.status_code, 502)
+        address.refresh_from_db()
+        self.assertEqual(address.status, TronAddress.Status.ERROR)
+        self.assertEqual(address.last_error, "TRON provider error (RuntimeError).")
+
+    def test_manual_check_reports_conflict_when_address_changed_during_provider_call(self):
+        settings = BotSettings.load()
+        settings.tron_api_key = "configured"
+        settings.save(update_fields=["tron_api_key"])
+        address = TronAddress.objects.create(address=VALID_ADDRESS)
+
+        def fetch_after_address_change(value):
+            self.assertEqual(value, VALID_ADDRESS)
+            TronAddress.objects.filter(pk=address.pk).update(address="changed")
+            return TronSnapshot(balance_sun=5)
+
+        with (
+            patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"}),
+            patch.object(TronGridProvider, "get_snapshot", side_effect=fetch_after_address_change),
+        ):
+            response = self.client.post(f"/api/tron/addresses/{address.pk}/check/")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data["detail"], "TRON address changed during the check.")
+        address.refresh_from_db()
+        self.assertEqual(address.balance_sun, 0)
+
 
 class TronProviderTests(SimpleTestCase):
     def test_parse_api_keys_accepts_common_separators_and_deduplicates(self):
@@ -94,7 +264,7 @@ class TronProviderTests(SimpleTestCase):
             ["alpha", "beta", "gamma"],
         )
 
-    def test_401_rotates_to_next_key(self):
+    def test_get_and_post_rotate_keys_and_retry_after_401(self):
         provider = TronGridProvider("https://api.trongrid.io", "first\nsecond")
 
         class Response:
@@ -110,15 +280,16 @@ class TronProviderTests(SimpleTestCase):
         calls = []
 
         def fake_urlopen(request, timeout):
-            calls.append(request.get_header("Tron-pro-api-key"))
-            if len(calls) == 1:
+            calls.append((request.get_method(), request.get_header("Tron-pro-api-key")))
+            if len(calls) in (1, 3):
                 raise urllib.error.HTTPError(request.full_url, 401, "unauthorized", {}, None)
             return Response()
 
         with patch("urllib.request.urlopen", side_effect=fake_urlopen):
             self.assertEqual(provider._get("/v1/accounts/T"), {"ok": True})
+            self.assertEqual(provider._post("/wallet/getnowblock", {}), {"ok": True})
 
-        self.assertEqual(calls, ["first", "second"])
+        self.assertEqual(calls, [("GET", "first"), ("GET", "second"), ("POST", "second"), ("POST", "first")])
 
     def test_snapshot_extracts_usdt_from_trc20(self):
         provider = TronGridProvider("https://api.trongrid.io", "key")
@@ -263,7 +434,7 @@ class TronProviderTests(SimpleTestCase):
         self.assertEqual(parse_block_alerts(block, 1), [])
 
 
-class TronBlockScannerTests(TestCase):
+class TronBlockScannerTests(TransactionTestCase):
     def test_scan_blocks_advances_cursor_and_deduplicates_matching_events(self):
         monitored = TronAddress.objects.create(address=VALID_ADDRESS)
 
@@ -293,7 +464,7 @@ class TronBlockScannerTests(TestCase):
                     "parameter": {"value": {
                         "owner_address": owner,
                         "contract_address": contract,
-                        "data": "095ea7b3" + ("00" * 12) + spender[2:] + ("00" * 31) + "05",
+                        "data": "095ea7b3" + ("00" * 12) + spender[2:] + ("ff" * 32),
                     }},
                 }]}},
                 {"txID": "permissions", "ret": [{"contractRet": "SUCCESS"}], "raw_data": {"contract": [{
@@ -320,7 +491,14 @@ class TronBlockScannerTests(TestCase):
         first = scan_blocks(FakeBlockProvider(), confirmations=0, batch_size=1)
         self.assertEqual(first["alerts"], 2)
         self.assertEqual(TronAlert.objects.count(), 2)
+        allowance = str((1 << 256) - 1)
+        approvals = TronAlert.objects.filter(alert_type=TronAlert.Type.AUTHORIZATION_CHANGED)
+        self.assertEqual(approvals.get().current_value["amount_raw"], allowance)
+        response = self.client.get("/api/tron/alerts/", {"alert_type": TronAlert.Type.AUTHORIZATION_CHANGED})
+        self.assertEqual(response.json()["results"][0]["current_value"]["amount_raw"], allowance)
 
+        latest_permissions = {"owner_permission": {"threshold": 3}}
+        TronAddress.objects.filter(pk=monitored.pk).update(permission_snapshot=latest_permissions)
         cursor.next_block = 100
         cursor.last_scanned_block = 99
         cursor.save(update_fields=["next_block", "last_scanned_block", "updated_at"])
@@ -329,7 +507,75 @@ class TronBlockScannerTests(TestCase):
         monitored.refresh_from_db()
         self.assertEqual(second["alerts"], 0)
         self.assertEqual(TronAlert.objects.count(), 2)
-        self.assertEqual(monitored.permission_snapshot["owner_permission"]["threshold"], 1)
+        self.assertEqual(monitored.permission_snapshot, latest_permissions)
+
+    def test_provider_reads_outside_transaction_and_commit_rechecks_the_cursor(self):
+        cursor = TronBlockCursor.objects.create(network="mainnet", next_block=100, last_scanned_block=99)
+        fetched = []
+        test = self
+
+        class ConcurrentBlockProvider:
+            def get_latest_block_number(self):
+                test.assertFalse(connection.in_atomic_block)
+                return 101
+
+            def get_block(self, number):
+                test.assertFalse(connection.in_atomic_block)
+                fetched.append(number)
+                if number == 100:
+                    TronBlockCursor.objects.filter(pk=cursor.pk).update(next_block=101, last_scanned_block=100)
+                return {"transactions": []}
+
+        result = scan_blocks(ConcurrentBlockProvider(), confirmations=0, batch_size=1)
+
+        cursor.refresh_from_db()
+        self.assertEqual(fetched, [100, 101])
+        self.assertEqual(result["scanned"], 1)
+        self.assertEqual(cursor.next_block, 102)
+        self.assertEqual(cursor.last_scanned_block, 101)
+
+    def test_block_commit_rolls_back_written_events_alerts_permissions_and_cursor(self):
+        previous = {"owner_permission": {"threshold": 1}}
+        monitored = TronAddress.objects.create(address=VALID_ADDRESS, permission_snapshot=previous)
+        cursor = TronBlockCursor.objects.create(network="mainnet", next_block=100, last_scanned_block=99)
+        owner = "41" + "00" * 20
+        block = {"transactions": [{
+            "txID": "transfer-and-permissions",
+            "ret": [{"contractRet": "SUCCESS"}],
+            "raw_data": {"contract": [
+                {"type": "TransferContract", "parameter": {"value": {
+                    "owner_address": owner, "to_address": "41" + "00" * 19 + "01", "amount": 1,
+                }}},
+                {"type": "AccountPermissionUpdateContract", "parameter": {"value": {
+                    "owner_address": owner, "owner": {"threshold": 2},
+                }}},
+            ]},
+        }]}
+
+        class FakeBlockProvider:
+            def get_latest_block_number(self):
+                return 100
+
+            def get_block(self, number):
+                return block
+
+        with patch.object(TronBlockCursor, "save", side_effect=RuntimeError("cursor write failed")):
+            with self.assertRaisesRegex(RuntimeError, "cursor write failed"):
+                scan_blocks(FakeBlockProvider(), confirmations=0, batch_size=1)
+
+        cursor.refresh_from_db()
+        monitored.refresh_from_db()
+        self.assertEqual(cursor.next_block, 100)
+        self.assertEqual(cursor.last_scanned_block, 99)
+        self.assertEqual(monitored.permission_snapshot, previous)
+        self.assertFalse(TronTransferEvent.objects.exists())
+        self.assertFalse(TronAlert.objects.exists())
+
+        result = scan_blocks(FakeBlockProvider(), confirmations=0, batch_size=1)
+        self.assertEqual(result["matched"], 1)
+        self.assertEqual(result["alerts"], 1)
+        monitored.refresh_from_db()
+        self.assertEqual(monitored.permission_snapshot["owner_permission"]["threshold"], 2)
 
     def test_scan_block_rolls_back_events_and_cursor_on_parser_error(self):
         TronAddress.objects.create(address=VALID_ADDRESS)

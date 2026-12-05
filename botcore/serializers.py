@@ -18,7 +18,7 @@ from .models import (
     TronTransferEvent,
 )
 from .services.telegram_accounts import normalize_phone
-from .services.tron import is_valid_tron_address
+from .services.tron import is_valid_tron_address, parse_tron_api_keys, resolve_tron_api_key
 
 
 class TelegramUserSerializer(serializers.ModelSerializer):
@@ -96,10 +96,10 @@ class BotSettingsSerializer(serializers.ModelSerializer):
         return obj.telegram_api_hash_plain.strip() or os.getenv("TELEGRAM_API_HASH", "").strip()
 
     def get_tron_api_key_configured(self, obj):
-        return bool(obj.tron_api_key.strip() or os.getenv(obj.tron_api_key_env_var, "").strip())
+        return bool(parse_tron_api_keys(resolve_tron_api_key(obj)))
 
     def get_tron_api_key_preview(self, obj):
-        value = obj.tron_api_key.strip() or os.getenv(obj.tron_api_key_env_var, "").strip()
+        value = resolve_tron_api_key(obj)
         return self._masked_preview(value)
 
     @staticmethod
@@ -314,6 +314,14 @@ class TronAddressSerializer(serializers.ModelSerializer):
             "balance_sun", "usdt_balance_sun", "last_transaction_id", "status", "last_error",
             "last_checked_at", "created_at", "updated_at",
         ]
+
+    def update(self, instance, validated_data):
+        # Monitoring owns the snapshot fields and can update them after DRF loads the row.
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance.save(update_fields=[*validated_data, "updated_at"])
+        instance.refresh_from_db()
+        return instance
 
     def validate_address(self, value):
         value = value.strip()
