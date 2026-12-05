@@ -1,6 +1,7 @@
 import { defineConfig } from '@vben/vite-config';
 
 export default defineConfig(async () => {
+  process.env.VITE_APP_TITLE ||= 'Telegram Bot Console';
   return {
     application: {},
     vite: {

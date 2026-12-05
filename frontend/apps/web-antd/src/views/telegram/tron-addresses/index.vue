@@ -6,11 +6,9 @@ import type {
   TronAddressPayload,
   TronAlert,
   TronAlertType,
-} from '#/api/telegram';
+} from '#/api/tron';
 
 import { computed, onMounted, reactive, ref } from 'vue';
-
-import { Page } from '@vben/common-ui';
 
 import {
   Button,
@@ -29,6 +27,7 @@ import {
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
+import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import {
   createTronAddressApi,
   checkTronAddressApi,
@@ -36,21 +35,39 @@ import {
   getTronAddressesApi,
   getTronAlertsApi,
   updateTronAddressApi,
-} from '#/api/telegram';
+} from '#/api/tron';
 
-const loading = ref(false);
+import ManagementPage from '../components/management-page.vue';
+import { useLatestList } from '../use-latest-list';
+
 const saving = ref(false);
-const checkingId = ref<null | number>(null);
+const checkingIds = reactive(new Set<number>());
 const modalOpen = ref(false);
 const editingId = ref<null | number>(null);
 const keyword = ref('');
-const items = ref<TronAddress[]>([]);
-const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
-const alertLoading = ref(false);
 const alertKeyword = ref('');
 const alertType = ref<TronAlertType | undefined>();
-const alerts = ref<TronAlert[]>([]);
-const alertPagination = reactive({ page: 1, pageSize: 20, total: 0 });
+const {
+  items,
+  load: loadData,
+  loading,
+  pagination,
+} = useLatestList((params) =>
+  getTronAddressesApi({ ...params, search: keyword.value.trim() }),
+);
+const {
+  items: alerts,
+  load: loadAlerts,
+  loading: alertLoading,
+  pagination: alertPagination,
+} = useLatestList((params) =>
+  getTronAlertsApi({
+    ...params,
+    alert_type: alertType.value,
+    ordering: '-created_at',
+    search: alertKeyword.value.trim(),
+  }),
+);
 const form = reactive<TronAddressPayload>({
   address: '',
   enabled: true,
@@ -69,8 +86,18 @@ const columns: TableColumnsType<TronAddress> = [
     width: 360,
   },
   { title: '备注', dataIndex: 'label', key: 'label', width: 180 },
-  { title: 'TRX 余额', dataIndex: 'balance_sun', key: 'balance_sun', width: 140 },
-  { title: 'USDT 余额', dataIndex: 'usdt_balance_sun', key: 'usdt_balance_sun', width: 140 },
+  {
+    title: 'TRX 余额',
+    dataIndex: 'balance_sun',
+    key: 'balance_sun',
+    width: 140,
+  },
+  {
+    title: 'USDT 余额',
+    dataIndex: 'usdt_balance_sun',
+    key: 'usdt_balance_sun',
+    width: 140,
+  },
   { title: '监控状态', dataIndex: 'enabled', key: 'enabled', width: 110 },
   { title: '检查结果', dataIndex: 'status', key: 'status', width: 120 },
   {
@@ -84,13 +111,38 @@ const columns: TableColumnsType<TronAddress> = [
 ];
 const alertColumns: TableColumnsType<TronAlert> = [
   { title: '提醒类型', dataIndex: 'alert_type', key: 'alert_type', width: 140 },
-  { title: '监控地址', dataIndex: 'address_value', key: 'address_value', width: 350 },
-  { title: '备注', dataIndex: 'address_label', key: 'address_label', width: 160 },
+  {
+    title: '监控地址',
+    dataIndex: 'address_value',
+    key: 'address_value',
+    width: 350,
+  },
+  {
+    title: '备注',
+    dataIndex: 'address_label',
+    key: 'address_label',
+    width: 160,
+  },
   { title: '区块', dataIndex: 'block_number', key: 'block_number', width: 120 },
-  { title: '区块时间', dataIndex: 'block_timestamp', key: 'block_timestamp', width: 180 },
+  {
+    title: '区块时间',
+    dataIndex: 'block_timestamp',
+    key: 'block_timestamp',
+    width: 180,
+  },
   { title: '交易 ID', dataIndex: 'tx_id', key: 'tx_id', width: 260 },
-  { title: '变更前', dataIndex: 'previous_value', key: 'previous_value', width: 300 },
-  { title: '变更后', dataIndex: 'current_value', key: 'current_value', width: 300 },
+  {
+    title: '变更前',
+    dataIndex: 'previous_value',
+    key: 'previous_value',
+    width: 300,
+  },
+  {
+    title: '变更后',
+    dataIndex: 'current_value',
+    key: 'current_value',
+    width: 300,
+  },
   { title: '发现时间', dataIndex: 'created_at', key: 'created_at', width: 180 },
 ];
 
@@ -108,38 +160,6 @@ const alertTypeOptions = Object.entries(alertTypeMeta).map(([value, meta]) => ({
   label: meta.text,
   value,
 }));
-
-async function loadData() {
-  loading.value = true;
-  try {
-    const result = await getTronAddressesApi({
-      page: pagination.page,
-      page_size: pagination.pageSize,
-      search: keyword.value.trim(),
-    });
-    items.value = result.results;
-    pagination.total = result.count;
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function loadAlerts() {
-  alertLoading.value = true;
-  try {
-    const result = await getTronAlertsApi({
-      alert_type: alertType.value,
-      ordering: '-created_at',
-      page: alertPagination.page,
-      page_size: alertPagination.pageSize,
-      search: alertKeyword.value.trim(),
-    });
-    alerts.value = result.results;
-    alertPagination.total = result.count;
-  } finally {
-    alertLoading.value = false;
-  }
-}
 
 function openCreate() {
   editingId.value = null;
@@ -186,13 +206,21 @@ async function removeAddress(id: number) {
 }
 
 async function checkAddress(id: number) {
-  checkingId.value = id;
+  if (checkingIds.has(id)) return;
+  checkingIds.add(id);
   try {
     await checkTronAddressApi(id);
     message.success('地址检查完成');
     await loadData();
+  } catch (error) {
+    if (error instanceof BotApiError && error.status === 409) {
+      message.warning('检查期间监控地址已变更，请确认后重新检查。');
+      await loadData();
+    } else {
+      message.error(botApiErrorMessage(error, '地址检查失败'));
+    }
   } finally {
-    checkingId.value = null;
+    checkingIds.delete(id);
   }
 }
 
@@ -272,27 +300,28 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page
+  <ManagementPage
     description="维护只读监控地址，并查看资源、授权和账户权限变动"
     title="TRON 地址监控"
   >
     <Card>
       <template #title>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span>监控地址</span>
-          <Space wrap>
+        <div class="management-toolbar">
+          <h2 class="text-base font-semibold">监控地址</h2>
+          <div class="management-toolbar-actions">
             <Input.Search
               v-model:value="keyword"
               allow-clear
               enter-button="搜索"
               placeholder="搜索地址或备注"
-              style="width: 320px"
+              aria-label="搜索 TRON 监控地址"
+              class="management-search"
               @search="search"
             />
             <Button @click="resetSearch">重置</Button>
             <Button @click="loadData">刷新</Button>
             <Button type="primary" @click="openCreate">新增地址</Button>
-          </Space>
+          </div>
         </div>
       </template>
       <Table
@@ -317,7 +346,11 @@ onMounted(() => {
             TRX
           </template>
           <template v-else-if="column.key === 'usdt_balance_sun'">
-            {{ (Number(record.usdt_balance_sun || 0) / 1_000_000).toLocaleString() }}
+            {{
+              (
+                Number(record.usdt_balance_sun || 0) / 1_000_000
+              ).toLocaleString()
+            }}
             USDT
           </template>
           <template v-else-if="column.key === 'enabled'">
@@ -340,7 +373,13 @@ onMounted(() => {
           </template>
           <template v-else-if="column.key === 'actions'">
             <Space>
-              <Button :loading="checkingId === record.id" size="small" type="link" @click="checkAddress(record.id)">检查</Button>
+              <Button
+                :loading="checkingIds.has(record.id)"
+                size="small"
+                type="link"
+                @click="checkAddress(record.id)"
+                >检查</Button
+              >
               <Button size="small" type="link" @click="openEdit(record)"
                 >编辑</Button
               >
@@ -358,12 +397,13 @@ onMounted(() => {
 
     <Card class="mt-4">
       <template #title>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span>变动提醒</span>
-          <Space wrap>
+        <div class="management-toolbar">
+          <h2 class="text-base font-semibold">变动提醒</h2>
+          <div class="management-toolbar-actions">
             <Select
               v-model:value="alertType"
               allow-clear
+              aria-label="按提醒类型筛选"
               :options="alertTypeOptions"
               placeholder="全部提醒类型"
               style="width: 160px"
@@ -374,12 +414,13 @@ onMounted(() => {
               allow-clear
               enter-button="搜索"
               placeholder="搜索地址、备注或交易 ID"
-              style="width: 320px"
+              aria-label="搜索 TRON 变动提醒"
+              class="management-search"
               @search="searchAlerts"
             />
             <Button @click="resetAlertSearch">重置</Button>
             <Button @click="loadAlerts">刷新</Button>
-          </Space>
+          </div>
         </div>
       </template>
       <Table
@@ -416,10 +457,14 @@ onMounted(() => {
             <span class="break-all font-mono">{{ record.tx_id || '-' }}</span>
           </template>
           <template v-else-if="column.key === 'previous_value'">
-            <pre class="snapshot-cell">{{ formatSnapshot(record.previous_value) }}</pre>
+            <pre class="snapshot-cell">{{
+              formatSnapshot(record.previous_value)
+            }}</pre>
           </template>
           <template v-else-if="column.key === 'current_value'">
-            <pre class="snapshot-cell">{{ formatSnapshot(record.current_value) }}</pre>
+            <pre class="snapshot-cell">{{
+              formatSnapshot(record.current_value)
+            }}</pre>
           </template>
           <template v-else-if="column.key === 'created_at'">
             {{ formatDate(record.created_at) }}
@@ -455,7 +500,7 @@ onMounted(() => {
         </FormItem>
       </Form>
     </Modal>
-  </Page>
+  </ManagementPage>
 </template>
 
 <style scoped>

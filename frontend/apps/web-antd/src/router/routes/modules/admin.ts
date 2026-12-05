@@ -32,7 +32,7 @@ const routes: RouteRecordRaw[] = [
         name: 'TelegramGroupMembers',
         path: 'telegram-group-members',
         component: () => import('#/views/telegram/group-members/index.vue'),
-        meta: { icon: Users, title: '群组成员' },
+        meta: { fullPathKey: false, icon: Users, title: '群组成员' },
       },
       {
         name: 'TelegramBots',
@@ -50,7 +50,7 @@ const routes: RouteRecordRaw[] = [
         name: 'TelegramBotButtons',
         path: 'telegram-buttons',
         component: () => import('#/views/telegram/buttons/index.vue'),
-        meta: { icon: Grid, title: '按钮设置' },
+        meta: { fullPathKey: false, icon: Grid, title: '按钮设置' },
       },
       {
         name: 'TronAddresses',

@@ -1,58 +1,50 @@
 <script lang="ts" setup>
-import type { TelegramLoginAccount } from '#/api/telegram';
+import type { TelegramLoginAccount } from '#/api/telegram-accounts';
 import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
-import { onMounted, reactive, ref } from 'vue';
-
-import { Page } from '@vben/common-ui';
+import { onMounted, reactive, shallowRef, useTemplateRef } from 'vue';
 
 import {
   Alert,
   Button,
   Card,
   Input,
-  Modal,
   Popconfirm,
   Space,
-  Steps,
   Table,
   Tag,
   message,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
+import { botApiErrorMessage } from '#/api/bot-api-error';
 import {
   checkTelegramLoginAccountApi,
   deleteTelegramLoginAccountApi,
   getTelegramLoginAccountsApi,
-  startTelegramLoginApi,
-  submitTelegramLoginCodeApi,
-  submitTelegramLoginPasswordApi,
-} from '#/api/telegram';
+} from '#/api/telegram-accounts';
 
-interface RequestError {
-  message?: string;
-  response?: {
-    data?: Record<string, unknown>;
-    status?: number;
-  };
-}
+import ManagementPage from '../components/management-page.vue';
+import { useLatestList } from '../use-latest-list';
+import AccountLoginModal from './account-login-modal.vue';
 
-const loading = ref(false);
-const saving = ref(false);
-const modalOpen = ref(false);
-const loginStep = ref(0);
-const accountId = ref<null | number>(null);
-const checkingAccountIds = ref<number[]>([]);
-const keyword = ref('');
-const accounts = ref<TelegramLoginAccount[]>([]);
-const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
-const loginForm = reactive({
-  code: '',
-  label: '',
-  password: '',
-  phone: '',
-});
+const loginModal = useTemplateRef('loginModal');
+const checkingAccountIds = reactive(new Set<number>());
+const keyword = shallowRef('');
+const {
+  items: accounts,
+  load: loadAccounts,
+  loading,
+  pagination,
+} = useLatestList(
+  (params) =>
+    getTelegramLoginAccountsApi({ ...params, search: keyword.value.trim() }),
+  {
+    onError: (error) =>
+      message.error(botApiErrorMessage(error, '加载 Telegram 账号失败')),
+    retainOnError: true,
+  },
+);
 
 const columns: TableColumnsType<TelegramLoginAccount> = [
   {
@@ -87,12 +79,6 @@ const columns: TableColumnsType<TelegramLoginAccount> = [
   },
   { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 180 },
   { title: '操作', key: 'actions', fixed: 'right', width: 260 },
-];
-
-const loginSteps = [
-  { title: '手机号' },
-  { title: '验证码' },
-  { title: '二级密码' },
 ];
 
 const statusTextMap: Record<string, string> = {
@@ -130,210 +116,31 @@ function formatDate(value: null | string) {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '-';
 }
 
-function requestErrorMessage(error: unknown, fallback: string) {
-  const requestError = error as RequestError;
-  const detail = requestError.response?.data?.detail;
-  return typeof detail === 'string' && detail.trim() ? detail : fallback;
-}
-
-function isConflict(error: unknown) {
-  return (error as RequestError).response?.status === 409;
-}
-
-async function loadAccounts() {
-  loading.value = true;
-  try {
-    const result = await getTelegramLoginAccountsApi({
-      page: pagination.page,
-      page_size: pagination.pageSize,
-      search: keyword.value.trim(),
-    });
-    accounts.value = result.results;
-    pagination.total = result.count;
-  } catch (error) {
-    message.error(requestErrorMessage(error, '加载 Telegram 账号失败'));
-  } finally {
-    loading.value = false;
-  }
-}
-
-function resetLoginForm() {
-  Object.assign(loginForm, { code: '', label: '', password: '', phone: '' });
-  accountId.value = null;
-  loginStep.value = 0;
-}
-
-function openLogin() {
-  resetLoginForm();
-  modalOpen.value = true;
-}
-
-function openRelogin(account: TelegramLoginAccount) {
-  resetLoginForm();
-  Object.assign(loginForm, {
-    code: '',
-    label: account.label,
-    password: '',
-    phone: account.phone,
-  });
-  accountId.value = account.id;
-  if (account.status === 'code_sent') {
-    loginStep.value = 1;
-  } else if (account.status === 'password_required') {
-    loginStep.value = 2;
-  } else {
-    accountId.value = null;
-    loginStep.value = 0;
-  }
-  modalOpen.value = true;
-}
-
 function reloginText(account: TelegramLoginAccount) {
   return ['code_sent', 'password_required'].includes(account.status)
     ? '继续登录'
     : '重新登录';
 }
 
-function closeLoginModal() {
-  if (saving.value) return;
-  modalOpen.value = false;
-}
-
-function previousLoginStep() {
-  if (saving.value || loginStep.value === 0) return;
-  loginStep.value = 0;
-  accountId.value = null;
-  loginForm.code = '';
-  loginForm.password = '';
-}
-
-function validInternationalPhone(phone: string) {
-  const digits = phone.replace(/\D/g, '');
-  return (
-    /^\+[\d\s()-]+$/.test(phone) && digits.length >= 8 && digits.length <= 15
-  );
-}
-
-async function finishLogin() {
-  message.success('Telegram 账号登录成功');
-  await loadAccounts();
-  modalOpen.value = false;
-}
-
-async function startLogin(resending = false) {
-  const phone = loginForm.phone.trim();
-  if (!validInternationalPhone(phone)) {
-    message.error('请输入以 + 开头的国际格式手机号，例如 +8613812345678');
-    return;
-  }
-  if (saving.value) return;
-  saving.value = true;
-  try {
-    const result = await startTelegramLoginApi({
-      label: loginForm.label.trim() || undefined,
-      phone,
-    });
-    accountId.value = result.account_id;
-    loginForm.phone = result.account.phone;
-    loginForm.code = '';
-    loginStep.value = 1;
-    await loadAccounts();
-    message.success(resending ? '验证码已重新发送' : '验证码已发送');
-  } catch (error) {
-    if (isConflict(error)) {
-      message.error('当前登录请求正在处理中，请稍后刷新账号状态后再试');
-    } else {
-      message.error(
-        requestErrorMessage(
-          error,
-          resending ? '重新发送验证码失败' : '发送验证码失败',
-        ),
-      );
-    }
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function submitCode() {
-  if (!loginForm.code.trim()) {
-    message.error('请输入验证码');
-    return;
-  }
-  if (!accountId.value) {
-    message.error('登录会话不存在，请返回手机号步骤重新开始');
-    return;
-  }
-  if (saving.value) return;
-  saving.value = true;
-  try {
-    const result = await submitTelegramLoginCodeApi({
-      account_id: accountId.value,
-      code: loginForm.code.trim(),
-    });
-    accountId.value = result.account_id;
-    if (result.next_step === 'password') {
-      loginStep.value = 2;
-      message.info('该账号已启用二级密码，请继续输入');
-    } else {
-      await finishLogin();
-    }
-  } catch (error) {
-    message.error(requestErrorMessage(error, '验证码登录失败'));
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function submitPassword() {
-  if (!loginForm.password) {
-    message.error('请输入二级密码');
-    return;
-  }
-  if (!accountId.value) {
-    message.error('登录会话不存在，请返回手机号步骤重新开始');
-    return;
-  }
-  if (saving.value) return;
-  saving.value = true;
-  try {
-    await submitTelegramLoginPasswordApi({
-      account_id: accountId.value,
-      password: loginForm.password,
-    });
-    await finishLogin();
-  } catch (error) {
-    message.error(requestErrorMessage(error, '二级密码登录失败'));
-  } finally {
-    saving.value = false;
-  }
-}
-
-function submitLoginStep() {
-  if (loginStep.value === 0) return startLogin();
-  if (loginStep.value === 1) return submitCode();
-  return submitPassword();
-}
-
 async function checkAccount(account: TelegramLoginAccount) {
   if (account.status !== 'logged_in') return;
-  if (checkingAccountIds.value.includes(account.id)) return;
-  checkingAccountIds.value = [...checkingAccountIds.value, account.id];
+  if (checkingAccountIds.has(account.id)) return;
+  checkingAccountIds.add(account.id);
   try {
     const updated = await checkTelegramLoginAccountApi(account.id);
-    const index = accounts.value.findIndex((item) => item.id === updated.id);
-    if (index >= 0) accounts.value.splice(index, 1, updated);
+    accounts.value = accounts.value.map((item) =>
+      item.id === updated.id ? updated : item,
+    );
     message.success(
       updated.status === 'logged_in'
         ? '账号状态正常'
         : '账号状态已更新，请按提示重新登录',
     );
+    await loadAccounts();
   } catch (error) {
-    message.error(requestErrorMessage(error, '账号状态检查失败'));
+    message.error(botApiErrorMessage(error, '账号状态检查失败'));
   } finally {
-    checkingAccountIds.value = checkingAccountIds.value.filter(
-      (id) => id !== account.id,
-    );
+    checkingAccountIds.delete(account.id);
   }
 }
 
@@ -341,12 +148,16 @@ async function removeAccount(id: number) {
   try {
     await deleteTelegramLoginAccountApi(id);
     message.success('本地 Telegram 账号记录已删除');
-    if (accounts.value.length === 1 && pagination.page > 1) {
+    if (
+      accounts.value.length === 1 &&
+      accounts.value[0]?.id === id &&
+      pagination.page > 1
+    ) {
       pagination.page -= 1;
     }
     await loadAccounts();
   } catch (error) {
-    message.error(requestErrorMessage(error, '删除本地账号记录失败'));
+    message.error(botApiErrorMessage(error, '删除本地账号记录失败'));
   }
 }
 
@@ -369,31 +180,38 @@ onMounted(loadAccounts);
 </script>
 
 <template>
-  <Page
+  <ManagementPage
     description="管理本地保存的 Telegram 用户账号登录会话"
     title="Telegram 账号"
   >
     <div class="mb-4">
       <Alert
-        message="登录前请先在“运行设置”配置 Telegram API ID 和 API Hash；服务端还必须显式设置 ENABLE_TELEGRAM_ACCOUNT_NETWORK=1。页面不会显示或控制真实网络开关。"
+        message="登录账号前，请配置 Telegram API ID 和 API Hash，并在服务端开启账号登录。"
         show-icon
         type="info"
-      />
+      >
+        <template #action>
+          <RouterLink to="/admin/settings">打开运行设置</RouterLink>
+        </template>
+      </Alert>
     </div>
     <Card>
-      <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="management-toolbar mb-4">
         <h2 class="text-base font-semibold">账号列表</h2>
-        <div class="flex min-w-0 flex-wrap items-center gap-2">
+        <div class="management-toolbar-actions">
           <Input.Search
             v-model:value="keyword"
             allow-clear
-            class="w-80 max-w-full"
             enter-button="搜索"
             placeholder="搜索标签、手机号、用户名或姓名"
+            aria-label="搜索 Telegram 账号"
+            class="management-search"
             @search="search"
           />
           <Button :loading="loading" @click="loadAccounts">刷新</Button>
-          <Button type="primary" @click="openLogin">登录账号</Button>
+          <Button type="primary" @click="loginModal?.openLogin()"
+            >登录账号</Button
+          >
         </div>
       </div>
 
@@ -444,13 +262,13 @@ onMounted(loadAccounts);
               <Button
                 size="small"
                 type="link"
-                @click="openRelogin(asTelegramAccount(record))"
+                @click="loginModal?.openLogin(asTelegramAccount(record))"
               >
                 {{ reloginText(asTelegramAccount(record)) }}
               </Button>
               <Button
                 v-if="record.status === 'logged_in'"
-                :loading="checkingAccountIds.includes(record.id)"
+                :loading="checkingAccountIds.has(record.id)"
                 size="small"
                 type="link"
                 @click="checkAccount(asTelegramAccount(record))"
@@ -471,94 +289,6 @@ onMounted(loadAccounts);
       </Table>
     </Card>
 
-    <Modal
-      v-model:open="modalOpen"
-      :closable="!saving"
-      :keyboard="!saving"
-      :mask-closable="!saving"
-      title="登录 Telegram 账号"
-      @after-close="resetLoginForm"
-      @cancel="closeLoginModal"
-    >
-      <Steps
-        :current="loginStep"
-        :items="loginSteps"
-        class="mb-6"
-        size="small"
-      />
-
-      <div v-if="loginStep === 0" class="space-y-4">
-        <div>
-          <div class="mb-1">账号标签（可选）</div>
-          <Input
-            v-model:value="loginForm.label"
-            :maxlength="128"
-            placeholder="例如：客服主账号"
-            @press-enter="submitLoginStep"
-          />
-        </div>
-        <div>
-          <div class="mb-1">国际格式手机号</div>
-          <Input
-            v-model:value="loginForm.phone"
-            autocomplete="tel"
-            placeholder="例如 +8613812345678"
-            @press-enter="submitLoginStep"
-          />
-          <div class="mt-1 text-xs text-[var(--ant-color-text-description)]">
-            必须包含国家或地区代码，并以 + 开头。
-          </div>
-        </div>
-      </div>
-
-      <div v-else-if="loginStep === 1">
-        <div class="mb-1">Telegram 验证码</div>
-        <Input
-          v-model:value="loginForm.code"
-          autocomplete="one-time-code"
-          placeholder="请输入 Telegram 收到的验证码"
-          @press-enter="submitLoginStep"
-        />
-        <div class="mt-2 text-xs text-[var(--ant-color-text-description)]">
-          验证码已发送至 {{ loginForm.phone }}。未收到时可重新发送。
-        </div>
-      </div>
-
-      <div v-else>
-        <div class="mb-1">Telegram 二级密码</div>
-        <Input.Password
-          v-model:value="loginForm.password"
-          :visibility-toggle="false"
-          autocomplete="current-password"
-          placeholder="请输入该账号的二级密码"
-          @press-enter="submitLoginStep"
-        />
-      </div>
-
-      <template #footer>
-        <Space>
-          <Button :disabled="saving" @click="closeLoginModal">取消</Button>
-          <Button
-            v-if="loginStep > 0"
-            :disabled="saving"
-            @click="previousLoginStep"
-          >
-            上一步
-          </Button>
-          <Button
-            v-if="loginStep === 1"
-            :disabled="saving"
-            @click="startLogin(true)"
-          >
-            重新发送
-          </Button>
-          <Button :loading="saving" type="primary" @click="submitLoginStep">
-            {{
-              loginStep === 0 ? '发送验证码' : loginStep === 1 ? '验证' : '登录'
-            }}
-          </Button>
-        </Space>
-      </template>
-    </Modal>
-  </Page>
+    <AccountLoginModal ref="loginModal" :on-account-changed="loadAccounts" />
+  </ManagementPage>
 </template>

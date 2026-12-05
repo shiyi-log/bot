@@ -1,23 +1,29 @@
 <script lang="ts" setup>
 import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
-import type { TelegramGroup } from '#/api/telegram';
+import type { TelegramGroup } from '#/api/telegram-directory';
 
-import { onMounted, reactive, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
-import { Page } from '@vben/common-ui';
-
-import { Button, Card, Input, Space, Table, Tag } from 'ant-design-vue';
+import { Button, Card, Input, Table, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
-import { getTelegramGroupsApi } from '#/api/telegram';
+import { getTelegramGroupsApi } from '#/api/telegram-directory';
 
-const loading = ref(false);
+import ManagementPage from '../components/management-page.vue';
+import { useLatestList } from '../use-latest-list';
+
 const router = useRouter();
 const keyword = ref('');
-const items = ref<TelegramGroup[]>([]);
-const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
+const {
+  items,
+  load: loadData,
+  loading,
+  pagination,
+} = useLatestList((params) =>
+  getTelegramGroupsApi({ ...params, search: keyword.value.trim() }),
+);
 
 const columns: TableColumnsType<TelegramGroup> = [
   {
@@ -68,21 +74,6 @@ function formatDate(value: null | string) {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '-';
 }
 
-async function loadData() {
-  loading.value = true;
-  try {
-    const result = await getTelegramGroupsApi({
-      search: keyword.value.trim(),
-      page: pagination.page,
-      page_size: pagination.pageSize,
-    });
-    items.value = result.results;
-    pagination.total = result.count;
-  } finally {
-    loading.value = false;
-  }
-}
-
 function search() {
   pagination.page = 1;
   loadData();
@@ -100,10 +91,10 @@ function handleTableChange(next: TablePaginationConfig) {
   loadData();
 }
 
-function viewMembers(record: Record<string, any>) {
+function viewMembers(id: number) {
   router.push({
     path: '/admin/telegram-group-members',
-    query: { group: String(record.id) },
+    query: { group: String(id) },
   });
 }
 
@@ -111,26 +102,27 @@ onMounted(loadData);
 </script>
 
 <template>
-  <Page
+  <ManagementPage
     description="机器人加入群组后自动记录群组 ID 与基础资料"
     title="Telegram 群组"
   >
     <Card>
       <template #title>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span>群组列表</span>
-          <Space wrap>
+        <div class="management-toolbar">
+          <h2 class="text-base font-semibold">群组列表</h2>
+          <div class="management-toolbar-actions">
             <Input.Search
               v-model:value="keyword"
               allow-clear
               enter-button="搜索"
               placeholder="搜索群组 ID、名称或用户名"
-              style="width: 340px"
+              aria-label="搜索 Telegram 群组"
+              class="management-search"
               @search="search"
             />
             <Button @click="resetSearch">重置</Button>
             <Button @click="loadData">刷新</Button>
-          </Space>
+          </div>
         </div>
       </template>
       <Table
@@ -164,7 +156,7 @@ onMounted(loadData);
             </Tag>
           </template>
           <template v-else-if="column.key === 'action'">
-            <Button size="small" type="link" @click="viewMembers(record)">
+            <Button size="small" type="link" @click="viewMembers(record.id)">
               查看成员
             </Button>
           </template>
@@ -178,5 +170,5 @@ onMounted(loadData);
         </template>
       </Table>
     </Card>
-  </Page>
+  </ManagementPage>
 </template>

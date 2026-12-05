@@ -1,9 +1,7 @@
 <script lang="ts" setup>
-import type { BotSettings, BotSettingsUpdate } from '#/api/telegram';
+import type { BotSettings, BotSettingsUpdate } from '#/api/bot-settings';
 
 import { computed, onMounted, reactive, ref } from 'vue';
-
-import { Page } from '@vben/common-ui';
 
 import {
   Alert,
@@ -15,11 +13,11 @@ import {
   InputNumber,
   Space,
   Switch,
-  Tag,
-  message,
 } from 'ant-design-vue';
 
-import { getBotSettingsApi, updateBotSettingsApi } from '#/api/telegram';
+import { getBotSettingsApi, updateBotSettingsApi } from '#/api/bot-settings';
+
+import ManagementPage from '../components/management-page.vue';
 
 interface BotSettingsForm extends BotSettings {
   telegram_api_hash: string;
@@ -27,6 +25,9 @@ interface BotSettingsForm extends BotSettings {
 
 const loading = ref(false);
 const saving = ref(false);
+const loaded = ref(false);
+const loadError = ref(false);
+const saveStatus = ref<'error' | 'saved'>();
 const apiKeyDirty = ref(false);
 const apiIdDirty = ref(false);
 const telegramApiHashDirty = ref(false);
@@ -67,7 +68,10 @@ const telegramApiHashInput = computed({
 });
 
 async function loadSettings() {
+  if (loading.value || saving.value) return;
   loading.value = true;
+  loadError.value = false;
+  saveStatus.value = undefined;
   try {
     Object.assign(form, await getBotSettingsApi());
     form.telegram_api_hash = '';
@@ -75,13 +79,18 @@ async function loadSettings() {
     apiIdDirty.value = false;
     telegramApiHashDirty.value = false;
     apiKeyDirty.value = false;
+    loaded.value = true;
+  } catch {
+    loadError.value = true;
   } finally {
     loading.value = false;
   }
 }
 
 async function saveSettings() {
+  if (!loaded.value || loading.value || saving.value) return;
   saving.value = true;
+  saveStatus.value = undefined;
   try {
     const payload: BotSettingsUpdate = {
       tron_api_key_env_var: form.tron_api_key_env_var.trim(),
@@ -104,7 +113,9 @@ async function saveSettings() {
     apiIdDirty.value = false;
     telegramApiHashDirty.value = false;
     apiKeyDirty.value = false;
-    message.success('设置已保存');
+    saveStatus.value = 'saved';
+  } catch {
+    saveStatus.value = 'error';
   } finally {
     saving.value = false;
   }
@@ -114,131 +125,166 @@ onMounted(loadSettings);
 </script>
 
 <template>
-  <Page
+  <ManagementPage
     description="配置 Telegram 账号登录与 TRON 只读监控参数"
     title="运行设置"
   >
+    <Alert
+      v-if="loadError"
+      class="mb-4"
+      message="无法加载运行设置。请重新加载。"
+      show-icon
+      type="error"
+    >
+      <template #action>
+        <Button :disabled="saving" @click="loadSettings">重新加载</Button>
+      </template>
+    </Alert>
     <Form
-      :label-col="{ span: 5 }"
+      :disabled="!loaded || loading || saving"
       :model="form"
-      :wrapper-col="{ span: 15 }"
+      layout="vertical"
       @finish="saveSettings"
     >
-      <Card :loading="loading" class="mb-4 max-w-4xl" title="Telegram API">
-        <FormItem
-          label="Telegram API ID"
-          name="telegram_api_id"
-          :rules="[
-            {
-              pattern: /^[1-9]\d*$/,
-              message: 'API ID 必须是正整数，留空时使用环境变量',
-            },
-          ]"
-        >
-          <Input
-            v-model:value="telegramApiIdInput"
-            inputmode="numeric"
-            placeholder="留空时使用 TELEGRAM_API_ID"
-          />
-        </FormItem>
-        <FormItem label="Telegram API Hash" name="telegram_api_hash">
-          <Input.Password
-            v-model:value="telegramApiHashInput"
-            :visibility-toggle="false"
-            autocomplete="new-password"
-            placeholder="仅写入；留空且未修改时保留现有配置"
-          />
-          <div class="mt-2 text-sm text-gray-500">
-            当前预览：{{ form.telegram_api_hash_preview || '未配置' }}
-          </div>
-        </FormItem>
-        <FormItem label="API Hash 状态">
-          <Tag
-            :color="form.telegram_api_hash_configured ? 'success' : 'warning'"
+      <div class="settings-sections">
+        <Card :loading="loading">
+          <template #title><h2>Telegram API</h2></template>
+          <FormItem
+            label="Telegram API ID"
+            name="telegram_api_id"
+            :rules="[
+              {
+                pattern: /^[1-9]\d*$/,
+                message: 'API ID 必须是正整数，留空时使用环境变量',
+              },
+            ]"
           >
-            {{ form.telegram_api_hash_configured ? '已配置' : '未配置' }}
-          </Tag>
-        </FormItem>
-        <Alert
-          message="数据库中的 Telegram API ID 和 API Hash 优先，未配置时分别回退到 TELEGRAM_API_ID 与 TELEGRAM_API_HASH 环境变量。真实账号登录还要求服务端设置 ENABLE_TELEGRAM_ACCOUNT_NETWORK=1；前端不显示或控制该网络开关。"
-          show-icon
-          type="info"
-        />
-      </Card>
+            <Input
+              v-model:value="telegramApiIdInput"
+              inputmode="numeric"
+              placeholder="留空时使用 TELEGRAM_API_ID"
+            />
+          </FormItem>
+          <FormItem label="Telegram API Hash" name="telegram_api_hash">
+            <Input.Password
+              v-model:value="telegramApiHashInput"
+              :visibility-toggle="false"
+              autocomplete="new-password"
+              placeholder="仅写入；留空且未修改时保留现有配置"
+            />
+            <div class="settings-field-help">
+              {{ form.telegram_api_hash_preview || '未配置 API Hash' }}
+            </div>
+          </FormItem>
+          <p class="settings-field-help">
+            留空使用服务器环境变量。真实账号登录还需在服务端开启
+            <code>ENABLE_TELEGRAM_ACCOUNT_NETWORK</code>。
+          </p>
+        </Card>
 
-      <Card :loading="loading" class="max-w-4xl" title="TRON 监控">
-        <FormItem label="启用 TRON 监控">
-          <Switch v-model:checked="form.tron_monitor_enabled" />
-        </FormItem>
-        <FormItem
-          label="TRON API 地址"
-          name="tron_api_url"
-          :rules="[
-            { required: true, message: '请输入 TRON API 地址' },
-            { type: 'url', message: '请输入完整的 http 或 https 地址' },
-          ]"
-        >
-          <Input
-            v-model:value="form.tron_api_url"
-            placeholder="https://api.trongrid.io"
-          />
-        </FormItem>
-        <FormItem
-          label="API Key 环境变量"
-          name="tron_api_key_env_var"
-          :rules="[
-            { required: true, message: '请输入 API Key 环境变量名' },
-            {
-              pattern: /^[A-Z][A-Z0-9_]{2,63}$/,
-              message: '请输入大写环境变量名，例如 TRONGRID_API_KEY',
-            },
-          ]"
-        >
-          <Input
-            v-model:value="form.tron_api_key_env_var"
-            placeholder="TRONGRID_API_KEY"
-          />
-        </FormItem>
-        <FormItem label="TRON API Key" name="tron_api_key">
-          <Input.TextArea
-            v-model:value="apiKeyInput"
-            :auto-size="{ minRows: 3, maxRows: 6 }"
-            placeholder="可选；多个 Key 请每行一个，或用逗号/分号分隔"
-          />
-          <div class="mt-2 text-sm text-gray-500">
-            当前状态：{{ form.tron_api_key_preview || '未配置' }}
-          </div>
-        </FormItem>
-        <FormItem label="API Key 状态">
-          <Tag :color="form.tron_api_key_configured ? 'success' : 'warning'">
-            {{ form.tron_api_key_configured ? '已配置' : '未配置' }}
-          </Tag>
-        </FormItem>
+        <Card :loading="loading">
+          <template #title><h2>TRON 监控</h2></template>
+          <FormItem label="启用 TRON 监控" name="tron_monitor_enabled">
+            <Switch
+              v-model:checked="form.tron_monitor_enabled"
+              aria-label="启用 TRON 监控"
+            />
+          </FormItem>
+          <FormItem
+            label="TRON API 地址"
+            name="tron_api_url"
+            :rules="[
+              { required: true, message: '请输入 TRON API 地址' },
+              { type: 'url', message: '请输入完整的 http 或 https 地址' },
+            ]"
+          >
+            <Input
+              v-model:value="form.tron_api_url"
+              placeholder="https://api.trongrid.io"
+            />
+          </FormItem>
+          <FormItem
+            label="API Key 环境变量"
+            name="tron_api_key_env_var"
+            :rules="[
+              { required: true, message: '请输入 API Key 环境变量名' },
+              {
+                pattern: /^[A-Z][A-Z0-9_]{2,63}$/,
+                message: '请输入大写环境变量名，例如 TRONGRID_API_KEY',
+              },
+            ]"
+          >
+            <Input
+              v-model:value="form.tron_api_key_env_var"
+              placeholder="TRONGRID_API_KEY"
+            />
+          </FormItem>
+          <FormItem label="TRON API Key" name="tron_api_key">
+            <Input.TextArea
+              v-model:value="apiKeyInput"
+              :auto-size="{ minRows: 3, maxRows: 6 }"
+              placeholder="可选；多个 Key 请每行一个，或用逗号/分号分隔"
+            />
+            <div class="settings-field-help">
+              {{
+                form.tron_api_key_preview || '未配置 API Key'
+              }}。数据库以明文保存，请保护数据库和备份。
+            </div>
+          </FormItem>
+          <FormItem label="轮询间隔（秒）" name="tron_poll_interval">
+            <InputNumber
+              v-model:value="form.tron_poll_interval"
+              :disabled="!form.tron_monitor_enabled"
+              :min="5"
+              :max="3600"
+              :step="5"
+              style="width: 180px"
+            />
+          </FormItem>
+        </Card>
+      </div>
+      <div v-if="loaded" class="settings-actions">
         <Alert
-          class="mb-4"
-          message="API Key 按当前部署要求以明文保存，页面只显示脱敏预览；数据库未配置时使用上方环境变量作为兜底。请妥善保护数据库及备份。"
+          v-if="saveStatus === 'error'"
+          message="设置保存失败。修改仍在表单中，请重试。"
           show-icon
-          type="info"
+          type="error"
         />
-        <FormItem label="轮询间隔（秒）">
-          <InputNumber
-            v-model:value="form.tron_poll_interval"
-            :disabled="!form.tron_monitor_enabled"
-            :min="5"
-            :max="3600"
-            :step="5"
-            style="width: 180px"
-          />
-        </FormItem>
-        <FormItem :wrapper-col="{ offset: 5, span: 15 }">
-          <Space>
-            <Button html-type="submit" type="primary" :loading="saving"
-              >保存设置</Button
-            >
-            <Button :disabled="saving" @click="loadSettings">重新加载</Button>
-          </Space>
-        </FormItem>
-      </Card>
+        <p v-else-if="saveStatus === 'saved'" role="status">设置已保存</p>
+        <Space wrap v-if="!loadError">
+          <Button html-type="submit" type="primary" :loading="saving"
+            >保存设置</Button
+          >
+          <Button :disabled="saving" @click="loadSettings">重新加载</Button>
+        </Space>
+      </div>
     </Form>
-  </Page>
+  </ManagementPage>
 </template>
+
+<style scoped>
+.settings-sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
+  align-items: start;
+  gap: 1rem;
+}
+
+.settings-sections h2 {
+  margin: 0;
+  font-weight: 650;
+}
+
+.settings-field-help {
+  margin-block-start: 0.45rem;
+  color: var(--management-secondary);
+  overflow-wrap: anywhere;
+}
+
+.settings-actions {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  margin-block-start: 1rem;
+}
+</style>

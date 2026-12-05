@@ -19,12 +19,16 @@ export const overridesPreferences = defineOverridesPreferences({
   // overrides
   app: {
     defaultHomePath: '/admin/telegram-users',
-    name: import.meta.env.VITE_APP_TITLE,
+    name: import.meta.env.VITE_APP_TITLE || 'Telegram Bot Console',
   },
   tabbar: {
     maxCount: 5,
     showMore: true,
+    styleType: 'plain',
     wheelable: true,
+  },
+  theme: {
+    mode: 'auto',
   },
 });
 
