@@ -4,7 +4,7 @@ import uuid
 from datetime import timedelta
 
 from django.db import IntegrityError, OperationalError, transaction
-from django.db.models import Count, Sum
+from django.db.models import Count
 from django.utils.text import slugify
 from django.utils import timezone
 from rest_framework import generics, mixins, serializers, status, viewsets
@@ -38,6 +38,7 @@ from .serializers import (
     TronTransferEventSerializer,
 )
 from .services import telegram_accounts as telegram_account_service
+from .services.dashboard import get_dashboard_summary
 from .services.telegram_accounts import TelegramAccountError, normalize_phone
 from .services.tron import TronGridProvider, apply_snapshot
 
@@ -49,18 +50,7 @@ class DashboardSummaryView(generics.GenericAPIView):
     pagination_class = None
 
     def get(self, request):
-        settings = BotSettings.load()
-        return Response({
-            "telegram_users": TelegramUser.objects.count(),
-            "telegram_groups": TelegramGroup.objects.count(),
-            "active_tron_addresses": TronAddress.objects.filter(enabled=True).count(),
-            "total_balance_sun": TronAddress.objects.filter(enabled=True).aggregate(total=Sum("balance_sun"))["total"] or 0,
-            "tron_errors": TronAddress.objects.filter(enabled=True, status=TronAddress.Status.ERROR).count(),
-            "bot_enabled": TelegramBot.objects.filter(enabled=True).exists(),
-            "telegram_bots": TelegramBot.objects.count(),
-            "tron_monitor_enabled": settings.tron_monitor_enabled,
-            "generated_at": timezone.now(),
-        })
+        return Response(get_dashboard_summary())
 
 
 class BotSettingsView(generics.RetrieveUpdateAPIView):

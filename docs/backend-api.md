@@ -10,6 +10,8 @@ This starter currently uses DRF's `AllowAny` permission so a newly generated Vbe
 
 Returns `telegram_users`, `telegram_groups`, `telegram_bots`, `active_tron_addresses`, `total_balance_sun`, `tron_errors`, `bot_enabled`, `tron_monitor_enabled`, and `generated_at`. `bot_enabled` is true when at least one bot is enabled.
 
+With `REDIS_URL` configured, the Telegram user and group counts and TRON statistics are cached for 10 seconds. `generated_at` is the timestamp of that statistics snapshot. `bot_enabled`, `telegram_bots`, and `tron_monitor_enabled` are read from the database on every request. With caching disabled or unavailable, statistics are computed directly from the database. Response fields and types are identical in both modes.
+
 ## Settings
 
 - `GET /api/settings/`

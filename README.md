@@ -23,6 +23,7 @@
 - Telegram：Telegram Bot API（自研只读 HTTP transport）、Telethon 1.43+（个人账号登录，独立开关控制）
 - TRON：TRONGrid HTTP API，只读查询账户余额、Energy/Bandwidth 资源、交易和区块事件；使用 Python 标准库 `urllib`，不执行签名、转账、授权或支付
 - 安全与配置：`cryptography`/Fernet 加密机器人令牌和 Telegram 账号敏感字段，`python-dotenv` 加载本地环境变量
+- 缓存：Django Cache 与 redis-py，可选 Redis 仪表盘统计缓存
 - 前端：Vue 3、Vben Admin 5.7.0、Ant Design Vue、Pinia、Vue Router、Vite、TypeScript
 - 前端工程化：pnpm 10.33.0 workspace、Node.js 22.22.0、vue-tsc、Turbo 任务编排
 - 质量保障：Django 测试、系统检查、迁移漂移检查、Vben typecheck 与生产构建；普通 CI 使用 GitHub 托管 `ubuntu-latest`，可信 `main` 可用一次性 macOS ARM64 自托管 Runner 做完整验收
@@ -63,6 +64,23 @@ pnpm --filter @vben/web-antd dev --host 127.0.0.1
 
 手动启动时访问 `http://127.0.0.1:2000/`。如果手动更改了 Django 监听地址，启动 Vite 时设置 `BOT_DEV_BACKEND_URL` 为对应的后端 URL。
 
+### 可选 Redis 缓存
+
+在 PyCharm 使用的项目目录运行 `uv sync --locked` 安装依赖。保持 `REDIS_URL` 为空时，`run.py` 直接查数据库。要启用缓存，可在确认 `2020` 已登记给本项目且空闲后，用 Docker 在独立终端启动 Redis。
+
+```bash
+docker run --rm --publish 127.0.0.1:2020:6379 redis:7.4-alpine redis-server --save "" --appendonly no
+```
+
+再在 `.env` 或 PyCharm Run 的环境变量里配置地址和环境专用前缀，重启进程。
+
+```dotenv
+REDIS_URL=redis://127.0.0.1:2020/0
+REDIS_CACHE_KEY_PREFIX=telegram-tron-bot:local
+```
+
+部署时使用私有、受信任的 Redis 和独立前缀，凭据留在环境变量或配置文件中。启用后仪表盘统计缓存 10 秒，机器人启停和监控开关实时查库。Redis 连接失败或超时时回退数据库，Run 控制台输出脱敏的限频警告。
+
 ## 机器人与监控
 
 在管理后台的“机器人管理”页面录入、替换或清除令牌。保存后由后端加密，页面只显示配置状态和来源。已有机器人可以继续使用原令牌环境变量。数据库令牌优先，清除后会回退到仍有效的环境变量，无法解密已保存的令牌时该机器人不会启动。
@@ -87,6 +105,10 @@ ENABLE_TRON_NETWORK=1 uv run python manage.py scan_tron_blocks --once
 `run_bot` 默认并发运行全部已启用且凭据已配置的机器人。`--bot-id` 可重复指定监控范围，`--once` 只读取当前配置并获取一批更新。TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设置”配置；Key 支持换行、逗号或分号分隔并在 401 时轮换，数据库值优先于环境变量。`monitor_tron` 首次保存资源基线，后续 Energy/Bandwidth 快照变化会写入提醒流。`scan_tron_blocks` 支持 `--confirmations` 与 `--batch-size`，扫描游标保存在数据库中，转账与链上提醒按交易 ID、合约索引和类型幂等。当前提醒展示在管理页，不主动向 Telegram 外发消息。按钮为 URL 类型的 Telegram 内联键盘，仅随 `/start`、首次私聊欢迎和新成员欢迎发送。TRON 功能仅进行只读查询，不包含私钥、签名、转账、链上授权或支付执行。
 
 机器人列表的“克隆”操作只复制欢迎配置和按钮。克隆结果默认停用，编辑时可录入自己的令牌。`POST /api/bots/{id}/clone/` 已预留 `billing_plan` 字段和计费状态返回，当前不执行收费或支付。
+
+## 开发与维护
+
+新增功能和提交评审遵循 [项目开发规范](docs/development-standards.md)。现有代码的审查结果、改造顺序和验收条件见 [重构计划](docs/refactor-plan.md)。涉及 API 的变更同步更新 [后端 API 契约](docs/backend-api.md) 和前端调用。
 
 ## 验证
 

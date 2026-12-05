@@ -10,6 +10,7 @@ dependencies = [
     "django-filter>=25.1,<26",
     "python-dotenv>=1.1,<2",
     "telethon>=1.43,<2",
+    "redis>=7,<8",
 ]
 
 [tool.uv]

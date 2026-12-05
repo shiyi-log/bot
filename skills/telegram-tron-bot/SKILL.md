@@ -9,7 +9,7 @@ Work from the repository root. Keep Django at the root and Vben under `frontend/
 
 ## Workflow
 
-1. Read `README.md`, `docs/backend-api.md`, `CHANGELOG.md`, and `git status --short` before editing.
+1. Read `README.md`, `docs/development-standards.md`, `docs/backend-api.md`, `CHANGELOG.md`, and `git status --short` before editing. Check `docs/refactor-plan.md` before extending a listed workflow.
 2. Preserve the API contract. Update backend serializers, `docs/backend-api.md`, frontend types, and callers together when a contract changes.
 3. Keep Telegram and TRON network access fail-closed. Unit tests must use fake transports/providers. Encrypt bot tokens at rest with the project encryption helper. Never put real bot tokens or TRON API keys in source, logs, fixtures, API responses, or commits.
 4. Treat Telegram IDs as 64-bit values. Persist only public update fields needed by the application.

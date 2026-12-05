@@ -1,0 +1,44 @@
+# 现有代码重构计划
+
+审查基线为 2026-12-05（Asia/Shanghai）本地 `main` 的 `901fb7f`。范围包含 Django API、Telegram 两类运行路径、TRON 读操作和 Vben 管理页。基线 117 项 Django 离线测试、系统检查和迁移漂移检查通过。Redis 仪表盘缓存已接入，以下 P1、P2 项仍待实施。
+
+保留现有 Django 单应用、Vben、API 路由和数据约束。应继续使用假传输测试、独立网络开关、Telegram 登录尝试比对、TRON 每块原子写入，以及机器人列表现有的请求版本保护。优先级依据实际影响。P1 会影响状态、数据或操作对象，P2 降低下一次功能变更的复杂度。
+
+## P1 · 先修复行为
+
+| 项目 | 当前证据 | 改造与验收 |
+| --- | --- | --- |
+| Telegram 账号会话检查 | [账号 ViewSet 的 `check`](../botcore/views.py#L342) 只检查是否有会话字符串。使用内存 SQLite 和假 Telethon 复现 `code_sent` 和 `password_required` 被调用检查并转为 `session_expired`。契约只允许检查 `logged_in`。 | 入口按状态拒绝，保留现有已登录状态的刷新语义。验收覆盖所有账号状态，临时状态返回 400、假客户端未调用且可以续登，已登录的授权与失效路径均可验证。 |
+| Telegram 消息重试与去重 | [`handle_update`](../botcore/services/telegram.py#L189) 先写用户、群组及成员，再发送回复。[轮询循环](../botcore/management/commands/run_bot.py#L153) 在处理返回后推进 offset。假传输复现一次 `/start` 回复超时后重放，用户计数变成 2。 | 先固定按机器人与 `update_id` 的写入幂等方案，再定义发送失败和结果未知时的重试行为。验收覆盖同条更新重放、跨机器人相同 ID、多人欢迎部分发送失败，以及重启或重试后的用户、群组、成员计数。外部发送存在结果未知窗口，验收以已记录的重试语义为准。 |
+| TRON 手动与定时快照并发 | [`apply_snapshot`](../botcore/services/tron.py#L463) 用调用方携带的旧实例比较资源、写回快照。内存 SQLite 用两份旧实例复现同一资源提醒重复创建，以及扫描器更新后的权限被旧快照覆盖。 | 手动和定时入口共用快照持久化服务。写入时重读状态，明确资源和权限字段各自的更新条件，沿用数据库现有约束。验收覆盖重复快照只创建一条有效提醒、静默基线、扫描权限不被旧值覆盖、写入失败回滚。 |
+| Vben 选项与并发响应 | [按钮页](../frontend/apps/web-antd/src/views/telegram/buttons/index.vue#L83) 只加载首 100 个机器人，路由指定的机器人缺失时回退到第一项，[新增按钮](../frontend/apps/web-antd/src/views/telegram/buttons/index.vue#L128) 会沿用该选择。[成员筛选](../frontend/apps/web-antd/src/views/telegram/group-members/index.vue#L83) 也仅读首批选项。多处列表直接应用异步回包，可从代码看出旧请求覆盖新状态的路径。 | 按精确 ID 恢复路由选择并支持分页搜索，明确无效 ID 的反馈，写请求绑定已验证目标。复用 [机器人页请求版本判断](../frontend/apps/web-antd/src/views/telegram/bots/index.vue#L110)。验收包含第 101 条记录、无效 ID、逆序回包和保存目标一致性，覆盖 rows、total 与 loading。 |
+
+## P2 · 拆分反复变化的职责
+
+| 项目 | 改造范围与验收 |
+| --- | --- |
+| Telegram 账号应用服务 | 会话检查契约修复后，从 [账号 ViewSet](../botcore/views.py#L99) 分批提取请求校验、登录状态步骤和事务边界。View 保留 HTTP 错误映射，Telethon 适配层保留连接与外部错误处理。验收冻结成功响应、409 旧尝试冲突、验证码/二级密码续登、失效回写和敏感字段省略。 |
+| Telegram 消息与轮询职责 | 去重与回复重试语义落地后，按需把更新识别、数据库变更和回复生成拆成可单独测试的阶段。`run_bot` 保留启动、身份检查、循环、退出与控制台日志。验收保留 `/start`、`/id`、`/chatid`、欢迎按钮、成员采集边界和令牌切换时仅一份有效轮询。 |
+| TRON 配置与事务 | 手动检查、[监控命令](../botcore/management/commands/monitor_tron.py#L16) 和[扫块命令](../botcore/management/commands/scan_tron_blocks.py#L18) 重复解析开关、凭据和 provider 配置。先在 TRON 域内合并这一段，保留入口各自的启用条件。随后评估把[扫块的网络读取](../botcore/services/tron.py#L398) 移出写事务，提交前复核游标。验收覆盖凭据优先级、密钥轮换、重跑不重复、每块回滚、游标不倒退和 256 位精度。 |
+| Vben 页面状态与类型 | [账号页](../frontend/apps/web-antd/src/views/telegram/accounts/index.vue#L160) 同时处理列表、三步登录与续登，[机器人页](../frontend/apps/web-antd/src/views/telegram/bots/index.vue#L183) 同时处理列表、令牌三态和启停。先提取各自的流程，保留单独错误反馈。将类型和请求按 Telegram Bot、账号、TRON 的实际改动渐进拆分，原入口可在迁移期间转发。验收续登、409、保存失败、令牌省略/替换/清除以及启停只更新 `enabled`。 |
+
+## 扩展入口与运行日志落地
+
+| 项目 | 改造范围与验收 |
+| --- | --- |
+| 管理功能按域接入 | 保留后端 [`/api/`](../config/urls.py) 和现有 [DRF 注册](../botcore/urls.py)。随第一个需要独立演进的新域增加独立路由。前端 [`routes/index.ts`](../frontend/apps/web-antd/src/router/routes/index.ts) 目前仅加载 `admin.ts`，届时明确注册该域或限定本项目目录。验收现有菜单、直接访问、刷新、授权和原 API 路由名，并验证新域可独立注册。 |
+| Telegram 命令和后台任务 | P1 处理重放语义后，用下一个真实命令验证 `handle_update` 的解析与分派边界。随新任务增加独立入口，原有 Telegram 和 TRON 启动参数、网络闸门与退出行为保留。验收新功能接线局限在所属域和现有注册点。 |
+| 统一运行日志 | 逐步迁移 `run_bot`、TRON 命令和启动器自有输出到 [运行日志规范](development-standards.md#运行日志) 的级别、稳定事件名和单行格式。Django 的 `botcore` logger 配置已用于新仪表盘缓存日志。验收 PyCharm 普通 Run 可见启停、真实处理和启动成功后的公开身份，空轮询仅在调试级，失败可定位且脱敏，既有 CLI 参数和子进程退出语义保持兼容。 |
+
+## Redis 接入阶段
+
+1. 已在仪表盘接入可选缓存，保存可重算统计 10 秒。开关与机器人总数仍实时查询。默认直接查库，启用后 Redis 不可用时回退数据库。详情见 [本地配置](../README.md#可选-redis-缓存) 和 [接口契约](backend-api.md#dashboard)。
+2. 在实际使用环境观察查询量、缓存命中、允许的陈旧时间和 Redis 故障时的回退开销，再决定是否推广至其他只读数据。其他用法按真实需求单开 PR。队列和分布式协调在任务处理语义稳定后单独评估，数据库继续承担去重、状态和游标的持久化。
+
+## 执行顺序
+
+1. 先提交可稳定复现缺陷的离线测试，再提交行为修复。优先修会话状态与按钮操作目标。消息去重和 TRON 快照需要先确认并发与失败语义，各自独立 PR。
+2. 完成对应 P1 后，再拆其业务流程与事务边界。新功能沿已明确的入口扩展，并用真实功能验证路由或分派拆分。日志统一可单独提交，避免与业务语义修复混在一起。
+3. 每个 PR 写明来源证据、当前行为、修改范围和验收结果。兼容性改动按 [开发规范](development-standards.md) 约定迁移及回退。完成后在本页或 [项目台账](project-ledger.md) 添加 PR 和验证证据。
+
+生产认证是公开部署前的独立前置事项。当前 Django 默认 `AllowAny` 与 Vben `local-starter` 仅供本地开发，具体角色、授权和迁移方案沿用 [版本记录中的待定事项](version-record.md)。
