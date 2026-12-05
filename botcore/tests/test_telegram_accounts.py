@@ -570,7 +570,7 @@ class TelegramAccountApiTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.runtime_preflight = patch(
-            "botcore.views.telegram_account_service.validate_runtime_configuration",
+            "botcore.services.telegram_accounts.validate_runtime_configuration",
         )
         self.runtime_preflight.start()
         self.addCleanup(self.runtime_preflight.stop)
@@ -654,7 +654,7 @@ class TelegramAccountApiTests(TestCase):
         self.assertEqual(generic_create.status_code, 405)
         self.assertEqual(generic_update.status_code, 405)
 
-        with patch("botcore.views.telegram_account_service") as service:
+        with patch("botcore.services.telegram_account_login.telegram_accounts") as service:
             deleted = self.client.delete(f"/api/telegram-accounts/{account.pk}/")
 
         self.assertEqual(deleted.status_code, 204)
@@ -720,7 +720,7 @@ class TelegramAccountApiTests(TestCase):
             phone_code_hash="fake-phone-code-hash",
             session_string="fake-session-string",
         )
-        with patch("botcore.views.telegram_account_service.send_login_code", return_value=result) as send:
+        with patch("botcore.services.telegram_accounts.send_login_code", return_value=result) as send:
             created = self.client.post("/api/telegram-accounts/login/start/", {
                 "phone": "+1 (202) 555-0100",
                 "label": "Primary",
@@ -764,10 +764,10 @@ class TelegramAccountApiTests(TestCase):
             {"ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0"},
             clear=False,
         ), patch(
-            "botcore.views.telegram_account_service.validate_runtime_configuration",
+            "botcore.services.telegram_accounts.validate_runtime_configuration",
             wraps=validate_runtime_configuration,
         ), patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
         ) as send:
             responses = [
                 self.client.post("/api/telegram-accounts/login/start/", {
@@ -798,10 +798,10 @@ class TelegramAccountApiTests(TestCase):
             },
             clear=False,
         ), patch(
-            "botcore.views.telegram_account_service.validate_runtime_configuration",
+            "botcore.services.telegram_accounts.validate_runtime_configuration",
             wraps=validate_runtime_configuration,
         ), patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
         ) as send:
             response = self.client.post("/api/telegram-accounts/login/start/", {
                 "phone": "+12025550100",
@@ -829,13 +829,13 @@ class TelegramAccountApiTests(TestCase):
             session_string="fake-session-string",
         )
         with patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
             return_value=result,
         ) as send, patch(
-            "botcore.views.TelegramLoginAccount.objects.select_for_update",
+            "botcore.services.telegram_account_login.TelegramLoginAccount.objects.select_for_update",
             return_value=locked_queryset,
         ), patch(
-            "botcore.views.TelegramLoginAccount.objects.create",
+            "botcore.services.telegram_account_login.TelegramLoginAccount.objects.create",
             side_effect=IntegrityError,
         ):
             response = self.client.post("/api/telegram-accounts/login/start/", {
@@ -860,10 +860,10 @@ class TelegramAccountApiTests(TestCase):
 
         locked_queryset.filter.return_value.first.side_effect = locked_first
         with patch(
-            "botcore.views.TelegramLoginAccount.objects.select_for_update",
+            "botcore.services.telegram_account_login.TelegramLoginAccount.objects.select_for_update",
             return_value=locked_queryset,
         ), patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
         ) as send:
             response = self.client.post("/api/telegram-accounts/login/start/", {
                 "phone": account.phone,
@@ -880,10 +880,10 @@ class TelegramAccountApiTests(TestCase):
             session_string="fake-session-string",
         )
         with patch(
-            "botcore.views.TelegramLoginAccount.objects.create",
+            "botcore.services.telegram_account_login.TelegramLoginAccount.objects.create",
             side_effect=OperationalError("database is locked"),
         ), patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
             return_value=result,
         ) as send:
             response = self.client.post("/api/telegram-accounts/login/start/", {
@@ -897,7 +897,7 @@ class TelegramAccountApiTests(TestCase):
 
     def test_start_non_lock_database_error_is_not_disguised_as_conflict(self):
         with patch(
-            "botcore.views.TelegramLoginAccount.objects.create",
+            "botcore.services.telegram_account_login.TelegramLoginAccount.objects.create",
             side_effect=OperationalError("disk I/O error"),
         ), self.assertRaises(OperationalError):
             self.client.post("/api/telegram-accounts/login/start/", {
@@ -915,7 +915,7 @@ class TelegramAccountApiTests(TestCase):
             session_string="fake-final-session",
             user=TelegramUserInfo(10001, "fake_user", "Fake", "Account"),
         )
-        with patch("botcore.views.telegram_account_service.sign_in_with_code", return_value=result) as sign_in:
+        with patch("botcore.services.telegram_accounts.sign_in_with_code", return_value=result) as sign_in:
             response = self.client.post("/api/telegram-accounts/login/code/", {
                 "account_id": account.pk,
                 "code": "00000",
@@ -950,7 +950,7 @@ class TelegramAccountApiTests(TestCase):
             user=TelegramUserInfo(10001, "fake_user", "Fake", "Account"),
         )
         with patch(
-            "botcore.views.telegram_account_service.sign_in_with_code",
+            "botcore.services.telegram_accounts.sign_in_with_code",
             return_value=password_required,
         ):
             code_response = self.client.post("/api/telegram-accounts/login/code/", {
@@ -965,7 +965,7 @@ class TelegramAccountApiTests(TestCase):
         self.assertEqual(account.session_string_plain, "fake-password-session")
 
         with patch(
-            "botcore.views.telegram_account_service.sign_in_with_password",
+            "botcore.services.telegram_accounts.sign_in_with_password",
             return_value=completed,
         ) as sign_in:
             password_response = self.client.post("/api/telegram-accounts/login/password/", {
@@ -991,7 +991,7 @@ class TelegramAccountApiTests(TestCase):
             authorized=True,
             user=TelegramUserInfo(10001, "refreshed", "New", "Name"),
         )
-        with patch("botcore.views.telegram_account_service.check_session", return_value=authorized):
+        with patch("botcore.services.telegram_accounts.check_session", return_value=authorized):
             response = self.client.post(f"/api/telegram-accounts/{account.pk}/check/")
 
         self.assertEqual(response.status_code, 200)
@@ -1000,7 +1000,7 @@ class TelegramAccountApiTests(TestCase):
         self.assert_response_has_no_secrets(response.data)
 
         with patch(
-            "botcore.views.telegram_account_service.check_session",
+            "botcore.services.telegram_accounts.check_session",
             return_value=SessionCheckResult(authorized=False),
         ):
             response = self.client.post(f"/api/telegram-accounts/{account.pk}/check/")
@@ -1020,7 +1020,7 @@ class TelegramAccountApiTests(TestCase):
         )
 
         with patch(
-            "botcore.views.telegram_account_service.check_session",
+            "botcore.services.telegram_accounts.check_session",
             side_effect=error,
         ):
             response = self.client.post(f"/api/telegram-accounts/{account.pk}/check/")
@@ -1030,6 +1030,67 @@ class TelegramAccountApiTests(TestCase):
         self.assertEqual(response.data["status"], TelegramLoginAccount.Status.SESSION_EXPIRED)
         self.assertIn("会话已失效", response.data["last_error"])
         self.assert_response_has_no_secrets(response.data)
+
+    def test_check_requires_a_decryptable_session_for_logged_in_account(self):
+        account = self.create_account(status=TelegramLoginAccount.Status.LOGGED_IN)
+        original = self._account_state(account)
+
+        with patch("botcore.services.telegram_accounts.check_session") as check_session:
+            response = self.client.post(f"/api/telegram-accounts/{account.pk}/check/")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["detail"], "登录会话不存在，请重新登录。")
+        check_session.assert_not_called()
+        account.refresh_from_db()
+        self.assertEqual(self._account_state(account), original)
+        self.assertIsNone(account.last_checked_at)
+
+    def test_check_rejects_non_logged_in_states_without_opening_telegram(self):
+        BotSettings.objects.create(telegram_api_id="123456", telegram_api_hash="fake-api-hash")
+        fake_client = FakeTelegramClient(authorized=False)
+        for index, account_status in enumerate(TelegramLoginAccount.Status):
+            if account_status == TelegramLoginAccount.Status.LOGGED_IN:
+                continue
+            with self.subTest(account_status=account_status), patch.dict(
+                os.environ, {"ENABLE_TELEGRAM_ACCOUNT_NETWORK": "1"},
+            ), patch(
+                "botcore.services.telegram_accounts.create_telegram_client",
+                return_value=fake_client,
+            ) as create_client:
+                account = self.create_account(
+                    phone=f"+1202555010{index}",
+                    status=account_status,
+                    session_string="fake-session-string",
+                    phone_code_hash="fake-phone-code-hash",
+                    last_error="Original error",
+                )
+                original = self._account_state(account)
+
+                response = self.client.post(f"/api/telegram-accounts/{account.pk}/check/")
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("logged_in", response.data["detail"])
+                self.assert_response_has_no_secrets(response.data)
+                create_client.assert_not_called()
+                account.refresh_from_db()
+                self.assertEqual(self._account_state(account), original)
+                self.assertIsNone(account.last_checked_at)
+
+                if account_status == TelegramLoginAccount.Status.CODE_SENT:
+                    resumed = self.client.post("/api/telegram-accounts/login/code/", {
+                        "account_id": account.pk,
+                        "code": "00000",
+                    }, format="json")
+                elif account_status == TelegramLoginAccount.Status.PASSWORD_REQUIRED:
+                    resumed = self.client.post("/api/telegram-accounts/login/password/", {
+                        "account_id": account.pk,
+                        "password": "fake-secret-password",
+                    }, format="json")
+                else:
+                    continue
+                self.assertEqual(resumed.status_code, 200)
+                self.assertEqual(resumed.data["next_step"], "complete")
+                self.assert_response_has_no_secrets(resumed.data)
 
     def test_login_actions_validate_input_state_and_session_before_service_calls(self):
         pending = self.create_account()
@@ -1041,7 +1102,7 @@ class TelegramAccountApiTests(TestCase):
             phone="+12025550102",
             status=TelegramLoginAccount.Status.PASSWORD_REQUIRED,
         )
-        with patch("botcore.views.telegram_account_service") as service:
+        with patch("botcore.services.telegram_account_login.telegram_accounts") as service:
             responses = [
                 self.client.post("/api/telegram-accounts/login/start/", {"phone": "invalid"}, format="json"),
                 self.client.post("/api/telegram-accounts/login/code/", {"account_id": pending.pk, "code": "1"}, format="json"),
@@ -1074,7 +1135,7 @@ class TelegramAccountApiTests(TestCase):
         ]
         for error, expected_status in cases:
             with self.subTest(error=error.code), patch(
-                "botcore.views.telegram_account_service.sign_in_with_code",
+                "botcore.services.telegram_accounts.sign_in_with_code",
                 side_effect=error,
             ):
                 response = self.client.post("/api/telegram-accounts/login/code/", {
@@ -1087,6 +1148,47 @@ class TelegramAccountApiTests(TestCase):
             self.assertNotIn("fake-secret-code", str(response.data))
             account.refresh_from_db()
             self.assertLessEqual(len(account.last_error), 500)
+
+    def test_invalid_login_results_keep_the_current_step_resumable(self):
+        invalid_results = (
+            (
+                TelegramLoginAccount.Status.CODE_SENT,
+                "code",
+                {"code": "fake-secret-code"},
+                LoginResult(requires_password=False, session_string="fake-stale-session"),
+            ),
+            (
+                TelegramLoginAccount.Status.PASSWORD_REQUIRED,
+                "password",
+                {"password": "fake-secret-password"},
+                LoginResult(requires_password=True, session_string="fake-stale-session"),
+            ),
+        )
+        for index, (account_status, step, payload, result) in enumerate(invalid_results):
+            with self.subTest(step=step):
+                account = self.create_account(
+                    phone=f"+1202555010{index}",
+                    status=account_status,
+                    phone_code_hash="fake-phone-code-hash" if step == "code" else "",
+                    session_string="fake-session-string",
+                )
+                with patch(
+                    f"botcore.services.telegram_accounts.sign_in_with_{step}",
+                    return_value=result,
+                ):
+                    response = self.client.post(f"/api/telegram-accounts/login/{step}/", {
+                        "account_id": account.pk,
+                        **payload,
+                    }, format="json")
+
+                self.assertEqual(response.status_code, 502)
+                self.assert_response_has_no_secrets(response.data)
+                account.refresh_from_db()
+                self.assertEqual(account.status, account_status)
+                self.assertEqual(account.session_string_plain, "fake-session-string")
+                self.assertEqual(account.phone_code_hash_plain, "fake-phone-code-hash" if step == "code" else "")
+                self.assertEqual(account.last_error, response.data["detail"])
+                self.assertIsNone(account.last_checked_at)
 
     def test_late_code_error_cannot_overwrite_new_login_attempt(self):
         account = self.create_account(
@@ -1104,7 +1206,7 @@ class TelegramAccountApiTests(TestCase):
             raise TelegramAccountError("旧验证码错误。", code="invalid_code")
 
         with patch(
-            "botcore.views.telegram_account_service.sign_in_with_code",
+            "botcore.services.telegram_accounts.sign_in_with_code",
             side_effect=late_error,
         ):
             response = self.client.post("/api/telegram-accounts/login/code/", {
@@ -1134,7 +1236,7 @@ class TelegramAccountApiTests(TestCase):
             raise TelegramAccountError("迟到的网络错误。", code="network_error")
 
         with patch(
-            "botcore.views.telegram_account_service.check_session",
+            "botcore.services.telegram_accounts.check_session",
             side_effect=late_error,
         ):
             response = self.client.post(f"/api/telegram-accounts/{account.pk}/check/")
@@ -1170,7 +1272,7 @@ class TelegramAccountApiTests(TestCase):
             return successful_result
 
         with patch(
-            "botcore.views.telegram_account_service.sign_in_with_code",
+            "botcore.services.telegram_accounts.sign_in_with_code",
             side_effect=overlapping_sign_in,
         ):
             response = self.client.post("/api/telegram-accounts/login/code/", {
@@ -1191,7 +1293,7 @@ class TelegramAccountApiTests(TestCase):
             code="network_disabled",
         )
         with patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
             side_effect=network_disabled,
         ):
             start_response = self.client.post("/api/telegram-accounts/login/start/", {
@@ -1215,7 +1317,7 @@ class TelegramAccountApiTests(TestCase):
             code="invalid_password",
         )
         with patch(
-            "botcore.views.telegram_account_service.sign_in_with_password",
+            "botcore.services.telegram_accounts.sign_in_with_password",
             side_effect=invalid_password,
         ):
             password_response = self.client.post("/api/telegram-accounts/login/password/", {
@@ -1234,16 +1336,21 @@ class TelegramAccountApiTests(TestCase):
             "无法连接 Telegram，请稍后重试。",
             code="network_error",
         )
+        logged_in_account = self.create_account(
+            phone="+12025550102",
+            status=TelegramLoginAccount.Status.LOGGED_IN,
+            session_string="fake-session-string",
+        )
         with patch(
-            "botcore.views.telegram_account_service.check_session",
+            "botcore.services.telegram_accounts.check_session",
             side_effect=network_error,
         ):
-            check_response = self.client.post(f"/api/telegram-accounts/{account.pk}/check/")
+            check_response = self.client.post(f"/api/telegram-accounts/{logged_in_account.pk}/check/")
 
         self.assertEqual(check_response.status_code, 502)
-        account.refresh_from_db()
-        self.assertEqual(account.status, TelegramLoginAccount.Status.PASSWORD_REQUIRED)
-        self.assertIn("无法连接", account.last_error)
+        logged_in_account.refresh_from_db()
+        self.assertEqual(logged_in_account.status, TelegramLoginAccount.Status.LOGGED_IN)
+        self.assertIn("无法连接", logged_in_account.last_error)
         self.assert_response_has_no_secrets(check_response.data)
 
     def test_stale_code_request_cannot_overwrite_newer_state(self):
@@ -1264,7 +1371,7 @@ class TelegramAccountApiTests(TestCase):
             )
 
         with patch(
-            "botcore.views.telegram_account_service.sign_in_with_code",
+            "botcore.services.telegram_accounts.sign_in_with_code",
             side_effect=stale_result,
         ):
             response = self.client.post("/api/telegram-accounts/login/code/", {
@@ -1296,7 +1403,7 @@ class TelegramAccountApiTests(TestCase):
             )
 
         with patch(
-            "botcore.views.telegram_account_service.sign_in_with_code",
+            "botcore.services.telegram_accounts.sign_in_with_code",
             side_effect=stale_result,
         ):
             response = self.client.post("/api/telegram-accounts/login/code/", {
@@ -1320,7 +1427,7 @@ class TelegramAccountApiTests(TestCase):
             )
 
         with patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
             side_effect=delete_then_succeed,
         ):
             response = self.client.post("/api/telegram-accounts/login/start/", {
@@ -1336,7 +1443,7 @@ class TelegramAccountApiTests(TestCase):
             raise TelegramAccountError("无法连接 Telegram，请稍后重试。", code="network_error")
 
         with patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
             side_effect=delete_then_fail,
         ):
             response = self.client.post("/api/telegram-accounts/login/start/", {
@@ -1369,7 +1476,7 @@ class TelegramAccountApiTests(TestCase):
                     )
 
                 with patch(
-                    f"botcore.views.telegram_account_service.{service_name}",
+                    f"botcore.services.telegram_accounts.{service_name}",
                     side_effect=delete_then_succeed,
                 ):
                     response = self.client.post(
@@ -1393,7 +1500,7 @@ class TelegramAccountApiTests(TestCase):
             raise TelegramAccountError("验证码错误，请重新输入。", code="invalid_code")
 
         with patch(
-            "botcore.views.telegram_account_service.sign_in_with_code",
+            "botcore.services.telegram_accounts.sign_in_with_code",
             side_effect=delete_then_code_error,
         ):
             code_response = self.client.post("/api/telegram-accounts/login/code/", {
@@ -1412,7 +1519,7 @@ class TelegramAccountApiTests(TestCase):
             return SessionCheckResult(authorized=False)
 
         with patch(
-            "botcore.views.telegram_account_service.check_session",
+            "botcore.services.telegram_accounts.check_session",
             side_effect=delete_then_check_result,
         ):
             check_response = self.client.post(
@@ -1433,7 +1540,7 @@ class TelegramAccountApiTests(TestCase):
             )
 
         with patch(
-            "botcore.views.telegram_account_service.check_session",
+            "botcore.services.telegram_accounts.check_session",
             side_effect=delete_then_unauthorized,
         ):
             unauthorized_response = self.client.post(
@@ -1463,7 +1570,7 @@ class TelegramAccountStartTransactionTests(TransactionTestCase):
     def setUp(self):
         self.client = APIClient()
         self.runtime_preflight = patch(
-            "botcore.views.telegram_account_service.validate_runtime_configuration",
+            "botcore.services.telegram_accounts.validate_runtime_configuration",
         )
         self.runtime_preflight.start()
         self.addCleanup(self.runtime_preflight.stop)
@@ -1489,7 +1596,7 @@ class TelegramAccountStartTransactionTests(TransactionTestCase):
             )
 
         with patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
             side_effect=send_code,
         ) as send:
             response = self.client.post("/api/telegram-accounts/login/start/", {
@@ -1515,7 +1622,7 @@ class TelegramAccountStartTransactionTests(TransactionTestCase):
             )
 
         with patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
             side_effect=replace_attempt,
         ):
             response = self.client.post("/api/telegram-accounts/login/start/", {
@@ -1544,7 +1651,7 @@ class TelegramAccountStartTransactionTests(TransactionTestCase):
         )
 
         with patch(
-            "botcore.views.telegram_account_service.send_login_code",
+            "botcore.services.telegram_accounts.send_login_code",
             return_value=result,
         ) as send:
             response = self.client.post("/api/telegram-accounts/login/start/", {
