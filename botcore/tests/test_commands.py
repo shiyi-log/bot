@@ -12,7 +12,7 @@ from rest_framework.test import APIClient
 from botcore.crypto import encrypt_text
 from botcore.management.commands.run_bot import BotPoller, Command
 from botcore.models import TelegramBot
-from botcore.services.telegram import UpdateResult
+from botcore.services.telegram import TelegramBotIdentity, UpdateResult
 
 
 class FailClosedCommandTests(TestCase):
@@ -186,6 +186,11 @@ class PendingPoll:
         self.release = threading.Event()
         self.thread = None
         self.updates = updates
+        self.identity_checks = 0
+
+    def get_me(self):
+        self.identity_checks += 1
+        return TelegramBotIdentity(12345678901, "Pending bot", "pending_bot")
 
     def get_updates(self, offset, timeout):
         self.thread = threading.current_thread()
@@ -203,6 +208,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         update = {"update_id": 17}
         handle_update.return_value = UpdateResult(user_id=54321, replies_sent=1, command="/id")
         transport = transport_class.return_value
+        transport.get_me.return_value = TelegramBotIdentity(12345678901, "Public\nBot", "public_bot")
 
         def get_updates(offset, timeout):
             if transport.get_updates.call_count == 1:
@@ -215,10 +221,62 @@ class TelegramBotSupervisorTests(TransactionTestCase):
 
         Command(stdout=stdout, stderr=StringIO())._poll_forever(poller, timeout=1)
 
-        self.assertEqual(transport.get_updates.call_args_list, [call(offset=None, timeout=1), call(offset=18, timeout=1)])
+        self.assertEqual(transport.method_calls, [
+            call.get_me(), call.get_updates(offset=None, timeout=0), call.get_updates(offset=18, timeout=1),
+        ])
         handle_update.assert_called_once_with(update, transport, bot=bot)
-        self.assertIn(f"机器人 #{bot.pk} 已处理 /id，发送 1 条回复。", stdout.getvalue())
+        startup, processed, _ = stdout.getvalue().splitlines()
+        self.assertEqual(
+            startup,
+            f"[机器人] 机器人 #{bot.pk} 启动成功，名称 'Public\\nBot'，"
+            "用户名 '@public_bot'，Telegram ID 12345678901。",
+        )
+        self.assertIn(f"机器人 #{bot.pk} 已处理 /id，发送 1 条回复。", processed)
         self.assertNotIn("[机器人调试]", stdout.getvalue())
+
+    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    def test_startup_retries_until_identity_and_polling_are_confirmed(self, transport_class):
+        bot = TelegramBot.objects.create(name="Local config name")
+        token = "fake-token-for-startup-retry"
+        poller = BotPoller(bot, token)
+        transport = transport_class.return_value
+        stdout, stderr = StringIO(), StringIO()
+        command = Command(stdout=stdout, stderr=stderr)
+        transport.get_me.side_effect = [
+            HTTPError(f"https://example.test/bot{token}/getMe", 401, "test detail", None, None),
+            TelegramBotIdentity(12345678901, "Public Bot", None),
+        ]
+
+        def get_updates(offset, timeout):
+            if transport.get_updates.call_count == 1:
+                raise HTTPError(f"https://example.test/bot{token}/getUpdates", 409, "test detail", None, None)
+            if transport.get_updates.call_count == 4:
+                poller.stop_event.set()
+            return []
+
+        def wait_before_retry(seconds):
+            self.assertNotIn("启动成功", stdout.getvalue())
+            return False
+
+        transport.get_updates.side_effect = get_updates
+        with patch.object(poller.stop_event, "wait", side_effect=wait_before_retry) as retry:
+            command._poll_forever(poller, timeout=30)
+
+        self.assertEqual(retry.call_args_list, [call(5), call(5)])
+        self.assertEqual(transport.method_calls, [
+            call.get_me(), call.get_me(),
+            call.get_updates(offset=None, timeout=0), call.get_updates(offset=None, timeout=0),
+            call.get_updates(offset=None, timeout=30), call.get_updates(offset=None, timeout=30),
+        ])
+        self.assertEqual(stdout.getvalue().count("启动成功"), 1)
+        self.assertIn("名称 'Public Bot'，用户名 未设置，Telegram ID 12345678901", stdout.getvalue())
+        self.assertIn("启动检查失败（HTTP 401）", stderr.getvalue())
+        self.assertIn("启动检查失败（HTTP 409）", stderr.getvalue())
+        self.assertNotIn(token, stdout.getvalue() + stderr.getvalue())
+        self.assertNotIn("test detail", stderr.getvalue())
+        bot.refresh_from_db()
+        self.assertEqual(bot.name, "Local config name")
+        self.assertIsNone(bot.telegram_id)
 
     @patch("botcore.management.commands.run_bot.handle_update")
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
@@ -313,16 +371,14 @@ class TelegramBotSupervisorTests(TransactionTestCase):
 
         self.assertTrue(stop.is_set())
         self.assertFalse(rotated.thread.is_alive())
+        self.assertEqual([poll.identity_checks for poll in polls], [1, 1, 1])
         handle_update.assert_not_called()
         self.assertEqual(stdout.getvalue().splitlines(), [
             "当前没有可轮询的机器人，正在等待启用并配置可用令牌。",
-            f"机器人 #{bot.pk} 已开始轮询。",
             f"正在停止机器人 #{bot.pk} 的轮询。机器人已停用、已删除或没有可用令牌。",
             f"机器人 #{bot.pk} 的轮询已停止。",
-            f"机器人 #{bot.pk} 已开始轮询。",
             f"机器人 #{bot.pk} 的令牌已变更，轮询将在旧线程退出后重启。",
             f"机器人 #{bot.pk} 的轮询已停止。",
-            f"机器人 #{bot.pk} 已开始轮询。",
             f"机器人 #{bot.pk} 的轮询已停止。",
         ])
         logs = stdout.getvalue() + stderr.getvalue()

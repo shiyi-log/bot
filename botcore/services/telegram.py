@@ -35,6 +35,13 @@ class TelegramTransport(Protocol):
     def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]: ...
 
 
+@dataclass(frozen=True)
+class TelegramBotIdentity:
+    telegram_id: int
+    name: str
+    username: str | None
+
+
 class TelegramBotAPITransport:
     def __init__(self, token: str, api_base: str = "https://api.telegram.org"):
         self.base_url = f"{api_base.rstrip('/')}/bot{token}"
@@ -63,6 +70,24 @@ class TelegramBotAPITransport:
         if offset is not None:
             payload["offset"] = offset
         return self._request("getUpdates", payload) or []
+
+    def get_me(self) -> TelegramBotIdentity:
+        profile = self._request("getMe", {})
+        if not isinstance(profile, dict) or profile.get("is_bot") is not True:
+            raise ValueError("Invalid Telegram bot profile")
+        telegram_id = profile.get("id")
+        first_name = profile.get("first_name")
+        last_name = profile.get("last_name") or ""
+        username = profile.get("username")
+        if (
+            type(telegram_id) is not int or telegram_id <= 0
+            or not isinstance(first_name, str) or not first_name.strip()
+            or not isinstance(last_name, str)
+            or (username is not None and not isinstance(username, str))
+        ):
+            raise ValueError("Invalid Telegram bot profile")
+        name = f"{first_name} {last_name}".strip()
+        return TelegramBotIdentity(telegram_id, name, username or None)
 
 
 @dataclass(frozen=True)

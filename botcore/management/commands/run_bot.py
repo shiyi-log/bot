@@ -126,15 +126,28 @@ class Command(BaseCommand):
     def _poll_forever(self, poller: BotPoller, timeout: int) -> None:
         stop_event = poller.stop_event
         offset = None
+        identity = None
+        ready = False
         try:
             transport = TelegramBotAPITransport(poller.token)
-            self.stdout.write(f"机器人 #{poller.bot.id} 已开始轮询。")
-            self.stdout.flush()
             while not stop_event.is_set():
                 try:
-                    updates = self._get_updates(transport, poller.bot.id, offset, timeout)
+                    if identity is None:
+                        identity = transport.get_me()
+                        if stop_event.is_set():
+                            return
+                    # An immediate first request confirms polling before the normal long polls.
+                    updates = self._get_updates(transport, poller.bot.id, offset, timeout if ready else 0)
                     if stop_event.is_set():
                         return
+                    if not ready:
+                        username = repr(f"@{identity.username}") if identity.username else "未设置"
+                        self.stdout.write(
+                            f"[机器人] 机器人 #{poller.bot.id} 启动成功，"
+                            f"名称 {identity.name!r}，用户名 {username}，Telegram ID {identity.telegram_id}。"
+                        )
+                        self.stdout.flush()
+                        ready = True
                     if updates:
                         close_old_connections()
                     started = time.monotonic()
@@ -146,8 +159,9 @@ class Command(BaseCommand):
                         offset = int(update["update_id"]) + 1
                     self._log_batch_result(poller.bot.id, len(updates), replies, started)
                 except Exception as exc:
+                    action = "轮询" if ready else "启动检查"
                     self.stderr.write(
-                        f"机器人 #{poller.bot.id} 轮询失败（{error_summary(exc)}），将在 5 秒后重试。"
+                        f"机器人 #{poller.bot.id} {action}失败（{error_summary(exc)}），将在 5 秒后重试。"
                     )
                     stop_event.wait(5)
         finally:
