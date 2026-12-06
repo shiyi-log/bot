@@ -1,6 +1,7 @@
 import { initPreferences, updatePreferences } from '@vben/preferences';
 import { unmountGlobalLoading } from '@vben/utils';
 
+import consoleMark from './assets/console-mark.png';
 import { overridesPreferences, preferencesExtension } from './preferences';
 
 /**
@@ -19,8 +20,11 @@ async function initApplication() {
     namespace,
     overrides: overridesPreferences,
   });
-  // Keep existing cached preferences from restoring an unlimited tab history.
+  // The entry point and brand belong to the app. Cached theme and layout choices
+  // remain user preferences.
   updatePreferences({
+    app: { defaultHomePath: '/admin/overview' },
+    logo: { source: consoleMark, sourceDark: consoleMark },
     tabbar: {
       maxCount: 5,
       showMore: true,

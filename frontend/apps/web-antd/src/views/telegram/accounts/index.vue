@@ -1,19 +1,21 @@
 <script lang="ts" setup>
-import type { TelegramLoginAccount } from '#/api/telegram-accounts';
 import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
+import type { TelegramLoginAccount } from '#/api/telegram-accounts';
+
 import { onMounted, reactive, shallowRef, useTemplateRef } from 'vue';
+
+import { ChevronRight, MonitorSmartphone, RotateCw, User } from '@vben/icons';
 
 import {
   Alert,
   Button,
   Card,
   Input,
+  message,
   Popconfirm,
   Space,
   Table,
-  Tag,
-  message,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
@@ -48,37 +50,36 @@ const {
 
 const columns: TableColumnsType<TelegramLoginAccount> = [
   {
-    title: '标签',
+    title: '账号',
     dataIndex: 'label',
     key: 'label',
     fixed: 'left',
-    width: 160,
+    width: 220,
   },
-  { title: '手机号', dataIndex: 'phone', key: 'phone', width: 170 },
+  { title: '会话状态', dataIndex: 'status', key: 'status', width: 146 },
+  { title: '手机号', dataIndex: 'phone', key: 'phone', width: 150 },
   {
     title: 'Telegram ID',
     dataIndex: 'telegram_id',
     key: 'telegram_id',
-    width: 170,
+    width: 148,
   },
-  { title: '用户名', dataIndex: 'username', key: 'username', width: 150 },
-  { title: '姓名', key: 'name', width: 160 },
-  { title: '状态', dataIndex: 'status', key: 'status', width: 140 },
+  { title: '姓名', key: 'name', width: 146 },
   {
     title: '最近错误',
     dataIndex: 'last_error',
     key: 'last_error',
     ellipsis: true,
-    width: 260,
+    width: 180,
   },
   {
     title: '最近检查',
     dataIndex: 'last_checked_at',
     key: 'last_checked_at',
-    width: 180,
+    width: 164,
   },
-  { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 180 },
-  { title: '操作', key: 'actions', fixed: 'right', width: 260 },
+  { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 164 },
+  { title: '操作', key: 'actions', fixed: 'right', width: 210 },
 ];
 
 const statusTextMap: Record<string, string> = {
@@ -181,23 +182,23 @@ onMounted(loadAccounts);
 
 <template>
   <ManagementPage
-    description="管理本地保存的 Telegram 用户账号登录会话"
+    description="登录 Telegram 用户账号，检查和维护本地会话。"
     title="Telegram 账号"
   >
-    <div class="mb-4">
-      <Alert
-        message="登录账号前，请配置 Telegram API ID 和 API Hash，并在服务端开启账号登录。"
-        show-icon
-        type="info"
-      >
-        <template #action>
-          <RouterLink to="/admin/settings">打开运行设置</RouterLink>
-        </template>
-      </Alert>
-    </div>
-    <Card>
-      <div class="management-toolbar mb-4">
-        <h2 class="text-base font-semibold">账号列表</h2>
+    <Card class="account-directory">
+      <template #title>
+        <div class="management-toolbar">
+          <h2 class="text-base font-semibold">账号列表</h2>
+          <Button type="primary" @click="loginModal?.openLogin()">
+            <template #icon>
+              <MonitorSmartphone :size="15" aria-hidden="true" />
+            </template>
+            登录账号
+          </Button>
+        </div>
+      </template>
+
+      <div class="management-toolbar account-directory-filters">
         <div class="management-toolbar-actions">
           <Input.Search
             v-model:value="keyword"
@@ -208,10 +209,12 @@ onMounted(loadAccounts);
             class="management-search"
             @search="search"
           />
-          <Button :loading="loading" @click="loadAccounts">刷新</Button>
-          <Button type="primary" @click="loginModal?.openLogin()"
-            >登录账号</Button
-          >
+          <Button :loading="loading" @click="loadAccounts">
+            <template v-if="!loading" #icon>
+              <RotateCw :size="14" aria-hidden="true" />
+            </template>
+            刷新
+          </Button>
         </div>
       </div>
 
@@ -226,25 +229,37 @@ onMounted(loadAccounts);
           showTotal,
           total: pagination.total,
         }"
-        :scroll="{ x: 1800 }"
+        :scroll="{ x: 1528 }"
         row-key="id"
         sticky
         @change="handleTableChange"
       >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'telegram_id'">
-            {{ record.telegram_id ?? '-' }}
+          <template v-if="column.key === 'label'">
+            <div class="account-identity">
+              <span class="account-identity-icon">
+                <User :size="16" aria-hidden="true" />
+              </span>
+              <span class="account-identity-text">
+                <strong :title="record.label">{{
+                  record.label || '未命名账号'
+                }}</strong>
+                <span v-if="record.username" :title="`@${record.username}`">
+                  @{{ record.username }}
+                </span>
+              </span>
+            </div>
           </template>
-          <template v-else-if="column.key === 'username'">
-            {{ record.username ? `@${record.username}` : '-' }}
+          <template v-else-if="column.key === 'telegram_id'">
+            <span class="account-detail">{{ record.telegram_id ?? '—' }}</span>
           </template>
           <template v-else-if="column.key === 'name'">
             {{ displayName(asTelegramAccount(record)) }}
           </template>
           <template v-else-if="column.key === 'status'">
-            <Tag :color="statusColor(record.status)">
+            <span class="account-state" :data-tone="statusColor(record.status)">
               {{ statusText(record.status) }}
-            </Tag>
+            </span>
           </template>
           <template v-else-if="column.key === 'last_error'">
             <span :title="record.last_error">{{
@@ -252,13 +267,22 @@ onMounted(loadAccounts);
             }}</span>
           </template>
           <template v-else-if="column.key === 'last_checked_at'">
-            {{ formatDate(record.last_checked_at) }}
+            <time
+              v-if="record.last_checked_at"
+              class="account-detail"
+              :datetime="record.last_checked_at"
+            >
+              {{ formatDate(record.last_checked_at) }}
+            </time>
+            <span v-else class="account-detail">—</span>
           </template>
           <template v-else-if="column.key === 'updated_at'">
-            {{ formatDate(record.updated_at) }}
+            <time class="account-detail" :datetime="record.updated_at">
+              {{ formatDate(record.updated_at) }}
+            </time>
           </template>
           <template v-else-if="column.key === 'actions'">
-            <Space>
+            <Space :size="0">
               <Button
                 size="small"
                 type="link"
@@ -289,6 +313,114 @@ onMounted(loadAccounts);
       </Table>
     </Card>
 
+    <Alert
+      class="account-setup-note"
+      message="首次登录需要配置 Telegram API ID 和 API Hash，并在服务端开启账号登录。"
+      show-icon
+      type="info"
+    >
+      <template #action>
+        <RouterLink class="account-settings-link" to="/admin/settings">
+          打开运行设置 <ChevronRight :size="15" aria-hidden="true" />
+        </RouterLink>
+      </template>
+    </Alert>
+
     <AccountLoginModal ref="loginModal" :on-account-changed="loadAccounts" />
   </ManagementPage>
 </template>
+
+<style scoped>
+.account-directory-filters {
+  margin-block-end: 1rem;
+}
+
+.account-directory-filters .management-toolbar-actions {
+  width: 100%;
+}
+
+.account-directory :deep(.ant-btn .lucide) {
+  display: inline-block;
+  vertical-align: -0.14em;
+}
+
+.account-identity {
+  display: flex;
+  gap: 0.7rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.account-identity-icon {
+  display: grid;
+  flex: 0 0 2.125rem;
+  place-items: center;
+  width: 2.125rem;
+  height: 2.125rem;
+  color: var(--bot-muted, var(--management-secondary));
+  background: var(--bot-canvas, var(--management-canvas));
+  border: 1px solid var(--bot-border, var(--management-divider));
+  border-radius: 0.475rem;
+}
+
+.account-identity-text {
+  display: grid;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.account-identity-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-identity-text > span,
+.account-detail {
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--bot-muted, var(--management-secondary));
+}
+
+.account-state {
+  display: inline-flex;
+  gap: 0.45em;
+  align-items: center;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.account-state::before {
+  width: 0.43em;
+  height: 0.43em;
+  content: '';
+  background: currentcolor;
+  border-radius: 50%;
+}
+
+.account-state[data-tone='success'] {
+  color: var(--bot-accent, var(--management-focus));
+}
+
+.account-state[data-tone='warning'] {
+  color: var(--bot-warn, light-dark(#7b4d0b, #eaca86));
+}
+
+.account-state[data-tone='error'] {
+  color: var(--bot-danger, light-dark(#a32b39, #f1a1aa));
+}
+
+.account-setup-note {
+  flex-wrap: wrap;
+  row-gap: 0.5rem;
+  margin-block-start: 1rem;
+}
+
+.account-settings-link {
+  display: inline-flex;
+  gap: 0.2rem;
+  align-items: center;
+  font-weight: 600;
+  white-space: nowrap;
+}
+</style>

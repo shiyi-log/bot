@@ -5,16 +5,17 @@ import type {
   TablePaginationConfig,
 } from 'ant-design-vue';
 
+import type { EntityOption } from '../use-entity-options';
+
 import type {
   TelegramBotButton,
   TelegramBotButtonPayload,
 } from '#/api/telegram-bots';
 
-import ManagementPage from '../components/management-page.vue';
-import type { EntityOption } from '../use-entity-options';
-
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+
+import { Link2, MessageSquareCode, Plus } from '@vben/icons';
 
 import {
   Alert,
@@ -24,13 +25,13 @@ import {
   FormItem,
   Input,
   InputNumber,
+  message,
   Modal,
   Popconfirm,
   Space,
   Switch,
   Table,
   Tag,
-  message,
 } from 'ant-design-vue';
 
 import {
@@ -42,6 +43,7 @@ import {
   updateTelegramBotButtonApi,
 } from '#/api/telegram-bots';
 
+import ManagementPage from '../components/management-page.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
@@ -144,14 +146,12 @@ async function changeBot(option: EntityOption | undefined) {
   const id = String(option.value);
   changingBot.value = true;
   try {
-    if (route.query.bot === id) {
-      await restoreBot();
-    } else {
-      await router.replace({
-        path: route.path,
-        query: { ...route.query, bot: id },
-      });
-    }
+    await (route.query.bot === id
+      ? restoreBot()
+      : router.replace({
+          path: route.path,
+          query: { ...route.query, bot: id },
+        }));
   } finally {
     changingBot.value = false;
   }
@@ -214,11 +214,9 @@ async function saveButton() {
       text: form.text.trim(),
       url: form.url.trim(),
     };
-    if (id) {
-      await updateTelegramBotButtonApi(id, payload);
-    } else {
-      await createTelegramBotButtonApi(payload);
-    }
+    await (id
+      ? updateTelegramBotButtonApi(id, payload)
+      : createTelegramBotButtonApi(payload));
     message.success(id ? '按钮已更新' : '按钮已创建');
     modalOpen.value = false;
     const displayedBotId = selectedBot.value?.value;
@@ -283,9 +281,27 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
 
 <template>
   <ManagementPage
-    description="选择机器人，为 /start、首次私聊和入群欢迎设置链接按钮。"
+    description="为 /start、首次私聊和入群欢迎设置链接按钮。"
     title="按钮设置"
   >
+    <div class="button-scope">
+      <div class="scope-label">
+        <MessageSquareCode aria-hidden="true" class="size-5" />
+        <span>当前机器人</span>
+      </div>
+      <EntitySelect
+        :disabled="changingBot"
+        :has-more="moreBots"
+        :loading="botListLoading || changingBot || resolvingBot"
+        :options="bots"
+        :value="selectedBot?.value"
+        class="scope-select"
+        placeholder="选择机器人"
+        @load-more="loadMoreBots"
+        @search="searchBots"
+        @select="changeBot"
+      />
+    </div>
     <Alert
       v-if="botError"
       class="mb-4"
@@ -300,18 +316,6 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
             {{ selectedBot ? `${selectedBot.label} 的按钮` : '按钮列表' }}
           </h2>
           <div class="management-toolbar-actions">
-            <EntitySelect
-              :disabled="changingBot"
-              :has-more="moreBots"
-              :loading="botListLoading || changingBot || resolvingBot"
-              :options="bots"
-              :value="selectedBot?.value"
-              placeholder="选择机器人"
-              class="w-48 max-w-full"
-              @load-more="loadMoreBots"
-              @search="searchBots"
-              @select="changeBot"
-            />
             <Input.Search
               v-model:value="keyword"
               allow-clear
@@ -322,14 +326,17 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
               @search="search"
             />
             <Button @click="resetSearch">重置</Button>
-            <Button @click="selectedBot ? loadData() : restoreBot()"
-              >刷新</Button
-            >
+            <Button @click="selectedBot ? loadData() : restoreBot()">
+              刷新
+            </Button>
             <Button
               :disabled="!selectedBot || changingBot || saving"
               type="primary"
               @click="openCreate"
             >
+              <template #icon>
+                <Plus aria-hidden="true" class="inline size-4" />
+              </template>
               新增按钮
             </Button>
           </div>
@@ -339,7 +346,13 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
         :columns="columns"
         :data-source="items"
         :loading="loading || resolvingBot"
-        :locale="{ emptyText: selectedBot ? '暂无按钮' : '请选择机器人' }"
+        :locale="{
+          emptyText: !selectedBot
+            ? '选择机器人后查看按钮'
+            : keyword.trim()
+              ? '未找到符合条件的按钮'
+              : '该机器人暂无按钮',
+        }"
         :pagination="{
           current: pagination.page,
           pageSize: pagination.pageSize,
@@ -357,7 +370,13 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
             {{ record.bot_name }}
           </template>
           <template v-else-if="column.key === 'url'">
-            <a :href="record.url" rel="noopener noreferrer" target="_blank">
+            <a
+              :href="record.url"
+              class="button-url"
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              <Link2 aria-hidden="true" class="inline size-3.5" />
               {{ record.url }}
             </a>
           </template>
@@ -368,9 +387,9 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
           </template>
           <template v-else-if="column.key === 'actions'">
             <Space>
-              <Button size="small" type="link" @click="openEdit(record.id)"
-                >编辑</Button
-              >
+              <Button size="small" type="link" @click="openEdit(record.id)">
+                编辑
+              </Button>
               <Popconfirm
                 title="确认删除这个按钮？"
                 @confirm="removeButton(record.id)"
@@ -465,3 +484,53 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
     </Modal>
   </ManagementPage>
 </template>
+
+<style scoped>
+.button-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  align-items: center;
+  padding: 0.875rem clamp(0.875rem, 2vw, 1.5rem);
+  margin-block-end: 1rem;
+  background: var(--bot-accent-surface);
+  border: 1px solid var(--bot-border);
+  border-radius: 0.875rem;
+}
+
+.scope-label {
+  display: inline-flex;
+  gap: 0.625rem;
+  align-items: center;
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.scope-label svg,
+.button-url {
+  color: var(--bot-accent);
+}
+
+.scope-select {
+  width: min(21rem, 100%);
+  max-width: 100%;
+}
+
+.button-url {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.button-url svg {
+  margin-inline-end: 0.25rem;
+  vertical-align: -0.15em;
+}
+
+@media (pointer: coarse) {
+  .scope-select :deep(.ant-select-selector) {
+    min-height: 44px;
+  }
+}
+</style>

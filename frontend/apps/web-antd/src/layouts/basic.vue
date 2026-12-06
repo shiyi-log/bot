@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
+import { useRouter } from 'vue-router';
 
 import { AuthenticationLoginExpiredModal } from '@vben/common-ui';
 import { useWatermark } from '@vben/hooks';
@@ -13,6 +14,7 @@ import LoginForm from '#/views/_core/authentication/login.vue';
 const userStore = useUserStore();
 const authStore = useAuthStore();
 const accessStore = useAccessStore();
+const router = useRouter();
 const { destroyWatermark, updateWatermark } = useWatermark();
 
 const menus = computed(() => []);
@@ -118,14 +120,19 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <BasicLayout @clear-preferences-and-logout="handleLogout">
+  <BasicLayout
+    class="bot-layout"
+    @clear-preferences-and-logout="handleLogout"
+    @click-logo="router.push({ name: 'BotOverview' })"
+  >
+    <template #logo-text>
+      <span class="bot-brand">Bot 控制台</span>
+    </template>
     <template #user-dropdown>
       <UserDropdown
         :avatar
         :menus
         :text="userStore.userInfo?.realName"
-        description="Telegram Bot Console"
-        tag-text="Admin"
         @logout="handleLogout"
       />
     </template>
@@ -142,3 +149,15 @@ onBeforeUnmount(() => {
     </template>
   </BasicLayout>
 </template>
+
+<style scoped>
+.bot-brand {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 1.025rem;
+  font-weight: 720;
+  color: var(--bot-ink);
+  letter-spacing: -0.025em;
+  white-space: nowrap;
+}
+</style>

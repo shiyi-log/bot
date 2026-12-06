@@ -1,9 +1,5 @@
 <script lang="ts" setup>
-import { computed, useId } from 'vue';
-
-import { usePreferences } from '@vben/preferences';
-
-import { ConfigProvider } from 'ant-design-vue';
+import { useId } from 'vue';
 
 defineProps<{
   description?: string;
@@ -11,119 +7,68 @@ defineProps<{
 }>();
 
 const headingId = useId();
-const { isDark } = usePreferences();
-const palette = computed(() =>
-  isDark.value
-    ? {
-        canvas: '#151b22',
-        content: '#edf3f7',
-        divider: '#394951',
-        link: '#8fdace',
-        secondary: '#aebfc8',
-        surface: '#1d2830',
-      }
-    : {
-        canvas: '#eff4f5',
-        content: '#142831',
-        divider: '#c9d7d9',
-        link: '#08665e',
-        secondary: '#415b64',
-        surface: '#ffffff',
-      },
-);
-
-const fontFamily = `system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif`;
-const controlTheme = computed(() => ({
-  token: {
-    borderRadius: 10,
-    colorBgContainer: palette.value.surface,
-    colorBorder: palette.value.divider,
-    colorError: isDark.value ? '#ffb4b0' : '#a12536',
-    colorInfo: palette.value.link,
-    colorLink: palette.value.link,
-    colorPrimary: isDark.value ? palette.value.link : '#08675f',
-    colorSuccess: isDark.value ? '#ade0ba' : '#246238',
-    colorText: palette.value.content,
-    colorTextLightSolid: isDark.value ? '#102c2a' : '#ffffff',
-    colorTextPlaceholder: palette.value.secondary,
-    colorTextSecondary: palette.value.secondary,
-    colorWarning: isDark.value ? '#f4cf91' : '#795006',
-    controlHeight: 36,
-    fontFamily,
-  },
-}));
-
-const pageStyle = computed(() => ({
-  '--management-canvas': palette.value.canvas,
-  '--management-content': palette.value.content,
-  '--management-divider': palette.value.divider,
-  '--management-focus': palette.value.link,
-  '--management-secondary': palette.value.secondary,
-  '--management-surface': palette.value.surface,
-  fontFamily,
-}));
 </script>
 
 <template>
-  <section
-    :aria-labelledby="headingId"
-    :style="pageStyle"
-    class="management-page"
-  >
-    <ConfigProvider :theme="controlTheme">
-      <div class="management-content">
-        <header class="management-heading">
-          <h1 :id="headingId" class="management-title">{{ title }}</h1>
-          <div
-            v-if="description || $slots.description"
-            class="management-intro"
-          >
-            <slot name="description">
-              <p>{{ description }}</p>
-            </slot>
-          </div>
-        </header>
-        <slot></slot>
-      </div>
-    </ConfigProvider>
+  <section :aria-labelledby="headingId" class="management-page">
+    <div class="management-content">
+      <header class="management-heading">
+        <h1 :id="headingId" class="management-title">{{ title }}</h1>
+        <div v-if="description || $slots.description" class="management-intro">
+          <slot name="description">
+            <p>{{ description }}</p>
+          </slot>
+        </div>
+      </header>
+      <slot></slot>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .management-page {
+  --management-canvas: var(--bot-canvas);
+  --management-content: var(--bot-ink);
+  --management-divider: var(--bot-border);
+  --management-focus: var(--bot-accent);
+  --management-secondary: var(--bot-muted);
+  --management-surface: var(--bot-surface);
+
   min-height: 100%;
-  padding: clamp(1rem, 3vw, 2.5rem);
+  padding: clamp(1.625rem, 4vw, 3.75rem) var(--bot-gutter) 3rem;
   color: var(--management-content);
   background: var(--management-canvas);
 }
 
 .management-content {
   width: 100%;
-  max-width: 100rem;
   min-width: 0;
+  max-width: var(--bot-content-width);
   margin-inline: auto;
   container-type: inline-size;
 }
 
 .management-heading {
   display: grid;
-  gap: 0.45rem;
-  margin-block-end: clamp(1.25rem, 2.5vw, 2rem);
+  gap: 0.65rem;
+  padding-block-end: clamp(1.125rem, 2.8vw, 2rem);
+  margin-block-end: clamp(1.125rem, 2.6vw, 1.75rem);
+  border-block-end: 1px solid var(--management-divider);
 }
 
 .management-title {
-  font-size: clamp(1.75rem, 3vw, 2.5rem);
-  font-weight: 700;
-  line-height: 1.18;
+  font-size: clamp(1.875rem, 1.4rem + 1.8vw, 3rem);
+  font-weight: 720;
+  line-height: 1.15;
   letter-spacing: -0.035em;
   overflow-wrap: anywhere;
 }
 
 .management-intro {
   max-width: 68ch;
-  color: var(--management-secondary);
   font-size: 0.9375rem;
   line-height: 1.65;
+  color: var(--management-secondary);
   overflow-wrap: anywhere;
 }
 
@@ -136,7 +81,8 @@ const pageStyle = computed(() => ({
   min-width: 0;
   background: var(--management-surface);
   border-color: var(--management-divider);
-  border-radius: 1rem;
+  border-radius: 0.875rem;
+  box-shadow: none;
 }
 
 .management-page :deep(.ant-card-head) {
@@ -144,7 +90,8 @@ const pageStyle = computed(() => ({
 }
 
 .management-page :deep(.ant-card-head-title) {
-  padding-block: 0.85rem;
+  padding-block: 0.95rem;
+  font-weight: 650;
   white-space: normal;
 }
 
@@ -157,14 +104,14 @@ const pageStyle = computed(() => ({
 .management-page :deep(.management-toolbar-actions) {
   display: flex;
   flex-wrap: wrap;
+  gap: 0.5rem;
   align-items: center;
   min-width: 0;
-  gap: 0.5rem;
 }
 
 .management-page :deep(.management-toolbar) {
+  gap: 0.875rem;
   justify-content: space-between;
-  gap: 0.75rem;
 }
 
 .management-page :deep(.management-search) {
@@ -188,8 +135,22 @@ const pageStyle = computed(() => ({
 }
 
 .management-page :deep(.ant-table-thead > tr > th) {
+  font-size: 0.8125rem;
+  font-weight: 600;
   color: var(--management-secondary);
-  background: var(--management-canvas);
+  background: var(--bot-raised);
+}
+
+.management-page :deep(.ant-table-tbody > tr > td) {
+  border-color: var(--management-divider);
+}
+
+.management-page :deep(.ant-table-thead > tr > th::before) {
+  display: none;
+}
+
+.management-page :deep(.ant-table-placeholder .ant-empty) {
+  margin-block: 2rem;
 }
 
 .management-page :deep(.ant-table-pagination) {

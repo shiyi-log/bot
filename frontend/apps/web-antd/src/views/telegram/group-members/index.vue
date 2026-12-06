@@ -1,9 +1,9 @@
 <script lang="ts" setup>
 import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
-import type { TelegramGroupMember } from '#/api/telegram-directory';
-
 import type { EntityOption, EntitySelectionError } from '../use-entity-options';
+
+import type { TelegramGroupMember } from '#/api/telegram-directory';
 
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -202,7 +202,7 @@ watch(
 
 <template>
   <ManagementPage
-    description="成员仅在群组或超级群组中发言后进入列表，资料随下一次发言更新"
+    description="成员首次在群组发言后进入列表，资料随下一次发言更新。"
     title="群组成员"
   >
     <Alert
@@ -214,9 +214,9 @@ watch(
     />
     <Card>
       <template #title>
-        <div class="management-toolbar">
+        <div class="member-toolbar">
           <h2 class="text-base font-semibold">发言成员</h2>
-          <div class="management-toolbar-actions">
+          <div class="management-toolbar-actions member-filters">
             <EntitySelect
               allow-clear
               :has-more="moreBots"
@@ -224,7 +224,7 @@ watch(
               :options="bots"
               :value="selectedBot?.value"
               placeholder="筛选机器人"
-              class="w-56 max-w-full"
+              class="member-select"
               @load-more="loadMoreBots"
               @search="searchBots"
               @select="(option) => changeFilter('bot', option)"
@@ -236,7 +236,7 @@ watch(
               :options="groups"
               :value="selectedGroup?.value"
               placeholder="筛选群组"
-              class="w-60 max-w-full"
+              class="member-select"
               @load-more="loadMoreGroups"
               @search="searchGroups"
               @select="(option) => changeFilter('group', option)"
@@ -251,9 +251,9 @@ watch(
               @search="search"
             />
             <Button @click="resetFilters">重置</Button>
-            <Button @click="filterError ? restoreFilters() : loadData()"
-              >刷新</Button
-            >
+            <Button @click="filterError ? restoreFilters() : loadData()">
+              刷新
+            </Button>
           </div>
         </div>
       </template>
@@ -261,6 +261,12 @@ watch(
         :columns="columns"
         :data-source="items"
         :loading="loading || resolvingFilters"
+        :locale="{
+          emptyText:
+            keyword.trim() || selectedBot || selectedGroup
+              ? '未找到符合条件的成员'
+              : '暂无发言成员',
+        }"
         :pagination="{
           current: pagination.page,
           pageSize: pagination.pageSize,
@@ -301,3 +307,15 @@ watch(
     </Card>
   </ManagementPage>
 </template>
+
+<style scoped>
+.member-toolbar {
+  display: grid;
+  gap: 0.875rem;
+}
+
+.member-filters .member-select {
+  width: min(13rem, 100%);
+  max-width: 100%;
+}
+</style>

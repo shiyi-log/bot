@@ -1,20 +1,23 @@
 <script lang="ts" setup>
-import type { TelegramBot } from '#/api/telegram-bots';
 import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
+
+import type { TelegramBot } from '#/api/telegram-bots';
 
 import { onMounted, shallowRef, useTemplateRef } from 'vue';
 import { useRouter } from 'vue-router';
+
+import { MessageSquareCode, Plus, RotateCw } from '@vben/icons';
 
 import {
   Button,
   Card,
   Input,
+  message,
   Popconfirm,
   Select,
   Space,
   Table,
   Tag,
-  message,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
@@ -34,7 +37,7 @@ import { useBotEnabled } from './use-bot-enabled';
 const router = useRouter();
 const editorModal = useTemplateRef('editorModal');
 const keyword = shallowRef('');
-const enabledFilter = shallowRef<'' | 'disabled' | 'enabled'>('');
+const enabledFilter = shallowRef<'disabled' | 'enabled'>();
 const {
   items,
   load: loadData,
@@ -62,41 +65,46 @@ const { toggleBotEnabled, updatingEnabledIds } =
   useBotEnabled(refreshUpdatedBot);
 
 const columns: TableColumnsType<TelegramBot> = [
-  { title: '名称', dataIndex: 'name', key: 'name', fixed: 'left', width: 180 },
-  { title: '用户名', dataIndex: 'username', key: 'username', width: 170 },
+  {
+    title: '机器人',
+    dataIndex: 'name',
+    key: 'name',
+    fixed: 'left',
+    width: 220,
+  },
+  { title: '启用状态', dataIndex: 'enabled', key: 'enabled', width: 108 },
+  {
+    title: '令牌来源',
+    dataIndex: 'credential_configured',
+    key: 'credential_configured',
+    width: 126,
+  },
   {
     title: 'Telegram ID',
     dataIndex: 'telegram_id',
     key: 'telegram_id',
-    width: 180,
+    width: 148,
   },
-  {
-    title: '机器人令牌',
-    dataIndex: 'credential_configured',
-    key: 'credential_configured',
-    width: 150,
-  },
-  { title: '启用状态', dataIndex: 'enabled', key: 'enabled', width: 110 },
   {
     title: '欢迎消息',
     dataIndex: 'welcome_enabled',
     key: 'welcome_enabled',
-    width: 110,
+    width: 96,
   },
   {
     title: '克隆权限',
     dataIndex: 'clone_enabled',
     key: 'clone_enabled',
-    width: 110,
+    width: 96,
   },
   {
     title: '按钮数',
     dataIndex: 'button_count',
     key: 'button_count',
-    width: 90,
+    width: 76,
   },
-  { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 180 },
-  { title: '操作', key: 'actions', fixed: 'right', width: 280 },
+  { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 164 },
+  { title: '操作', key: 'actions', fixed: 'right', width: 244 },
 ];
 
 function asTelegramBot(record: unknown) {
@@ -110,7 +118,7 @@ async function refreshUpdatedBot(updated: TelegramBot) {
   ) {
     const currentlyVisible = items.value.some((item) => item.id === updated.id);
     items.value = items.value.filter((item) => item.id !== updated.id);
-    if (currentlyVisible && !items.value.length && pagination.page > 1) {
+    if (currentlyVisible && items.value.length === 0 && pagination.page > 1) {
       pagination.page -= 1;
     }
   } else {
@@ -162,7 +170,7 @@ function search() {
 
 function resetFilters() {
   keyword.value = '';
-  enabledFilter.value = '';
+  enabledFilter.value = undefined;
   pagination.page = 1;
   loadData();
 }
@@ -181,46 +189,53 @@ onMounted(loadData);
 </script>
 
 <template>
-  <ManagementPage title="机器人管理">
-    <template #description>
-      <p>
-        启停和令牌变更由常驻轮询进程应用。首次使用时，在服务端运行
-        <code>ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot</code>。
-      </p>
-    </template>
-    <Card>
+  <ManagementPage
+    description="管理机器人令牌、欢迎消息和启用状态。"
+    title="机器人管理"
+  >
+    <Card class="bot-directory">
       <template #title>
         <div class="management-toolbar">
           <h2 class="text-base font-semibold">机器人列表</h2>
-          <div class="management-toolbar-actions">
-            <Select
-              v-model:value="enabledFilter"
-              allow-clear
-              aria-label="按机器人启用状态筛选"
-              placeholder="启用状态"
-              style="width: 130px"
-              @change="search"
-            >
-              <Select.Option value="enabled">已启用</Select.Option>
-              <Select.Option value="disabled">已停用</Select.Option>
-            </Select>
-            <Input.Search
-              v-model:value="keyword"
-              allow-clear
-              enter-button="搜索"
-              placeholder="搜索名称、用户名或 Telegram ID"
-              aria-label="搜索机器人"
-              class="management-search"
-              @search="search"
-            />
-            <Button @click="resetFilters">重置</Button>
-            <Button @click="loadData">刷新</Button>
-            <Button type="primary" @click="editorModal?.open()"
-              >新增机器人</Button
-            >
-          </div>
+          <Button type="primary" @click="editorModal?.open()">
+            <template #icon><Plus :size="15" aria-hidden="true" /></template>
+            新增机器人
+          </Button>
         </div>
       </template>
+
+      <div class="management-toolbar bot-directory-filters">
+        <div class="management-toolbar-actions">
+          <Input.Search
+            v-model:value="keyword"
+            allow-clear
+            enter-button="搜索"
+            placeholder="搜索名称、用户名或 Telegram ID"
+            aria-label="搜索机器人"
+            class="management-search"
+            @search="search"
+          />
+          <Select
+            v-model:value="enabledFilter"
+            allow-clear
+            aria-label="按机器人启用状态筛选"
+            placeholder="启用状态"
+            style="width: 130px"
+            @change="search"
+          >
+            <Select.Option value="enabled">已启用</Select.Option>
+            <Select.Option value="disabled">已停用</Select.Option>
+          </Select>
+          <Button @click="resetFilters">重置</Button>
+          <Button :loading="loading" @click="loadData">
+            <template v-if="!loading" #icon>
+              <RotateCw :size="14" aria-hidden="true" />
+            </template>
+            刷新
+          </Button>
+        </div>
+      </div>
+
       <Table
         :columns="columns"
         :data-source="items"
@@ -233,16 +248,26 @@ onMounted(loadData);
           showTotal: (total: number) => `共 ${total} 条`,
         }"
         row-key="id"
-        :scroll="{ x: 1570 }"
+        :scroll="{ x: 1278 }"
         sticky
         @change="handleTableChange"
       >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'username'">
-            {{ record.username ? `@${record.username}` : '-' }}
+          <template v-if="column.key === 'name'">
+            <div class="bot-identity">
+              <span class="bot-identity-icon">
+                <MessageSquareCode :size="16" aria-hidden="true" />
+              </span>
+              <span class="bot-identity-text">
+                <strong :title="record.name">{{ record.name }}</strong>
+                <span v-if="record.username" :title="`@${record.username}`">
+                  @{{ record.username }}
+                </span>
+              </span>
+            </div>
           </template>
           <template v-else-if="column.key === 'telegram_id'">
-            {{ record.telegram_id ?? '-' }}
+            <span class="bot-id">{{ record.telegram_id ?? '—' }}</span>
           </template>
           <template v-else-if="column.key === 'credential_configured'">
             <Tag :color="record.credential_configured ? 'success' : 'warning'">
@@ -255,9 +280,9 @@ onMounted(loadData);
             </Tag>
           </template>
           <template v-else-if="column.key === 'enabled'">
-            <Tag :color="record.enabled ? 'success' : 'default'">
+            <span class="bot-state" :class="{ 'bot-state-on': record.enabled }">
               {{ record.enabled ? '已启用' : '已停用' }}
-            </Tag>
+            </span>
           </template>
           <template v-else-if="column.key === 'welcome_enabled'">
             <Tag :color="record.welcome_enabled ? 'processing' : 'default'">
@@ -275,10 +300,12 @@ onMounted(loadData);
             </Button>
           </template>
           <template v-else-if="column.key === 'updated_at'">
-            {{ formatDate(record.updated_at) }}
+            <time class="bot-id" :datetime="record.updated_at">
+              {{ formatDate(record.updated_at) }}
+            </time>
           </template>
           <template v-else-if="column.key === 'actions'">
-            <Space :size="4">
+            <Space :size="0">
               <Button
                 :danger="record.enabled"
                 :loading="updatingEnabledIds.has(record.id)"
@@ -292,8 +319,9 @@ onMounted(loadData);
                 size="small"
                 type="link"
                 @click="editorModal?.open(asTelegramBot(record))"
-                >编辑</Button
               >
+                编辑
+              </Button>
               <Popconfirm
                 v-if="record.clone_enabled"
                 title="复制欢迎配置和按钮并创建一个停用机器人？"
@@ -301,9 +329,9 @@ onMounted(loadData);
               >
                 <Button size="small" type="link">克隆</Button>
               </Popconfirm>
-              <Button size="small" type="link" @click="openButtons(record.id)"
-                >按钮</Button
-              >
+              <Button size="small" type="link" @click="openButtons(record.id)">
+                按钮
+              </Button>
               <Popconfirm
                 title="删除机器人会同时删除它的按钮配置，确认继续？"
                 @confirm="removeBot(record.id)"
@@ -316,6 +344,106 @@ onMounted(loadData);
       </Table>
     </Card>
 
+    <details class="bot-runtime-note">
+      <summary>机器人如何应用启停与令牌变更</summary>
+      <p>
+        常驻轮询进程会应用这两项变更。首次使用时，在服务端运行
+        <code>ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot</code>。
+      </p>
+    </details>
+
     <BotEditorModal ref="editorModal" :on-saved="loadData" />
   </ManagementPage>
 </template>
+
+<style scoped>
+.bot-directory-filters {
+  margin-block-end: 1rem;
+}
+
+.bot-directory-filters .management-toolbar-actions {
+  width: 100%;
+}
+
+.bot-directory :deep(.ant-btn .lucide) {
+  display: inline-block;
+  vertical-align: -0.14em;
+}
+
+.bot-identity {
+  display: flex;
+  gap: 0.7rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.bot-identity-icon {
+  display: grid;
+  flex: 0 0 2.125rem;
+  place-items: center;
+  width: 2.125rem;
+  height: 2.125rem;
+  color: var(--bot-muted, var(--management-secondary));
+  background: var(--bot-canvas, var(--management-canvas));
+  border: 1px solid var(--bot-border, var(--management-divider));
+  border-radius: 0.475rem;
+}
+
+.bot-identity-text {
+  display: grid;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.bot-identity-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-identity-text > span,
+.bot-id {
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--bot-muted, var(--management-secondary));
+}
+
+.bot-state {
+  display: inline-flex;
+  gap: 0.45em;
+  align-items: center;
+  color: var(--bot-muted, var(--management-secondary));
+  white-space: nowrap;
+}
+
+.bot-state::before {
+  width: 0.43em;
+  height: 0.43em;
+  content: '';
+  background: currentcolor;
+  border-radius: 50%;
+}
+
+.bot-state-on {
+  font-weight: 650;
+  color: var(--bot-accent, var(--management-focus));
+}
+
+.bot-runtime-note {
+  margin-block-start: 1rem;
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  color: var(--bot-muted, var(--management-secondary));
+  overflow-wrap: anywhere;
+}
+
+.bot-runtime-note > summary {
+  width: fit-content;
+  padding-block: 0.375rem;
+  cursor: pointer;
+}
+
+.bot-runtime-note > p {
+  margin: 0.2rem 0 0 1rem;
+}
+</style>

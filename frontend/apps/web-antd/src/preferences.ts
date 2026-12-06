@@ -3,6 +3,8 @@ import {
   definePreferencesExtension,
 } from '@vben/preferences';
 
+import consoleMark from './assets/console-mark.png';
+
 interface WebAntdPreferencesExtension {
   defaultTableSize: number;
   enableFormFullscreen: boolean;
@@ -18,17 +20,43 @@ interface WebAntdPreferencesExtension {
 export const overridesPreferences = defineOverridesPreferences({
   // overrides
   app: {
-    defaultHomePath: '/admin/telegram-users',
+    defaultHomePath: '/admin/overview',
     name: import.meta.env.VITE_APP_TITLE || 'Telegram Bot Console',
+    preferencesButtonPosition: 'header',
+  },
+  breadcrumb: {
+    showIcon: false,
+  },
+  header: {
+    height: 60,
+  },
+  logo: {
+    source: consoleMark,
+  },
+  sidebar: {
+    width: 232,
   },
   tabbar: {
+    enable: false,
     maxCount: 5,
     showMore: true,
     styleType: 'plain',
     wheelable: true,
   },
   theme: {
-    mode: 'auto',
+    colorPrimary: 'hsl(88 40% 32%)',
+    mode: 'dark',
+  },
+  transition: {
+    enable: false,
+    loading: false,
+    progress: false,
+  },
+  widget: {
+    fullscreen: false,
+    languageToggle: false,
+    refresh: false,
+    timezone: false,
   },
 });
 
