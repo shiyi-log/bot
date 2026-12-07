@@ -279,14 +279,14 @@ onMounted(loadSummary);
 
 <style scoped>
 .overview {
-  --overview-canvas: var(--bot-canvas, #f3f5ef);
-  --overview-surface: var(--bot-surface, #fbfcf7);
-  --overview-border: var(--bot-border, #d7ddd2);
-  --overview-text: var(--bot-ink, #1b231a);
-  --overview-muted: var(--bot-muted, #52614e);
-  --overview-accent: var(--bot-accent, #345c22);
-  --overview-accent-surface: var(--bot-accent-surface, #e2eddb);
-  --overview-error: var(--bot-danger, #9b3a2b);
+  --overview-canvas: var(--bot-canvas);
+  --overview-surface: var(--bot-surface);
+  --overview-border: var(--bot-border);
+  --overview-text: var(--bot-ink);
+  --overview-muted: var(--bot-muted);
+  --overview-accent: var(--bot-accent);
+  --overview-accent-surface: var(--bot-accent-surface);
+  --overview-error: var(--bot-danger);
   --overview-error-track: color-mix(
     in srgb,
     var(--overview-error) 75%,

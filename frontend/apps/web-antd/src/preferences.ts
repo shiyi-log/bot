@@ -5,6 +5,11 @@ import {
 
 import consoleMark from './assets/console-mark.png';
 
+export const consoleThemeDefaults = {
+  colorPrimary: 'hsl(216.5 69.2% 42%)',
+  mode: 'light',
+} as const;
+
 interface WebAntdPreferencesExtension {
   defaultTableSize: number;
   enableFormFullscreen: boolean;
@@ -43,10 +48,7 @@ export const overridesPreferences = defineOverridesPreferences({
     styleType: 'plain',
     wheelable: true,
   },
-  theme: {
-    colorPrimary: 'hsl(88 40% 32%)',
-    mode: 'dark',
-  },
+  theme: consoleThemeDefaults,
   transition: {
     enable: false,
     loading: false,

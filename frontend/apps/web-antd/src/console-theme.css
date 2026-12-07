@@ -1,14 +1,14 @@
 html:root {
-  --bot-canvas-hsl: 80 20% 94.1%;
+  --bot-canvas-hsl: 220 17.6% 96.7%;
   --bot-surface-hsl: 0 0% 100%;
-  --bot-raised-hsl: 87.3 23.4% 90.8%;
-  --bot-border-hsl: 98.2 12.6% 82.9%;
-  --bot-ink-hsl: 120 11.1% 14.1%;
-  --bot-muted-hsl: 124.3 8% 34.1%;
-  --bot-accent-hsl: 87.9 46.8% 24.3%;
+  --bot-raised-hsl: 216 21.7% 95.5%;
+  --bot-border-hsl: 213.8 25.8% 87.8%;
+  --bot-ink-hsl: 220.7 37.8% 14.5%;
+  --bot-muted-hsl: 218.5 19.2% 39.8%;
+  --bot-accent-hsl: 216.5 69.2% 42%;
   --bot-accent-ink-hsl: 0 0% 100%;
-  --bot-accent-surface-hsl: 83.1 37.1% 93.1%;
-  --bot-shell-hsl: 75 22.2% 96.5%;
+  --bot-accent-surface-hsl: 220 100% 95.9%;
+  --bot-shell-hsl: var(--bot-surface-hsl);
   --bot-canvas: hsl(var(--bot-canvas-hsl));
   --bot-surface: hsl(var(--bot-surface-hsl));
   --bot-raised: hsl(var(--bot-raised-hsl));
@@ -27,16 +27,16 @@ html:root {
 }
 
 html:root.dark {
-  --bot-canvas-hsl: 180 9.7% 6.1%;
-  --bot-surface-hsl: 165 8.7% 9%;
-  --bot-raised-hsl: 145.7 9.9% 13.9%;
-  --bot-border-hsl: 138 9.4% 20.8%;
-  --bot-ink-hsl: 78 25% 92.2%;
-  --bot-muted-hsl: 120 7.3% 67.8%;
-  --bot-accent-hsl: 72.8 71.2% 75.5%;
-  --bot-accent-ink-hsl: 83.5 35.4% 12.7%;
-  --bot-accent-surface-hsl: 100 15.4% 15.3%;
-  --bot-shell-hsl: 165 10.5% 7.5%;
+  --bot-canvas-hsl: 218.6 30.4% 9%;
+  --bot-surface-hsl: 217.9 28.4% 13.1%;
+  --bot-raised-hsl: 215 24.5% 19.2%;
+  --bot-border-hsl: 214.8 21.4% 28.4%;
+  --bot-ink-hsl: 216.9 56.5% 95.5%;
+  --bot-muted-hsl: 213.5 27.4% 75.7%;
+  --bot-accent-hsl: 218.1 100% 81.2%;
+  --bot-accent-ink-hsl: 218.1 56.5% 18%;
+  --bot-accent-surface-hsl: 216.3 37.4% 22.5%;
+  --bot-shell-hsl: 216.7 33.3% 10.6%;
   --bot-warn: #e7c283;
   --bot-danger: #ffaba0;
 }
@@ -64,7 +64,7 @@ html:root,
   --ring: var(--bot-accent-hsl);
   --sidebar: var(--bot-shell-hsl);
   --sidebar-deep: var(--bot-shell-hsl);
-  --header: var(--bot-canvas-hsl);
+  --header: var(--bot-shell-hsl);
 }
 
 .bot-layout .vben-menu.is-vertical {
@@ -107,12 +107,9 @@ html:root,
 }
 
 @media (prefers-contrast: more) {
-  html:root {
-    --bot-border-hsl: 124.3 8% 34.1%;
-  }
-
+  html:root,
   html:root.dark {
-    --bot-border-hsl: 120 7.3% 67.8%;
+    --bot-border-hsl: var(--bot-muted-hsl);
   }
 }
 

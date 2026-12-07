@@ -205,9 +205,9 @@ const loginSteps = ['手机号', '验证码', '二级密码'];
 }
 
 .login-steps > [aria-current='step'] .login-step-marker {
-  color: var(--bot-accent-ink, #17200e);
-  background: var(--bot-accent, #daed94);
-  border-color: var(--bot-accent, #daed94);
+  color: var(--bot-accent-ink);
+  background: var(--bot-accent);
+  border-color: var(--bot-accent);
 }
 
 .login-fields {
