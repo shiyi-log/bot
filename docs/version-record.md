@@ -1,5 +1,13 @@
 # 版本记录
 
+## 未发布 — Fuwu 发行接入
+
+`shiyi-log/bot` 的 `main` 可手动运行 `Bot Fuwu Release`。工作流使用当前提交通过 Django 和 Vben 离线检查，并产出 Bot Python 归档、Fuwu v1 manifest 和 `SHA256SUMS`。GitHub 草稿的标签提交及附件摘要核对成功后才转为正式 Release。Fuwu 项目 `bot` 通过现有发行同步入口导入该正式版并更新 `stable` 指针。
+
+无数据库迁移或 Bot API 变更。接入不补发既有 `v0.7.0`。工作流可通过回退接入提交停用，Fuwu 已发布版本的渠道回退由现有管理权限执行。操作与校验见 [Fuwu 发行说明](fuwu-release.md)。
+
+2026-12-10 本地通过 159 项 Django 测试、系统检查、迁移漂移检查、16 项 Vben 定向测试、类型检查、生产构建及 18 项发行工具测试。使用实际构建归档在 Fuwu `v0.1.2`、`origin/main` 和本地异步同步实现中验证首次发布、重复同步与四个匿名下载对象的摘要。验收使用模拟 GitHub 读取、临时 SQLite 和 Fuwu 内存对象存储。解压包另通过空库迁移和仪表盘 API 冒烟检查。GitHub 托管发布和 Fuwu 生产存储待首发时验证。
+
 ## 未发布 — Telegram 更新中间件
 
 `run_bot.Command` 在构造时组装 `botcore/services/telegram_middleware.py` 中的中间件链，单次和常驻轮询通过 `Command._process_update` 调用，末端继续运行 `handle_update`。首个中间件复用现有控制台事件 `bot.message_processed`，保留 INFO 级别、命令白名单、脱敏规则和耗时字段。处理结果与异常原样传递。常驻轮询遇到处理失败时沿用退避且该条更新的 offset 不推进，单次轮询报告失败。此改动无需迁移。
