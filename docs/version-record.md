@@ -1,6 +1,8 @@
 # 版本记录
 
-## 未发布 — 后端模块拆分
+## v0.8.0 - 2026-12-10
+
+### 后端模块拆分
 
 Telegram Bot 的传输、轮询、更新和机器人克隆归入 `botcore/bot/`。TRON 的地址校验、TRONGrid 适配、快照监控和确认区块扫描归入 `botcore/tron/`。更新与回复两条处理链统一在 `botcore/middleware/` 组装。日志格式化、限频和脱敏由 `botcore/runtime_logging/` 管理。REST 路由、分页、视图和序列化器集中到 `botcore/api/`，按 Bot、个人账号、TRON 和系统分目录。
 
@@ -8,7 +10,7 @@ Telegram Bot 的传输、轮询、更新和机器人克隆归入 `botcore/bot/`�
 
 189 项 Django 离线测试、系统检查和迁移漂移检查通过。对比拆分前后的 52 条 API 路由规则，路径、路由名和 HTTP 方法映射一致。启动脚本通过 Bash 语法检查和 ShellCheck。
 
-## 未发布 — 普通 Run 的机器人轮询与启停日志
+### 普通 Run 的机器人轮询与启停日志
 
 本地启动器从 `pyproject.toml` 读取项目版本并在迁移前输出。两个 Web 服务均绑定回环 IP 时，无参数运行 `run.py` 会在迁移后启动 Telegram 轮询监督进程。任一绑定为非回环地址时，可使用 `--with-bot` 显式启动同一个监督进程。独立 `run_bot` 继续要求 `ENABLE_TELEGRAM_NETWORK=1`，包括单次与按机器人选择的模式。
 
@@ -16,7 +18,7 @@ Telegram Bot 的传输、轮询、更新和机器人克隆归入 `botcore/bot/`�
 
 同一个 SQLite 库的本地启动器轮询进程互斥，等待者收到一次控制台提示并可在原持有者退出后接管。同库的独立 `run_bot` 与本地启动器应选一种入口。机器人启停配置提交后，Django 以 INFO 输出 `bot.enabled_saved`，包含本地机器人编号和启停状态。首次轮询成功后在同一控制台以 INFO 打印机器人公开身份和「已进入轮询」。实际消息处理及轮询停止也以 INFO 输出。
 
-## 未发布 — Telegram 更新中间件
+### Telegram 更新中间件
 
 `botcore/bot/polling.py` 的 `BotPolling` 在构造时接入 `botcore/middleware/update.py` 中的中间件链，单次和常驻轮询共用该链，末端继续运行 `handle_update`。首个中间件复用现有控制台事件 `bot.message_processed`，保留 INFO 级别、命令白名单、脱敏规则和耗时字段。处理结果与异常原样传递。常驻轮询遇到处理失败时沿用退避且该条更新的 offset 不推进，单次轮询报告失败。此改动无需迁移。
 
