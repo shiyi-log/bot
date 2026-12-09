@@ -1,9 +1,15 @@
 from datetime import timedelta
+from io import StringIO
 
+from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.recorder import MigrationRecorder
 from django.test import TransactionTestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
+
+from botcore.models import TelegramBot
 
 
 class TelegramLoginAccountPhoneMigrationTests(TransactionTestCase):
@@ -107,3 +113,50 @@ class TelegramUpdateReceiptMigrationTests(TransactionTestCase):
     def restore_latest_schema():
         executor = MigrationExecutor(connection)
         executor.migrate(executor.loader.graph.leaf_nodes())
+
+
+class TelegramBotSchemaCompatibilityTests(TransactionTestCase):
+    def test_existing_enabled_states_work_with_a_residual_unpublished_migration(self):
+        current = [("botcore", "0014_telegram_update_receipt")]
+        executor = MigrationExecutor(connection)
+        old_bot_model = executor.loader.project_state(current).apps.get_model("botcore", "TelegramBot")
+        enabled = old_bot_model.objects.create(name="Enabled bot", enabled=True)
+        disabled = old_bot_model.objects.create(name="Disabled bot", enabled=False)
+
+        residual_migration = ("botcore", "0015_telegrambot_dev_polling_enabled")
+        recorder = MigrationRecorder(connection)
+        self.assertNotIn(residual_migration, executor.loader.graph.nodes)
+        self.assertNotIn(residual_migration, recorder.applied_migrations())
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'ALTER TABLE "botcore_telegrambot" ADD COLUMN "dev_polling_enabled" bool DEFAULT 0 NOT NULL',
+            )
+        self.addCleanup(self.remove_residual_column)
+        recorder.record_applied(*residual_migration)
+        self.addCleanup(recorder.record_unapplied, *residual_migration)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'UPDATE "botcore_telegrambot" SET "dev_polling_enabled" = 1 WHERE "id" = %s', [disabled.pk],
+            )
+
+        output = StringIO()
+        call_command("migrate", interactive=False, stdout=output)
+        self.assertIn("No migrations to apply.", output.getvalue())
+        self.assertIn(residual_migration, recorder.applied_migrations())
+        self.assertTrue(TelegramBot.objects.get(pk=enabled.pk).enabled)
+        self.assertFalse(TelegramBot.objects.get(pk=disabled.pk).enabled)
+
+        client = APIClient()
+        stopped = client.patch(f"/api/bots/{enabled.pk}/", {"enabled": False}, format="json")
+        self.assertEqual(stopped.status_code, 200)
+        self.assertFalse(TelegramBot.objects.get(pk=enabled.pk).enabled)
+        created = client.post("/api/bots/", {"name": "Created on existing schema", "enabled": True}, format="json")
+        self.assertEqual(created.status_code, 201)
+        self.assertTrue(TelegramBot.objects.get(pk=created.data["id"]).enabled)
+        self.assertNotIn("dev_polling_enabled", created.data)
+
+    @staticmethod
+    def remove_residual_column():
+        with connection.cursor() as cursor:
+            cursor.execute('ALTER TABLE "botcore_telegrambot" DROP COLUMN "dev_polling_enabled"')

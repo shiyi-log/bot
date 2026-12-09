@@ -194,7 +194,7 @@ class TelegramUpdateTests(TestCase):
         update = {"update_id": 76, "message": {
             "from": {"id": 42}, "chat": {"id": -42, "type": "group"}, "text": "/start",
         }}
-        with patch("botcore.services.telegram._build_reply_markup", side_effect=RuntimeError):
+        with patch("botcore.middleware.welcome.build_reply_markup", side_effect=RuntimeError):
             with self.assertRaises(RuntimeError):
                 handle_update(update, self.transport)
         self.assertFalse(TelegramUpdateReceipt.objects.exists())

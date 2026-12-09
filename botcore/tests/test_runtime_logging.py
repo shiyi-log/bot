@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import traceback
 from io import StringIO
 from pathlib import Path
@@ -55,23 +56,36 @@ class LauncherLoggingTests(TestCase):
         (root / "scripts").mkdir()
         (root / "frontend").mkdir()
         (root / ".venv" / "bin").mkdir(parents=True)
+        (root / "pyproject.toml").write_text('[project]\nversion = "9.8.7"\n', encoding="utf-8")
         bin_dir = root / "bin"
         bin_dir.mkdir()
+        project = Path(__file__).resolve().parents[2]
         self.script = root / "scripts" / "start-dev.sh"
-        shutil.copyfile(Path(__file__).resolve().parents[2] / "scripts" / "start-dev.sh", self.script)
+        self.entry_point = root / "run.py"
+        shutil.copyfile(project / "scripts" / "start-dev.sh", self.script)
+        shutil.copyfile(project / "run.py", self.entry_point)
+        (root / "botcore").symlink_to(project / "botcore", target_is_directory=True)
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
             "BACKEND_PORT": "2001",
             "FRONTEND_PORT": "2000",
             "BACKEND_HOST": "0.0.0.0",
             "CLEANUP_TRACE": str(root / "cleanup-trace"),
+            "ENABLE_TELEGRAM_NETWORK": "0",
+            "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0",
+            "ENABLE_TRON_NETWORK": "0",
+            "PYTHON_DOTENV_DISABLED": "1",
+            "SQLITE_NAME": str(root / "test.sqlite3"),
             "TZ": "Asia/Shanghai",
         }
         self._fake_executable(bin_dir / "lsof", '[[ "$2" == -iTCP:2001 ]]')
         self._fake_executable(bin_dir / "pnpm", '''
 printf 'native Vite proxy=%s %s\n' "$BOT_DEV_BACKEND_URL" "$*"
 for i in {1..30}; do
-  [[ -f "$CLEANUP_TRACE.ready" ]] && break
+  if [[ -f "$CLEANUP_TRACE.ready" ]] &&
+    { [[ "${EXPECT_BOT:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.bot-ready" ]]; }; then
+    break
+  fi
   sleep 0.1
 done
 exit 7
@@ -87,6 +101,8 @@ case "$3" in
     ;;
   run_bot)
     printf 'native Telegram network=%s %s\n' "$ENABLE_TELEGRAM_NETWORK" "$*"
+    trap 'touch "$CLEANUP_TRACE.bot-stopped"; exit' TERM
+    touch "$CLEANUP_TRACE.bot-ready"
     for i in {1..70}; do sleep 0.1; done
     ;;
 esac
@@ -96,13 +112,15 @@ esac
         path.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
         path.chmod(0o755)
 
-    def _launch(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+    def _launch(self, *arguments: str, through_python: bool = False) -> subprocess.CompletedProcess[str]:
+        entry_point = [sys.executable, str(self.entry_point)] if through_python else ["bash", str(self.script)]
         return subprocess.run(
-            ["bash", str(self.script), *arguments], env=self.env, capture_output=True,
+            [*entry_point, *arguments], env=self.env, capture_output=True,
             encoding="utf-8", timeout=10,
         )
 
     def test_fallback_proxy_and_cleanup_keep_native_output_and_exit_status(self):
+        self.env["EXPECT_BOT"] = "1"
         result = self._launch("--with-bot", "--debug")
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
@@ -110,7 +128,7 @@ esac
         self.assertIn("native Django bind=0.0.0.0:2002", result.stdout)
         self.assertIn("native Vite proxy=http://127.0.0.1:2002", result.stdout)
         self.assertIn("--port 2000", result.stdout)
-        self.assertIn("native Telegram network=1 -u manage.py run_bot --verbosity 2", result.stdout)
+        self.assertIn("native Telegram network=1 -u manage.py run_bot --local-launcher --verbosity 2", result.stdout)
         self.assertIn("INFO launcher launcher.backend_starting port=2002 url=http://0.0.0.0:2002/", result.stdout)
         self.assertIn("ERROR launcher launcher.child_failed service=Vite exit_code=7", result.stderr)
         self.assertIn("INFO launcher launcher.stopping", result.stdout)
@@ -121,10 +139,59 @@ esac
         result = self._launch()
 
         self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
+        self.assertIn("INFO launcher launcher.version version=9.8.7", result.stdout)
         self.assertIn("native Django migration", result.stdout)
         self.assertIn("ERROR launcher launcher.migration_failed exit_code=5", result.stderr)
         self.assertNotIn("backend_starting", result.stdout)
         self.assertNotIn("DEBUG", result.stderr)
+
+    def test_with_bot_streams_polling_to_the_console_without_debug(self):
+        self.env["EXPECT_BOT"] = "1"
+        result = self._launch("--with-bot")
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("INFO launcher launcher.bot_starting", result.stdout)
+        self.assertIn(
+            "native Telegram network=1 -u manage.py run_bot --local-launcher --verbosity 1",
+            result.stdout.splitlines(),
+        )
+        self.assertNotIn("DEBUG launcher", result.stdout + result.stderr)
+
+    def test_python_run_starts_and_stops_its_supervisor_without_arguments(self):
+        del self.env["BACKEND_HOST"]
+        self.env["EXPECT_BOT"] = "1"
+        result = self._launch(through_python=True)
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("launcher.migration_finished", result.stdout)
+        self.assertLess(result.stdout.index("launcher.migration_finished"), result.stdout.index("launcher.bot_starting"))
+        self.assertIn(
+            "native Telegram network=1 -u manage.py run_bot --local-launcher --verbosity 1",
+            result.stdout.splitlines(),
+        )
+        self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.bot-stopped").is_file())
+        self.assertNotIn("DEBUG launcher", result.stdout + result.stderr)
+
+    def test_ipv6_loopback_hosts_start_supervision_and_preserve_proxy(self):
+        self.env.update(BACKEND_HOST="::1", FRONTEND_HOST="[::1]", EXPECT_BOT="1")
+        result = self._launch()
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("native Django bind=[::1]:2002", result.stdout)
+        self.assertIn("native Telegram network=1 -u manage.py run_bot --local-launcher --verbosity 1", result.stdout)
+        self.assertIn("native Vite proxy=http://[::1]:2002", result.stdout)
+        self.assertIn("--host ::1 --port 2000", result.stdout)
+
+    def test_either_non_loopback_web_binding_skips_default_supervision(self):
+        for backend_host, frontend_host in (("0.0.0.0", "127.0.0.1"), ("127.0.0.1", "0.0.0.0")):
+            with self.subTest(backend_host=backend_host, frontend_host=frontend_host):
+                Path(f"{self.env['CLEANUP_TRACE']}.ready").unlink(missing_ok=True)
+                self.env.update(BACKEND_HOST=backend_host, FRONTEND_HOST=frontend_host)
+                result = self._launch()
+
+                self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                self.assertIn("INFO launcher launcher.bot_disabled", result.stdout)
+                self.assertNotIn("native Telegram", result.stdout)
 
 
 class TronCommandLoggingTests(DjangoTestCase):

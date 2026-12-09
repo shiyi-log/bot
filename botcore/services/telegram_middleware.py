@@ -3,9 +3,10 @@ from collections.abc import Sequence
 from functools import partial
 from typing import Any, Protocol
 
+from botcore.middleware.commands import command_registry
 from botcore.models import TelegramBot
 from botcore.runtime_logging import RuntimeLogValue, elapsed_ms
-from botcore.services.telegram import SUPPORTED_COMMANDS, TelegramTransport, UpdateResult
+from botcore.services.telegram import TelegramTransport, UpdateResult
 
 
 class TelegramUpdateHandler(Protocol):
@@ -57,7 +58,7 @@ def log_processed_message(
     if result.user_id is not None:
         emit(
             "INFO", "bot.message_processed", "已处理 Telegram 消息。", bot_id=bot.id,
-            command=result.command if result.command in SUPPORTED_COMMANDS else None,
+            command=result.command if command_registry.get(result.command) is not None else None,
             replies_sent=result.replies_sent, duration_ms=elapsed_ms(started),
         )
     return result

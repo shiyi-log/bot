@@ -14,6 +14,8 @@ from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
+from botcore.middleware import DEFAULT_REPLY_MIDDLEWARES, MessageContext, build_reply_pipeline
+from botcore.middleware.commands import command_registry
 from botcore.models import (
     TelegramBot,
     TelegramBotUser,
@@ -28,7 +30,9 @@ logger = logging.getLogger(__name__)
 REPLY_LEASE_DURATION = timedelta(minutes=2)
 RECEIPT_RETENTION = timedelta(days=2)
 MAX_TELEGRAM_IDENTIFIER = 2**63 - 1
-SUPPORTED_COMMANDS = {"/start", "/id", "/chatid"}
+
+plan_message_replies = build_reply_pipeline(DEFAULT_REPLY_MIDDLEWARES)
+
 MEMBER_MESSAGE_FIELDS = {
     "animation", "audio", "caption", "contact", "dice", "document", "game",
     "location", "photo", "poll", "sticker", "story", "text", "venue", "video",
@@ -220,31 +224,6 @@ def _persist_group_member(
     return member
 
 
-def _render_welcome(template: str, user: dict[str, Any], chat: dict[str, Any]) -> str:
-    values = {
-        "first_name": user.get("first_name", "") or user.get("username", "") or str(user.get("id", "")),
-        "last_name": user.get("last_name", ""),
-        "username": user.get("username", ""),
-        "user_id": user.get("id", ""),
-        "group_title": chat.get("title", ""),
-        "group_id": chat.get("id", ""),
-    }
-    try:
-        return template.format_map(values)
-    except (KeyError, ValueError):
-        return template
-
-
-def _build_reply_markup(bot: TelegramBot) -> dict[str, Any] | None:
-    rows: dict[int, list[dict[str, str]]] = {}
-    buttons = bot.buttons.filter(enabled=True).order_by("row", "position", "id")
-    for button in buttons:
-        rows.setdefault(button.row, []).append({"text": button.text, "url": button.url})
-    if not rows:
-        return None
-    return {"inline_keyboard": [rows[row] for row in sorted(rows)]}
-
-
 def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
     message = update.get("message") or {}
     sender = message.get("from") or {}
@@ -252,7 +231,7 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
     if not sender.get("id") or not chat.get("id"):
         return None
     text = (message.get("text") or "").split("@", 1)[0].strip().lower()
-    command = text if text in SUPPORTED_COMMANDS else None
+    command = text if command_registry.get(text) is not None else None
     return MessageUpdate(message, sender, chat, int(chat["id"]), text, command)
 
 
@@ -292,23 +271,9 @@ def _plan_replies(
     bot: TelegramBot,
     welcome_users: list[dict[str, Any]],
 ) -> list[Reply]:
-    replies: list[Reply] = []
-    if message.command == "/start":
-        welcome_users = [message.sender, *welcome_users]
-    elif message.command == "/id":
-        replies.append(Reply(chat_id=message.chat_id, text=f"用户 ID: {int(message.sender['id'])}", reply_markup=None))
-    elif message.command == "/chatid":
-        replies.append(Reply(chat_id=message.chat_id, text=f"群组 ID: {message.chat['id']}", reply_markup=None))
-
-    if welcome_users:
-        reply_markup = _build_reply_markup(bot)
-        for user in welcome_users:
-            replies.append(Reply(
-                chat_id=message.chat_id,
-                text=_render_welcome(bot.welcome_message, user, message.chat),
-                reply_markup=reply_markup,
-            ))
-    return replies
+    ctx = MessageContext(message=message, bot=bot, welcome_users=list(welcome_users))
+    plan_message_replies(ctx)
+    return ctx.replies  # type: ignore[return-value]  # dicts satisfy the Reply TypedDict
 
 
 @transaction.atomic

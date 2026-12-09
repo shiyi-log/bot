@@ -2,6 +2,8 @@ import os
 import signal
 import threading
 import time
+from argparse import SUPPRESS
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
@@ -9,6 +11,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connections
 
+from botcore.management.dev_polling import polling_process_lock
 from botcore.models import TelegramBot
 from botcore.runtime_logging import (
     RuntimeLogValue,
@@ -58,6 +61,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--once", action="store_true", help="Fetch one update batch per bot and exit.")
+        parser.add_argument("--local-launcher", action="store_true", help=SUPPRESS)
         parser.add_argument(
             "--bot-id",
             action="append",
@@ -154,7 +158,7 @@ class Command(BaseCommand):
                         return
                     if not ready:
                         self._event(
-                            "INFO", "bot.started", "机器人启动成功。", bot_id=poller.bot.id,
+                            "INFO", "bot.started", "机器人启动成功，已进入轮询。", bot_id=poller.bot.id,
                             telegram_bot_id=identity.telegram_id,
                             username=f"@{identity.username}" if identity.username else None,
                             name=identity.name,
@@ -236,7 +240,7 @@ class Command(BaseCommand):
         return not pollers
 
     def _supervise(
-        self, bot_ids: list[int] | None, timeout: int, stop_event: threading.Event,
+        self, bot_ids: list[int] | None, timeout: int, stop_event: threading.Event, *, local_launcher: bool = False,
     ) -> None:
         pollers: dict[int, BotPoller] = {}
         was_idle = False
@@ -251,13 +255,21 @@ class Command(BaseCommand):
         finally:
             for poller in pollers.values():
                 poller.stop_event.set()
+            # Local takeover must wait until the previous launcher has finished polling.
+            join_timeout = None if local_launcher else timeout + 2
             for poller in pollers.values():
-                poller.thread.join(timeout=timeout + 2)
+                poller.thread.join(timeout=join_timeout)
 
     def handle(self, *args, **options):
         if os.getenv("ENABLE_TELEGRAM_NETWORK", "0") != "1":
             raise self._command_error(
                 "bot.network_disabled", "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
+            )
+
+        local_launcher = options["local_launcher"]
+        if local_launcher and (options["once"] or options["bot_ids"]):
+            raise self._command_error(
+                "bot.invalid_local_launcher_options", "本地启动器只支持常驻轮询，不能使用 --once 或 --bot-id。",
             )
 
         self.debug_logs = options["verbosity"] >= 2
@@ -287,14 +299,22 @@ class Command(BaseCommand):
                 refresh_interval_s=BOT_REFRESH_INTERVAL, timeout_s=timeout,
             )
         stop_event = threading.Event()
-        previous_sigterm = None
+        previous_handlers = {}
         if threading.current_thread() is threading.main_thread():
-            previous_sigterm = signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+            signals = (signal.SIGTERM, signal.SIGINT) if local_launcher else (signal.SIGTERM,)
+            for signum in signals:
+                previous_handlers[signum] = signal.signal(signum, lambda *_: stop_event.set())
         try:
-            self._supervise(options["bot_ids"], timeout, stop_event)
+            def report_lock_wait():
+                self._event("WARNING", "bot.supervisor_lock_waiting", "同一个 SQLite 库已有本地轮询进程，正在等待接管。")
+
+            lock = polling_process_lock(stop_event, report_lock_wait) if local_launcher else nullcontext(True)
+            with lock as acquired:
+                if acquired:
+                    self._supervise(options["bot_ids"], timeout, stop_event, local_launcher=local_launcher)
         except KeyboardInterrupt:
             pass
         finally:
-            if previous_sigterm is not None:
-                signal.signal(signal.SIGTERM, previous_sigterm)
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
             self._event("INFO", "bot.supervisor_stopped", "Telegram 轮询管理进程已停止。")

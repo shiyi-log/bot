@@ -1,7 +1,10 @@
+import signal
 import threading
 import traceback
 from io import StringIO
-from unittest.mock import call, patch
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 
 from django.core.management import call_command
@@ -11,7 +14,7 @@ from rest_framework.test import APIClient
 
 from botcore.crypto import encrypt_text
 from botcore.management.commands.run_bot import BotPoller, Command
-from botcore.models import TelegramBot
+from botcore.models import TelegramBot, TelegramBotUser
 from botcore.services.telegram import TelegramBotIdentity, UpdateResult
 
 
@@ -25,11 +28,41 @@ class FailClosedCommandTests(TestCase):
             enabled=True,
         )
 
-        for arguments in ((), ("--once",)):
-            with self.assertRaisesMessage(CommandError, "Telegram 网络访问未启用"):
-                call_command("run_bot", *arguments, stdout=StringIO())
+        for arguments in ((), ("--once",), ("--bot-id", "1"), ("--local-launcher",)):
+            with self.subTest(arguments=arguments):
+                with self.assertRaisesMessage(CommandError, "Telegram 网络访问未启用"):
+                    call_command("run_bot", *arguments, stdout=StringIO())
 
         transport_class.assert_not_called()
+
+    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
+    def test_local_launcher_rejects_once_and_explicit_bot_ids(self, transport_class):
+        for arguments in (("--once",), ("--bot-id", "1")):
+            with self.subTest(arguments=arguments):
+                with self.assertRaisesMessage(CommandError, "bot.invalid_local_launcher_options"):
+                    call_command("run_bot", "--local-launcher", *arguments, stdout=StringIO())
+
+        transport_class.assert_not_called()
+
+    @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
+    def test_cli_uses_process_lock_only_for_local_launcher(self):
+        command = Command(stdout=StringIO(), stderr=StringIO())
+        with patch.object(command, "_supervise") as supervise, patch(
+            "botcore.management.commands.run_bot.polling_process_lock",
+        ) as lock:
+            call_command(command, "--local-launcher")
+            self.assertIsNone(supervise.call_args.args[0])
+            self.assertTrue(supervise.call_args.kwargs["local_launcher"])
+            lock.assert_called_once()
+
+            lock.reset_mock()
+            with patch("botcore.management.commands.run_bot.signal.signal", wraps=signal.signal) as set_signal:
+                call_command(command, "--bot-id", "7")
+            self.assertEqual([item.args[0] for item in set_signal.call_args_list], [signal.SIGTERM, signal.SIGTERM])
+            self.assertEqual(supervise.call_args.args[0], [7])
+            self.assertFalse(supervise.call_args.kwargs["local_launcher"])
+            lock.assert_not_called()
 
     @patch.dict("os.environ", {"ENABLE_TRON_NETWORK": "0"}, clear=False)
     def test_monitor_tron_rejects_network_by_default(self):
@@ -222,11 +255,12 @@ class FailClosedCommandTests(TestCase):
 
 
 class PendingPoll:
-    def __init__(self, updates=()):
+    def __init__(self, updates=(), *, initial_updates=None):
         self.started = threading.Event()
         self.release = threading.Event()
         self.thread = None
         self.updates = updates
+        self.initial_updates = initial_updates
         self.identity_checks = 0
 
     def get_me(self):
@@ -234,6 +268,10 @@ class PendingPoll:
         return TelegramBotIdentity(12345678901, "Pending bot", "pending_bot")
 
     def get_updates(self, offset, timeout):
+        if self.initial_updates is not None:
+            updates = self.initial_updates
+            self.initial_updates = None
+            return updates
         self.thread = threading.current_thread()
         self.started.set()
         self.release.wait(5)
@@ -241,6 +279,141 @@ class PendingPoll:
 
 
 class TelegramBotSupervisorTests(TransactionTestCase):
+    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    def test_local_polling_waits_for_api_enable_then_handles_message_and_stop(self, transport_class):
+        bot = TelegramBot.objects.create(
+            name="Controlled bot", token_ciphertext=encrypt_text("1:fake-local-polling-token"),
+        )
+        TelegramBot.objects.create(name="No token", enabled=True)
+        TelegramBot.objects.create(
+            name="Disabled bot", token_ciphertext=encrypt_text("2:fake-disabled-token"),
+        )
+        incoming = {"update_id": 21, "message": {
+            "text": "/id", "from": {"id": 42, "first_name": "Synthetic user"},
+            "chat": {"id": 42, "type": "private"},
+        }}
+        poll = PendingPoll(initial_updates=[incoming])
+        poll.get_updates = Mock(wraps=poll.get_updates)
+        poll.send_message = Mock()
+        transport_class.return_value = poll
+        client = APIClient()
+        detail_url = f"/api/bots/{bot.pk}/"
+        stdout, stderr = StringIO(), StringIO()
+        command = Command(stdout=stdout, stderr=stderr)
+        stop = threading.Event()
+
+        def exercise_controls():
+            transport_class.assert_not_called()
+            response = client.patch(detail_url, {"enabled": True}, format="json")
+            self.assertEqual(response.status_code, 200)
+            yield
+
+            self.assertTrue(poll.started.wait(3))
+            transport_class.assert_called_once_with("1:fake-local-polling-token")
+            self.assertEqual(poll.identity_checks, 1)
+            self.assertEqual(poll.get_updates.call_args_list, [
+                call(offset=None, timeout=0), call(offset=22, timeout=1),
+            ])
+            poll.send_message.assert_called_once_with(chat_id=42, text="用户 ID: 42", reply_markup=None)
+            self.assertEqual(TelegramBotUser.objects.get(bot=bot, user__telegram_id=42).message_count, 1)
+            response = client.patch(detail_url, {"enabled": False}, format="json")
+            self.assertEqual(response.status_code, 200)
+            yield
+
+            self.assertIn(f"INFO botcore.telegram bot.stop_requested bot_id={bot.pk}", stdout.getvalue())
+            poll.release.set()
+            stop.set()
+            yield
+
+        steps = exercise_controls()
+
+        def advance_refresh(_interval):
+            try:
+                next(steps)
+            except Exception:
+                poll.release.set()
+                raise
+            return stop.is_set()
+
+        with patch.object(stop, "wait", side_effect=advance_refresh):
+            command._supervise(None, timeout=1, stop_event=stop, local_launcher=True)
+
+        logs = stdout.getvalue()
+        self.assertFalse(poll.thread.is_alive())
+        self.assertIn(f"INFO botcore.telegram bot.started bot_id={bot.pk}", logs)
+        self.assertIn('telegram_bot_id=12345678901 username=@pending_bot name="Pending bot"', logs)
+        self.assertIn(f"INFO botcore.telegram bot.message_processed bot_id={bot.pk} command=/id replies_sent=1", logs)
+        self.assertIn(f"INFO botcore.telegram bot.stopped bot_id={bot.pk}", logs)
+        self.assertIn("bot.config_waiting", stderr.getvalue())
+        self.assertNotIn("DEBUG", logs)
+
+    @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1", "TELEGRAM_POLL_TIMEOUT": "1"}, clear=False)
+    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    def test_local_command_restores_saved_api_state_on_restart(self, transport_class):
+        first_token = "11:fake-restart-first-token"
+        second_token = "22:fake-restart-second-token"
+        first = TelegramBot.objects.create(
+            name="Previously enabled", enabled=True, token_ciphertext=encrypt_text(first_token),
+        )
+        second = TelegramBot.objects.create(
+            name="Previously disabled", enabled=False, token_ciphertext=encrypt_text(second_token),
+        )
+        client = APIClient()
+
+        def set_enabled(bot, enabled):
+            response = client.patch(f"/api/bots/{bot.pk}/", {"enabled": enabled}, format="json")
+            self.assertEqual(response.status_code, 200)
+            self.assertIs(response.data["enabled"], enabled)
+
+        def run_supervisor(active_bot, active_token):
+            saved_states = list(TelegramBot.objects.order_by("pk").values_list("enabled", "updated_at"))
+            transport_class.reset_mock()
+            poll = PendingPoll(initial_updates=[])
+            transport_class.return_value = poll
+            stdout, stderr = StringIO(), StringIO()
+            command = Command(stdout=stdout, stderr=stderr)
+            reconcile = command._reconcile_pollers
+
+            def run_first_refresh(pollers, bot_ids, timeout):
+                idle = reconcile(pollers, bot_ids, timeout)
+                try:
+                    if active_bot is not None:
+                        self.assertTrue(poll.started.wait(3))
+                finally:
+                    stop_handler = register_signal.call_args_list[0].args[1]
+                    stop_handler(signal.SIGTERM, None)
+                    poll.release.set()
+                return idle
+
+            with patch.object(command, "_reconcile_pollers", side_effect=run_first_refresh), patch(
+                "botcore.management.commands.run_bot.signal.signal",
+            ) as register_signal:
+                call_command(command, "--local-launcher")
+
+            logs = stdout.getvalue()
+            self.assertIn("INFO botcore.telegram bot.supervisor_stopped", logs)
+            if active_bot is None:
+                transport_class.assert_not_called()
+                self.assertIn("WARNING botcore.telegram bot.config_waiting", stderr.getvalue())
+            else:
+                transport_class.assert_called_once_with(active_token)
+                self.assertIn(f"INFO botcore.telegram bot.started bot_id={active_bot.pk}", logs)
+                self.assertIn(f"INFO botcore.telegram bot.stopped bot_id={active_bot.pk}", logs)
+            self.assertEqual(
+                list(TelegramBot.objects.order_by("pk").values_list("enabled", "updated_at")),
+                saved_states,
+            )
+
+        with TemporaryDirectory() as lock_directory, patch(
+            "botcore.management.dev_polling._LOCK_DIRECTORY", Path(lock_directory),
+        ):
+            run_supervisor(first, first_token)
+            set_enabled(first, False)
+            set_enabled(second, True)
+            run_supervisor(second, second_token)
+            set_enabled(second, False)
+            run_supervisor(None, None)
+
     @patch("botcore.management.commands.run_bot.handle_update")
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
     def test_continuous_polling_logs_processed_updates_at_default_verbosity(self, transport_class, handle_update):
@@ -266,13 +439,14 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             call.get_me(), call.get_updates(offset=None, timeout=0), call.get_updates(offset=18, timeout=1),
         ])
         handle_update.assert_called_once_with(update, transport, bot=bot)
-        startup, processed, _ = stdout.getvalue().splitlines()
+        startup, processed, stopped = stdout.getvalue().splitlines()
         self.assertIn(
             f'INFO botcore.telegram bot.started bot_id={bot.pk} '
-            'telegram_bot_id=12345678901 username=@public_bot name="Public\\nBot" 机器人启动成功。',
+            'telegram_bot_id=12345678901 username=@public_bot name="Public\\nBot" 机器人启动成功，已进入轮询。',
             startup,
         )
-        self.assertIn(f"bot.message_processed bot_id={bot.pk} command=/id replies_sent=1", processed)
+        self.assertIn(f"INFO botcore.telegram bot.message_processed bot_id={bot.pk} command=/id replies_sent=1", processed)
+        self.assertIn(f"INFO botcore.telegram bot.stopped bot_id={bot.pk}", stopped)
         self.assertNotIn("DEBUG", stdout.getvalue())
 
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
@@ -342,11 +516,13 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         stdout, stderr = StringIO(), StringIO()
         command = Command(stdout=stdout, stderr=stderr)
         stop = threading.Event()
-        first = PendingPoll([{"update_id": 1}])
-        restarted = PendingPoll([{"update_id": 2}])
+        initial_update = {"update_id": 1}
+        first = PendingPoll([{"update_id": 2}], initial_updates=[initial_update])
+        restarted = PendingPoll([{"update_id": 3}])
         rotated = PendingPoll()
         polls = (first, restarted, rotated)
         transport_class.side_effect = polls
+        handle_update.return_value = UpdateResult(user_id=54321, replies_sent=1, command="/id")
 
         def patch_bot(**payload):
             response = client.patch(detail_url, payload, format="json")
@@ -357,7 +533,6 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             poll.release.set()
             poll.thread.join(3)
             self.assertFalse(poll.thread.is_alive())
-            handle_update.assert_not_called()
 
         def exercise_controls():
             transport_class.assert_not_called()
@@ -415,8 +590,9 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         self.assertTrue(stop.is_set())
         self.assertFalse(rotated.thread.is_alive())
         self.assertEqual([poll.identity_checks for poll in polls], [1, 1, 1])
-        handle_update.assert_not_called()
+        handle_update.assert_called_once_with(initial_update, first, bot=bot)
         self.assertEqual([line.split()[3] for line in stdout.getvalue().splitlines()], [
+            "bot.started", "bot.message_processed",
             "bot.stop_requested", "bot.stopped", "bot.restart_requested", "bot.stopped", "bot.stopped",
         ])
         self.assertIn("WARNING botcore.telegram bot.config_waiting", stderr.getvalue())

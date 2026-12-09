@@ -49,7 +49,10 @@
 
 ## 外部网络和本地运行
 
-- Telegram Bot、Telegram 个人账号、TRON 的三个网络开关各自显式启用，默认关闭。自动化验证使用假传输和隔离数据库。TRON 只读监控，禁止签名、转账、支付或授权执行。
+- Telegram Bot、Telegram 个人账号、TRON 使用独立网络开关。直接运行 `run_bot` 时必须设置 `ENABLE_TELEGRAM_NETWORK=1`，包括 `--once` 和 `--bot-id`。本地启动器只为轮询子进程开启 Bot API 网络。Django 和 Vite 均绑定回环 IP 时自动启动监督进程，非回环绑定可用 `--with-bot` 显式启动。
+- 轮询启动和定期检查均以数据库中的 `TelegramBot.enabled` 为准。已启用且有可用令牌的机器人恢复轮询，停用的机器人在创建 Telegram 传输前跳过。管理 API 省略 `enabled` 时保留现值，进程退出时保留所有机器人已保存的启停状态。
+- 本地启动器的轮询进程以 SQLite 数据库的绝对路径为键持有 Unix 文件锁。竞争者在控制台提示一次后等待，持有进程退出后可以接管。独立 `run_bot` 在锁范围之外，同库使用一种轮询入口。启动器回归覆盖默认子进程、非回环与显式启用、同库互斥、接管和退出清理。
+- 自动化验证使用假传输和独立临时数据库，显式设置 `ENABLE_TELEGRAM_NETWORK=0`、`ENABLE_TELEGRAM_ACCOUNT_NETWORK=0`、`ENABLE_TRON_NETWORK=0` 和 `PYTHON_DOTENV_DISABLED=1`。TRON 只读监控，禁止签名、转账、支付或授权执行。
 - 本地端口保持在 `2000–2020`，前端优先 `2000`，后端优先 `2001`。改启动器时验证端口回退、Vite 代理和退出清理。开发占位身份和开放权限仅用于本地开发，公开部署前须落实正式认证与授权。
 
 ## 运行日志
@@ -58,13 +61,13 @@
 
 | 级别 | 输出条件 |
 | --- | --- |
-| `INFO` | 服务可用、实际业务处理、配置变更生效、受控停止。机器人在 `getMe` 与首批 `getUpdates` 都成功后输出一次 `bot.started`，记录本地编号、公开名称、`@用户名` 与 Telegram 机器人 ID。收到实际消息时记录允许公开的命令类型和成功回复数。 |
+| `INFO` | 服务可用、实际业务处理、配置提交、受控停止。启停保存后记录 `bot.enabled_saved`。机器人在 `getMe` 与首批 `getUpdates` 都成功后输出一次 `bot.started`，记录本地编号、公开名称、`@用户名` 与 Telegram 机器人 ID。收到实际消息时记录允许公开的命令类型和成功回复数。 |
 | `DEBUG` | 空轮询、每批请求或处理耗时、端口探测和子进程诊断。 |
 | `WARNING` | 会继续尝试的外部失败、缓存降级和配置等待。持续失败按组件、操作与本地对象限频，避免同一原因逐次刷屏。 |
 | `ERROR` | 当前操作最终失败、必需进程启动失败或异常退出。只在掌握最终结果的层记录一次。 |
 
 ```text
-2026-12-05T22:35:27+0800 INFO botcore.telegram bot.started bot_id=1 telegram_bot_id=123456 username=@example_bot name="示例机器人" 机器人启动成功。
+2026-12-05T22:35:27+0800 INFO botcore.telegram bot.started bot_id=1 telegram_bot_id=123456 username=@example_bot name="示例机器人" 机器人启动成功，已进入轮询。
 2026-12-05T22:35:57+0800 DEBUG botcore.telegram bot.poll_finished bot_id=1 updates=0 duration_ms=30018 空轮询完成。
 ```
 
