@@ -24,6 +24,14 @@
 
 新域先用现有注册点串通真实功能。当导航、权限或事务边界需要独立演进时，再把该域逐步移到自己的模块。
 
+### Telegram 更新中间件
+
+在 [`telegram_middleware.py`](../botcore/services/telegram_middleware.py) 实现符合 `TelegramUpdateMiddleware` 的包装器，并在 [`run_bot.Command`](../botcore/management/commands/run_bot.py) 的显式列表中挂载。`compose_update_handler` 按列表顺序从外到内包裹处理器，命令实例构造一次，`Command._process_update` 供单次和常驻轮询共用。多个机器人线程共享已组装的链，每条更新的状态应保存在当次调用内。
+
+处理器接收 `update`、`transport` 和关键字参数 `bot`，返回 `UpdateResult`。链末端调用 `handle_update(update, transport, bot=bot)`，其直接调用方式仍可使用。中间件正常放行时必须恰好调用一次下游，原样返回结果并让异常继续传播。短路并正常返回 `UpdateResult` 时，常驻轮询将该条更新视为已消费并推进 offset。处理失败抛出的异常沿用既有失败路径，常驻轮询进入退避且该条更新的 offset 不推进，单次轮询结束并报告失败。
+
+首个中间件使用 `Command._event` 在成功处理且结果含 `user_id` 时记录 INFO `bot.message_processed`。日志仅包含本地机器人编号、白名单内的命令、已发送回复数和处理耗时，省略 Telegram 用户或聊天标识、聊天正文和凭据。使用假传输验证包装顺序、单次调用、结果与异常原样传递，并覆盖普通控制台的日志字段和重试路径。
+
 ## 代码组织
 
 - 提交前说清入口、数据归属、会写什么和如何验收。相同业务规则由一个位置负责，修改前先沿正常入口查找已有实现及调用者。
