@@ -1,5 +1,6 @@
 import os
 import re
+from collections.abc import Mapping
 
 from rest_framework import serializers
 
@@ -16,7 +17,8 @@ from .models import (
     TronAlert,
     TronTransferEvent,
 )
-from .services.tron import is_valid_tron_address
+from .services.telegram_accounts import normalize_phone
+from .services.tron import is_valid_tron_address, parse_tron_api_keys, resolve_tron_api_key
 
 
 class TelegramUserSerializer(serializers.ModelSerializer):
@@ -94,10 +96,10 @@ class BotSettingsSerializer(serializers.ModelSerializer):
         return obj.telegram_api_hash_plain.strip() or os.getenv("TELEGRAM_API_HASH", "").strip()
 
     def get_tron_api_key_configured(self, obj):
-        return bool(obj.tron_api_key.strip() or os.getenv(obj.tron_api_key_env_var, "").strip())
+        return bool(parse_tron_api_keys(resolve_tron_api_key(obj)))
 
     def get_tron_api_key_preview(self, obj):
-        value = obj.tron_api_key.strip() or os.getenv(obj.tron_api_key_env_var, "").strip()
+        value = resolve_tron_api_key(obj)
         return self._masked_preview(value)
 
     @staticmethod
@@ -230,6 +232,55 @@ class TelegramLoginAccountSerializer(serializers.ModelSerializer):
         return " ".join(obj.last_error.split())[:500]
 
 
+def _login_request(data):
+    if not isinstance(data, Mapping):
+        raise serializers.ValidationError({"detail": "A login request must be an object."})
+    return data
+
+
+def _login_account_input(account_id):
+    if isinstance(account_id, bool):
+        account_id = None
+    try:
+        account_id = int(account_id)
+    except (TypeError, ValueError, OverflowError):
+        raise serializers.ValidationError({"account_id": "A valid account ID is required."})
+    account = TelegramLoginAccount.objects.filter(pk=account_id).first()
+    if account is None:
+        raise serializers.ValidationError({"account_id": "Account does not exist."})
+    return account
+
+
+class TelegramLoginStartInput(serializers.BaseSerializer):
+    def to_internal_value(self, data):
+        data = _login_request(data)
+        phone = normalize_phone(data.get("phone", ""))
+        label = str(data.get("label", "")).strip()
+        if len(label) > 128:
+            raise serializers.ValidationError({"label": "Ensure this field has no more than 128 characters."})
+        return {"phone": phone, "label": label}
+
+
+class TelegramLoginCodeInput(serializers.BaseSerializer):
+    def to_internal_value(self, data):
+        data = _login_request(data)
+        account = _login_account_input(data.get("account_id"))
+        code = str(data.get("code", "")).strip()
+        if not code:
+            raise serializers.ValidationError({"detail": "验证码不能为空。"})
+        return {"account": account, "code": code}
+
+
+class TelegramLoginPasswordInput(serializers.BaseSerializer):
+    def to_internal_value(self, data):
+        data = _login_request(data)
+        account = _login_account_input(data.get("account_id"))
+        password = str(data.get("password", ""))
+        if not password:
+            raise serializers.ValidationError({"detail": "二级密码不能为空。"})
+        return {"account": account, "password": password}
+
+
 class TelegramBotButtonSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True)
 
@@ -263,6 +314,14 @@ class TronAddressSerializer(serializers.ModelSerializer):
             "balance_sun", "usdt_balance_sun", "last_transaction_id", "status", "last_error",
             "last_checked_at", "created_at", "updated_at",
         ]
+
+    def update(self, instance, validated_data):
+        # Monitoring owns the snapshot fields and can update them after DRF loads the row.
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance.save(update_fields=[*validated_data, "updated_at"])
+        instance.refresh_from_db()
+        return instance
 
     def validate_address(self, value):
         value = value.strip()

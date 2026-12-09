@@ -23,6 +23,7 @@
 - Telegram：Telegram Bot API（自研只读 HTTP transport）、Telethon 1.43+（个人账号登录，独立开关控制）
 - TRON：TRONGrid HTTP API，只读查询账户余额、Energy/Bandwidth 资源、交易和区块事件；使用 Python 标准库 `urllib`，不执行签名、转账、授权或支付
 - 安全与配置：`cryptography`/Fernet 加密机器人令牌和 Telegram 账号敏感字段，`python-dotenv` 加载本地环境变量
+- 缓存：Django Cache 与 redis-py，可选 Redis 仪表盘统计缓存
 - 前端：Vue 3、Vben Admin 5.7.0、Ant Design Vue、Pinia、Vue Router、Vite、TypeScript
 - 前端工程化：pnpm 10.33.0 workspace、Node.js 22.22.0、vue-tsc、Turbo 任务编排
 - 质量保障：Django 测试、系统检查、迁移漂移检查、Vben typecheck 与生产构建；普通 CI 使用 GitHub 托管 `ubuntu-latest`，可信 `main` 可用一次性 macOS ARM64 自托管 Runner 做完整验收
@@ -63,15 +64,34 @@ pnpm --filter @vben/web-antd dev --host 127.0.0.1
 
 手动启动时访问 `http://127.0.0.1:2000/`。如果手动更改了 Django 监听地址，启动 Vite 时设置 `BOT_DEV_BACKEND_URL` 为对应的后端 URL。
 
+### 可选 Redis 缓存
+
+在 PyCharm 使用的项目目录运行 `uv sync --locked` 安装依赖。保持 `REDIS_URL` 为空时，`run.py` 直接查数据库。要启用缓存，可在确认 `2020` 已登记给本项目且空闲后，用 Docker 在独立终端启动 Redis。
+
+```bash
+docker run --rm --publish 127.0.0.1:2020:6379 redis:7.4-alpine redis-server --save "" --appendonly no
+```
+
+再在 `.env` 或 PyCharm Run 的环境变量里配置地址和环境专用前缀，重启进程。
+
+```dotenv
+REDIS_URL=redis://127.0.0.1:2020/0
+REDIS_CACHE_KEY_PREFIX=telegram-tron-bot:local
+```
+
+部署时使用私有、受信任的 Redis 和独立前缀，凭据留在环境变量或配置文件中。启用后仪表盘统计缓存 10 秒，机器人启停和监控开关实时查库。Redis 连接失败或超时时回退数据库，Run 控制台输出脱敏的限频警告。
+
 ## 机器人与监控
 
 在管理后台的“机器人管理”页面录入、替换或清除令牌。保存后由后端加密，页面只显示配置状态和来源。已有机器人可以继续使用原令牌环境变量。数据库令牌优先，清除后会回退到仍有效的环境变量，无法解密已保存的令牌时该机器人不会启动。
 
 机器人列表提供「启动」和「停止」按钮。先用 `python3 run.py --with-bot` 或下面的独立命令显式启动常驻 `run_bot`，之后可在页面独立启停机器人，或更新令牌而无需重启轮询进程。常驻进程约每 2 秒读取一次配置，没有可运行的机器人时继续等待。停止或替换令牌时，已开始的请求或更新处理可能先完成。页面显示启用配置，实际轮询取决于常驻进程和有效令牌。
 
-每次开始常驻轮询时，机器人先通过 Telegram `getMe` 获取身份。首次 `getUpdates` 成功返回后，即使结果为空，普通 Run 控制台也会打印一条启动成功日志，包含机器人数据库 ID、Telegram 显示名称、`@用户名`（有配置时）和 Telegram ID。身份信息只用于本次日志。身份查询或轮询失败时，终端记录 HTTP 状态码或异常类型，进程按原有间隔重试。`--once` 仍直接请求一批更新。
+每次开始常驻轮询时，机器人先通过 Telegram `getMe` 获取公开身份。首次 `getUpdates` 成功返回后，即使结果为空，普通 Run 控制台也会打印一条启动成功日志，包含机器人数据库 ID、Telegram 显示名称、`@用户名`（有配置时）和 Telegram ID。公开机器人 ID 也用于区分更新来源。身份查询或轮询失败时，终端记录 HTTP 状态码或异常类型，进程按原有间隔重试。`--once` 仍直接请求一批更新。
 
 轮询终端也记录空闲等待、停止请求、令牌变更触发重启和实际退出。实际处理一条消息后，默认输出处理时间、识别到的命令和成功发送的回复数。日志省略令牌、聊天内容和聊天中的用户或群组标识。通过 `--debug` 启动或给独立的 `run_bot` 命令传入 `--verbosity 2`，可查看每批轮询的请求耗时、更新和回复数量，包括没有收到更新的请求。
+
+轮询进程持久化更新处理和回复进度。重放不会重复增加用户、群组或成员计数，部分发送失败时会继续处理尚未确认的回复。超时或进程中断可能使 Telegram 已接收的那一条回复再次发送。状态、保存周期和失败语义见[后端 API 契约](docs/backend-api.md#runtime-boundaries)。
 
 机器人令牌使用 `CONFIG_ENCRYPTION_KEY` 加密，未设置时从 Django `SECRET_KEY` 派生密钥。录入真实令牌前，请配置并保留自己的密钥。恢复数据库时使用同一密钥。TRON API Key 可在“运行设置”中录入，或使用配置的环境变量作为兜底。运行真实网络功能需提供相应凭据和启用配置，并显式开启网络环境变量。
 
@@ -88,6 +108,10 @@ ENABLE_TRON_NETWORK=1 uv run python manage.py scan_tron_blocks --once
 
 机器人列表的“克隆”操作只复制欢迎配置和按钮。克隆结果默认停用，编辑时可录入自己的令牌。`POST /api/bots/{id}/clone/` 已预留 `billing_plan` 字段和计费状态返回，当前不执行收费或支付。
 
+## 开发与维护
+
+新增功能和提交评审遵循 [项目开发规范](docs/development-standards.md)。现有代码的审查结果、改造顺序和验收条件见 [重构计划](docs/refactor-plan.md)。涉及 API 的变更同步更新 [后端 API 契约](docs/backend-api.md) 和前端调用。
+
 ## 验证
 
 ```bash
@@ -96,6 +120,7 @@ uv run python manage.py check
 uv run python manage.py makemigrations --check --dry-run
 cd frontend
 pnpm --filter @vben/web-antd typecheck
+pnpm exec vitest run apps/web-antd/src/views/telegram apps/web-antd/src/api/bot-api-error.test.ts
 pnpm --filter @vben/web-antd build
 ```
 
@@ -104,7 +129,7 @@ pnpm --filter @vben/web-antd build
 `.github/workflows/ci.yml` 在向 `main` 推送、提交拉取请求或手动触发时运行两个独立任务，并使用 GitHub 托管的 `ubuntu-latest` Runner：
 
 - Django：Python 3.12、`uv sync --locked`、`botcore.tests`、系统检查和迁移漂移检查。
-- Vben：仓库指定的 Node 22.22.0 和 pnpm 10.33.0、冻结锁文件安装、`@vben/web-antd` 类型检查及生产构建。
+- Vben：仓库指定的 Node 22.22.0 和 pnpm 10.33.0、冻结锁文件安装、`@vben/web-antd` 类型检查、管理流程定向测试及生产构建。
 
 工作流只请求只读仓库权限，不注入业务密钥；Telegram Bot、Telegram 个人账号和 TRON 网络开关均显式关闭。CI 仅执行无真实凭据的离线逻辑与构建，不等于真实 Telegram、TRON、浏览器或生产验收。公开仓库的外部 PR 使用 GitHub 托管 Runner，避免不受信任代码接触长期复用的自托管主机。当前默认分支为 `main`。
 

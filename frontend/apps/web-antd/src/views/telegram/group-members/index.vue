@@ -1,37 +1,88 @@
 <script lang="ts" setup>
 import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
-import type {
-  TelegramBot,
-  TelegramGroup,
-  TelegramGroupMember,
-} from '#/api/telegram';
+import type { EntityOption, EntitySelectionError } from '../use-entity-options';
 
-import { onMounted, reactive, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import type { TelegramGroupMember } from '#/api/telegram-directory';
 
-import { Page } from '@vben/common-ui';
+import { computed, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
-import { Button, Card, Input, Select, Space, Table, Tag } from 'ant-design-vue';
+import { Alert, Button, Card, Input, Table } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
+import { getTelegramBotApi, getTelegramBotsApi } from '#/api/telegram-bots';
 import {
-  getTelegramBotsApi,
+  getTelegramGroupApi,
   getTelegramGroupMembersApi,
   getTelegramGroupsApi,
-} from '#/api/telegram';
+} from '#/api/telegram-directory';
+
+import ManagementPage from '../components/management-page.vue';
+import EntitySelect from '../entity-select.vue';
+import { useEntityOptions } from '../use-entity-options';
+import { useLatestList } from '../use-latest-list';
 
 const route = useRoute();
-const loading = ref(false);
-const groupLoading = ref(false);
-const botLoading = ref(false);
+const router = useRouter();
 const keyword = ref('');
-const selectedBot = ref<number>();
-const selectedGroup = ref<number>();
-const bots = ref<TelegramBot[]>([]);
-const groups = ref<TelegramGroup[]>([]);
-const items = ref<TelegramGroupMember[]>([]);
-const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
+const {
+  error: botError,
+  hasMore: moreBots,
+  listLoading: botListLoading,
+  loadMore: loadMoreBots,
+  options: bots,
+  resolve: resolveBot,
+  search: searchBots,
+  select: selectBot,
+  selected: selectedBot,
+  selectionLoading: resolvingBot,
+} = useEntityOptions({
+  find: getTelegramBotApi,
+  label: (bot) => bot.name,
+  list: getTelegramBotsApi,
+});
+const {
+  error: groupError,
+  hasMore: moreGroups,
+  listLoading: groupListLoading,
+  loadMore: loadMoreGroups,
+  options: groups,
+  resolve: resolveGroup,
+  search: searchGroups,
+  select: selectGroup,
+  selected: selectedGroup,
+  selectionLoading: resolvingGroup,
+} = useEntityOptions({
+  find: getTelegramGroupApi,
+  label: (group) => group.title || String(group.telegram_id),
+  list: async (query) => {
+    const page = await getTelegramGroupsApi(query);
+    return {
+      ...page,
+      results: page.results.filter((group) => group.group_type !== 'channel'),
+    };
+  },
+});
+const { clear, items, load, loading, pagination } = useLatestList((params) =>
+  getTelegramGroupMembersApi({
+    ...params,
+    bot: selectedBot.value?.value,
+    group: selectedGroup.value?.value,
+    search: keyword.value.trim(),
+  }),
+);
+const resolvingFilters = computed(
+  () => resolvingBot.value || resolvingGroup.value,
+);
+const filterError = computed(() =>
+  [
+    describeFilterError(botError.value, '机器人'),
+    describeFilterError(groupError.value, '群组'),
+  ]
+    .filter(Boolean)
+    .join(' '),
+);
 
 const columns: TableColumnsType<TelegramGroupMember> = [
   {
@@ -80,43 +131,45 @@ function formatDate(value: string) {
   return dayjs(value).format('YYYY-MM-DD HH:mm:ss');
 }
 
-async function loadGroups() {
-  groupLoading.value = true;
-  try {
-    const result = await getTelegramGroupsApi({ page: 1, page_size: 100 });
-    groups.value = result.results.filter(
-      (group) => group.group_type !== 'channel',
-    );
-  } finally {
-    groupLoading.value = false;
-  }
+function describeFilterError(
+  error: EntitySelectionError | undefined,
+  entity: string,
+) {
+  if (!error) return '';
+  return error === 'invalid'
+    ? `链接指定的${entity}不存在或 ID 无效，请重新选择或重置。`
+    : `无法验证${entity}，请刷新或重置。`;
 }
 
-async function loadBots() {
-  botLoading.value = true;
-  try {
-    const result = await getTelegramBotsApi({ page: 1, page_size: 100 });
-    bots.value = result.results;
-  } finally {
-    botLoading.value = false;
-  }
+function loadData() {
+  if (!filterError.value && !resolvingFilters.value) return load();
+  clear();
 }
 
-async function loadData() {
-  loading.value = true;
-  try {
-    const result = await getTelegramGroupMembersApi({
-      bot: selectedBot.value,
-      group: selectedGroup.value,
-      page: pagination.page,
-      page_size: pagination.pageSize,
-      search: keyword.value.trim(),
-    });
-    items.value = result.results;
-    pagination.total = result.count;
-  } finally {
-    loading.value = false;
+let routeRequest = 0;
+async function restoreFilters() {
+  const request = ++routeRequest;
+  clear();
+  pagination.page = 1;
+  if (route.name !== 'TelegramGroupMembers') {
+    selectBot(undefined);
+    selectGroup(undefined);
+    return;
   }
+  await Promise.all([
+    resolveBot(route.query.bot),
+    resolveGroup(route.query.group),
+  ]);
+  if (request === routeRequest) await loadData();
+}
+
+function changeFilter(key: 'bot' | 'group', option: EntityOption | undefined) {
+  const id = option ? String(option.value) : undefined;
+  if (route.query[key] === id) return restoreFilters();
+  return router.replace({
+    path: route.path,
+    query: { ...route.query, [key]: id },
+  });
 }
 
 function search() {
@@ -126,10 +179,12 @@ function search() {
 
 function resetFilters() {
   keyword.value = '';
-  selectedBot.value = undefined;
-  selectedGroup.value = undefined;
-  pagination.page = 1;
-  loadData();
+  if (route.query.bot === undefined && route.query.group === undefined)
+    return search();
+  return router.replace({
+    path: route.path,
+    query: { ...route.query, bot: undefined, group: undefined },
+  });
 }
 
 function handleTableChange(next: TablePaginationConfig) {
@@ -138,71 +193,80 @@ function handleTableChange(next: TablePaginationConfig) {
   loadData();
 }
 
-onMounted(async () => {
-  const groupId = Number(route.query.group);
-  const botId = Number(route.query.bot);
-  selectedGroup.value =
-    Number.isInteger(groupId) && groupId > 0 ? groupId : undefined;
-  selectedBot.value = Number.isInteger(botId) && botId > 0 ? botId : undefined;
-  await Promise.all([loadBots(), loadGroups(), loadData()]);
-});
+watch(
+  [() => route.name, () => route.query.bot, () => route.query.group],
+  restoreFilters,
+  { immediate: true },
+);
 </script>
 
 <template>
-  <Page
-    description="成员仅在群组或超级群组中发言后进入列表，资料随下一次发言更新"
+  <ManagementPage
+    description="成员首次在群组发言后进入列表，资料随下一次发言更新。"
     title="群组成员"
   >
+    <Alert
+      v-if="filterError"
+      class="mb-4"
+      :message="filterError"
+      show-icon
+      type="warning"
+    />
     <Card>
       <template #title>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span>发言成员</span>
-          <Space wrap>
-            <Select
-              v-model:value="selectedBot"
+        <div class="member-toolbar">
+          <h2 class="text-base font-semibold">发言成员</h2>
+          <div class="management-toolbar-actions member-filters">
+            <EntitySelect
               allow-clear
-              :loading="botLoading"
+              :has-more="moreBots"
+              :loading="botListLoading || resolvingBot"
+              :options="bots"
+              :value="selectedBot?.value"
               placeholder="筛选机器人"
-              style="width: 220px"
-              @change="search"
-            >
-              <Select.Option v-for="bot in bots" :key="bot.id" :value="bot.id">
-                {{ bot.name }}
-              </Select.Option>
-            </Select>
-            <Select
-              v-model:value="selectedGroup"
+              class="member-select"
+              @load-more="loadMoreBots"
+              @search="searchBots"
+              @select="(option) => changeFilter('bot', option)"
+            />
+            <EntitySelect
               allow-clear
-              :loading="groupLoading"
+              :has-more="moreGroups"
+              :loading="groupListLoading || resolvingGroup"
+              :options="groups"
+              :value="selectedGroup?.value"
               placeholder="筛选群组"
-              style="width: 240px"
-              @change="search"
-            >
-              <Select.Option
-                v-for="group in groups"
-                :key="group.id"
-                :value="group.id"
-              >
-                {{ group.title || group.telegram_id }}
-              </Select.Option>
-            </Select>
+              class="member-select"
+              @load-more="loadMoreGroups"
+              @search="searchGroups"
+              @select="(option) => changeFilter('group', option)"
+            />
             <Input.Search
               v-model:value="keyword"
               allow-clear
               enter-button="搜索"
               placeholder="搜索群组、用户 ID、用户名或姓名"
-              style="width: 320px"
+              aria-label="搜索群组成员"
+              class="management-search"
               @search="search"
             />
             <Button @click="resetFilters">重置</Button>
-            <Button @click="loadData">刷新</Button>
-          </Space>
+            <Button @click="filterError ? restoreFilters() : loadData()">
+              刷新
+            </Button>
+          </div>
         </div>
       </template>
       <Table
         :columns="columns"
         :data-source="items"
-        :loading="loading"
+        :loading="loading || resolvingFilters"
+        :locale="{
+          emptyText:
+            keyword.trim() || selectedBot || selectedGroup
+              ? '未找到符合条件的成员'
+              : '暂无发言成员',
+        }"
         :pagination="{
           current: pagination.page,
           pageSize: pagination.pageSize,
@@ -217,12 +281,10 @@ onMounted(async () => {
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'bot_name'">
-            <Tag color="purple">{{ record.bot_name }}</Tag>
+            {{ record.bot_name }}
           </template>
           <template v-else-if="column.key === 'group_title'">
-            <Tag color="blue">{{
-              record.group_title || record.group_telegram_id
-            }}</Tag>
+            {{ record.group_title || record.group_telegram_id }}
           </template>
           <template v-else-if="column.key === 'username'">
             {{ record.username ? `@${record.username}` : '-' }}
@@ -243,5 +305,17 @@ onMounted(async () => {
         </template>
       </Table>
     </Card>
-  </Page>
+  </ManagementPage>
 </template>
+
+<style scoped>
+.member-toolbar {
+  display: grid;
+  gap: 0.875rem;
+}
+
+.member-filters .member-select {
+  width: min(13rem, 100%);
+  max-width: 100%;
+}
+</style>

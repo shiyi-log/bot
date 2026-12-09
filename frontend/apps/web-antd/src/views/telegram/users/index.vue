@@ -1,21 +1,28 @@
 <script lang="ts" setup>
 import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
-import type { TelegramUser } from '#/api/telegram';
+import type { TelegramUser } from '#/api/telegram-directory';
 
-import { onMounted, reactive, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 
-import { Page } from '@vben/common-ui';
-
-import { Button, Card, Input, Space, Table, Tag } from 'ant-design-vue';
+import { Card, Table, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
-import { getTelegramUsersApi } from '#/api/telegram';
+import { getTelegramUsersApi } from '#/api/telegram-directory';
 
-const loading = ref(false);
+import ListSearchToolbar from '../components/list-search-toolbar.vue';
+import ManagementPage from '../components/management-page.vue';
+import { useLatestList } from '../use-latest-list';
+
 const keyword = ref('');
-const items = ref<TelegramUser[]>([]);
-const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
+const {
+  items,
+  load: loadData,
+  loading,
+  pagination,
+} = useLatestList((params) =>
+  getTelegramUsersApi({ ...params, search: keyword.value.trim() }),
+);
 
 const columns: TableColumnsType<TelegramUser> = [
   {
@@ -58,21 +65,6 @@ function formatDate(value: null | string) {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '-';
 }
 
-async function loadData() {
-  loading.value = true;
-  try {
-    const result = await getTelegramUsersApi({
-      search: keyword.value.trim(),
-      page: pagination.page,
-      page_size: pagination.pageSize,
-    });
-    items.value = result.results;
-    pagination.total = result.count;
-  } finally {
-    loading.value = false;
-  }
-}
-
 function search() {
   pagination.page = 1;
   loadData();
@@ -94,26 +86,22 @@ onMounted(loadData);
 </script>
 
 <template>
-  <Page
+  <ManagementPage
     description="机器人收到消息后自动记录用户 ID 与基础资料"
     title="Telegram 用户"
   >
     <Card>
       <template #title>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span>用户列表</span>
-          <Space wrap>
-            <Input.Search
-              v-model:value="keyword"
-              allow-clear
-              enter-button="搜索"
-              placeholder="搜索 ID、用户名或姓名"
-              style="width: 320px"
-              @search="search"
-            />
-            <Button @click="resetSearch">重置</Button>
-            <Button @click="loadData">刷新</Button>
-          </Space>
+        <div class="management-toolbar management-toolbar--single-row">
+          <h2 class="text-base font-semibold">用户列表</h2>
+          <ListSearchToolbar
+            v-model="keyword"
+            label="搜索 Telegram 用户"
+            placeholder="搜索 ID、用户名或姓名"
+            @refresh="loadData"
+            @reset="resetSearch"
+            @search="search"
+          />
         </div>
       </template>
       <Table
@@ -158,5 +146,5 @@ onMounted(loadData);
         </template>
       </Table>
     </Card>
-  </Page>
+  </ManagementPage>
 </template>

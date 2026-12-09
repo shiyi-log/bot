@@ -67,6 +67,10 @@ jobs:
         working-directory: frontend
         run: pnpm --filter @vben/web-antd typecheck
 
+      - name: Test management workflows
+        working-directory: frontend
+        run: pnpm exec vitest run apps/web-antd/src/views/telegram apps/web-antd/src/api/bot-api-error.test.ts
+
       - name: Build Vben
         working-directory: frontend
         run: pnpm --filter @vben/web-antd build

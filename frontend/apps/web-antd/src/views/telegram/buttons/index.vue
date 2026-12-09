@@ -1,19 +1,21 @@
 <script lang="ts" setup>
 import type {
-  TelegramBot,
-  TelegramBotButton,
-  TelegramBotButtonPayload,
-} from '#/api/telegram';
-import type {
   FormInstance,
   TableColumnsType,
   TablePaginationConfig,
 } from 'ant-design-vue';
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import type { EntityOption } from '../use-entity-options';
+
+import type {
+  TelegramBotButton,
+  TelegramBotButtonPayload,
+} from '#/api/telegram-bots';
+
+import { computed, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import { Page } from '@vben/common-ui';
+import { Link2, MessageSquareCode, Plus } from '@vben/icons';
 
 import {
   Alert,
@@ -23,39 +25,40 @@ import {
   FormItem,
   Input,
   InputNumber,
+  message,
   Modal,
   Popconfirm,
-  Select,
   Space,
   Switch,
   Table,
   Tag,
-  message,
 } from 'ant-design-vue';
 
 import {
   createTelegramBotButtonApi,
   deleteTelegramBotButtonApi,
+  getTelegramBotApi,
   getTelegramBotButtonsApi,
   getTelegramBotsApi,
   updateTelegramBotButtonApi,
-} from '#/api/telegram';
+} from '#/api/telegram-bots';
+
+import ListSearchToolbar from '../components/list-search-toolbar.vue';
+import ManagementPage from '../components/management-page.vue';
+import EntitySelect from '../entity-select.vue';
+import { useEntityOptions } from '../use-entity-options';
+import { useLatestList } from '../use-latest-list';
 
 const route = useRoute();
 const router = useRouter();
-const loading = ref(false);
-const botLoading = ref(false);
 const saving = ref(false);
+const changingBot = ref(false);
 const modalOpen = ref(false);
 const editingId = ref<null | number>(null);
-const selectedBot = ref<number>();
+const originalBotId = ref<number>();
 const keyword = ref('');
-const bots = ref<TelegramBot[]>([]);
-const items = ref<TelegramBotButton[]>([]);
 const formRef = ref<FormInstance>();
-const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
-const form = reactive<TelegramBotButtonPayload>({
-  bot: 0,
+const form = reactive<Omit<TelegramBotButtonPayload, 'bot'>>({
   enabled: true,
   position: 1,
   row: 1,
@@ -63,7 +66,47 @@ const form = reactive<TelegramBotButtonPayload>({
   url: '',
 });
 
+const {
+  error: botError,
+  hasMore: moreBots,
+  listLoading: botListLoading,
+  loadMore: loadMoreBots,
+  options: bots,
+  resolve: resolveBot,
+  search: searchBots,
+  select: selectBot,
+  selected: selectedBot,
+  selectionLoading: resolvingBot,
+} = useEntityOptions({
+  find: getTelegramBotApi,
+  label: (bot) => bot.name,
+  list: getTelegramBotsApi,
+});
+const {
+  hasMore: moreFormBots,
+  listLoading: formBotLoading,
+  loadMore: loadMoreFormBots,
+  options: formBots,
+  search: searchFormBots,
+  select: selectFormBot,
+  selected: formBot,
+} = useEntityOptions({
+  label: (bot) => bot.name,
+  list: getTelegramBotsApi,
+});
+const { clear, items, load, loading, pagination } = useLatestList((params) =>
+  getTelegramBotButtonsApi({
+    ...params,
+    bot: selectedBot.value?.value,
+    search: keyword.value.trim(),
+  }),
+);
 const modalTitle = computed(() => (editingId.value ? '编辑按钮' : '新增按钮'));
+const botErrorMessage = computed(() =>
+  botError.value === 'invalid'
+    ? '链接指定的机器人不存在或 ID 无效，请选择机器人。'
+    : '无法验证机器人，请刷新或选择机器人。',
+);
 const columns: TableColumnsType<TelegramBotButton> = [
   {
     title: '机器人',
@@ -80,56 +123,48 @@ const columns: TableColumnsType<TelegramBotButton> = [
   { title: '操作', key: 'actions', fixed: 'right', width: 150 },
 ];
 
-async function loadBots() {
-  botLoading.value = true;
-  try {
-    const result = await getTelegramBotsApi({ page: 1, page_size: 100 });
-    bots.value = result.results;
-    const requestedId = Number(route.query.bot);
-    const requestedBot = bots.value.find((bot) => bot.id === requestedId);
-    selectedBot.value = requestedBot?.id ?? bots.value[0]?.id;
-  } finally {
-    botLoading.value = false;
-  }
+function loadData() {
+  if (selectedBot.value) return load();
+  clear();
 }
 
-async function loadData() {
-  if (!selectedBot.value) {
-    items.value = [];
-    pagination.total = 0;
+let routeRequest = 0;
+async function restoreBot() {
+  const request = ++routeRequest;
+  clear();
+  pagination.page = 1;
+  if (route.name !== 'TelegramBotButtons') {
+    selectBot(undefined);
+    modalOpen.value = false;
     return;
   }
-  loading.value = true;
-  try {
-    const result = await getTelegramBotButtonsApi({
-      bot: selectedBot.value,
-      page: pagination.page,
-      page_size: pagination.pageSize,
-      search: keyword.value.trim(),
-    });
-    items.value = result.results;
-    pagination.total = result.count;
-  } finally {
-    loading.value = false;
-  }
+  await resolveBot(route.query.bot, true);
+  if (request === routeRequest) await loadData();
 }
 
-function changeBot() {
-  pagination.page = 1;
-  if (selectedBot.value) {
-    router.replace({
-      path: route.path,
-      query: { bot: String(selectedBot.value) },
-    });
+async function changeBot(option: EntityOption | undefined) {
+  if (!option) return;
+  const id = String(option.value);
+  changingBot.value = true;
+  try {
+    await (route.query.bot === id
+      ? restoreBot()
+      : router.replace({
+          path: route.path,
+          query: { ...route.query, bot: id },
+        }));
+  } finally {
+    changingBot.value = false;
   }
-  loadData();
 }
 
 function openCreate() {
-  if (!selectedBot.value) return;
+  const bot = selectedBot.value;
+  if (!bot || changingBot.value || saving.value) return;
   editingId.value = null;
+  originalBotId.value = undefined;
+  selectFormBot(bot);
   Object.assign(form, {
-    bot: selectedBot.value,
     enabled: true,
     position: 1,
     row: 1,
@@ -140,10 +175,20 @@ function openCreate() {
   modalOpen.value = true;
 }
 
-function openEdit(record: Record<string, any>) {
+function openEdit(id: number) {
+  const record = items.value.find((item) => item.id === id);
+  if (
+    !record ||
+    record.bot !== selectedBot.value?.value ||
+    changingBot.value ||
+    loading.value ||
+    saving.value
+  )
+    return;
   editingId.value = record.id;
+  originalBotId.value = record.bot;
+  selectFormBot(selectedBot.value);
   Object.assign(form, {
-    bot: record.bot,
     enabled: record.enabled,
     position: record.position,
     row: record.row,
@@ -155,35 +200,61 @@ function openEdit(record: Record<string, any>) {
 }
 
 async function saveButton() {
-  await formRef.value?.validate();
+  const target = formBot.value;
+  const id = editingId.value;
+  const originalId = originalBotId.value;
+  if (!target || !formRef.value || saving.value) return;
   saving.value = true;
   try {
+    await formRef.value.validate();
     const payload: TelegramBotButtonPayload = {
-      bot: form.bot,
+      bot: target.value,
       enabled: form.enabled,
       position: form.position,
       row: form.row,
       text: form.text.trim(),
       url: form.url.trim(),
     };
-    if (editingId.value) {
-      await updateTelegramBotButtonApi(editingId.value, payload);
-    } else {
-      await createTelegramBotButtonApi(payload);
-    }
-    message.success(editingId.value ? '按钮已更新' : '按钮已创建');
+    await (id
+      ? updateTelegramBotButtonApi(id, payload)
+      : createTelegramBotButtonApi(payload));
+    message.success(id ? '按钮已更新' : '按钮已创建');
     modalOpen.value = false;
-    selectedBot.value = payload.bot;
-    await loadData();
+    const displayedBotId = selectedBot.value?.value;
+    if (
+      displayedBotId &&
+      (displayedBotId === payload.bot || displayedBotId === originalId)
+    ) {
+      await loadData();
+    }
+  } catch {
+    // Invalid fields and request failures are already displayed by the form/client.
   } finally {
     saving.value = false;
   }
 }
 
 async function removeButton(id: number) {
-  await deleteTelegramBotButtonApi(id);
+  const record = items.value.find((item) => item.id === id);
+  if (
+    !record ||
+    record.bot !== selectedBot.value?.value ||
+    changingBot.value ||
+    loading.value
+  )
+    return;
+  const page = pagination.page;
+  await deleteTelegramBotButtonApi(record.id);
   message.success('按钮已删除');
-  if (items.value.length === 1 && pagination.page > 1) pagination.page -= 1;
+  if (record.bot !== selectedBot.value?.value) return;
+  if (
+    page > 1 &&
+    pagination.page === page &&
+    items.value.length === 1 &&
+    items.value[0]?.id === record.id
+  ) {
+    pagination.page -= 1;
+  }
   await loadData();
 }
 
@@ -204,60 +275,81 @@ function handleTableChange(next: TablePaginationConfig) {
   loadData();
 }
 
-onMounted(async () => {
-  await loadBots();
-  await loadData();
+watch([() => route.name, () => route.query.bot], restoreBot, {
+  immediate: true,
 });
 </script>
 
 <template>
-  <Page
-    description="配置机器人在开始和欢迎消息中发送的链接按钮"
+  <ManagementPage
+    description="为 /start、首次私聊和入群欢迎设置链接按钮。"
     title="按钮设置"
   >
+    <div class="button-scope">
+      <div class="scope-label">
+        <MessageSquareCode aria-hidden="true" class="size-5" />
+        <span>当前机器人</span>
+      </div>
+      <EntitySelect
+        :disabled="changingBot"
+        :has-more="moreBots"
+        :loading="botListLoading || changingBot || resolvingBot"
+        :options="bots"
+        :value="selectedBot?.value"
+        class="scope-select"
+        placeholder="选择机器人"
+        @load-more="loadMoreBots"
+        @search="searchBots"
+        @select="changeBot"
+      />
+    </div>
     <Alert
+      v-if="botError"
       class="mb-4"
-      message="启用的按钮会按行号和列号组成 Telegram 内联键盘，并随 /start、首次私聊欢迎和新成员欢迎消息发送。"
+      :message="botErrorMessage"
       show-icon
-      type="info"
+      type="warning"
     />
     <Card>
       <template #title>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span>按钮列表</span>
-          <Space wrap>
-            <Select
-              v-model:value="selectedBot"
-              :loading="botLoading"
-              placeholder="选择机器人"
-              style="width: 240px"
-              @change="changeBot"
+        <div class="management-toolbar management-toolbar--single-row">
+          <h2 class="text-base font-semibold">
+            {{ selectedBot ? `${selectedBot.label} 的按钮` : '按钮列表' }}
+          </h2>
+          <ListSearchToolbar
+            v-model="keyword"
+            label="搜索按钮"
+            placeholder="搜索按钮文字或链接"
+            @refresh="selectedBot ? loadData() : restoreBot()"
+            @reset="resetSearch"
+            @search="search"
+          >
+            <Button
+              :disabled="!selectedBot || changingBot || saving"
+              aria-label="新增按钮"
+              title="新增按钮"
+              type="primary"
+              @click="openCreate"
             >
-              <Select.Option v-for="bot in bots" :key="bot.id" :value="bot.id">
-                {{ bot.name }}
-              </Select.Option>
-            </Select>
-            <Input.Search
-              v-model:value="keyword"
-              allow-clear
-              enter-button="搜索"
-              placeholder="搜索按钮文字或链接"
-              style="width: 300px"
-              @search="search"
-            />
-            <Button @click="resetSearch">重置</Button>
-            <Button @click="loadData">刷新</Button>
-            <Button :disabled="!selectedBot" type="primary" @click="openCreate">
-              新增按钮
+              <template #icon>
+                <Plus aria-hidden="true" class="inline size-4" />
+              </template>
+              <span class="button-add-label">新增按钮</span>
             </Button>
-          </Space>
+          </ListSearchToolbar>
         </div>
       </template>
       <Table
         :columns="columns"
         :data-source="items"
-        :loading="loading"
-        :locale="{ emptyText: bots.length ? '暂无按钮' : '请先创建机器人' }"
+        :loading="loading || resolvingBot"
+        :locale="{
+          emptyText: !selectedBot
+            ? '选择机器人后查看按钮'
+            : keyword.trim()
+              ? '未找到符合条件的按钮'
+              : '该机器人暂无按钮',
+        }"
         :pagination="{
           current: pagination.page,
           pageSize: pagination.pageSize,
@@ -272,10 +364,16 @@ onMounted(async () => {
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'bot_name'">
-            <Tag color="blue">{{ record.bot_name }}</Tag>
+            {{ record.bot_name }}
           </template>
           <template v-else-if="column.key === 'url'">
-            <a :href="record.url" rel="noopener noreferrer" target="_blank">
+            <a
+              :href="record.url"
+              class="button-url"
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              <Link2 aria-hidden="true" class="inline size-3.5" />
               {{ record.url }}
             </a>
           </template>
@@ -286,9 +384,9 @@ onMounted(async () => {
           </template>
           <template v-else-if="column.key === 'actions'">
             <Space>
-              <Button size="small" type="link" @click="openEdit(record)"
-                >编辑</Button
-              >
+              <Button size="small" type="link" @click="openEdit(record.id)">
+                编辑
+              </Button>
               <Popconfirm
                 title="确认删除这个按钮？"
                 @confirm="removeButton(record.id)"
@@ -304,22 +402,25 @@ onMounted(async () => {
     <Modal
       v-model:open="modalOpen"
       :confirm-loading="saving"
+      :ok-button-props="{ disabled: !formBot }"
       :title="modalTitle"
       ok-text="保存"
       width="600px"
       @ok="saveButton"
     >
-      <Form ref="formRef" :model="form" layout="vertical">
-        <FormItem
-          label="机器人"
-          name="bot"
-          :rules="[{ required: true, message: '请选择机器人' }]"
-        >
-          <Select v-model:value="form.bot">
-            <Select.Option v-for="bot in bots" :key="bot.id" :value="bot.id">
-              {{ bot.name }}
-            </Select.Option>
-          </Select>
+      <Form ref="formRef" :disabled="saving" :model="form" layout="vertical">
+        <FormItem label="机器人" required>
+          <EntitySelect
+            :disabled="saving"
+            :has-more="moreFormBots"
+            :loading="formBotLoading"
+            :options="formBots"
+            :value="formBot?.value"
+            placeholder="选择机器人"
+            @load-more="loadMoreFormBots"
+            @search="searchFormBots"
+            @select="selectFormBot"
+          />
         </FormItem>
         <FormItem
           label="按钮文字"
@@ -378,5 +479,61 @@ onMounted(async () => {
         </FormItem>
       </Form>
     </Modal>
-  </Page>
+  </ManagementPage>
 </template>
+
+<style scoped>
+.button-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  align-items: center;
+  padding: 0.875rem clamp(0.875rem, 2vw, 1.5rem);
+  margin-block-end: 1rem;
+  background: var(--bot-accent-surface);
+  border: 1px solid var(--bot-border);
+  border-radius: 0.875rem;
+}
+
+.scope-label {
+  display: inline-flex;
+  gap: 0.625rem;
+  align-items: center;
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.scope-label svg,
+.button-url {
+  color: var(--bot-accent);
+}
+
+.scope-select {
+  width: min(21rem, 100%);
+  max-width: 100%;
+}
+
+.button-url {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.button-url svg {
+  margin-inline-end: 0.25rem;
+  vertical-align: -0.15em;
+}
+
+@container (max-width: 32rem) {
+  .button-add-label {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .scope-select :deep(.ant-select-selector) {
+    min-height: 44px;
+  }
+}
+</style>

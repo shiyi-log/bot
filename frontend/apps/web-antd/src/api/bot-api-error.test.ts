@@ -1,0 +1,60 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { getTelegramBotApi } from './telegram-bots';
+import { getTelegramGroupApi } from './telegram-directory';
+import { startTelegramLoginApi } from './telegram-accounts';
+
+const { request } = vi.hoisted(() => ({ request: vi.fn() }));
+
+vi.mock('./request', () => ({ requestClient: { instance: { request } } }));
+
+describe('Bot API errors', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it('retains the DRF conflict status and message for account login', async () => {
+    request.mockRejectedValue({
+      config: { data: 'do not propagate submitted data' },
+      isAxiosError: true,
+      response: { data: { detail: '账号状态已更新。' }, status: 409 },
+    });
+
+    const phone = '+12025550100';
+    await expect(startTelegramLoginApi({ phone })).rejects.toMatchObject({
+      detail: '账号状态已更新。',
+      name: 'BotApiError',
+      status: 409,
+    });
+    expect(request).toHaveBeenCalledWith({
+      data: { phone },
+      method: 'POST',
+      pageHandlesError: true,
+      responseReturn: 'raw',
+      timeout: 180_000,
+      url: '/telegram-accounts/login/start/',
+    });
+  });
+
+  it('returns an exact bot outside the first page and reports a missing group', async () => {
+    request.mockResolvedValueOnce({ data: { id: 101, name: '测试机器人' } });
+    request.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 404 },
+    });
+
+    await expect(getTelegramBotApi(101)).resolves.toEqual({
+      id: 101,
+      name: '测试机器人',
+    });
+    await expect(getTelegramGroupApi(102)).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(request).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ url: '/bots/101/' }),
+    );
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ url: '/groups/102/' }),
+    );
+  });
+});

@@ -1,0 +1,124 @@
+html:root {
+  --bot-canvas-hsl: 220 17.6% 96.7%;
+  --bot-surface-hsl: 0 0% 100%;
+  --bot-raised-hsl: 216 21.7% 95.5%;
+  --bot-border-hsl: 213.8 25.8% 87.8%;
+  --bot-ink-hsl: 220.7 37.8% 14.5%;
+  --bot-muted-hsl: 218.5 19.2% 39.8%;
+  --bot-accent-hsl: 216.5 69.2% 42%;
+  --bot-accent-ink-hsl: 0 0% 100%;
+  --bot-accent-surface-hsl: 220 100% 95.9%;
+  --bot-shell-hsl: var(--bot-surface-hsl);
+  --bot-canvas: hsl(var(--bot-canvas-hsl));
+  --bot-surface: hsl(var(--bot-surface-hsl));
+  --bot-raised: hsl(var(--bot-raised-hsl));
+  --bot-border: hsl(var(--bot-border-hsl));
+  --bot-ink: hsl(var(--bot-ink-hsl));
+  --bot-muted: hsl(var(--bot-muted-hsl));
+  --bot-accent: hsl(var(--bot-accent-hsl));
+  --bot-accent-ink: hsl(var(--bot-accent-ink-hsl));
+  --bot-accent-surface: hsl(var(--bot-accent-surface-hsl));
+  --bot-warn: #765323;
+  --bot-danger: #a62e25;
+  --bot-font: geist, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --bot-content-width: 91rem;
+  --bot-gutter: clamp(1rem, 3.5vw, 3.5rem);
+  --font-family: var(--bot-font);
+}
+
+html:root.dark {
+  --bot-canvas-hsl: 218.6 30.4% 9%;
+  --bot-surface-hsl: 217.9 28.4% 13.1%;
+  --bot-raised-hsl: 215 24.5% 19.2%;
+  --bot-border-hsl: 214.8 21.4% 28.4%;
+  --bot-ink-hsl: 216.9 56.5% 95.5%;
+  --bot-muted-hsl: 213.5 27.4% 75.7%;
+  --bot-accent-hsl: 218.1 100% 81.2%;
+  --bot-accent-ink-hsl: 218.1 56.5% 18%;
+  --bot-accent-surface-hsl: 216.3 37.4% 22.5%;
+  --bot-shell-hsl: 216.7 33.3% 10.6%;
+  --bot-warn: #e7c283;
+  --bot-danger: #ffaba0;
+}
+
+/* Match Vben surfaces to the app palette in both its root and local themes. */
+html:root,
+.bot-layout:is(.dark, .light),
+.bot-layout :is(.dark, .light) {
+  --background: var(--bot-surface-hsl);
+  --background-deep: var(--bot-canvas-hsl);
+  --foreground: var(--bot-ink-hsl);
+  --card: var(--bot-surface-hsl);
+  --card-foreground: var(--bot-ink-hsl);
+  --popover: var(--bot-raised-hsl);
+  --popover-foreground: var(--bot-ink-hsl);
+  --muted: var(--bot-raised-hsl);
+  --muted-foreground: var(--bot-muted-hsl);
+  --secondary: var(--bot-raised-hsl);
+  --secondary-foreground: var(--bot-ink-hsl);
+  --accent: var(--bot-raised-hsl);
+  --accent-foreground: var(--bot-ink-hsl);
+  --border: var(--bot-border-hsl);
+  --input: var(--bot-border-hsl);
+  --input-placeholder: var(--bot-muted-hsl);
+  --ring: var(--bot-accent-hsl);
+  --sidebar: var(--bot-shell-hsl);
+  --sidebar-deep: var(--bot-shell-hsl);
+  --header: var(--bot-shell-hsl);
+}
+
+.bot-layout .vben-menu.is-vertical {
+  --menu-item-color: var(--bot-muted);
+  --menu-item-height: 2.625rem;
+  --menu-item-icon-size: 1.0625rem;
+  --menu-item-indent: 0.875rem;
+  --menu-item-margin-x: 0.625rem;
+  --menu-item-margin-y: 0.1875rem;
+  --menu-item-radius: 0.5rem;
+  --menu-item-active-color: var(--bot-accent);
+  --menu-item-active-background-color: var(--bot-accent-surface);
+
+  padding-block: 0.875rem;
+}
+
+.bot-layout .vben-menu-item.is-active {
+  font-weight: 650;
+}
+
+.bot-layout .vben-sub-menu .vben-menu {
+  padding-block: 0;
+}
+
+.bot-layout :focus-visible,
+.ant-modal :focus-visible,
+.ant-drawer :focus-visible {
+  outline: 2px solid var(--bot-accent);
+  outline-offset: 2px;
+}
+
+.bot-layout :is(.vben-menu-item, .vben-sub-menu__title):focus-visible {
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .bot-layout .vben-menu.is-vertical {
+    --menu-item-height: 2.75rem;
+  }
+}
+
+@media (prefers-contrast: more) {
+  html:root,
+  html:root.dark {
+    --bot-border-hsl: var(--bot-muted-hsl);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-layout *,
+  .ant-modal *,
+  .ant-drawer * {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

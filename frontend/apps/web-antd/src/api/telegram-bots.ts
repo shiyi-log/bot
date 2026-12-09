@@ -1,0 +1,145 @@
+import type { DrfPaginatedResponse, PaginatedQuery } from './pagination';
+
+import { requestBotApi } from './bot-api-error';
+import { requestClient } from './request';
+
+export interface TelegramBot {
+  button_count: number;
+  clone_count: number;
+  clone_enabled: boolean;
+  cloned_from: null | number;
+  created_at: string;
+  credential_configured: boolean;
+  credential_source: 'environment' | 'stored' | null;
+  enabled: boolean;
+  id: number;
+  name: string;
+  telegram_id: null | number | string;
+  token_env_var: null | string;
+  updated_at: string;
+  username: string;
+  welcome_enabled: boolean;
+  welcome_message: string;
+}
+
+export interface TelegramBotClonePayload {
+  billing_plan?: string;
+  name?: string;
+  token_env_var?: string;
+}
+
+export interface TelegramBotCloneResult extends TelegramBot {
+  billing: {
+    message: string;
+    plan: string;
+    provider: string;
+    status: 'reserved';
+  };
+}
+
+export interface TelegramBotPayload {
+  clone_enabled: boolean;
+  enabled: boolean;
+  name: string;
+  telegram_id: null | number | string;
+  token?: string;
+  token_env_var?: null | string;
+  username: string;
+  welcome_enabled: boolean;
+  welcome_message: string;
+}
+
+export interface TelegramBotButton {
+  bot: number;
+  bot_name: string;
+  created_at: string;
+  enabled: boolean;
+  id: number;
+  position: number;
+  row: number;
+  text: string;
+  updated_at: string;
+  url: string;
+}
+
+export interface TelegramBotButtonPayload {
+  bot: number;
+  enabled: boolean;
+  position: number;
+  row: number;
+  text: string;
+  url: string;
+}
+
+export type TelegramBotListQuery = PaginatedQuery & { enabled?: boolean };
+export type TelegramButtonListQuery = TelegramBotListQuery & { bot?: number };
+
+export function getTelegramBotsApi(
+  params: TelegramBotListQuery = {},
+  { pageHandlesError = false }: { pageHandlesError?: boolean } = {},
+) {
+  return requestBotApi<DrfPaginatedResponse<TelegramBot>>('/bots/', {
+    pageHandlesError,
+    params,
+  });
+}
+
+export function getTelegramBotApi(id: number) {
+  return requestBotApi<TelegramBot>(`/bots/${id}/`);
+}
+
+export function createTelegramBotApi(payload: TelegramBotPayload) {
+  return requestBotApi<TelegramBot>('/bots/', {
+    data: payload,
+    method: 'POST',
+  });
+}
+
+export function updateTelegramBotApi(
+  id: number,
+  payload: Partial<TelegramBotPayload>,
+) {
+  return requestBotApi<TelegramBot>(`/bots/${id}/`, {
+    data: payload,
+    method: 'PATCH',
+  });
+}
+
+export function cloneTelegramBotApi(
+  id: number,
+  payload: TelegramBotClonePayload = {},
+) {
+  return requestClient.post<TelegramBotCloneResult>(
+    `/bots/${id}/clone/`,
+    payload,
+  );
+}
+
+export function deleteTelegramBotApi(id: number) {
+  return requestClient.delete(`/bots/${id}/`);
+}
+
+export function getTelegramBotButtonsApi(params: TelegramButtonListQuery = {}) {
+  return requestClient.get<DrfPaginatedResponse<TelegramBotButton>>(
+    '/bot-buttons/',
+    { params },
+  );
+}
+
+export function createTelegramBotButtonApi(payload: TelegramBotButtonPayload) {
+  return requestClient.post<TelegramBotButton>('/bot-buttons/', payload);
+}
+
+export function updateTelegramBotButtonApi(
+  id: number,
+  payload: TelegramBotButtonPayload,
+) {
+  return requestClient.request<TelegramBotButton>(`/bot-buttons/${id}/`, {
+    data: payload,
+    method: 'PATCH',
+  });
+}
+
+export function deleteTelegramBotButtonApi(id: number) {
+  return requestClient.delete(`/bot-buttons/${id}/`);
+}

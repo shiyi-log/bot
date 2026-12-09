@@ -1,13 +1,100 @@
 import os
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.conf import settings
+from django.core.cache import caches
+from django.test import TestCase, override_settings
+from django.utils.module_loading import import_string
+from redis.exceptions import ConnectionError, TimeoutError
 from rest_framework.test import APIClient
 
 from botcore.crypto import decrypt_text, encrypt_text
 from botcore.models import BotSettings, TelegramBot, TelegramGroup, TelegramGroupMember, TelegramUser, TronAddress, TronAlert
 
 VALID_ADDRESS = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+
+
+@override_settings(CACHES={
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "dashboard-log-test"},
+    "dashboard": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "dashboard-test", "TIMEOUT": 10},
+})
+class DashboardCacheTests(TestCase):
+    url = "/api/dashboard/summary/"
+
+    def setUp(self):
+        for alias in ("default", "dashboard"):
+            caches[alias].clear()
+            self.addCleanup(caches[alias].clear)
+
+    def test_cache_hit_preserves_snapshot_time_and_reads_switches_live(self):
+        bot = TelegramBot.objects.create(name="Test bot", enabled=False)
+        first = self.client.get(self.url)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["telegram_users"], 0)
+        self.assertFalse(first.json()["bot_enabled"])
+        self.assertFalse(first.json()["tron_monitor_enabled"])
+
+        TelegramUser.objects.create(telegram_id=10)
+        TelegramBot.objects.filter(pk=bot.pk).update(enabled=True)
+        BotSettings.objects.filter(singleton_key=1).update(tron_monitor_enabled=True)
+        with patch.object(TelegramUser.objects, "count", side_effect=AssertionError("cache hit queried users")):
+            hit = self.client.get(self.url).json()
+        self.assertEqual(hit["telegram_users"], 0)
+        self.assertEqual(hit["generated_at"], first.json()["generated_at"])
+        self.assertTrue(hit["bot_enabled"])
+        self.assertTrue(hit["tron_monitor_enabled"])
+
+        caches["dashboard"].clear()
+        self.assertEqual(self.client.get(self.url).json()["telegram_users"], 1)
+
+    def test_failed_redis_reads_skip_write_and_limit_redacted_warnings(self):
+        TelegramUser.objects.create(telegram_id=10)
+        with (
+            patch.object(caches["dashboard"], "get", side_effect=ConnectionError("fake-secret redis URL")),
+            patch.object(caches["dashboard"], "set") as write,
+            self.assertLogs("botcore.services.dashboard", level="WARNING") as logs,
+        ):
+            for _ in range(2):
+                response = self.client.get(self.url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["telegram_users"], 1)
+        write.assert_not_called()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("operation=read error_type=ConnectionError", logs.output[0])
+        self.assertNotIn("fake-secret", logs.output[0])
+
+    def test_failed_redis_write_returns_fresh_data(self):
+        TronAddress.objects.create(address=VALID_ADDRESS, balance_sun=9, status=TronAddress.Status.ERROR)
+        with (
+            patch.object(caches["dashboard"], "set", side_effect=TimeoutError("fake-secret")),
+            self.assertLogs("botcore.services.dashboard", level="WARNING") as logs,
+        ):
+            response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["active_tron_addresses"], 1)
+        self.assertEqual(response.json()["total_balance_sun"], 9)
+        self.assertEqual(response.json()["tron_errors"], 1)
+        self.assertIn("operation=write error_type=TimeoutError", logs.output[0])
+        self.assertNotIn("fake-secret", logs.output[0])
+
+    @override_settings(CACHES={
+        "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "dashboard-log-test"},
+        "dashboard": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": "redis://:fake-password@example.test/0?unknown_option=yes",
+        },
+    })
+    def test_invalid_redis_options_degrade_and_debug_settings_hide_url(self):
+        with self.assertLogs("botcore.services.dashboard", level="WARNING") as logs:
+            response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("operation=read error_type=TypeError", logs.output[0])
+        self.assertNotIn("fake-password", logs.output[0])
+
+        filter_class = import_string(settings.DEFAULT_EXCEPTION_REPORTER_FILTER)
+        safe_caches = filter_class().get_safe_settings()["CACHES"]
+        self.assertEqual(safe_caches["dashboard"]["LOCATION"], filter_class.cleansed_substitute)
+        self.assertIn("fake-password", settings.CACHES["dashboard"]["LOCATION"])
 
 
 class ApiContractTests(TestCase):
@@ -108,6 +195,10 @@ class ApiContractTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
 
+    @override_settings(CACHES={
+        "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+        "dashboard": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"},
+    })
     def test_user_filter_group_list_and_dashboard(self):
         TelegramUser.objects.create(telegram_id=10, username="active", is_active=True)
         TelegramUser.objects.create(telegram_id=11, username="disabled", is_active=False)

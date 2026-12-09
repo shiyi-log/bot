@@ -2,21 +2,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
-from datetime import datetime
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 from django.db import connection, transaction
+from django.db.models import F, QuerySet
 from django.utils import timezone
 
-from botcore.models import TronAddress, TronAlert, TronBlockCursor, TronTransferEvent
+from botcore.models import BotSettings, TronAddress, TronAlert, TronBlockCursor, TronTransferEvent
 
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 DEFAULT_USDT_CONTRACT = "TXLAQ63Xg1NAzckPwKHvzw7CSEmLMEqcdj"
@@ -62,9 +64,44 @@ class TronProvider(Protocol):
     def get_snapshot(self, address: str) -> TronSnapshot: ...
 
 
+class TronBlockProvider(Protocol):
+    def get_latest_block_number(self) -> int: ...
+
+    def get_block(self, number: int) -> dict[str, Any]: ...
+
+
+class TronConfigurationError(Exception):
+    """The runtime settings prevent this TRON operation."""
+
+
+class TronAddressChanged(Exception):
+    """The address selected for a snapshot changed before it could be saved."""
+
+
+class TronSnapshotFetchError(Exception):
+    """The provider failed to return a snapshot."""
+
+
 def parse_tron_api_keys(raw: str) -> list[str]:
     parts = re.split(r"[\s,;，；]+", str(raw or "").strip())
     return list(dict.fromkeys(part for part in (item.strip() for item in parts) if part))
+
+
+def resolve_tron_api_key(settings: BotSettings) -> str:
+    return settings.tron_api_key.strip() or os.getenv(settings.tron_api_key_env_var, "").strip()
+
+
+def configure_tron_provider(*, require_monitoring: bool = False) -> tuple[TronGridProvider, BotSettings]:
+    """Enforce the network gate and build a provider for the requested operation."""
+    if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
+        raise TronConfigurationError("TRON network is disabled; set ENABLE_TRON_NETWORK=1 explicitly.")
+    settings = BotSettings.load()
+    api_key = resolve_tron_api_key(settings)
+    if not parse_tron_api_keys(api_key):
+        raise TronConfigurationError(f"{settings.tron_api_key_env_var} is required.")
+    if require_monitoring and not settings.tron_monitor_enabled:
+        raise TronConfigurationError("TRON monitoring is disabled in settings.")
+    return TronGridProvider(settings.tron_api_url, api_key, os.getenv("TRON_USDT_CONTRACT", "")), settings
 
 
 class TronGridProvider:
@@ -80,13 +117,18 @@ class TronGridProvider:
         url = f"{self.api_url}{path}"
         if params:
             url = f"{url}?{urllib.parse.urlencode(params)}"
+        return self._request_json(url)
+
+    def _request_json(self, url: str, *, data: bytes | None = None) -> dict[str, Any]:
         keys = self.api_keys or [""]
         start = self._key_index % len(keys)
         self._key_index += 1
         for offset in range(len(keys)):
             key = keys[(start + offset) % len(keys)]
             headers = {"TRON-PRO-API-KEY": key} if key else {}
-            request = urllib.request.Request(url, headers=headers)
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            request = urllib.request.Request(url, data=data, headers=headers)
             try:
                 with urllib.request.urlopen(request, timeout=20) as response:
                     return json.load(response)
@@ -132,26 +174,7 @@ class TronGridProvider:
         return self._post("/wallet/getblockbynum", {"num": number})
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        url = f"{self.api_url}{path}"
-        keys = self.api_keys or [""]
-        start = self._key_index % len(keys)
-        self._key_index += 1
-        for offset in range(len(keys)):
-            key = keys[(start + offset) % len(keys)]
-            request = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode(),
-                headers={"Content-Type": "application/json", **({"TRON-PRO-API-KEY": key} if key else {})},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(request, timeout=20) as response:
-                    return json.load(response)
-            except urllib.error.HTTPError as exc:
-                if exc.code == 401 and offset < len(keys) - 1:
-                    continue
-                raise
-        raise RuntimeError("TRON API request failed")
+        return self._request_json(f"{self.api_url}{path}", data=json.dumps(payload).encode())
 
 
 def _hex_to_address(value: str) -> str:
@@ -381,108 +404,180 @@ def parse_block_alerts(block: dict[str, Any], block_number: int) -> list[dict[st
     return alerts
 
 
-def scan_blocks(provider: TronGridProvider, *, confirmations: int = 20, batch_size: int = 20) -> dict[str, int]:
-    with _scanner_process_lock():
-        return _scan_blocks_locked(provider, confirmations=confirmations, batch_size=batch_size)
-
-
-def _scan_blocks_locked(provider: TronGridProvider, *, confirmations: int, batch_size: int) -> dict[str, int]:
+def scan_blocks(provider: TronBlockProvider, *, confirmations: int = 20, batch_size: int = 20) -> dict[str, int]:
+    """Fetch without a write lock and commit only the block still due at the cursor."""
     latest = provider.get_latest_block_number()
     target = latest - max(confirmations, 0)
     cursor, _ = TronBlockCursor.objects.get_or_create(network="mainnet")
-    monitored = dict(TronAddress.objects.filter(enabled=True).values_list("address", "id"))
     result = {"latest": latest, "scanned": 0, "events": 0, "matched": 0, "alerts": 0}
     while result["scanned"] < max(batch_size, 1):
-        with transaction.atomic():
+        number = _next_scan_block(cursor, target)
+        if number > target:
+            break
+        block = provider.get_block(number)
+        events = parse_block_transfers(block, number, getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT))
+        alerts = parse_block_alerts(block, number)
+
+        with _scanner_process_lock(), transaction.atomic():
+            _reserve_sqlite_write(TronBlockCursor.objects.filter(pk=cursor.pk), "next_block")
             cursor = TronBlockCursor.objects.select_for_update().get(pk=cursor.pk)
-            if cursor.next_block <= 0:
-                cursor.next_block = max(0, target)
-            if cursor.next_block > target:
-                break
-            number = cursor.next_block
-            block = provider.get_block(number)
-            events = parse_block_transfers(block, number, getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT))
-            for event in events:
-                result["events"] += 1
-                if event["from_address"] not in monitored and event["to_address"] not in monitored:
-                    continue
-                TronTransferEvent.objects.get_or_create(
-                    tx_id=event["tx_id"],
-                    event_index=event["event_index"],
-                    defaults=event,
-                )
-                result["matched"] += 1
-            for alert in parse_block_alerts(block, number):
-                monitored_id = monitored.get(alert.pop("address_value"))
-                if monitored_id is None:
-                    continue
-                monitored_address = TronAddress.objects.select_for_update().get(pk=monitored_id)
-                previous_value: dict[str, Any] = {}
-                if alert["alert_type"] == TronAlert.Type.PERMISSION_CHANGED:
-                    previous_value = monitored_address.permission_snapshot or {}
-                _, created = TronAlert.objects.get_or_create(
-                    address=monitored_address,
-                    alert_type=alert["alert_type"],
-                    tx_id=alert["tx_id"],
-                    event_index=alert["event_index"],
-                    defaults={**alert, "previous_value": previous_value},
-                )
-                if created:
-                    result["alerts"] += 1
-                if (
-                    alert["alert_type"] == TronAlert.Type.PERMISSION_CHANGED
-                    and monitored_address.permission_snapshot != alert["current_value"]
-                ):
-                    monitored_address.permission_snapshot = alert["current_value"]
-                    monitored_address.save(update_fields=["permission_snapshot", "updated_at"])
+            if number != _next_scan_block(cursor, target):
+                continue
+            matched, created_alerts = _write_scanned_block(events, alerts)
             cursor.last_scanned_block = number
             cursor.next_block = number + 1
             cursor.save(update_fields=["last_scanned_block", "next_block", "updated_at"])
         result["scanned"] += 1
+        result["events"] += len(events)
+        result["matched"] += matched
+        result["alerts"] += created_alerts
     return result
+
+
+def _next_scan_block(cursor: TronBlockCursor, target: int) -> int:
+    return cursor.next_block if cursor.next_block > 0 else max(0, target)
+
+
+def _reserve_sqlite_write(queryset: QuerySet, field: str) -> None:
+    # SQLite ignores select_for_update. Make a write before the first in-transaction read,
+    # so a competing writer can finish without forcing a stale read-to-write lock upgrade.
+    if connection.vendor == "sqlite":
+        queryset.update(**{field: F(field)})
+
+
+def _write_scanned_block(events: list[dict[str, Any]], alerts: list[dict[str, Any]]) -> tuple[int, int]:
+    relevant_addresses = {alert["address_value"] for alert in alerts}
+    for event in events:
+        relevant_addresses.update((event["from_address"], event["to_address"]))
+    monitored = (
+        TronAddress.objects.select_for_update()
+        .filter(enabled=True)
+        .order_by("pk")
+        .in_bulk(sorted(relevant_addresses), field_name="address")
+    )
+    matched = 0
+    for event in events:
+        if event["from_address"] not in monitored and event["to_address"] not in monitored:
+            continue
+        TronTransferEvent.objects.get_or_create(
+            tx_id=event["tx_id"],
+            event_index=event["event_index"],
+            defaults=event,
+        )
+        matched += 1
+
+    created_alerts = 0
+    for parsed_alert in alerts:
+        alert = dict(parsed_alert)
+        address = monitored.get(alert.pop("address_value"))
+        if address is None:
+            continue
+        permission_changed = alert["alert_type"] == TronAlert.Type.PERMISSION_CHANGED
+        _, created = TronAlert.objects.get_or_create(
+            address=address,
+            alert_type=alert["alert_type"],
+            tx_id=alert["tx_id"],
+            event_index=alert["event_index"],
+            defaults={**alert, "previous_value": address.permission_snapshot if permission_changed else {}},
+        )
+        if created:
+            created_alerts += 1
+            if permission_changed and address.permission_snapshot != alert["current_value"]:
+                address.permission_snapshot = alert["current_value"]
+                address.save(update_fields=["permission_snapshot", "updated_at"])
+    return matched, created_alerts
+
+
+def _current_address(monitored: TronAddress, *, require_enabled: bool) -> TronAddress:
+    selected = TronAddress.objects.filter(pk=monitored.pk, address=monitored.address)
+    if require_enabled:
+        selected = selected.filter(enabled=True)
+    _reserve_sqlite_write(selected, "last_checked_at")
+    try:
+        return selected.select_for_update().get()
+    except TronAddress.DoesNotExist:
+        raise TronAddressChanged("TRON address changed during the check.") from None
+
+
+def _record_snapshot_error(
+    monitored: TronAddress, checked_at: datetime, exc: Exception, *, require_enabled: bool
+) -> None:
+    with transaction.atomic():
+        current = _current_address(monitored, require_enabled=require_enabled)
+        if current.last_checked_at and current.last_checked_at > checked_at:
+            return
+        current.status = TronAddress.Status.ERROR
+        reason = f"HTTP {exc.code}" if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
+        current.last_error = f"TRON provider error ({reason})."
+        current.last_checked_at = checked_at
+        current.save(update_fields=["status", "last_error", "last_checked_at", "updated_at"])
+
+
+def check_address(
+    monitored: TronAddress, provider: TronProvider, *, require_enabled: bool = False
+) -> TronAddress:
+    """Fetch an address once and record its result using the shared snapshot writer."""
+    checked_at = timezone.now()
+    try:
+        snapshot = provider.get_snapshot(monitored.address)
+    except Exception as exc:  # provider failures are isolated per address
+        _record_snapshot_error(monitored, checked_at, exc, require_enabled=require_enabled)
+        raise TronSnapshotFetchError("TRON address check failed.") from None
+    return apply_snapshot(monitored, snapshot, checked_at=checked_at, require_enabled=require_enabled)
 
 
 def poll_enabled_addresses(provider: TronProvider) -> dict[str, int]:
     result = {"checked": 0, "updated": 0, "errors": 0}
-    for monitored in TronAddress.objects.filter(enabled=True).iterator():
+    # Finish the database read before calling the provider or acquiring write locks.
+    for monitored in TronAddress.objects.filter(enabled=True).only("address"):
         result["checked"] += 1
         try:
-            snapshot = provider.get_snapshot(monitored.address)
-        except Exception as exc:  # provider failures are isolated per address
-            monitored.status = TronAddress.Status.ERROR
-            monitored.last_error = str(exc)[:1000]
-            monitored.last_checked_at = timezone.now()
-            monitored.save(update_fields=["status", "last_error", "last_checked_at", "updated_at"])
-            result["errors"] += 1
+            check_address(monitored, provider, require_enabled=True)
+        except TronAddressChanged:
             continue
-        apply_snapshot(monitored, snapshot)
-        result["updated"] += 1
+        except TronSnapshotFetchError:
+            result["errors"] += 1
+        else:
+            result["updated"] += 1
     return result
 
 
-def apply_snapshot(monitored: TronAddress, snapshot: TronSnapshot) -> TronAddress:
-    previous_resources = monitored.resource_snapshot or {}
-    current_resources = snapshot.resource_state or {}
-    current_permissions = snapshot.permission_state or {}
+def apply_snapshot(
+    monitored: TronAddress,
+    snapshot: TronSnapshot,
+    *,
+    checked_at: datetime | None = None,
+    require_enabled: bool = False,
+) -> TronAddress:
+    """Persist a snapshot and its resource transition against the current address row."""
+    checked_at = checked_at or timezone.now()
     with transaction.atomic():
-        if previous_resources and current_resources and previous_resources != current_resources:
-            TronAlert.objects.create(
-                address=monitored,
-                alert_type=TronAlert.Type.RESOURCE_CHANGED,
-                previous_value=previous_resources,
-                current_value=current_resources,
-            )
-        monitored.balance_sun = snapshot.balance_sun
-        monitored.usdt_balance_sun = snapshot.usdt_balance_sun
-        if current_resources:
-            monitored.resource_snapshot = current_resources
-        if not monitored.permission_snapshot and current_permissions:
-            monitored.permission_snapshot = current_permissions
-        monitored.last_transaction_id = snapshot.latest_transaction_id
-        monitored.status = TronAddress.Status.OK
-        monitored.last_error = ""
-        monitored.last_checked_at = timezone.now()
-        monitored.save(update_fields=[
-            "balance_sun", "usdt_balance_sun", "resource_snapshot", "permission_snapshot", "last_transaction_id", "status", "last_error", "last_checked_at", "updated_at",
-        ])
-    return monitored
+        current = _current_address(monitored, require_enabled=require_enabled)
+        if current.last_checked_at and current.last_checked_at > checked_at:
+            return current
+        fields = [
+            "balance_sun", "usdt_balance_sun", "last_transaction_id", "status",
+            "last_error", "last_checked_at", "updated_at",
+        ]
+        if snapshot.resource_state:
+            previous_resources = current.resource_snapshot
+            if previous_resources and previous_resources != snapshot.resource_state:
+                TronAlert.objects.create(
+                    address=current,
+                    alert_type=TronAlert.Type.RESOURCE_CHANGED,
+                    previous_value=previous_resources,
+                    current_value=snapshot.resource_state,
+                )
+            current.resource_snapshot = snapshot.resource_state
+            fields.append("resource_snapshot")
+        if not current.permission_snapshot and snapshot.permission_state:
+            current.permission_snapshot = snapshot.permission_state
+            fields.append("permission_snapshot")
+        current.balance_sun = snapshot.balance_sun
+        current.usdt_balance_sun = snapshot.usdt_balance_sun
+        current.last_transaction_id = snapshot.latest_transaction_id
+        current.status = TronAddress.Status.OK
+        current.last_error = ""
+        current.last_checked_at = checked_at
+        current.save(update_fields=fields)
+    return current

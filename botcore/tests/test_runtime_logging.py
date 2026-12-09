@@ -1,0 +1,166 @@
+import os
+import shutil
+import subprocess
+import traceback
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.test import TestCase as DjangoTestCase
+
+from botcore.models import BotSettings
+from botcore.runtime_logging import RuntimeWarningLimiter, format_runtime_event, runtime_error_fields
+
+
+class RuntimeEventTests(TestCase):
+    def test_console_escapes_external_display_fields_and_messages(self):
+        event = format_runtime_event(
+            "botcore.telegram", "INFO", "bot.started", "机器人启动成功。\n",
+            bot_id=4, name="示例机器人\n\x1b[31m\u2028\u0085", username="@example_bot",
+        )
+
+        self.assertRegex(event, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4} INFO botcore\.telegram bot\.started ")
+        self.assertIn(r'name="示例机器人\n\u001b[31m\u2028\u0085"', event)
+        self.assertIn(r"username=@example_bot 机器人启动成功。\n", event)
+        self.assertEqual(event.splitlines(), [event])
+
+    def test_error_fields_omit_urls_response_bodies_and_credentials(self):
+        error = HTTPError("https://example.test/synthetic-key", 401, "synthetic-upstream-body", None, None)
+
+        self.assertEqual(runtime_error_fields(error), {"error_type": "HTTPError", "http_status": 401})
+        self.assertEqual(runtime_error_fields(RuntimeError("synthetic detail")), {"error_type": "RuntimeError"})
+
+    def test_retry_warning_is_limited_by_operation_and_local_object(self):
+        limiter = RuntimeWarningLimiter(interval=60)
+
+        with patch("botcore.runtime_logging.time.monotonic", side_effect=[0, 5, 6, 7, 59, 60]):
+            self.assertTrue(limiter.permits("poll", 1, 429))
+            self.assertFalse(limiter.permits("poll", 1, 429))
+            self.assertTrue(limiter.permits("poll", 1, 401))
+            self.assertTrue(limiter.permits("poll", 2, 429))
+            self.assertFalse(limiter.permits("poll", 1, 429))
+            self.assertTrue(limiter.permits("poll", 1, 429))
+
+
+class LauncherLoggingTests(TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        (root / "scripts").mkdir()
+        (root / "frontend").mkdir()
+        (root / ".venv" / "bin").mkdir(parents=True)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        self.script = root / "scripts" / "start-dev.sh"
+        shutil.copyfile(Path(__file__).resolve().parents[2] / "scripts" / "start-dev.sh", self.script)
+        self.env = {
+            "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
+            "BACKEND_PORT": "2001",
+            "FRONTEND_PORT": "2000",
+            "BACKEND_HOST": "0.0.0.0",
+            "CLEANUP_TRACE": str(root / "cleanup-trace"),
+            "TZ": "Asia/Shanghai",
+        }
+        self._fake_executable(bin_dir / "lsof", '[[ "$2" == -iTCP:2001 ]]')
+        self._fake_executable(bin_dir / "pnpm", '''
+printf 'native Vite proxy=%s %s\n' "$BOT_DEV_BACKEND_URL" "$*"
+for i in {1..30}; do
+  [[ -f "$CLEANUP_TRACE.ready" ]] && break
+  sleep 0.1
+done
+exit 7
+''')
+        self._fake_executable(root / ".venv" / "bin" / "python", '''
+case "$3" in
+  migrate) echo 'native Django migration'; exit "${MIGRATION_STATUS:-0}" ;;
+  runserver)
+    printf 'native Django bind=%s\n' "$4"
+    trap 'echo django-stopped >> "$CLEANUP_TRACE"; exit' TERM
+    touch "$CLEANUP_TRACE.ready"
+    for i in {1..70}; do sleep 0.1; done
+    ;;
+  run_bot)
+    printf 'native Telegram network=%s %s\n' "$ENABLE_TELEGRAM_NETWORK" "$*"
+    for i in {1..70}; do sleep 0.1; done
+    ;;
+esac
+''')
+
+    def _fake_executable(self, path: Path, body: str) -> None:
+        path.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def _launch(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(self.script), *arguments], env=self.env, capture_output=True,
+            encoding="utf-8", timeout=10,
+        )
+
+    def test_fallback_proxy_and_cleanup_keep_native_output_and_exit_status(self):
+        result = self._launch("--with-bot", "--debug")
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertRegex(result.stderr, r"\+0800 DEBUG launcher launcher\.port_fallback preferred_port=2001 ")
+        self.assertIn("native Django bind=0.0.0.0:2002", result.stdout)
+        self.assertIn("native Vite proxy=http://127.0.0.1:2002", result.stdout)
+        self.assertIn("--port 2000", result.stdout)
+        self.assertIn("native Telegram network=1 -u manage.py run_bot --verbosity 2", result.stdout)
+        self.assertIn("INFO launcher launcher.backend_starting port=2002 url=http://0.0.0.0:2002/", result.stdout)
+        self.assertIn("ERROR launcher launcher.child_failed service=Vite exit_code=7", result.stderr)
+        self.assertIn("INFO launcher launcher.stopping", result.stdout)
+        self.assertEqual(Path(self.env["CLEANUP_TRACE"]).read_text(encoding="utf-8"), "django-stopped\n")
+
+    def test_migration_failure_is_reported_and_no_services_start(self):
+        self.env["MIGRATION_STATUS"] = "5"
+        result = self._launch()
+
+        self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
+        self.assertIn("native Django migration", result.stdout)
+        self.assertIn("ERROR launcher launcher.migration_failed exit_code=5", result.stderr)
+        self.assertNotIn("backend_starting", result.stdout)
+        self.assertNotIn("DEBUG", result.stderr)
+
+
+class TronCommandLoggingTests(DjangoTestCase):
+    def setUp(self):
+        settings = BotSettings.load()
+        settings.tron_monitor_enabled = True
+        settings.tron_api_key = "synthetic-tron-key-for-command-tests"
+        settings.save()
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.monitor_tron.poll_enabled_addresses")
+    def test_monitor_reports_start_business_activity_and_stop(self, poll):
+        poll.return_value = {"checked": 2, "updated": 2, "errors": 0}
+        stdout, stderr = StringIO(), StringIO()
+
+        call_command("monitor_tron", "--once", stdout=stdout, stderr=stderr)
+
+        started, finished, stopped = stdout.getvalue().splitlines()
+        self.assertIn("INFO botcore.tron tron.monitor_started", started)
+        self.assertRegex(finished, r"INFO botcore\.tron tron\.monitor_finished .*checked=2 updated=2 errors=0")
+        self.assertRegex(finished, r"duration_ms=\d+")
+        self.assertIn("INFO botcore.tron tron.monitor_stopped", stopped)
+        self.assertEqual(stderr.getvalue(), "")
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
+    def test_scanner_failure_surfaces_only_status_and_type(self, scan):
+        scan.side_effect = HTTPError("https://example.test/synthetic-tron-key", 429, "private detail", None, None)
+        stdout, stderr = StringIO(), StringIO()
+
+        with self.assertRaises(CommandError) as raised:
+            call_command("scan_tron_blocks", "--once", stdout=stdout, stderr=stderr)
+
+        failure = str(raised.exception)
+        self.assertIn("ERROR botcore.tron tron.scan_failed", failure)
+        self.assertIn("error_type=HTTPError http_status=429", failure)
+        logs = stdout.getvalue() + stderr.getvalue() + "".join(traceback.format_exception(raised.exception))
+        for private_value in ("synthetic-tron-key", "private detail", "https://example.test"):
+            self.assertNotIn(private_value, logs)

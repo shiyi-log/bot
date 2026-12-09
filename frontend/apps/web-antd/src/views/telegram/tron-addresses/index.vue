@@ -6,11 +6,12 @@ import type {
   TronAddressPayload,
   TronAlert,
   TronAlertType,
-} from '#/api/telegram';
+} from '#/api/tron';
 
 import { computed, onMounted, reactive, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
-import { Page } from '@vben/common-ui';
+import { Plus, RotateCw } from '@vben/icons';
 
 import {
   Button,
@@ -18,39 +19,73 @@ import {
   Form,
   FormItem,
   Input,
+  message,
   Modal,
   Popconfirm,
   Select,
   Space,
   Switch,
   Table,
+  TabPane,
+  Tabs,
   Tag,
-  message,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
+import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import {
-  createTronAddressApi,
   checkTronAddressApi,
+  createTronAddressApi,
   deleteTronAddressApi,
   getTronAddressesApi,
   getTronAlertsApi,
   updateTronAddressApi,
-} from '#/api/telegram';
+} from '#/api/tron';
 
-const loading = ref(false);
+import ManagementPage from '../components/management-page.vue';
+import { useLatestList } from '../use-latest-list';
+
+const route = useRoute();
+const router = useRouter();
+const activeTab = computed(() =>
+  route.query.tab === 'alerts' ? 'alerts' : 'addresses',
+);
+
+function changeTab(tab: number | string) {
+  if (tab === activeTab.value) return;
+  router.replace({
+    query: { ...route.query, tab: tab === 'alerts' ? 'alerts' : undefined },
+  });
+}
+
 const saving = ref(false);
-const checkingId = ref<null | number>(null);
+const checkingIds = reactive(new Set<number>());
 const modalOpen = ref(false);
 const editingId = ref<null | number>(null);
 const keyword = ref('');
-const items = ref<TronAddress[]>([]);
-const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
-const alertLoading = ref(false);
 const alertKeyword = ref('');
 const alertType = ref<TronAlertType | undefined>();
-const alerts = ref<TronAlert[]>([]);
-const alertPagination = reactive({ page: 1, pageSize: 20, total: 0 });
+const {
+  items,
+  load: loadData,
+  loading,
+  pagination,
+} = useLatestList((params) =>
+  getTronAddressesApi({ ...params, search: keyword.value.trim() }),
+);
+const {
+  items: alerts,
+  load: loadAlerts,
+  loading: alertLoading,
+  pagination: alertPagination,
+} = useLatestList((params) =>
+  getTronAlertsApi({
+    ...params,
+    alert_type: alertType.value,
+    ordering: '-created_at',
+    search: alertKeyword.value.trim(),
+  }),
+);
 const form = reactive<TronAddressPayload>({
   address: '',
   enabled: true,
@@ -66,11 +101,20 @@ const columns: TableColumnsType<TronAddress> = [
     dataIndex: 'address',
     key: 'address',
     fixed: 'left',
-    width: 360,
+    width: 330,
   },
-  { title: '备注', dataIndex: 'label', key: 'label', width: 180 },
-  { title: 'TRX 余额', dataIndex: 'balance_sun', key: 'balance_sun', width: 140 },
-  { title: 'USDT 余额', dataIndex: 'usdt_balance_sun', key: 'usdt_balance_sun', width: 140 },
+  {
+    title: 'TRX 余额',
+    dataIndex: 'balance_sun',
+    key: 'balance_sun',
+    width: 140,
+  },
+  {
+    title: 'USDT 余额',
+    dataIndex: 'usdt_balance_sun',
+    key: 'usdt_balance_sun',
+    width: 140,
+  },
   { title: '监控状态', dataIndex: 'enabled', key: 'enabled', width: 110 },
   { title: '检查结果', dataIndex: 'status', key: 'status', width: 120 },
   {
@@ -84,13 +128,38 @@ const columns: TableColumnsType<TronAddress> = [
 ];
 const alertColumns: TableColumnsType<TronAlert> = [
   { title: '提醒类型', dataIndex: 'alert_type', key: 'alert_type', width: 140 },
-  { title: '监控地址', dataIndex: 'address_value', key: 'address_value', width: 350 },
-  { title: '备注', dataIndex: 'address_label', key: 'address_label', width: 160 },
+  {
+    title: '监控地址',
+    dataIndex: 'address_value',
+    key: 'address_value',
+    width: 350,
+  },
+  {
+    title: '备注',
+    dataIndex: 'address_label',
+    key: 'address_label',
+    width: 160,
+  },
   { title: '区块', dataIndex: 'block_number', key: 'block_number', width: 120 },
-  { title: '区块时间', dataIndex: 'block_timestamp', key: 'block_timestamp', width: 180 },
+  {
+    title: '区块时间',
+    dataIndex: 'block_timestamp',
+    key: 'block_timestamp',
+    width: 180,
+  },
   { title: '交易 ID', dataIndex: 'tx_id', key: 'tx_id', width: 260 },
-  { title: '变更前', dataIndex: 'previous_value', key: 'previous_value', width: 300 },
-  { title: '变更后', dataIndex: 'current_value', key: 'current_value', width: 300 },
+  {
+    title: '变更前',
+    dataIndex: 'previous_value',
+    key: 'previous_value',
+    width: 300,
+  },
+  {
+    title: '变更后',
+    dataIndex: 'current_value',
+    key: 'current_value',
+    width: 300,
+  },
   { title: '发现时间', dataIndex: 'created_at', key: 'created_at', width: 180 },
 ];
 
@@ -109,45 +178,15 @@ const alertTypeOptions = Object.entries(alertTypeMeta).map(([value, meta]) => ({
   value,
 }));
 
-async function loadData() {
-  loading.value = true;
-  try {
-    const result = await getTronAddressesApi({
-      page: pagination.page,
-      page_size: pagination.pageSize,
-      search: keyword.value.trim(),
-    });
-    items.value = result.results;
-    pagination.total = result.count;
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function loadAlerts() {
-  alertLoading.value = true;
-  try {
-    const result = await getTronAlertsApi({
-      alert_type: alertType.value,
-      ordering: '-created_at',
-      page: alertPagination.page,
-      page_size: alertPagination.pageSize,
-      search: alertKeyword.value.trim(),
-    });
-    alerts.value = result.results;
-    alertPagination.total = result.count;
-  } finally {
-    alertLoading.value = false;
-  }
-}
-
 function openCreate() {
   editingId.value = null;
   Object.assign(form, { address: '', enabled: true, label: '' });
   modalOpen.value = true;
 }
 
-function openEdit(record: Record<string, any>) {
+function openEdit(id: number) {
+  const record = items.value.find((item) => item.id === id);
+  if (!record) return;
   editingId.value = record.id;
   Object.assign(form, {
     address: record.address,
@@ -165,11 +204,9 @@ async function saveAddress() {
       address: form.address.trim(),
       label: form.label.trim(),
     };
-    if (editingId.value) {
-      await updateTronAddressApi(editingId.value, payload);
-    } else {
-      await createTronAddressApi(payload);
-    }
+    await (editingId.value
+      ? updateTronAddressApi(editingId.value, payload)
+      : createTronAddressApi(payload));
     message.success(editingId.value ? '监控地址已更新' : '监控地址已添加');
     modalOpen.value = false;
     await loadData();
@@ -186,13 +223,21 @@ async function removeAddress(id: number) {
 }
 
 async function checkAddress(id: number) {
-  checkingId.value = id;
+  if (checkingIds.has(id)) return;
+  checkingIds.add(id);
   try {
     await checkTronAddressApi(id);
     message.success('地址检查完成');
     await loadData();
+  } catch (error) {
+    if (error instanceof BotApiError && error.status === 409) {
+      message.warning('检查期间监控地址已变更，请确认后重新检查。');
+      await loadData();
+    } else {
+      message.error(botApiErrorMessage(error, '地址检查失败'));
+    }
   } finally {
-    checkingId.value = null;
+    checkingIds.delete(id);
   }
 }
 
@@ -255,7 +300,7 @@ function getAlertTypeMeta(type: string) {
 
 function formatSnapshot(value: Record<string, unknown>) {
   const entries = Object.entries(value || {});
-  if (!entries.length) return '-';
+  if (entries.length === 0) return '-';
   return entries
     .map(([key, item]) => {
       const formatted =
@@ -272,161 +317,225 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page
-    description="维护只读监控地址，并查看资源、授权和账户权限变动"
+  <ManagementPage
+    description="检查 TRX 与 USDT 余额，查看资源、授权和账户权限变动。"
     title="TRON 地址监控"
   >
-    <Card>
-      <template #title>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span>监控地址</span>
-          <Space wrap>
-            <Input.Search
-              v-model:value="keyword"
-              allow-clear
-              enter-button="搜索"
-              placeholder="搜索地址或备注"
-              style="width: 320px"
-              @search="search"
-            />
-            <Button @click="resetSearch">重置</Button>
-            <Button @click="loadData">刷新</Button>
-            <Button type="primary" @click="openCreate">新增地址</Button>
-          </Space>
-        </div>
-      </template>
-      <Table
-        :columns="columns"
-        :data-source="items"
-        :loading="loading"
-        :pagination="{
-          current: pagination.page,
-          pageSize: pagination.pageSize,
-          total: pagination.total,
-          showSizeChanger: true,
-          showTotal: (total: number) => `共 ${total} 条`,
-        }"
-        row-key="id"
-        :scroll="{ x: 1500 }"
-        sticky
-        @change="handleTableChange"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'balance_sun'">
-            {{ (Number(record.balance_sun || 0) / 1_000_000).toLocaleString() }}
-            TRX
+    <Tabs
+      :active-key="activeTab"
+      aria-label="TRON 监控视图"
+      class="tron-tabs"
+      @change="changeTab"
+    >
+      <TabPane key="addresses" tab="监控地址">
+        <Card>
+          <template #title>
+            <div class="management-toolbar tron-toolbar">
+              <div class="management-toolbar-actions">
+                <Input.Search
+                  v-model:value="keyword"
+                  allow-clear
+                  enter-button="搜索"
+                  placeholder="搜索地址或备注"
+                  aria-label="搜索 TRON 监控地址"
+                  class="management-search"
+                  @search="search"
+                />
+                <Button @click="resetSearch">重置</Button>
+                <Button @click="loadData">
+                  <template #icon>
+                    <RotateCw aria-hidden="true" class="inline size-3.5" />
+                  </template>
+                  刷新
+                </Button>
+              </div>
+              <Button type="primary" @click="openCreate">
+                <template #icon>
+                  <Plus aria-hidden="true" class="inline size-4" />
+                </template>
+                新增地址
+              </Button>
+            </div>
           </template>
-          <template v-else-if="column.key === 'usdt_balance_sun'">
-            {{ (Number(record.usdt_balance_sun || 0) / 1_000_000).toLocaleString() }}
-            USDT
-          </template>
-          <template v-else-if="column.key === 'enabled'">
-            <Tag :color="record.enabled ? 'success' : 'default'">
-              {{ record.enabled ? '已启用' : '已停用' }}
-            </Tag>
-          </template>
-          <template v-else-if="column.key === 'status'">
-            <Tag :color="getStatusMeta(record.status).color">
-              {{ getStatusMeta(record.status).text }}
-            </Tag>
-          </template>
-          <template v-else-if="column.key === 'last_checked_at'">
-            {{ formatDate(record.last_checked_at) }}
-          </template>
-          <template v-else-if="column.key === 'last_error'">
-            <span class="break-all text-red-500">{{
-              record.last_error || '-'
-            }}</span>
-          </template>
-          <template v-else-if="column.key === 'actions'">
-            <Space>
-              <Button :loading="checkingId === record.id" size="small" type="link" @click="checkAddress(record.id)">检查</Button>
-              <Button size="small" type="link" @click="openEdit(record)"
-                >编辑</Button
-              >
-              <Popconfirm
-                title="确认删除这个监控地址？"
-                @confirm="removeAddress(record.id)"
-              >
-                <Button danger size="small" type="link">删除</Button>
-              </Popconfirm>
-            </Space>
-          </template>
-        </template>
-      </Table>
-    </Card>
+          <Table
+            :columns="columns"
+            :data-source="items"
+            :loading="loading"
+            :locale="{
+              emptyText: keyword.trim()
+                ? '未找到符合条件的地址'
+                : '暂无监控地址',
+            }"
+            :pagination="{
+              current: pagination.page,
+              pageSize: pagination.pageSize,
+              total: pagination.total,
+              showSizeChanger: true,
+              showTotal: (total: number) => `共 ${total} 条`,
+            }"
+            row-key="id"
+            :scroll="{ x: 1410 }"
+            sticky
+            @change="handleTableChange"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'address'">
+                <span v-if="record.label" class="address-label">{{
+                  record.label
+                }}</span>
+                <code class="address-code">{{ record.address }}</code>
+              </template>
+              <template v-else-if="column.key === 'balance_sun'">
+                {{
+                  (Number(record.balance_sun || 0) / 1_000_000).toLocaleString()
+                }}
+                TRX
+              </template>
+              <template v-else-if="column.key === 'usdt_balance_sun'">
+                {{
+                  (
+                    Number(record.usdt_balance_sun || 0) / 1_000_000
+                  ).toLocaleString()
+                }}
+                USDT
+              </template>
+              <template v-else-if="column.key === 'enabled'">
+                <Tag :color="record.enabled ? 'success' : 'default'">
+                  {{ record.enabled ? '已启用' : '已停用' }}
+                </Tag>
+              </template>
+              <template v-else-if="column.key === 'status'">
+                <Tag :color="getStatusMeta(record.status).color">
+                  {{ getStatusMeta(record.status).text }}
+                </Tag>
+              </template>
+              <template v-else-if="column.key === 'last_checked_at'">
+                {{ formatDate(record.last_checked_at) }}
+              </template>
+              <template v-else-if="column.key === 'last_error'">
+                <span v-if="record.last_error" class="check-error">{{
+                  record.last_error
+                }}</span>
+                <span v-else class="muted-text">—</span>
+              </template>
+              <template v-else-if="column.key === 'actions'">
+                <Space>
+                  <Button
+                    :loading="checkingIds.has(record.id)"
+                    size="small"
+                    type="link"
+                    @click="checkAddress(record.id)"
+                  >
+                    检查
+                  </Button>
+                  <Button size="small" type="link" @click="openEdit(record.id)">
+                    编辑
+                  </Button>
+                  <Popconfirm
+                    title="确认删除这个监控地址？"
+                    @confirm="removeAddress(record.id)"
+                  >
+                    <Button danger size="small" type="link">删除</Button>
+                  </Popconfirm>
+                </Space>
+              </template>
+            </template>
+          </Table>
+        </Card>
+      </TabPane>
 
-    <Card class="mt-4">
-      <template #title>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span>变动提醒</span>
-          <Space wrap>
-            <Select
-              v-model:value="alertType"
-              allow-clear
-              :options="alertTypeOptions"
-              placeholder="全部提醒类型"
-              style="width: 160px"
-              @change="searchAlerts"
-            />
-            <Input.Search
-              v-model:value="alertKeyword"
-              allow-clear
-              enter-button="搜索"
-              placeholder="搜索地址、备注或交易 ID"
-              style="width: 320px"
-              @search="searchAlerts"
-            />
-            <Button @click="resetAlertSearch">重置</Button>
-            <Button @click="loadAlerts">刷新</Button>
-          </Space>
-        </div>
-      </template>
-      <Table
-        :columns="alertColumns"
-        :data-source="alerts"
-        :loading="alertLoading"
-        :pagination="{
-          current: alertPagination.page,
-          pageSize: alertPagination.pageSize,
-          total: alertPagination.total,
-          showSizeChanger: true,
-          showTotal: (total: number) => `共 ${total} 条`,
-        }"
-        row-key="id"
-        :scroll="{ x: 1990 }"
-        @change="handleAlertTableChange"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'alert_type'">
-            <Tag :color="getAlertTypeMeta(record.alert_type).color">
-              {{ getAlertTypeMeta(record.alert_type).text }}
-            </Tag>
+      <TabPane key="alerts" tab="变动提醒">
+        <Card>
+          <template #title>
+            <div class="management-toolbar tron-toolbar">
+              <div class="management-toolbar-actions">
+                <Select
+                  v-model:value="alertType"
+                  allow-clear
+                  aria-label="按提醒类型筛选"
+                  :options="alertTypeOptions"
+                  placeholder="全部提醒类型"
+                  class="alert-type"
+                  @change="searchAlerts"
+                />
+                <Input.Search
+                  v-model:value="alertKeyword"
+                  allow-clear
+                  enter-button="搜索"
+                  placeholder="搜索地址、备注或交易 ID"
+                  aria-label="搜索 TRON 变动提醒"
+                  class="management-search"
+                  @search="searchAlerts"
+                />
+                <Button @click="resetAlertSearch">重置</Button>
+                <Button @click="loadAlerts">
+                  <template #icon>
+                    <RotateCw aria-hidden="true" class="inline size-3.5" />
+                  </template>
+                  刷新
+                </Button>
+              </div>
+            </div>
           </template>
-          <template v-else-if="column.key === 'address_value'">
-            <span class="font-mono">{{ record.address_value }}</span>
-          </template>
-          <template v-else-if="column.key === 'block_number'">
-            {{ record.block_number ?? '-' }}
-          </template>
-          <template v-else-if="column.key === 'block_timestamp'">
-            {{ formatDate(record.block_timestamp) }}
-          </template>
-          <template v-else-if="column.key === 'tx_id'">
-            <span class="break-all font-mono">{{ record.tx_id || '-' }}</span>
-          </template>
-          <template v-else-if="column.key === 'previous_value'">
-            <pre class="snapshot-cell">{{ formatSnapshot(record.previous_value) }}</pre>
-          </template>
-          <template v-else-if="column.key === 'current_value'">
-            <pre class="snapshot-cell">{{ formatSnapshot(record.current_value) }}</pre>
-          </template>
-          <template v-else-if="column.key === 'created_at'">
-            {{ formatDate(record.created_at) }}
-          </template>
-        </template>
-      </Table>
-    </Card>
+          <Table
+            :columns="alertColumns"
+            :data-source="alerts"
+            :loading="alertLoading"
+            :locale="{
+              emptyText:
+                alertKeyword.trim() || alertType
+                  ? '未找到符合条件的提醒'
+                  : '暂无变动提醒',
+            }"
+            :pagination="{
+              current: alertPagination.page,
+              pageSize: alertPagination.pageSize,
+              total: alertPagination.total,
+              showSizeChanger: true,
+              showTotal: (total: number) => `共 ${total} 条`,
+            }"
+            row-key="id"
+            :scroll="{ x: 1990 }"
+            @change="handleAlertTableChange"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'alert_type'">
+                <Tag :color="getAlertTypeMeta(record.alert_type).color">
+                  {{ getAlertTypeMeta(record.alert_type).text }}
+                </Tag>
+              </template>
+              <template v-else-if="column.key === 'address_value'">
+                <span class="font-mono">{{ record.address_value }}</span>
+              </template>
+              <template v-else-if="column.key === 'block_number'">
+                {{ record.block_number ?? '-' }}
+              </template>
+              <template v-else-if="column.key === 'block_timestamp'">
+                {{ formatDate(record.block_timestamp) }}
+              </template>
+              <template v-else-if="column.key === 'tx_id'">
+                <span class="break-all font-mono">{{
+                  record.tx_id || '-'
+                }}</span>
+              </template>
+              <template v-else-if="column.key === 'previous_value'">
+                <pre class="snapshot-cell">{{
+                  formatSnapshot(record.previous_value)
+                }}</pre>
+              </template>
+              <template v-else-if="column.key === 'current_value'">
+                <pre class="snapshot-cell">{{
+                  formatSnapshot(record.current_value)
+                }}</pre>
+              </template>
+              <template v-else-if="column.key === 'created_at'">
+                {{ formatDate(record.created_at) }}
+              </template>
+            </template>
+          </Table>
+        </Card>
+      </TabPane>
+    </Tabs>
 
     <Modal
       v-model:open="modalOpen"
@@ -455,15 +564,55 @@ onMounted(() => {
         </FormItem>
       </Form>
     </Modal>
-  </Page>
+  </ManagementPage>
 </template>
 
 <style scoped>
+.tron-tabs :deep(.ant-tabs-tab) {
+  padding-inline: 0.25rem;
+  font-weight: 600;
+}
+
+.tron-tabs :deep(.ant-tabs-nav) {
+  margin-block-end: 1.125rem;
+}
+
+.tron-toolbar {
+  align-items: flex-start;
+}
+
+.alert-type {
+  width: 10rem;
+  max-width: 100%;
+}
+
+.address-label {
+  display: block;
+  margin-block-end: 0.25rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.address-code {
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.address-label + .address-code,
+.muted-text {
+  color: var(--bot-muted);
+}
+
+.check-error {
+  color: var(--bot-danger);
+  overflow-wrap: anywhere;
+}
+
 .snapshot-cell {
   max-height: 8rem;
   margin: 0;
   overflow: auto;
-  white-space: pre-wrap;
   word-break: break-all;
+  white-space: pre-wrap;
 }
 </style>

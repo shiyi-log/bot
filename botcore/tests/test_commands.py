@@ -70,9 +70,14 @@ class FailClosedCommandTests(TestCase):
 
         self.assertEqual(transport_class.call_args_list, [call("test-main-token"), call(stored_token)])
         self.assertEqual(transport_class.return_value.get_updates.call_count, 2)
-        self.assertIn("开始单次轮询，共 2 个 Telegram 机器人。", stdout.getvalue())
-        self.assertNotIn("[机器人]", stdout.getvalue())
-        self.assertIn("没有可用令牌，已跳过。", stderr.getvalue())
+        self.assertIn("INFO botcore.telegram bot.once_started bots=2", stdout.getvalue())
+        self.assertNotIn("bot.poll_finished", stdout.getvalue())
+        self.assertIn("WARNING botcore.telegram bot.credential_unavailable", stderr.getvalue())
+
+        stdout = StringIO()
+        call_command("run_bot", "--once", "--verbosity", "2", stdout=stdout, stderr=StringIO())
+        self.assertEqual(stdout.getvalue().count("空轮询完成。"), 2)
+        self.assertRegex(stdout.getvalue(), r"DEBUG botcore\.telegram bot\.poll_finished bot_id=\d+ updates=0 duration_ms=\d+")
 
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
@@ -108,18 +113,18 @@ class FailClosedCommandTests(TestCase):
 
         logs = stdout.getvalue()
         self.assertRegex(
-            logs, rf"\[机器人\] \d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}}:\d{{2}} 机器人 #{bot.pk} "
-            r"已处理 /start，发送 1 条回复。",
+            logs, r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4} INFO botcore\.telegram "
+            rf"bot\.message_processed bot_id={bot.pk} command=/start replies_sent=1 duration_ms=\d+",
         )
-        self.assertIn(f"机器人 #{bot.pk} 已处理 Telegram 消息，发送 0 条回复。", logs)
-        self.assertEqual(logs.count("[机器人]"), 2)
+        self.assertIn(f"bot.message_processed bot_id={bot.pk} command=null replies_sent=0", logs)
+        self.assertEqual(logs.count("bot.message_processed"), 2)
         self.assertEqual(transport_class.return_value.send_message.call_count, 1)
         for private_value in (
             token, bot.name, "private-bot-username", "private-message-text",
             str(sender["id"]), sender["first_name"], str(chat["id"]), chat["title"],
         ):
             self.assertNotIn(private_value, logs + stderr.getvalue())
-        self.assertNotIn("[机器人调试]", logs)
+        self.assertNotIn("DEBUG", logs)
 
     @patch("botcore.management.commands.run_bot.handle_update")
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
@@ -143,8 +148,8 @@ class FailClosedCommandTests(TestCase):
 
         debug_output = stdout.getvalue()
         for phrase in (
-            "[机器人调试]", f"机器人 #{bot.pk}", "开始请求 Telegram 更新",
-            "收到 1 条更新", "已处理 1 条更新，发送 1 条回复",
+            "DEBUG botcore.telegram bot.poll_started", f"bot_id={bot.pk}",
+            "bot.poll_finished", "updates=1", "bot.batch_processed", "replies_sent=1", "duration_ms=",
         ):
             self.assertIn(phrase, debug_output)
         for private_value in (token, bot_name, message_text):
@@ -154,7 +159,7 @@ class FailClosedCommandTests(TestCase):
         stdout = StringIO()
         call_command("run_bot", "--once", stdout=stdout, stderr=StringIO())
         self.assertIn("开始单次轮询", stdout.getvalue())
-        self.assertNotIn("[机器人调试]", stdout.getvalue())
+        self.assertNotIn("DEBUG", stdout.getvalue())
 
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
@@ -174,7 +179,8 @@ class FailClosedCommandTests(TestCase):
         with self.assertRaisesMessage(CommandError, "Telegram 单次轮询失败。") as raised:
             call_command("run_bot", "--once", "--verbosity", "2", stdout=stdout, stderr=stderr)
 
-        self.assertIn("HTTP 429", stderr.getvalue())
+        self.assertIn("ERROR botcore.telegram bot.once_failed", str(raised.exception))
+        self.assertIn("error_type=HTTPError http_status=429", str(raised.exception))
         logs = stdout.getvalue() + stderr.getvalue() + "".join(traceback.format_exception(raised.exception))
         for private_value in (token, response_text, "https://example.test"):
             self.assertNotIn(private_value, logs)
@@ -226,13 +232,13 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         ])
         handle_update.assert_called_once_with(update, transport, bot=bot)
         startup, processed, _ = stdout.getvalue().splitlines()
-        self.assertEqual(
+        self.assertIn(
+            f'INFO botcore.telegram bot.started bot_id={bot.pk} '
+            'telegram_bot_id=12345678901 username=@public_bot name="Public\\nBot" 机器人启动成功。',
             startup,
-            f"[机器人] 机器人 #{bot.pk} 启动成功，名称 'Public\\nBot'，"
-            "用户名 '@public_bot'，Telegram ID 12345678901。",
         )
-        self.assertIn(f"机器人 #{bot.pk} 已处理 /id，发送 1 条回复。", processed)
-        self.assertNotIn("[机器人调试]", stdout.getvalue())
+        self.assertIn(f"bot.message_processed bot_id={bot.pk} command=/id replies_sent=1", processed)
+        self.assertNotIn("DEBUG", stdout.getvalue())
 
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
     def test_startup_retries_until_identity_and_polling_are_confirmed(self, transport_class):
@@ -269,9 +275,11 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             call.get_updates(offset=None, timeout=30), call.get_updates(offset=None, timeout=30),
         ])
         self.assertEqual(stdout.getvalue().count("启动成功"), 1)
-        self.assertIn("名称 'Public Bot'，用户名 未设置，Telegram ID 12345678901", stdout.getvalue())
-        self.assertIn("启动检查失败（HTTP 401）", stderr.getvalue())
-        self.assertIn("启动检查失败（HTTP 409）", stderr.getvalue())
+        self.assertIn('telegram_bot_id=12345678901 username=null name="Public Bot"', stdout.getvalue())
+        self.assertIn("phase=identity retry_in_s=5", stderr.getvalue())
+        self.assertIn("phase=poll retry_in_s=5", stderr.getvalue())
+        self.assertIn("error_type=HTTPError http_status=401", stderr.getvalue())
+        self.assertIn("error_type=HTTPError http_status=409", stderr.getvalue())
         self.assertNotIn(token, stdout.getvalue() + stderr.getvalue())
         self.assertNotIn("test detail", stderr.getvalue())
         bot.refresh_from_db()
@@ -373,14 +381,10 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         self.assertFalse(rotated.thread.is_alive())
         self.assertEqual([poll.identity_checks for poll in polls], [1, 1, 1])
         handle_update.assert_not_called()
-        self.assertEqual(stdout.getvalue().splitlines(), [
-            "当前没有可轮询的机器人，正在等待启用并配置可用令牌。",
-            f"正在停止机器人 #{bot.pk} 的轮询。机器人已停用、已删除或没有可用令牌。",
-            f"机器人 #{bot.pk} 的轮询已停止。",
-            f"机器人 #{bot.pk} 的令牌已变更，轮询将在旧线程退出后重启。",
-            f"机器人 #{bot.pk} 的轮询已停止。",
-            f"机器人 #{bot.pk} 的轮询已停止。",
+        self.assertEqual([line.split()[3] for line in stdout.getvalue().splitlines()], [
+            "bot.stop_requested", "bot.stopped", "bot.restart_requested", "bot.stopped", "bot.stopped",
         ])
+        self.assertIn("WARNING botcore.telegram bot.config_waiting", stderr.getvalue())
         logs = stdout.getvalue() + stderr.getvalue()
         self.assertNotIn(initial_token, logs)
         self.assertNotIn(replacement_token, logs)

@@ -1,7 +1,16 @@
-import { initPreferences, updatePreferences } from '@vben/preferences';
+import {
+  initPreferences,
+  preferences,
+  updatePreferences,
+} from '@vben/preferences';
 import { unmountGlobalLoading } from '@vben/utils';
 
-import { overridesPreferences, preferencesExtension } from './preferences';
+import consoleMark from './assets/console-mark.png';
+import {
+  consoleThemeDefaults,
+  overridesPreferences,
+  preferencesExtension,
+} from './preferences';
 
 /**
  * 应用初始化完成之后再进行页面加载渲染
@@ -19,8 +28,23 @@ async function initApplication() {
     namespace,
     overrides: overridesPreferences,
   });
-  // Keep existing cached preferences from restoring an unlimited tab history.
+  // Upgrade the previous palette once, including its old dark default.
+  if (preferences.theme.colorPrimary === 'hsl(88 40% 32%)') {
+    updatePreferences({
+      theme: {
+        ...consoleThemeDefaults,
+        mode:
+          preferences.theme.mode === 'dark'
+            ? consoleThemeDefaults.mode
+            : preferences.theme.mode,
+      },
+    });
+  }
+  // The entry point and brand belong to the app. Cached theme and layout choices
+  // remain user preferences.
   updatePreferences({
+    app: { defaultHomePath: '/admin/overview' },
+    logo: { source: consoleMark, sourceDark: consoleMark },
     tabbar: {
       maxCount: 5,
       showMore: true,

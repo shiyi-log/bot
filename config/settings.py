@@ -54,6 +54,39 @@ ASGI_APPLICATION = "config.asgi.application"
 sqlite_name = os.getenv("SQLITE_NAME", "db.sqlite3")
 DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / sqlite_name}}
 
+redis_url = os.getenv("REDIS_URL", "").strip()
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    "dashboard": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"},
+}
+if redis_url:
+    CACHES["dashboard"] = {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": [redis_url],
+        "KEY_PREFIX": os.getenv("REDIS_CACHE_KEY_PREFIX", "").strip() or "telegram-tron-bot:local",
+        "TIMEOUT": 10,
+        "OPTIONS": {
+            "serializer": "botcore.services.dashboard.DashboardCacheSerializer",
+            "socket_connect_timeout": 0.25,
+            "socket_timeout": 0.25,
+        },
+    }
+
+DEFAULT_EXCEPTION_REPORTER_FILTER = "config.debug.ExceptionReporterFilter"
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "runtime": {
+            "format": "%(asctime)s %(levelname)s %(name)s %(message)s",
+            "datefmt": "%Y-%m-%dT%H:%M:%S%z",
+        },
+    },
+    "handlers": {"runtime": {"class": "logging.StreamHandler", "formatter": "runtime"}},
+    "loggers": {"botcore": {"handlers": ["runtime"], "level": "INFO", "propagate": False}},
+}
+
 AUTH_PASSWORD_VALIDATORS = []
 LANGUAGE_CODE = "zh-hans"
 TIME_ZONE = "Asia/Shanghai"
