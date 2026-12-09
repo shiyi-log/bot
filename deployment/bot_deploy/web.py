@@ -17,12 +17,6 @@ if TYPE_CHECKING:
 
 
 def create_application() -> WSGIApplication:
-    operator_templates = Path(__file__).resolve().parent / "templates"
-    django_templates, *other_templates = settings.TEMPLATES
-    settings.TEMPLATES = [
-        {**django_templates, "DIRS": [*django_templates["DIRS"], operator_templates]},
-        *other_templates,
-    ]
     settings.ROOT_URLCONF = "bot_deploy.operator"
     django_app = get_wsgi_application()
 
@@ -31,6 +25,8 @@ def create_application() -> WSGIApplication:
     frontend_app = WhiteNoise(
         django_app, root=Path(settings.BASE_DIR) / "frontend-dist", index_file=True, max_age=0,
     )
+    version_ui = WhiteNoise(django_app, index_file=True, max_age=0)
+    version_ui.add_files(Path("/opt/bot-version-ui"), prefix="/version-management/")
     admin_static = WhiteNoise(django_app, max_age=0)
     admin_static.add_files(Path(admin.__file__).parent / "static" / "admin", prefix="/static/admin/")
     root = Path(os.environ.get("BOT_DEPLOY_ROOT", "/var/lib/bot"))
@@ -58,6 +54,8 @@ def create_application() -> WSGIApplication:
 
         if path.startswith("/static/admin/"):
             return admin_static(environ, start_response)
+        if path == "/version-management" or path.startswith("/version-management/"):
+            return version_ui(environ, start_response)
         if path.strip("/").split("/", 1)[0] in {"operator", "api", "admin", "deployment-health"}:
             return django_app(environ, start_response)
         return frontend_app(environ, start_response)

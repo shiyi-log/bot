@@ -26,7 +26,7 @@
 
 | 项目 | 改造范围与验收 |
 | --- | --- |
-| 管理功能按域接入 | 保留后端 [`/api/`](../config/urls.py) 和现有 [DRF 注册](../botcore/api/urls.py)。独立的版本管理菜单通过 [`routes/index.ts`](../frontend/apps/web-antd/src/router/routes/index.ts) 显式注册 `releases.ts`，操作由 [Docker 托管部署](managed-deployment.md) 的独立路由处理。新增独立域时同样验证现有菜单、直接访问、刷新、授权和原 API 路由名。 |
+| 管理功能按域接入 | 保留后端 [`/api/`](../config/urls.py) 和现有 [DRF 注册](../botcore/api/urls.py)。独立的版本管理菜单通过 [`routes/index.ts`](../frontend/apps/web-antd/src/router/routes/index.ts) 显式注册 `releases.ts`，Vben 模块内的操作调用 [Docker 托管部署 API](backend-api.md#managed-docker-deployment)。新增独立域时同样验证现有菜单、直接访问、刷新、授权和原 API 路由名。 |
 | Telegram 命令和后台任务 | P1 处理重放语义后，用下一个真实命令验证 `handle_update` 的解析与分派边界。随新任务增加独立入口，原有 Telegram 和 TRON 启动参数、网络闸门与退出行为保留。验收新功能接线局限在所属域和现有注册点。 |
 | 统一运行日志 | 逐步迁移 `run_bot`、TRON 命令和启动器自有输出到 [运行日志规范](development-standards.md#运行日志) 的级别、稳定事件名和单行格式。Django 的 `botcore` logger 配置已用于新仪表盘缓存日志。验收 PyCharm 普通 Run 可见启停、真实处理和启动成功后的公开身份，空轮询仅在调试级，失败可定位且脱敏，既有 CLI 参数和子进程退出语义保持兼容。 |
 

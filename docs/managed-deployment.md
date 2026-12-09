@@ -1,6 +1,6 @@
 # Docker 在线升级与版本回退
 
-Docker 托管进程从 Fuwu 安装 Bot 的 Python 发行包及随包的 Vben 静态站点。它使用 Docker 数据卷保存程序版本、SQLite、备份和最近一次切换任务。托管进程随 Docker 镜像交付，回退到没有 Vben 版本管理入口的 `0.8.1` 后仍可直接打开版本管理页。
+Docker 托管进程从 Fuwu 安装 Bot 的 Python 发行包及随包的 Vben 静态站点。它使用 Docker 数据卷保存程序版本、SQLite、备份和最近一次切换任务。Docker 镜像同时构建并保留一份 Vben 版本管理模块，从而支持 `0.8.1` 等尚未内置该模块的发行版。
 
 ## 启动本地实例
 
@@ -13,13 +13,13 @@ Docker 托管进程从 Fuwu 安装 Bot 的 Python 发行包及随包的 Vben 静
    docker compose exec bot python -m bot_deploy manage createsuperuser
    ```
 
-4. 在该端口访问 `/operator/releases/`，使用 Django 超级管理员登录。新版 Vben 的侧栏设有独立「版本管理」模块，可打开同一页面。
+4. 在 Vben 侧栏打开「版本管理」，在模块内使用 Django 超级管理员登录。如果当前发行版还没有该菜单，在同一端口访问 `/version-management/#/admin/releases`，即可打开镜像中的同一个 Vben 模块。
 
 Telegram Bot、Telegram 个人账号和 TRON 网络开关默认关闭。需要运行受托管的 `run_bot` 或 TRON 监控时，再显式设置对应开关。在线切换期间，由容器在切换前停止并在切换成功后重启这些进程。同一卷由一个托管容器管理。维护命令使用 `docker compose exec bot python -m bot_deploy manage …`，使数据库操作与版本切换互斥。
 
 ## 执行升级或回退
 
-在页面核对当前版本和目标版本，再勾选确认并提交。升级目标取自 Fuwu 的 `stable` 指针，回退选项取自 Fuwu 项目的历史发行目录。更新器在执行前复核目标和 SHA256，准备好发行归档和锁定依赖后才暂停服务。页面会尝试自动重连，重启期间可能短暂收到 `503` 或连接中断。
+在模块内核对当前版本和目标版本，经确认后提交。升级目标取自 Fuwu 的 `stable` 指针，回退选项取自 Fuwu 项目的历史发行目录。更新器在执行前复核目标和 SHA256，准备好发行归档和锁定依赖后才暂停服务。模块在当前页面显示任务进度，并在短暂 `503` 或连接中断后自动重连。
 
 - **升级**会检查目标版本认识当前数据库中已应用的迁移，然后运行适用的正向迁移。
 - **回退**切换 Django 和 Vben，继续使用最新的 SQLite 数据和迁移状态。如果旧版缺少已应用的迁移或需要执行迁移，回退会被拒绝，原版本继续提供服务。

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the Docker operator with a public release and isolated Fuwu fixtures."""
+"""Exercise Vben version management with a public release and isolated Fuwu fixtures."""
 
 from __future__ import annotations
 

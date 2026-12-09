@@ -1,6 +1,8 @@
 services:
   bot:
-    build: ./deployment
+    build:
+      context: .
+      dockerfile: deployment/Dockerfile
     init: true
     restart: unless-stopped
     stop_grace_period: 45s
