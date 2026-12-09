@@ -185,6 +185,41 @@ class FailClosedCommandTests(TestCase):
         for private_value in (token, response_text, "https://example.test"):
             self.assertNotIn(private_value, logs)
 
+    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
+    def test_run_bot_once_reports_reply_failure_without_url_or_response(
+        self, transport_class,
+    ):
+        token = "fake-telegram-token-for-http-status-test"
+        response_text = "private-upstream-error-detail"
+        TelegramBot.objects.create(
+            name="Configured", token_ciphertext=encrypt_text(token), enabled=True,
+        )
+        transport = transport_class.return_value
+        transport.get_updates.return_value = [{"update_id": 42, "message": {
+            "from": {"id": 543216789123},
+            "chat": {"id": -987654321012, "type": "group"},
+            "text": "/id@private_bot_name",
+        }}]
+        transport.send_message.side_effect = HTTPError(
+            f"https://example.test/bot{token}/sendMessage", 429, response_text, None, None,
+        )
+
+        stdout, stderr = StringIO(), StringIO()
+        with self.assertRaisesMessage(CommandError, "Telegram 单次轮询失败。") as raised:
+            call_command("run_bot", "--once", "--verbosity", "2", stdout=stdout, stderr=stderr)
+
+        self.assertIn("ERROR botcore.telegram bot.once_failed", str(raised.exception))
+        self.assertIn("error_type=HTTPError http_status=429", str(raised.exception))
+        logs = stdout.getvalue() + stderr.getvalue() + "".join(traceback.format_exception(raised.exception))
+        self.assertNotIn("bot.message_processed", logs)
+        self.assertNotIn("bot.once_finished", logs)
+        transport.send_message.assert_called_once()
+        for private_value in (
+            token, response_text, "https://example.test", "private_bot_name", "543216789123", "-987654321012",
+        ):
+            self.assertNotIn(private_value, logs)
+
 
 class PendingPoll:
     def __init__(self, updates=()):

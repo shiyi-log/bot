@@ -1,5 +1,9 @@
 # 版本记录
 
+## 未发布 — Telegram 更新中间件
+
+`run_bot.Command` 在构造时组装 `botcore/services/telegram_middleware.py` 中的中间件链，单次和常驻轮询通过 `Command._process_update` 调用，末端继续运行 `handle_update`。首个中间件复用现有控制台事件 `bot.message_processed`，保留 INFO 级别、命令白名单、脱敏规则和耗时字段。处理结果与异常原样传递。常驻轮询遇到处理失败时沿用退避且该条更新的 offset 不推进，单次轮询报告失败。此改动无需迁移。
+
 ## v0.7.0 - 2026-12-10
 
 ### 列表搜索栏

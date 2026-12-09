@@ -53,15 +53,17 @@ class TelegramPollingReplayTests(TransactionTestCase):
     @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
     def test_reply_retry_replays_update_before_acknowledging_and_clears_acknowledged_offset(self, transport_class):
         bot = TelegramBot.objects.create(name="Polling bot")
-        poller = BotPoller(bot, "17:fake-polling-replay-token")
+        token = "17:fake-polling-replay-token"
+        private_detail = "private reply failure detail"
+        poller = BotPoller(bot, token)
         transport = transport_class.return_value
         transport.get_me.return_value = TelegramBotIdentity(17, "Polling bot", None)
-        transport.send_message.side_effect = [None, TimeoutError, None]
+        transport.send_message.side_effect = [None, TimeoutError(f"{private_detail}: {token}"), None]
         first = {"update_id": 72, "message": {
             "from": {"id": 42}, "chat": {"id": -42, "type": "group"}, "text": "/id",
         }}
         second = {"update_id": 73, "message": {
-            "from": {"id": 42}, "chat": {"id": -42, "type": "group"}, "text": "/chatid",
+            "from": {"id": 42}, "chat": {"id": -42, "type": "group"}, "text": "/chatid@private_bot_name",
         }}
 
         def get_updates(offset, timeout):
@@ -77,7 +79,8 @@ class TelegramPollingReplayTests(TransactionTestCase):
                     return []
 
         transport.get_updates.side_effect = get_updates
-        command = Command(stdout=StringIO(), stderr=StringIO())
+        stdout, stderr = StringIO(), StringIO()
+        command = Command(stdout=stdout, stderr=stderr)
         with patch.object(poller.stop_event, "wait") as retry:
             command._poll_forever(poller, timeout=1)
 
@@ -89,6 +92,13 @@ class TelegramPollingReplayTests(TransactionTestCase):
             call(offset=None, timeout=1),
         ])
         self.assertEqual(transport.send_message.call_count, 3)
+        self.assertEqual(stdout.getvalue().count("INFO botcore.telegram bot.message_processed"), 2)
+        self.assertEqual(stdout.getvalue().count(f"bot_id={bot.pk} command=/chatid replies_sent=1"), 1)
+        self.assertIn("WARNING botcore.telegram bot.retry_scheduled", stderr.getvalue())
+        self.assertIn("phase=process_update retry_in_s=5", stderr.getvalue())
+        self.assertIn("error_type=TimeoutError", stderr.getvalue())
+        for private_value in (token, private_detail, "private_bot_name"):
+            self.assertNotIn(private_value, stdout.getvalue() + stderr.getvalue())
         self.assertEqual(TelegramUser.objects.get(telegram_id=42).message_count, 2)
         self.assertEqual(TelegramGroup.objects.get(telegram_id=-42).message_count, 2)
         self.assertEqual(TelegramGroupMember.objects.get(bot=bot).message_count, 2)

@@ -3,6 +3,7 @@ import signal
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
@@ -17,7 +18,8 @@ from botcore.runtime_logging import (
     runtime_error_fields,
     write_runtime_event,
 )
-from botcore.services.telegram import SUPPORTED_COMMANDS, TelegramBotAPITransport, TelegramTransport, handle_update
+from botcore.services.telegram import TelegramBotAPITransport, TelegramTransport, handle_update
+from botcore.services.telegram_middleware import compose_update_handler, log_processed_message
 
 
 BOT_REFRESH_INTERVAL = 2
@@ -40,6 +42,10 @@ class Command(BaseCommand):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.warnings = RuntimeWarningLimiter()
+        self._handle_update = compose_update_handler(
+            handle_update,
+            [partial(log_processed_message, emit=self._event)],
+        )
 
     def _event(self, level: str, event: str, message: str, **fields: RuntimeLogValue) -> None:
         if level == "DEBUG" and not self.debug_logs:
@@ -100,15 +106,7 @@ class Command(BaseCommand):
     def _process_update(
         self, update: dict[str, Any], transport: TelegramTransport, bot: TelegramBot,
     ) -> int:
-        started = time.monotonic()
-        result = handle_update(update, transport, bot=bot)
-        if result.user_id is not None:
-            self._event(
-                "INFO", "bot.message_processed", "已处理 Telegram 消息。", bot_id=bot.id,
-                command=result.command if result.command in SUPPORTED_COMMANDS else None,
-                replies_sent=result.replies_sent, duration_ms=elapsed_ms(started),
-            )
-        return result.replies_sent
+        return self._handle_update(update, transport, bot=bot).replies_sent
 
     def _get_updates(
         self, transport: TelegramBotAPITransport, bot_id: int, offset: int | None, timeout: int,
