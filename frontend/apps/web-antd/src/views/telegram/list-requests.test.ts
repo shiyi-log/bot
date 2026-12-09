@@ -69,6 +69,79 @@ describe('Telegram list requests', () => {
     expect(list.pagination.total).toBe(0);
     expect(list.loading.value).toBe(false);
   });
+
+  it('refreshes the current page quietly and retains rows when the request fails', async () => {
+    const background = Promise.withResolvers<ReturnType<typeof page<string>>>();
+    const onError = vi.fn();
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce(page(['saved'], 50))
+      .mockReturnValueOnce(background.promise)
+      .mockResolvedValueOnce(page(['synced'], 50));
+    const list = useLatestList<string>(query, { onError });
+    list.pagination.page = 2;
+    list.pagination.pageSize = 30;
+    await list.load();
+
+    const pending = list.refresh();
+    await list.refresh();
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(list.loading.value).toBe(false);
+    expect(query).toHaveBeenLastCalledWith(
+      { page: 2, page_size: 30 },
+      expect.any(AbortSignal),
+    );
+
+    background.reject(new Error('temporary failure'));
+    await pending;
+    expect(list.items.value).toEqual(['saved']);
+    expect(list.pagination.total).toBe(50);
+    expect(onError).not.toHaveBeenCalled();
+    await list.refresh();
+    expect(list.items.value).toEqual(['synced']);
+  });
+
+  it('aborts a background refresh when a newer foreground request starts', async () => {
+    const outdated = Promise.withResolvers<ReturnType<typeof page<string>>>();
+    const next = Promise.withResolvers<ReturnType<typeof page<string>>>();
+    const query = vi
+      .fn()
+      .mockReturnValueOnce(outdated.promise)
+      .mockReturnValueOnce(next.promise);
+    const list = useLatestList<string>(query);
+
+    const oldRefresh = list.refresh();
+    list.pagination.page = 2;
+    const foreground = list.load();
+    await list.refresh();
+    expect(query).toHaveBeenNthCalledWith(
+      1,
+      { page: 1, page_size: 20 },
+      expect.objectContaining({ aborted: true }),
+    );
+    expect(query).toHaveBeenCalledTimes(2);
+
+    outdated.resolve(page(['old'], 7));
+    await oldRefresh;
+    expect(list.items.value).toEqual([]);
+    expect(list.loading.value).toBe(true);
+    next.resolve(page(['new'], 50));
+    await foreground;
+    expect(list.items.value).toEqual(['new']);
+  });
+
+  it('ignores a late result after background refresh is cancelled', async () => {
+    const background = Promise.withResolvers<ReturnType<typeof page<string>>>();
+    const query = vi.fn().mockReturnValue(background.promise);
+    const list = useLatestList<string>(query);
+
+    const pending = list.refresh();
+    list.cancelRefresh();
+    background.resolve(page(['late'], 100));
+    await pending;
+    expect(list.items.value).toEqual([]);
+    expect(list.pagination.total).toBe(0);
+  });
 });
 
 describe('Telegram entity options', () => {

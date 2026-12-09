@@ -41,7 +41,7 @@ const valid = () => Promise.resolve();
 describe('bot editor', () => {
   beforeEach(() => vi.resetAllMocks());
 
-  it('preserves the token on a blank field and preserves 64-bit IDs', async () => {
+  it('omits the credential and unchanged identity fields when editing other settings', async () => {
     const onSaved = vi.fn().mockResolvedValue(undefined);
     const editor = useBotEditor(onSaved);
     editor.openEditor(bot);
@@ -51,13 +51,27 @@ describe('bot editor', () => {
     expect(api.update).toHaveBeenCalledExactlyOnceWith(bot.id, {
       clone_enabled: bot.clone_enabled,
       name: bot.name,
-      telegram_id: bot.telegram_id,
-      username: bot.username,
       welcome_enabled: bot.welcome_enabled,
       welcome_message: bot.welcome_message,
     });
     expect(editor.modalOpen.value).toBe(false);
     expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it('sends explicitly edited Telegram identities without losing 64-bit precision', async () => {
+    const editor = useBotEditor(vi.fn().mockResolvedValue(undefined));
+    editor.openEditor(bot);
+    editor.form.telegram_id = '9007199254740995';
+    editor.form.username = ' @updated_bot ';
+    await editor.saveBot(valid);
+
+    expect(api.update).toHaveBeenCalledWith(
+      bot.id,
+      expect.objectContaining({
+        telegram_id: '9007199254740995',
+        username: 'updated_bot',
+      }),
+    );
   });
 
   it('retains failed edits, then replaces or explicitly clears the token', async () => {

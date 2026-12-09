@@ -26,12 +26,12 @@ class TelegramBotSerializer(serializers.ModelSerializer):
     class Meta:
         model = TelegramBot
         fields = [
-            "id", "name", "username", "telegram_id", "token_env_var", "token", "enabled",
+            "id", "name", "telegram_name", "username", "telegram_id", "token_env_var", "token", "enabled",
             "welcome_enabled", "welcome_message", "clone_enabled", "credential_configured",
             "credential_source", "button_count",
             "clone_count", "cloned_from", "created_at", "updated_at",
         ]
-        read_only_fields = ["created_at", "updated_at"]
+        read_only_fields = ["telegram_name", "created_at", "updated_at"]
 
     def get_credential_configured(self, obj):
         return bool(obj.resolve_token())

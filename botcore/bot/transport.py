@@ -58,7 +58,9 @@ class TelegramBotAPITransport:
 
     def _request(self, method: str, payload: dict[str, Any]) -> Any:
         data = urllib.parse.urlencode(payload).encode()
-        with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=60) as response:
+        # Profile refresh shares the poller thread. Give it a shorter I/O timeout.
+        timeout = 10 if method == "getMe" else 60
+        with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=timeout) as response:
             body = json.load(response)
         if body.get("ok") is not True:
             if method == "sendMessage" and body.get("error_code") in (400, 403):

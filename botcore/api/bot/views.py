@@ -35,7 +35,7 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
     filterset_fields = ["enabled"]
-    search_fields = ["name", "username", "telegram_id", "token_env_var"]
+    search_fields = ["name", "telegram_name", "username", "telegram_id", "token_env_var"]
     ordering_fields = ["name", "created_at", "updated_at"]
 
     def perform_update(self, serializer: TelegramBotSerializer) -> None:

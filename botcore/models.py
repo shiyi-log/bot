@@ -10,6 +10,7 @@ DEFAULT_WELCOME_MESSAGE = "欢迎 {first_name} 加入 {group_title}！"
 
 class TelegramBot(models.Model):
     name = models.CharField(max_length=128)
+    telegram_name = models.CharField(max_length=128, null=True, blank=True, editable=False)
     username = models.CharField(max_length=64, blank=True)
     telegram_id = models.BigIntegerField(null=True, blank=True, unique=True)
     token_env_var = models.CharField(max_length=64, unique=True, null=True, blank=True)

@@ -15,6 +15,7 @@ export interface TelegramBot {
   id: number;
   name: string;
   telegram_id: null | number | string;
+  telegram_name?: null | string;
   token_env_var: null | string;
   updated_at: string;
   username: string;
@@ -76,11 +77,15 @@ export type TelegramButtonListQuery = TelegramBotListQuery & { bot?: number };
 
 export function getTelegramBotsApi(
   params: TelegramBotListQuery = {},
-  { pageHandlesError = false }: { pageHandlesError?: boolean } = {},
+  {
+    pageHandlesError = false,
+    signal,
+  }: { pageHandlesError?: boolean; signal?: AbortSignal } = {},
 ) {
   return requestBotApi<DrfPaginatedResponse<TelegramBot>>('/bots/', {
     pageHandlesError,
     params,
+    signal,
   });
 }
 

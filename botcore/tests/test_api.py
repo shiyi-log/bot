@@ -299,6 +299,34 @@ class ApiContractTests(TestCase):
         self.assertEqual(listed.data["count"], 1)
         self.assertEqual(listed.data["results"][0]["text"], "Help")
 
+    @patch("botcore.bot.transport.TelegramBotAPITransport.get_me")
+    def test_bot_directory_reads_and_searches_the_saved_telegram_profile(self, get_me):
+        bot = TelegramBot.objects.create(
+            name="Local alias", telegram_name="Public profile", username="public_bot",
+            telegram_id=9007199254740993, enabled=True,
+        )
+        TelegramBot.objects.create(name="Other bot")
+
+        for term in ("Public profile", "Local alias"):
+            with self.subTest(term=term):
+                response = self.client.get("/api/bots/", {"search": term})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["count"], 1)
+                profile = response.data["results"][0]
+                self.assertEqual(profile["id"], bot.pk)
+                self.assertEqual(profile["telegram_name"], "Public profile")
+                self.assertEqual(profile["telegram_id"], 9007199254740993)
+
+        detail_url = f"/api/bots/{bot.pk}/"
+        response = self.client.patch(detail_url, {
+            "name": "Renamed alias", "telegram_name": "Unverified name",
+        }, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["name"], "Renamed alias")
+        self.assertEqual(response.data["telegram_name"], "Public profile")
+        self.assertEqual(response.data["username"], "public_bot")
+        get_me.assert_not_called()
+
     @override_settings(DEBUG=False)
     def test_bot_start_and_stop_configuration_logs_at_info_after_commit(self):
         bot = TelegramBot.objects.create(name="Synthetic bot", enabled=False)

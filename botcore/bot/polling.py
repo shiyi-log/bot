@@ -5,7 +5,8 @@ from typing import Any
 
 from django.db import DatabaseError, close_old_connections, connections
 
-from botcore.bot.transport import TelegramBotAPITransport, TelegramTransport
+from botcore.bot.identity import save_bot_identity
+from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity, TelegramTransport
 from botcore.bot.updates import handle_update
 from botcore.middleware.update import build_update_pipeline
 from botcore.models import TelegramBot
@@ -13,6 +14,8 @@ from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, ela
 
 BOT_REFRESH_INTERVAL = 2
 BOT_RETRY_INTERVAL = 5
+BOT_IDENTITY_REFRESH_INTERVAL = 300
+BOT_IDENTITY_RETRY_INTERVAL = 60
 
 
 @dataclass(repr=False)
@@ -78,10 +81,38 @@ class BotPolling:
                 replies_sent=replies, duration_ms=elapsed_ms(started),
             )
 
+    def _sync_identity(
+        self, poller: BotPoller, transport: TelegramBotAPITransport,
+        startup_profile: tuple[TelegramBot, TelegramBotIdentity] | None = None,
+    ) -> int:
+        started = time.monotonic()
+        try:
+            if startup_profile is None:
+                close_old_connections()
+                bot = TelegramBot.objects.filter(pk=poller.bot.pk, enabled=True).first()
+                if bot is None or bot.resolve_token() != poller.token or poller.stop_event.is_set():
+                    return BOT_IDENTITY_RETRY_INTERVAL
+                identity = transport.get_me()
+            else:
+                bot, identity = startup_profile
+            if poller.stop_event.is_set() or not save_bot_identity(bot, poller.token, identity):
+                return BOT_IDENTITY_RETRY_INTERVAL
+        except Exception as exc:
+            fields = runtime_error_fields(exc)
+            if self.warnings.permits("identity_sync", poller.bot.id, *fields.values()):
+                self._event(
+                    "WARNING", "bot.identity_sync_failed", "同步 Telegram 机器人资料失败，将重试。",
+                    bot_id=poller.bot.id, retry_in_s=BOT_IDENTITY_RETRY_INTERVAL,
+                    duration_ms=elapsed_ms(started), **fields,
+                )
+            return BOT_IDENTITY_RETRY_INTERVAL
+        return BOT_IDENTITY_REFRESH_INTERVAL
+
     def _poll_forever(self, poller: BotPoller, timeout: int) -> None:
         stop_event = poller.stop_event
         offset = None
         identity = None
+        next_identity_sync = 0.0
         ready = False
         try:
             transport = TelegramBotAPITransport(poller.token)
@@ -90,9 +121,15 @@ class BotPolling:
                 started = time.monotonic()
                 try:
                     if identity is None:
+                        bot = poller.bot
                         identity = transport.get_me()
-                        if stop_event.is_set():
-                            return
+                        sync_interval = self._sync_identity(poller, transport, (bot, identity))
+                        next_identity_sync = time.monotonic() + sync_interval
+                    elif time.monotonic() >= next_identity_sync:
+                        sync_interval = self._sync_identity(poller, transport)
+                        next_identity_sync = time.monotonic() + sync_interval
+                    if stop_event.is_set():
+                        return
                     # An immediate first request confirms polling before the normal long polls.
                     phase = "poll"
                     started = time.monotonic()

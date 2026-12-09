@@ -116,11 +116,15 @@ class TelegramUpdateReceiptMigrationTests(TransactionTestCase):
 
 
 class TelegramBotSchemaCompatibilityTests(TransactionTestCase):
-    def test_existing_enabled_states_work_with_a_residual_unpublished_migration(self):
+    def test_profile_migration_preserves_legacy_bot_data_and_a_residual_column(self):
         current = [("botcore", "0014_telegram_update_receipt")]
         executor = MigrationExecutor(connection)
+        self.addCleanup(TelegramUpdateReceiptMigrationTests.restore_latest_schema)
+        executor.migrate(current)
         old_bot_model = executor.loader.project_state(current).apps.get_model("botcore", "TelegramBot")
-        enabled = old_bot_model.objects.create(name="Enabled bot", enabled=True)
+        enabled = old_bot_model.objects.create(
+            name="Enabled bot", enabled=True, username="legacy_bot", telegram_id=9007199254740993,
+        )
         disabled = old_bot_model.objects.create(name="Disabled bot", enabled=False)
 
         residual_migration = ("botcore", "0015_telegrambot_dev_polling_enabled")
@@ -142,9 +146,19 @@ class TelegramBotSchemaCompatibilityTests(TransactionTestCase):
 
         output = StringIO()
         call_command("migrate", interactive=False, stdout=output)
-        self.assertIn("No migrations to apply.", output.getvalue())
+        self.assertIn("Applying botcore.0015_telegrambot_telegram_name... OK", output.getvalue())
         self.assertIn(residual_migration, recorder.applied_migrations())
-        self.assertTrue(TelegramBot.objects.get(pk=enabled.pk).enabled)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'SELECT "dev_polling_enabled" FROM "botcore_telegrambot" WHERE "id" = %s', [disabled.pk],
+            )
+            self.assertTrue(cursor.fetchone()[0])
+        migrated_bot = TelegramBot.objects.get(pk=enabled.pk)
+        self.assertTrue(migrated_bot.enabled)
+        self.assertEqual(migrated_bot.name, "Enabled bot")
+        self.assertEqual(migrated_bot.username, "legacy_bot")
+        self.assertEqual(migrated_bot.telegram_id, 9007199254740993)
+        self.assertIsNone(migrated_bot.telegram_name)
         self.assertFalse(TelegramBot.objects.get(pk=disabled.pk).enabled)
 
         client = APIClient()
