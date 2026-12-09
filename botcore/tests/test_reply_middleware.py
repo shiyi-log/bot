@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
+from botcore.bot.updates import _parse_message, handle_update
 from botcore.middleware import (
     DEFAULT_REPLY_MIDDLEWARES,
     MessageContext,
@@ -10,7 +11,6 @@ from botcore.middleware import (
 from botcore.middleware.commands import CommandRegistry, command_registry
 from botcore.middleware.welcome import build_reply_markup, render_welcome
 from botcore.models import TelegramBot, TelegramBotButton
-from botcore.services.telegram import _parse_message, handle_update
 
 
 def _message_update(text, chat_type="private", chat_id=42, sender_id=7, **extra):
@@ -42,7 +42,7 @@ class ReplyPipelineCompositionTests(TestCase):
             calls.append("inner:exit")
 
         _, message = _message_update("hello")
-        ctx = MessageContext(message=message, bot=None)
+        ctx = MessageContext(message=message, bot=TelegramBot())
         build_reply_pipeline([outer, inner])(ctx)
 
         self.assertEqual(calls, ["outer:enter", "inner:enter", "inner:exit", "outer:exit"])
@@ -54,7 +54,7 @@ class ReplyPipelineCompositionTests(TestCase):
             # Deliberately not calling next_handler.
 
         _, message = _message_update("hello")
-        ctx = MessageContext(message=message, bot=None)
+        ctx = MessageContext(message=message, bot=TelegramBot())
         build_reply_pipeline([blocking])(ctx)
         self.assertEqual([r["text"] for r in ctx.replies], ["blocked"])
 
@@ -62,7 +62,7 @@ class ReplyPipelineCompositionTests(TestCase):
 class CommandRegistryTests(TestCase):
     def test_dispatch_routes_registered_commands(self):
         _, message = _message_update("/id")
-        ctx = MessageContext(message=message, bot=None)
+        ctx = MessageContext(message=message, bot=TelegramBot())
         build_reply_pipeline(DEFAULT_REPLY_MIDDLEWARES)(ctx)
         self.assertEqual(len(ctx.replies), 1)
         self.assertIn("用户 ID", ctx.replies[0]["text"])
@@ -70,13 +70,13 @@ class CommandRegistryTests(TestCase):
 
     def test_chatid_command_replies_with_chat_id(self):
         _, message = _message_update("/chatid", chat_type="group", chat_id=-100)
-        ctx = MessageContext(message=message, bot=None)
+        ctx = MessageContext(message=message, bot=TelegramBot())
         build_reply_pipeline(DEFAULT_REPLY_MIDDLEWARES)(ctx)
         self.assertEqual(ctx.replies[0]["text"], "群组 ID: -100")
 
     def test_start_prepends_sender_to_welcome_users(self):
         _, message = _message_update("/start")
-        ctx = MessageContext(message=message, bot=None)
+        ctx = MessageContext(message=message, bot=TelegramBot())
         # Only exercise the command-dispatch layer; welcome middleware needs a real bot.
         from botcore.middleware.commands import dispatch_middleware
         build_reply_pipeline([dispatch_middleware])(ctx)

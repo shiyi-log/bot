@@ -20,7 +20,7 @@ django.setup()
 
 from django.core.management import call_command
 
-from botcore.management import dev_polling
+from botcore.bot import dev_polling
 
 dev_polling._LOCK_DIRECTORY = Path(sys.argv[1])
 
@@ -33,7 +33,7 @@ def fake_supervise(self, bot_ids, timeout, stop_event, *, local_launcher):
         while not release.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
 
-with patch("botcore.management.commands.run_bot.Command._supervise", new=fake_supervise):
+with patch("botcore.bot.polling.BotPolling.supervise", new=fake_supervise):
     call_command("run_bot", *sys.argv[3:])
 """
 

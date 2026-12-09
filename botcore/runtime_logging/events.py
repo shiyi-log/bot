@@ -1,9 +1,10 @@
+"""Formatting and safe fields for structured runtime events."""
+
 import json
 import re
-import threading
 import time
 from datetime import datetime
-from typing import TextIO
+from typing import Protocol, TextIO
 from urllib.error import HTTPError
 
 
@@ -11,23 +12,12 @@ RuntimeLogValue = int | str | None
 _UNQUOTED_VALUE = re.compile(r"[a-zA-Z0-9_./:@+-]+\Z")
 
 
-class RuntimeWarningLimiter:
-    """Limit repeated CLI warnings per local object and operation."""
+class RuntimeEventSink(Protocol):
+    """Accept a structured event from a runtime component."""
 
-    def __init__(self, interval: float = 60) -> None:
-        self.interval = interval
-        self._last_emissions: dict[tuple[RuntimeLogValue, ...], float] = {}
-        self._lock = threading.Lock()
-
-    def permits(self, *key: RuntimeLogValue) -> bool:
-        """Allow the first occurrence and later occurrences after the interval."""
-        now = time.monotonic()
-        with self._lock:
-            previous = self._last_emissions.get(key)
-            if previous is not None and now - previous < self.interval:
-                return False
-            self._last_emissions[key] = now
-            return True
+    def __call__(
+        self, level: str, event: str, message: str, /, **fields: RuntimeLogValue,
+    ) -> None: ...
 
 
 def _escape_control_characters(text: str) -> str:

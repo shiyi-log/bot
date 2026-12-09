@@ -10,7 +10,7 @@ from rest_framework.test import APIClient
 
 from botcore.crypto import decrypt_text, encrypt_text
 from botcore.models import BotSettings, TelegramBot, TelegramGroup, TelegramGroupMember, TelegramUser, TronAddress, TronAlert
-from botcore.serializers import TelegramBotSerializer
+from botcore.api.bot.serializers import TelegramBotSerializer
 
 VALID_ADDRESS = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
 

@@ -1,0 +1,143 @@
+"""Read-only TRON provider interfaces, credential resolution, and TRONGrid transport."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from botcore.models import BotSettings
+from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state
+
+DEFAULT_USDT_CONTRACT = "TXLAQ63Xg1NAzckPwKHvzw7CSEmLMEqcdj"
+
+
+@dataclass(frozen=True)
+class TronSnapshot:
+    """Point-in-time balances, transaction, resource, and permission data."""
+
+    balance_sun: int
+    usdt_balance_sun: int = 0
+    latest_transaction_id: str = ""
+    resource_state: dict[str, Any] = field(default_factory=dict)
+    permission_state: dict[str, Any] = field(default_factory=dict)
+
+
+class TronProvider(Protocol):
+    """Read account snapshots for address monitoring."""
+
+    def get_snapshot(self, address: str) -> TronSnapshot: ...
+
+
+class TronBlockProvider(Protocol):
+    """Read block height and transactions for confirmed block scanning."""
+
+    def get_latest_block_number(self) -> int: ...
+
+    def get_block(self, number: int) -> dict[str, Any]: ...
+
+
+class TronConfigurationError(Exception):
+    """The runtime settings prevent this TRON operation."""
+
+
+def parse_tron_api_keys(raw: str) -> list[str]:
+    """Split and deduplicate configured keys while preserving order."""
+    parts = re.split(r"[\s,;，；]+", str(raw or "").strip())
+    return list(dict.fromkeys(part for part in (item.strip() for item in parts) if part))
+
+
+def resolve_tron_api_key(settings: BotSettings) -> str:
+    """Read stored configuration with an environment fallback."""
+    return settings.tron_api_key.strip() or os.getenv(settings.tron_api_key_env_var, "").strip()
+
+
+def configure_tron_provider(*, require_monitoring: bool = False) -> tuple[TronGridProvider, BotSettings]:
+    """Enforce the network gate and build a provider for the requested operation."""
+    if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
+        raise TronConfigurationError("TRON network is disabled; set ENABLE_TRON_NETWORK=1 explicitly.")
+    settings = BotSettings.load()
+    api_key = resolve_tron_api_key(settings)
+    if not parse_tron_api_keys(api_key):
+        raise TronConfigurationError(f"{settings.tron_api_key_env_var} is required.")
+    if require_monitoring and not settings.tron_monitor_enabled:
+        raise TronConfigurationError("TRON monitoring is disabled in settings.")
+    return TronGridProvider(settings.tron_api_url, api_key, os.getenv("TRON_USDT_CONTRACT", "")), settings
+
+
+class TronGridProvider:
+    """Read-only provider for public TRON account and transaction endpoints."""
+
+    def __init__(self, api_url: str, api_key: str, usdt_contract: str = DEFAULT_USDT_CONTRACT):
+        self.api_url = api_url.rstrip("/")
+        self.api_keys = parse_tron_api_keys(api_key)
+        self.usdt_contract = usdt_contract.strip() or DEFAULT_USDT_CONTRACT
+        self._key_index = 0
+
+    def _get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+        url = f"{self.api_url}{path}"
+        if params:
+            url = f"{url}?{urllib.parse.urlencode(params)}"
+        return self._request_json(url)
+
+    def _request_json(self, url: str, *, data: bytes | None = None) -> dict[str, Any]:
+        keys = self.api_keys or [""]
+        start = self._key_index % len(keys)
+        self._key_index += 1
+        for offset in range(len(keys)):
+            key = keys[(start + offset) % len(keys)]
+            headers = {"TRON-PRO-API-KEY": key} if key else {}
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            request = urllib.request.Request(url, data=data, headers=headers)
+            try:
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    return json.load(response)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401 and offset < len(keys) - 1:
+                    continue
+                raise
+        raise RuntimeError("TRON API request failed")
+
+    def get_snapshot(self, address: str) -> TronSnapshot:
+        account = self._get(f"/v1/accounts/{address}")
+        account_rows = account.get("data") or []
+        account_data = account_rows[0] if account_rows else {}
+        balance = int(account_data.get("balance", 0) or 0)
+        usdt_balance = 0
+        for token in account_data.get("trc20") or []:
+            if not isinstance(token, dict):
+                continue
+            for contract, value in token.items():
+                if str(contract).lower() == self.usdt_contract.lower():
+                    usdt_balance = int(value or 0)
+                    break
+        transactions = self._get(
+            f"/v1/accounts/{address}/transactions",
+            {"limit": "1", "order_by": "block_timestamp,desc", "only_confirmed": "true"},
+        )
+        rows = transactions.get("data") or []
+        transaction_id = str(rows[0].get("txID", "")) if rows else ""
+        resources = self._post("/wallet/getaccountresource", {"address": address, "visible": True})
+        return TronSnapshot(
+            balance_sun=balance,
+            usdt_balance_sun=usdt_balance,
+            latest_transaction_id=transaction_id,
+            resource_state=normalize_tron_resource_state(resources),
+            permission_state=normalize_account_permission_state(account_data),
+        )
+
+    def get_latest_block_number(self) -> int:
+        payload = self._post("/wallet/getnowblock", {})
+        return int(((payload.get("block_header") or {}).get("raw_data") or {}).get("number", 0))
+
+    def get_block(self, number: int) -> dict[str, Any]:
+        return self._post("/wallet/getblockbynum", {"num": number})
+
+    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request_json(f"{self.api_url}{path}", data=json.dumps(payload).encode())

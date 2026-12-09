@@ -4,6 +4,8 @@ from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
+from botcore.runtime_logging.django import LOGGING
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env", override=False)
 
@@ -72,20 +74,7 @@ if redis_url:
         },
     }
 
-DEFAULT_EXCEPTION_REPORTER_FILTER = "config.debug.ExceptionReporterFilter"
-
-LOGGING = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    "formatters": {
-        "runtime": {
-            "format": "%(asctime)s %(levelname)s %(name)s %(message)s",
-            "datefmt": "%Y-%m-%dT%H:%M:%S%z",
-        },
-    },
-    "handlers": {"runtime": {"class": "logging.StreamHandler", "formatter": "runtime"}},
-    "loggers": {"botcore": {"handlers": ["runtime"], "level": "INFO", "propagate": False}},
-}
+DEFAULT_EXCEPTION_REPORTER_FILTER = "botcore.runtime_logging.django.ExceptionReporterFilter"
 
 AUTH_PASSWORD_VALIDATORS = []
 LANGUAGE_CODE = "zh-hans"
@@ -102,6 +91,6 @@ REST_FRAMEWORK = {
         "rest_framework.filters.SearchFilter",
         "rest_framework.filters.OrderingFilter",
     ],
-    "DEFAULT_PAGINATION_CLASS": "botcore.pagination.StandardPagination",
+    "DEFAULT_PAGINATION_CLASS": "botcore.api.pagination.StandardPagination",
     "PAGE_SIZE": 20,
 }

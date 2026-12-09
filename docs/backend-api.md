@@ -1,6 +1,6 @@
 # Backend API Contract
 
-Base path: `/api/`. JSON is used for request and response bodies.
+Base path: `/api/`. JSON is used for request and response bodies. The router, domain views, serializers and pagination live in `botcore/api/`.
 
 This starter currently uses DRF's `AllowAny` permission so a newly generated Vben frontend can be integrated immediately. A production deployment must replace it with the project's authentication and authorization policy.
 

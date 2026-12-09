@@ -11,24 +11,19 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
+from botcore.api.tron.serializers import TronAddressSerializer
 from botcore.models import BotSettings, TronAddress, TronAlert, TronBlockCursor, TronTransferEvent
-from botcore.serializers import TronAddressSerializer
-from botcore.services.tron import (
-    TronAddressChanged,
+from botcore.tron.addresses import is_valid_tron_address
+from botcore.tron.monitoring import TronAddressChanged, apply_snapshot, check_address, poll_enabled_addresses
+from botcore.tron.normalization import normalize_tron_resource_state
+from botcore.tron.providers import (
     TronConfigurationError,
     TronGridProvider,
     TronSnapshot,
-    apply_snapshot,
-    check_address,
     configure_tron_provider,
-    is_valid_tron_address,
-    normalize_tron_resource_state,
     parse_tron_api_keys,
-    parse_block_alerts,
-    poll_enabled_addresses,
-    parse_block_transfers,
-    scan_blocks,
 )
+from botcore.tron.scanner import parse_block_alerts, parse_block_transfers, scan_blocks
 
 VALID_ADDRESS = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
 
@@ -143,7 +138,7 @@ class TronMonitorTests(TestCase):
                 apply_snapshot(monitored, newer_snapshot, checked_at=later)
                 return TronSnapshot(balance_sun=1, resource_state={"energy_used": 20})
 
-        with patch("botcore.services.tron.timezone.now", return_value=earlier):
+        with patch("botcore.tron.monitoring.timezone.now", return_value=earlier):
             current = check_address(monitored, LateProvider())
 
         self.assertEqual(current.last_checked_at, later)

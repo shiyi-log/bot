@@ -6,6 +6,8 @@ from uuid import uuid4
 from django.test import TestCase
 from django.utils import timezone
 
+from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity, TelegramReplyRejected
+from botcore.bot.updates import TelegramReplyInProgress, handle_update
 from botcore.models import (
     TelegramBot,
     TelegramBotButton,
@@ -14,13 +16,6 @@ from botcore.models import (
     TelegramGroupMember,
     TelegramUpdateReceipt,
     TelegramUser,
-)
-from botcore.services.telegram import (
-    TelegramBotAPITransport,
-    TelegramBotIdentity,
-    TelegramReplyInProgress,
-    TelegramReplyRejected,
-    handle_update,
 )
 
 

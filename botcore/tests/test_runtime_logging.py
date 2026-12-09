@@ -39,7 +39,7 @@ class RuntimeEventTests(TestCase):
     def test_retry_warning_is_limited_by_operation_and_local_object(self):
         limiter = RuntimeWarningLimiter(interval=60)
 
-        with patch("botcore.runtime_logging.time.monotonic", side_effect=[0, 5, 6, 7, 59, 60]):
+        with patch("botcore.runtime_logging.rate_limit.time.monotonic", side_effect=[0, 5, 6, 7, 59, 60]):
             self.assertTrue(limiter.permits("poll", 1, 429))
             self.assertFalse(limiter.permits("poll", 1, 429))
             self.assertTrue(limiter.permits("poll", 1, 401))

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from botcore.middleware.base import Handler, MessageContext
+
+if TYPE_CHECKING:
+    from botcore.models import TelegramBot
 
 
 def render_welcome(template: str, user: dict[str, Any], chat: dict[str, Any]) -> str:
@@ -28,7 +31,7 @@ def render_welcome(template: str, user: dict[str, Any], chat: dict[str, Any]) ->
         return template
 
 
-def build_reply_markup(bot: Any) -> dict[str, Any] | None:
+def build_reply_markup(bot: TelegramBot) -> dict[str, Any] | None:
     """Build the inline keyboard markup from the bot's enabled buttons.
 
     Returns ``None`` when the bot has no enabled buttons.

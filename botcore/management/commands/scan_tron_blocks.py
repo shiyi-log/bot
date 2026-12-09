@@ -3,7 +3,8 @@ import time
 from django.core.management.base import BaseCommand, CommandError
 
 from botcore.runtime_logging import elapsed_ms, format_runtime_event, runtime_error_fields, write_runtime_event
-from botcore.services.tron import TronConfigurationError, configure_tron_provider, scan_blocks
+from botcore.tron.providers import TronConfigurationError, configure_tron_provider
+from botcore.tron.scanner import scan_blocks
 
 
 LOG_COMPONENT = "botcore.tron"
