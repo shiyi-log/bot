@@ -9,6 +9,7 @@ import type { EntityOption } from '../use-entity-options';
 
 import type {
   TelegramBotButton,
+  TelegramBotButtonModule,
   TelegramBotButtonPayload,
 } from '#/api/telegram-bots';
 
@@ -28,6 +29,7 @@ import {
   message,
   Modal,
   Popconfirm,
+  Select,
   Space,
   Switch,
   Table,
@@ -49,6 +51,29 @@ import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
 
+const buttonModules: Record<
+  TelegramBotButtonModule,
+  { hint?: string; label: string }
+> = {
+  '': { label: '自定义链接' },
+  tron_monitor: {
+    hint: '引导用户在 Telegram 私聊查询已监控的地址。',
+    label: '地址监控',
+  },
+  welcome: {
+    hint: '在 Telegram 发送此机器人配置的欢迎消息。',
+    label: '欢迎消息',
+  },
+  clone: {
+    hint: '在 Telegram 私聊确认后创建一个停用的机器人副本。',
+    label: '机器人克隆',
+  },
+};
+const moduleOptions = Object.entries(buttonModules).map(([value, { label }]) => ({
+  label,
+  value,
+}));
+
 const route = useRoute();
 const router = useRouter();
 const saving = ref(false);
@@ -58,8 +83,9 @@ const editingId = ref<null | number>(null);
 const originalBotId = ref<number>();
 const keyword = ref('');
 const formRef = ref<FormInstance>();
-const form = reactive<Omit<TelegramBotButtonPayload, 'bot'>>({
+const form = reactive<Required<Omit<TelegramBotButtonPayload, 'bot'>>>({
   enabled: true,
+  module: '',
   position: 1,
   row: 1,
   text: '',
@@ -102,6 +128,7 @@ const { clear, items, load, loading, pagination } = useLatestList((params) =>
   }),
 );
 const modalTitle = computed(() => (editingId.value ? '编辑按钮' : '新增按钮'));
+const selectedModule = computed(() => buttonModules[form.module]);
 const botErrorMessage = computed(() =>
   botError.value === 'invalid'
     ? '链接指定的机器人不存在或 ID 无效，请选择机器人。'
@@ -116,7 +143,7 @@ const columns: TableColumnsType<TelegramBotButton> = [
     width: 180,
   },
   { title: '按钮文字', dataIndex: 'text', key: 'text', width: 180 },
-  { title: '链接', dataIndex: 'url', key: 'url', width: 360 },
+  { title: '模块或链接', dataIndex: 'url', key: 'url', width: 360 },
   { title: '行', dataIndex: 'row', key: 'row', width: 80 },
   { title: '列', dataIndex: 'position', key: 'position', width: 80 },
   { title: '状态', dataIndex: 'enabled', key: 'enabled', width: 100 },
@@ -166,6 +193,7 @@ function openCreate() {
   selectFormBot(bot);
   Object.assign(form, {
     enabled: true,
+    module: '',
     position: 1,
     row: 1,
     text: '',
@@ -190,6 +218,7 @@ function openEdit(id: number) {
   selectFormBot(selectedBot.value);
   Object.assign(form, {
     enabled: record.enabled,
+    module: record.module ?? '',
     position: record.position,
     row: record.row,
     text: record.text,
@@ -210,10 +239,11 @@ async function saveButton() {
     const payload: TelegramBotButtonPayload = {
       bot: target.value,
       enabled: form.enabled,
+      module: form.module,
       position: form.position,
       row: form.row,
-      text: form.text.trim(),
-      url: form.url.trim(),
+      text: form.text.trim() || selectedModule.value.label,
+      url: form.module ? '' : form.url.trim(),
     };
     await (id
       ? updateTelegramBotButtonApi(id, payload)
@@ -282,7 +312,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
 
 <template>
   <ManagementPage
-    description="为 /start、首次私聊和入群欢迎设置链接按钮。"
+    description="为 /start、首次私聊和入群欢迎配置 Telegram 模块或链接按钮。"
     title="按钮设置"
   >
     <div class="button-scope">
@@ -367,7 +397,11 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
             {{ record.bot_name }}
           </template>
           <template v-else-if="column.key === 'url'">
+            <Tag v-if="record.module" color="processing">
+              {{ buttonModules[record.module as TelegramBotButtonModule].label }}
+            </Tag>
             <a
+              v-else
               :href="record.url"
               class="button-url"
               rel="noopener noreferrer"
@@ -422,19 +456,27 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
             @select="selectFormBot"
           />
         </FormItem>
+        <FormItem label="按钮类型" name="module" :extra="selectedModule.hint">
+          <Select v-model:value="form.module" :options="moduleOptions" />
+        </FormItem>
         <FormItem
           label="按钮文字"
           name="text"
-          :rules="[{ required: true, message: '请输入按钮文字' }]"
+          :rules="
+            form.module
+              ? []
+              : [{ required: true, whitespace: true, message: '请输入按钮文字' }]
+          "
         >
           <Input
             v-model:value="form.text"
             :maxlength="64"
-            placeholder="例如：打开帮助中心"
+            :placeholder="form.module ? selectedModule.label : '例如：打开帮助中心'"
             show-count
           />
         </FormItem>
         <FormItem
+          v-if="!form.module"
           label="链接"
           name="url"
           :rules="[

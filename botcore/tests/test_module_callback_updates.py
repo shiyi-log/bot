@@ -1,0 +1,92 @@
+import json
+from unittest.mock import Mock, patch
+
+from django.test import TestCase
+from django.utils import timezone
+
+from botcore.bot.transport import TelegramBotAPITransport, TelegramTransport
+from botcore.bot.updates import handle_update
+from botcore.models import TelegramBot, TelegramBotButton, TelegramModuleClone, TelegramUser, TronAddress
+
+
+class ModuleCallbackUpdateTests(TestCase):
+    def setUp(self):
+        self.bot = TelegramBot.objects.create(name="Test bot", enabled=True, welcome_message="欢迎 {first_name}")
+        self.transport = Mock(spec=TelegramTransport)
+        self.transport.telegram_bot_id = 123
+
+    def callback(self, update_id, data):
+        return {
+            "update_id": update_id,
+            "callback_query": {
+                "id": f"test-{update_id}",
+                "data": data,
+                "from": {"id": 42, "first_name": "测试用户", "is_bot": False},
+                "message": {"message_id": 11, "chat": {"id": 42, "type": "private"}},
+            },
+        }
+
+    def test_transport_subscribes_to_callbacks_and_acknowledges_them(self):
+        transport = TelegramBotAPITransport("123:synthetic-module-token")
+        with patch.object(transport, "_request", side_effect=[[], True]) as request:
+            self.assertEqual(transport.get_updates(5, 20), [])
+            transport.answer_callback_query("synthetic-click")
+
+        update_payload = request.call_args_list[0].args[1]
+        self.assertEqual(json.loads(update_payload["allowed_updates"]), ["message", "callback_query"])
+        self.assertEqual(update_payload["offset"], 5)
+        request.assert_called_with("answerCallbackQuery", {"callback_query_id": "synthetic-click"})
+
+    def test_start_welcome_callback_and_monitor_command_follow_normal_update_entry(self):
+        address = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+        welcome = TelegramBotButton.objects.create(bot=self.bot, text="欢迎", module="welcome")
+        monitor = TelegramBotButton.objects.create(bot=self.bot, text="地址监控", module="tron_monitor", position=2)
+        TronAddress.objects.create(
+            address=address, label="仅后台使用的标签", status=TronAddress.Status.OK,
+            balance_sun=1_500_000, usdt_balance_sun=250_000, last_checked_at=timezone.now(),
+        )
+        message = {
+            "from": {"id": 42, "first_name": "测试用户"},
+            "chat": {"id": 42, "type": "private"},
+            "text": "/start",
+        }
+        handle_update({"update_id": 1, "message": message}, self.transport, self.bot)
+        welcome_entry, monitor_entry = self.transport.send_message.call_args.kwargs["reply_markup"]["inline_keyboard"][0]
+        self.assertEqual(welcome_entry["callback_data"], f"module:{welcome.pk}:welcome")
+        self.assertEqual(monitor_entry["callback_data"], f"module:{monitor.pk}:tron_monitor")
+
+        handle_update(self.callback(2, welcome_entry["callback_data"]), self.transport, self.bot)
+        self.transport.answer_callback_query.assert_called_with("test-2")
+        self.assertEqual(self.transport.send_message.call_args.kwargs["text"], "欢迎 测试用户")
+        self.assertEqual(TelegramUser.objects.get(telegram_id=42).message_count, 1)
+
+        handle_update(self.callback(3, monitor_entry["callback_data"]), self.transport, self.bot)
+        self.assertIn("/monitor", self.transport.send_message.call_args.kwargs["text"])
+        handle_update({"update_id": 4, "message": {**message, "text": f"/monitor {address}"}}, self.transport, self.bot)
+        snapshot = self.transport.send_message.call_args.kwargs["text"]
+        self.assertIn(address, snapshot)
+        self.assertIn("TRX：1.5", snapshot)
+        self.assertIn("USDT：0.25", snapshot)
+        self.assertNotIn("仅后台使用的标签", snapshot)
+
+    def test_confirmed_clone_is_not_repeated_when_a_reply_times_out(self):
+        clone_button = TelegramBotButton.objects.create(bot=self.bot, text="克隆", module="clone")
+        handle_update(self.callback(5, f"module:{clone_button.pk}:clone"), self.transport, self.bot)
+        confirmation = self.transport.send_message.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]
+        self.assertFalse(self.bot.clones.exists())
+
+        confirmed = self.callback(6, confirmation["callback_data"])
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            handle_update(confirmed, self.transport, self.bot)
+        clone = TelegramModuleClone.objects.get(source=self.bot, telegram_user_id=42).clone
+        self.assertFalse(clone.enabled)
+        self.assertFalse(clone.token_ciphertext)
+
+        self.transport.send_message.side_effect = None
+        self.transport.answer_callback_query.side_effect = TimeoutError
+        self.assertEqual(handle_update(confirmed, self.transport, self.bot).replies_sent, 1)
+        self.assertEqual(handle_update(confirmed, self.transport, self.bot).replies_sent, 0)
+        handle_update(self.callback(7, confirmation["callback_data"]), self.transport, self.bot)
+        self.assertEqual(self.bot.clones.count(), 1)
+        self.assertIn("已创建过", self.transport.send_message.call_args.kwargs["text"])

@@ -110,7 +110,13 @@ ENABLE_TRON_NETWORK=1 uv run python manage.py scan_tron_blocks --once
 
 独立 `run_bot` 默认并发运行全部已启用且有可用令牌的机器人。`--bot-id` 可重复指定范围，`--once` 只读取当前配置并获取一批更新。两个选项均要求 `ENABLE_TELEGRAM_NETWORK=1`。
 
-TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设置”配置；Key 支持换行、逗号或分号分隔并在 401 时轮换，数据库值优先于环境变量。`monitor_tron` 首次保存资源基线，后续 Energy/Bandwidth 快照变化会写入提醒流。`scan_tron_blocks` 支持 `--confirmations` 与 `--batch-size`，扫描游标保存在数据库中，转账与链上提醒按交易 ID、合约索引和类型幂等。当前提醒展示在管理页，不主动向 Telegram 外发消息。按钮为 URL 类型的 Telegram 内联键盘，仅随 `/start`、首次私聊欢迎和新成员欢迎发送。TRON 功能仅进行只读查询，不包含私钥、签名、转账、链上授权或支付执行。
+TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设置”配置；Key 支持换行、逗号或分号分隔并在 401 时轮换，数据库值优先于环境变量。`monitor_tron` 首次保存资源基线，后续 Energy/Bandwidth 快照变化会写入提醒流。`scan_tron_blocks` 支持 `--confirmations` 与 `--batch-size`，扫描游标保存在数据库中，转账与链上提醒按交易 ID、合约索引和类型幂等。当前提醒展示在管理页。TRON 功能仅进行只读查询，不包含私钥、签名、转账、链上授权或支付执行。
+
+在「按钮设置 → 新增按钮」可选自定义链接、地址监控、欢迎消息或机器人克隆。内联键盘随 `/start`、首次私聊欢迎和新成员欢迎发送。点击模块按钮可在 Telegram 内使用对应功能。
+
+- **地址监控** 在私聊按提示发送 `/monitor <TRON地址>`，查询这个地址最近一次成功监控的 TRX、USDT 和快照时间。监控地址仍由后台管理。
+- **欢迎消息** 使用该机器人当前启用的欢迎文案，并按点击者填充模板。
+- **机器人克隆** 在私聊确认后复制欢迎配置和按钮，创建默认停用的副本。同一用户对同一原机器人只保留一个现存副本，由管理员另行配置令牌和启用。
 
 机器人列表的“克隆”操作只复制欢迎配置和按钮。克隆结果默认停用，编辑时可录入自己的令牌。`POST /api/bots/{id}/clone/` 已预留 `billing_plan` 字段和计费状态返回，当前不执行收费或支付。
 

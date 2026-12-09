@@ -10,6 +10,7 @@ from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
+from botcore.bot.button_modules import ButtonCallback, module_replies, parse_button_callback
 from botcore.bot.transport import TelegramReplyRejected, TelegramTransport, is_valid_update_id
 from botcore.middleware import MessageContext, plan_message_replies
 from botcore.middleware.commands import command_registry
@@ -138,8 +139,11 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
     chat = message.get("chat") or {}
     if not sender.get("id") or not chat.get("id"):
         return None
-    text = (message.get("text") or "").split("@", 1)[0].strip().lower()
+    raw_text = message.get("text") or ""
+    text = raw_text.split("@", 1)[0].strip().lower()
     command = text if command_registry.get(text) is not None else None
+    if command is None and text.split(maxsplit=1)[:1] == ["/monitor"]:
+        command = "/monitor"
     return MessageUpdate(message, sender, chat, int(chat["id"]), text, command)
 
 
@@ -180,18 +184,24 @@ def _plan_replies(
     return ctx.replies
 
 
-@transaction.atomic
-def _record_update(
-    message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int, update_id: int,
-) -> tuple[TelegramUpdateReceipt, UpdateResult]:
-    # Telegram retains incoming updates for at most one day and can reuse IDs after a week of inactivity.
+def _get_update_receipt(
+    bot: TelegramBot, telegram_bot_id: int, update_id: int,
+) -> tuple[TelegramUpdateReceipt, bool]:
+    # Telegram 更新最多保留一天，长时间空闲后可能复用更新编号。
     now = timezone.now()
     TelegramUpdateReceipt.objects.filter(bot=bot, created_at__lt=now - RECEIPT_RETENTION).filter(
         Q(send_lease_until__isnull=True) | Q(send_lease_until__lte=now),
     ).delete()
-    receipt, created = TelegramUpdateReceipt.objects.get_or_create(
+    return TelegramUpdateReceipt.objects.get_or_create(
         bot=bot, telegram_bot_id=telegram_bot_id, update_id=update_id,
     )
+
+
+@transaction.atomic
+def _record_update(
+    message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int, update_id: int,
+) -> tuple[TelegramUpdateReceipt, UpdateResult]:
+    receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
     if not created:
         if not receipt.pending_replies:
             return receipt, UpdateResult()
@@ -203,6 +213,19 @@ def _record_update(
     if receipt.pending_replies:
         receipt.save(update_fields=["pending_replies"])
     return receipt, result
+
+
+@transaction.atomic
+def _record_button_callback(
+    callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: int, update_id: int,
+) -> TelegramUpdateReceipt:
+    # 模块操作和待发回复一并提交，发送失败时只重试回复。
+    receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
+    if created:
+        receipt.pending_replies = module_replies(callback, bot)
+        if receipt.pending_replies:
+            receipt.save(update_fields=["pending_replies"])
+    return receipt
 
 
 def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTransport) -> int:
@@ -250,7 +273,20 @@ def handle_update(
     transport: TelegramTransport,
     bot: TelegramBot | None = None,
 ) -> UpdateResult:
-    """Persist message effects and resume unconfirmed replies for a Telegram update."""
+    """记录消息或按钮的处理结果，并续发尚未确认的回复。"""
+    callback = parse_button_callback(update)
+    if callback is not None:
+        update_id = update.get("update_id")
+        if not is_valid_update_id(update_id):
+            raise ValueError("Invalid Telegram update identifier")
+        bot = bot or TelegramBot.load_default()
+        receipt = _record_button_callback(callback, bot, _public_bot_id(transport), update_id)
+        try:
+            transport.answer_callback_query(callback.callback_id)
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.debug("bot.callback_answer_failed bot_id=%d error_type=%s", bot.pk, type(exc).__name__)
+        return UpdateResult(user_id=callback.sender["id"], replies_sent=_send_pending_replies(receipt, transport))
+
     message = _parse_message(update)
     if message is None:
         return UpdateResult()
@@ -268,8 +304,10 @@ def handle_update(
     if not is_valid_update_id(update_id):
         raise ValueError("Invalid Telegram update identifier")
 
-    telegram_bot_id = getattr(transport, "telegram_bot_id", 0)
-    if type(telegram_bot_id) is not int:
-        telegram_bot_id = 0
-    receipt, result = _record_update(message, bot, telegram_bot_id, update_id)
+    receipt, result = _record_update(message, bot, _public_bot_id(transport), update_id)
     return replace(result, replies_sent=_send_pending_replies(receipt, transport))
+
+
+def _public_bot_id(transport: TelegramTransport) -> int:
+    bot_id = getattr(transport, "telegram_bot_id", 0)
+    return bot_id if type(bot_id) is int else 0

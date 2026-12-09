@@ -50,12 +50,15 @@ export interface TelegramBotPayload {
   welcome_message: string;
 }
 
+export type TelegramBotButtonModule = '' | 'clone' | 'tron_monitor' | 'welcome';
+
 export interface TelegramBotButton {
   bot: number;
   bot_name: string;
   created_at: string;
   enabled: boolean;
   id: number;
+  module?: TelegramBotButtonModule;
   position: number;
   row: number;
   text: string;
@@ -66,6 +69,7 @@ export interface TelegramBotButton {
 export interface TelegramBotButtonPayload {
   bot: number;
   enabled: boolean;
+  module?: TelegramBotButtonModule;
   position: number;
   row: number;
   text: string;
