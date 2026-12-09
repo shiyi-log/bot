@@ -30,7 +30,9 @@
 
 ## 本地启动
 
-在仓库根目录运行以下命令，或在 PyCharm 中以普通 Run 运行 `run.py`，脚本参数留空。启动器先完成数据库迁移，再启动 Django 和 Vite。两个服务均绑定回环地址时，Telegram 轮询监督进程也会在同一个控制台启动，并恢复已启用且有可用令牌的机器人轮询。
+从 Fuwu 下载的发行归档可在解压目录运行 `uv sync --locked` 和 `uv run python manage.py check`。部署时由静态站点托管 `frontend-dist/`，并将同源 `/api` 转发到 Django。
+
+在 Git 检出的仓库根目录运行以下命令，或在 PyCharm 中以普通 Run 运行 `run.py`，脚本参数留空。启动器先完成数据库迁移，再启动 Django 和 Vite。两个服务均绑定回环地址时，Telegram 轮询监督进程也会在同一个控制台启动，并恢复已启用且有可用令牌的机器人轮询。
 
 ```bash
 python3 run.py
@@ -136,6 +138,8 @@ pnpm --filter @vben/web-antd build
 工作流只请求只读仓库权限，不注入业务密钥；Telegram Bot、Telegram 个人账号和 TRON 网络开关均显式关闭。CI 仅执行无真实凭据的离线逻辑与构建，不等于真实 Telegram、TRON、浏览器或生产验收。公开仓库的外部 PR 使用 GitHub 托管 Runner，避免不受信任代码接触长期复用的自托管主机。当前默认分支为 `main`。
 
 `.github/workflows/self-hosted-acceptance.yml` 仅允许在仓库 `main` 分支手动触发，要求标签为 `self-hosted`、`macOS`、`ARM64`、`repo-bot-acceptance` 的 Runner，并在单个作业中执行全部后端和前端检查。公开仓库验收使用一次性 ephemeral Runner，作业完成后自动注销；该工作流不接受 Pull Request 自动触发，也不加载业务密钥。
+
+Bot 正式版通过 GitHub Actions 打包，随后由 Fuwu 导入和托管。版本准备、制品校验和同步步骤见 [Fuwu 发行说明](docs/fuwu-release.md)。
 
 接口契约见 `docs/backend-api.md`。群组成员采集只处理群组或超级群组中的普通内容消息；入群事件、私聊、频道消息和匿名管理员消息不会创建成员记录。当前前端使用本地开放身份、API 使用 `AllowAny` 以便模板直接运行；部署生产环境前必须同时替换为正式认证与权限策略。
 

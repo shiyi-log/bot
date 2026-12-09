@@ -1,5 +1,13 @@
 # 版本记录
 
+## v0.8.1 - 2026-12-10
+
+`shiyi-log/bot` 的 `main` 可手动运行 `Bot Fuwu Release`。工作流使用当前提交通过 Django 和 Vben 离线检查，并产出 Bot Python 归档、Fuwu v1 manifest 和 `SHA256SUMS`。GitHub 草稿的标签提交及附件摘要核对成功后才转为正式 Release。Fuwu 项目 `bot` 通过现有发行同步入口导入该正式版并更新 `stable` 指针。
+
+本版引入 Fuwu 发行，沿用 `v0.8.0` 的数据库迁移和 Bot API。工作流可通过回退接入提交停用，Fuwu 已发布版本的渠道回退由现有管理权限执行。操作与校验见 [Fuwu 发行说明](fuwu-release.md)。
+
+接入原型使用实际构建归档在 Fuwu `v0.1.2`、`origin/main` 和本地异步同步实现中验证首次发布、重复同步与四个匿名下载对象的摘要。验收使用模拟 GitHub 读取、临时 SQLite 和 Fuwu 内存对象存储。正式制品由同一提交的 GitHub 工作流构建及校验。
+
 ## v0.8.0 - 2026-12-10
 
 ### 后端模块拆分

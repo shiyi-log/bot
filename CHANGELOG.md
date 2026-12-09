@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1 - 2026-12-10
+
+- 新增 Bot 正式版发布工作流。离线验收通过后生成 Django 与 Vben 归档、发行清单及 SHA256 校验文件，供 Fuwu 按 GitHub 正式版同步到 `stable`。
+
 ## 0.8.0 - 2026-12-10
 
 - 将 Telegram Bot、TRON、运行日志、消息中间件和 REST API 拆成独立的后端模块。保留现有 HTTP 接口、命令入口、日志事件和数据库迁移。
