@@ -1,3 +1,4 @@
+import logging
 import re
 
 from django.db import transaction
@@ -46,6 +47,8 @@ from .services.tron import (
     check_address,
     configure_tron_provider,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class DashboardSummaryView(generics.GenericAPIView):
@@ -185,6 +188,20 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
     filterset_fields = ["enabled"]
     search_fields = ["name", "username", "telegram_id", "token_env_var"]
     ordering_fields = ["name", "created_at", "updated_at"]
+
+    def perform_update(self, serializer: TelegramBotSerializer) -> None:
+        enabled = serializer.validated_data.get("enabled")
+        bot = serializer.save()
+        if enabled is None:
+            return
+
+        bot_id = bot.pk
+        state = "true" if enabled else "false"
+        action_label = "启动" if enabled else "停止"
+        transaction.on_commit(lambda: logger.info(
+            "bot.enabled_saved bot_id=%s enabled=%s 已保存机器人%s配置。",
+            bot_id, state, action_label,
+        ))
 
     @action(detail=True, methods=["post"], url_path="clone")
     def clone(self, request, *args, **kwargs):
