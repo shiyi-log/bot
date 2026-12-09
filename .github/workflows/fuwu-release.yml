@@ -1,0 +1,53 @@
+name: Bot Fuwu Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Bot version in pyproject.toml (for example 0.8.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bot-fuwu-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate and package the selected main revision
+    if: github.repository == 'shiyi-log/bot' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_version: ${{ inputs.version }}
+
+  publish:
+    name: Publish assets for Fuwu on GitHub
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download the validated release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bot-fuwu-release
+          path: ${{ runner.temp }}/bot-release
+
+      - name: Verify and publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: >-
+          python3 scripts/publish_fuwu_release.py
+          --version "$RELEASE_VERSION" --revision "$GITHUB_SHA"
+          --artifacts "$RUNNER_TEMP/bot-release"
