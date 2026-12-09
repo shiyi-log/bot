@@ -1,5 +1,13 @@
 # 版本记录
 
+## 未发布 · Docker 在线升级与版本回退
+
+Docker 通过独立托管进程运行 Fuwu 中的 Django 和 Vben 制品。Vben 的独立「版本管理」模块通过 Django 超级管理员会话操作。升级读取 `stable`，回退读取已发布历史版本。切换会保留运行配置、SQLite 和 Telegram 更新收据。回退前检查已应用迁移和目标版本的兼容性，目标启动失败时恢复切换前的 SQLite 快照及程序版本。
+
+本次改动无需新增应用数据库迁移，保留现有 Bot REST 路径。部署方式、持久卷和故障恢复见 [在线升级与版本回退](managed-deployment.md)。
+
+2026-12-10 在本机 Docker 和 Chrome 从 Fuwu 安装正式 `0.8.1`，升级到隔离制品源的 `0.8.2`，从 Vben 侧栏独立模块发起回退。浏览器核对了两个版本的静态资源、健康接口、SQLite 测试记录和管理员会话。损坏归档被拒绝，非原子迁移写入后失败时恢复原版本和原始记录。另通过 218 项 Django 与部署测试、18 项发行工具测试、16 项 Vben 定向测试、Vben 类型检查和生产构建。候选制品仅用于本地验收。
+
 ## v0.8.1 - 2026-12-10
 
 `shiyi-log/bot` 的 `main` 可手动运行 `Bot Fuwu Release`。工作流使用当前提交通过 Django 和 Vben 离线检查，并产出 Bot Python 归档、Fuwu v1 manifest 和 `SHA256SUMS`。GitHub 草稿的标签提交及附件摘要核对成功后才转为正式 Release。Fuwu 项目 `bot` 通过现有发行同步入口导入该正式版并更新 `stable` 指针。

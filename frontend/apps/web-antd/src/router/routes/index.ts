@@ -4,9 +4,10 @@ import { mergeRouteModules, traverseTreeValues } from '@vben/utils';
 
 import { coreRoutes, fallbackNotFoundRoute } from './core';
 
-const dynamicRouteFiles = import.meta.glob('./modules/admin.ts', {
-  eager: true,
-});
+const dynamicRouteFiles = import.meta.glob(
+  ['./modules/admin.ts', './modules/releases.ts'],
+  { eager: true },
+);
 
 /** 动态路由 */
 const dynamicRoutes: RouteRecordRaw[] = mergeRouteModules(dynamicRouteFiles);

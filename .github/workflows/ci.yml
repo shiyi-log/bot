@@ -46,6 +46,12 @@ jobs:
       - name: Test Fuwu release tooling
         run: uv run --no-sync python -m unittest discover -s scripts -p 'test_*fuwu_release.py'
 
+      - name: Test managed deployment
+        env:
+          PYTHONPATH: deployment
+          PYTHON_DOTENV_DISABLED: "1"
+        run: uv run --no-sync python manage.py test deployment.tests
+
       - name: Run Django system checks
         run: uv run --no-sync python manage.py check
 

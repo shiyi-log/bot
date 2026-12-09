@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Docker 托管实例新增版本管理，可升级到 Fuwu 稳定版，或回退到兼容的历史版本。切换前校验制品、备份 SQLite，目标启动失败时恢复原版本和数据库。
+- Vben 新增独立的「版本管理」模块。操作要求 Django 超级管理员会话，回退到旧版后可继续从同源 `/operator/releases/` 管理版本。
+
 ## 0.8.1 - 2026-12-10
 
 - 新增 Bot 正式版发布工作流。离线验收通过后生成 Django 与 Vben 归档、发行清单及 SHA256 校验文件，供 Fuwu 按 GitHub 正式版同步到 `stable`。

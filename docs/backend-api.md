@@ -4,6 +4,14 @@ Base path: `/api/`. JSON is used for request and response bodies. The router, do
 
 This starter currently uses DRF's `AllowAny` permission so a newly generated Vben frontend can be integrated immediately. A production deployment must replace it with the project's authentication and authorization policy.
 
+## Managed Docker deployment
+
+- `GET /deployment-health/` checks that the running release can query the shared SQLite database. It returns `200` with `{version, status: "ok"}` or `503` when unavailable. Responses disable caching.
+- `GET /operator/releases/` displays the running version, Fuwu targets and the newest job. `GET /operator/releases/?status=1` returns `{job: null}` or `{job: {id, status, label}}` for the page's status polling. These routes require an active Django superuser session.
+- `POST /operator/releases/` accepts a CSRF-protected form with `action` (`upgrade` or `rollback`), `source_version`, `target_version`, and `confirm=1`. It returns `303` on queueing, `400` for missing confirmation, `403` for insufficient privileges or invalid CSRF, and `409` for a stale source version, invalid target or active job. While switching, the managed server responds with `503` and `Retry-After` outside the health endpoint.
+
+Job statuses are `queued`, `preparing`, `switching`, `succeeded`, and `failed`. The Docker control process owns artifact verification, migration checks and recovery. See [managed deployment](managed-deployment.md) for setup and data boundaries.
+
 ## Dashboard
 
 `GET /api/dashboard/summary/`
