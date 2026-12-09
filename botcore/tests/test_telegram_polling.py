@@ -6,9 +6,11 @@ from unittest.mock import call, patch
 from django.db import close_old_connections, connections
 from django.test import TransactionTestCase
 
-from botcore.management.commands.run_bot import BotPoller, Command
+from botcore.bot.polling import BotPoller
+from botcore.bot.transport import TelegramBotIdentity
+from botcore.bot.updates import TelegramReplyInProgress, handle_update
+from botcore.management.commands.run_bot import Command
 from botcore.models import TelegramBot, TelegramGroup, TelegramGroupMember, TelegramUpdateReceipt, TelegramUser
-from botcore.services.telegram import TelegramBotIdentity, TelegramReplyInProgress, handle_update
 
 
 class TelegramPollingReplayTests(TransactionTestCase):
@@ -50,7 +52,7 @@ class TelegramPollingReplayTests(TransactionTestCase):
         self.assertEqual(TelegramUser.objects.get(telegram_id=42).message_count, 1)
         self.assertEqual(TelegramGroupMember.objects.get(bot=bot).message_count, 1)
 
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_reply_retry_replays_update_before_acknowledging_and_clears_acknowledged_offset(self, transport_class):
         bot = TelegramBot.objects.create(name="Polling bot")
         token = "17:fake-polling-replay-token"
@@ -82,7 +84,7 @@ class TelegramPollingReplayTests(TransactionTestCase):
         stdout, stderr = StringIO(), StringIO()
         command = Command(stdout=stdout, stderr=stderr)
         with patch.object(poller.stop_event, "wait") as retry:
-            command._poll_forever(poller, timeout=1)
+            command.polling._poll_forever(poller, timeout=1)
 
         retry.assert_called_once_with(5)
         self.assertEqual(transport.get_updates.call_args_list, [

@@ -1,0 +1,114 @@
+import json
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Protocol
+from urllib.error import HTTPError
+
+MAX_TELEGRAM_IDENTIFIER = 2**63 - 1
+
+
+def is_valid_update_id(value: Any) -> bool:
+    """Check that the update identifier fits Telegram's positive integer range."""
+    return type(value) is int and 0 < value <= MAX_TELEGRAM_IDENTIFIER
+
+
+class TelegramReplyRejected(RuntimeError):
+    """Represent a definitive Telegram rejection of an outgoing reply."""
+
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+        super().__init__(f"Telegram rejected the reply (HTTP {status_code})")
+
+
+class TelegramTransport(Protocol):
+    """Send replies and fetch updates through the Telegram Bot API."""
+
+    def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None: ...
+
+    def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]: ...
+
+
+@dataclass(frozen=True)
+class TelegramBotIdentity:
+    """Public bot identity returned by Telegram."""
+
+    telegram_id: int
+    name: str
+    username: str | None
+
+
+class TelegramBotAPITransport:
+    """Wrap Telegram Bot API operations for a configured token."""
+
+    def __init__(self, token: str, api_base: str = "https://api.telegram.org") -> None:
+        self.base_url = f"{api_base.rstrip('/')}/bot{token}"
+        prefix, separator, _ = token.partition(":")
+        # The prefix is the public bot ID and remains stable through token replacement.
+        self.telegram_bot_id = 0
+        if separator and len(prefix) <= 19 and prefix.isascii() and prefix.isdecimal():
+            bot_id = int(prefix)
+            if bot_id <= MAX_TELEGRAM_IDENTIFIER:
+                self.telegram_bot_id = bot_id
+
+    def _request(self, method: str, payload: dict[str, Any]) -> Any:
+        data = urllib.parse.urlencode(payload).encode()
+        with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=60) as response:
+            body = json.load(response)
+        if body.get("ok") is not True:
+            if method == "sendMessage" and body.get("error_code") in (400, 403):
+                raise TelegramReplyRejected(body["error_code"])
+            raise RuntimeError(f"Telegram API request failed: {method}")
+        return body.get("result")
+
+    def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
+        if reply_markup:
+            payload["reply_markup"] = json.dumps(reply_markup)
+        try:
+            self._request("sendMessage", payload)
+        except HTTPError as exc:
+            if exc.code in (400, 403):
+                raise TelegramReplyRejected(exc.code) from None
+            raise
+
+    def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]:
+        payload: dict[str, Any] = {"timeout": timeout, "allowed_updates": json.dumps(["message"])}
+        if offset is not None:
+            payload["offset"] = offset
+        updates = self._request("getUpdates", payload)
+        if not isinstance(updates, list) or any(
+            not isinstance(update, dict) or not is_valid_update_id(update.get("update_id"))
+            for update in updates
+        ):
+            raise ValueError("Invalid Telegram update batch")
+        return updates
+
+    def get_me(self) -> TelegramBotIdentity:
+        profile = self._request("getMe", {})
+        if not isinstance(profile, dict) or profile.get("is_bot") is not True:
+            raise ValueError("Invalid Telegram bot profile")
+        telegram_id = profile.get("id")
+        first_name = profile.get("first_name")
+        last_name = profile.get("last_name") or ""
+        username = profile.get("username")
+        if (
+            type(telegram_id) is not int or not 0 < telegram_id <= MAX_TELEGRAM_IDENTIFIER
+            or not isinstance(first_name, str) or not first_name.strip()
+            or not isinstance(last_name, str)
+            or (username is not None and not isinstance(username, str))
+        ):
+            raise ValueError("Invalid Telegram bot profile")
+        self.telegram_bot_id = telegram_id
+        name = f"{first_name} {last_name}".strip()
+        return TelegramBotIdentity(telegram_id, name, username or None)

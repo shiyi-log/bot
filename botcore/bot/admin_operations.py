@@ -1,0 +1,47 @@
+import re
+
+from django.db import transaction
+from django.utils.text import slugify
+
+from botcore.models import TelegramBot, TelegramBotButton
+
+
+def clone_bot(
+    source: TelegramBot, *, requested_name: str, requested_env_var: str,
+) -> TelegramBot:
+    """Copy a bot's welcome configuration and buttons in one transaction."""
+    with transaction.atomic():
+        clone = TelegramBot.objects.create(
+            name=requested_name or f"{source.name} 副本",
+            username="",
+            telegram_id=None,
+            token_env_var=requested_env_var or _next_clone_env_var(source),
+            enabled=False,
+            welcome_enabled=source.welcome_enabled,
+            welcome_message=source.welcome_message,
+            clone_enabled=source.clone_enabled,
+            cloned_from=source,
+        )
+        TelegramBotButton.objects.bulk_create([
+            TelegramBotButton(
+                bot=clone,
+                text=button.text,
+                url=button.url,
+                row=button.row,
+                position=button.position,
+                enabled=button.enabled,
+            )
+            for button in source.buttons.all()
+        ])
+    return clone
+
+
+def _next_clone_env_var(source: TelegramBot) -> str:
+    base = slugify(source.name).replace("-", "_").upper() or "BOT"
+    base = re.sub(r"[^A-Z0-9_]", "_", base)[:42].strip("_") or "BOT"
+    index = 1
+    while True:
+        candidate = f"{base}_CLONE_{source.pk}_{index}"
+        if not TelegramBot.objects.filter(token_env_var=candidate).exists():
+            return candidate
+        index += 1

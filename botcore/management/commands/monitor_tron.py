@@ -10,7 +10,8 @@ from botcore.runtime_logging import (
     runtime_error_fields,
     write_runtime_event,
 )
-from botcore.services.tron import TronConfigurationError, configure_tron_provider, poll_enabled_addresses
+from botcore.tron.monitoring import poll_enabled_addresses
+from botcore.tron.providers import TronConfigurationError, configure_tron_provider
 
 
 LOG_COMPONENT = "botcore.tron"

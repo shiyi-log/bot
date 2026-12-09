@@ -4,13 +4,10 @@ from unittest.mock import Mock
 
 from django.test import SimpleTestCase
 
+from botcore.bot.transport import TelegramTransport
+from botcore.bot.updates import UpdateResult
+from botcore.middleware.update import TelegramUpdateHandler, build_update_pipeline, compose_update_handler
 from botcore.models import TelegramBot
-from botcore.services.telegram import TelegramTransport, UpdateResult
-from botcore.services.telegram_middleware import (
-    TelegramUpdateHandler,
-    compose_update_handler,
-    log_processed_message,
-)
 
 
 class TelegramUpdateMiddlewareTests(SimpleTestCase):
@@ -53,7 +50,7 @@ class TelegramUpdateMiddlewareTests(SimpleTestCase):
         failure = TimeoutError("synthetic send timeout")
         terminal = Mock(side_effect=failure)
         emit = Mock()
-        handler = compose_update_handler(terminal, [partial(log_processed_message, emit=emit)])
+        handler = build_update_pipeline(terminal, emit=emit)
         update = {"update_id": 8}
         transport = Mock(spec=TelegramTransport)
         bot = TelegramBot(id=3)

@@ -1,12 +1,19 @@
+"""Compose middleware around Telegram update handling."""
+
+from __future__ import annotations
+
 import time
 from collections.abc import Sequence
 from functools import partial
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from botcore.middleware.commands import command_registry
-from botcore.models import TelegramBot
-from botcore.runtime_logging import RuntimeLogValue, elapsed_ms
-from botcore.services.telegram import TelegramTransport, UpdateResult
+from botcore.runtime_logging import RuntimeEventSink, elapsed_ms
+
+if TYPE_CHECKING:
+    from botcore.bot.transport import TelegramTransport
+    from botcore.bot.updates import UpdateResult
+    from botcore.models import TelegramBot
 
 
 class TelegramUpdateHandler(Protocol):
@@ -27,12 +34,6 @@ class TelegramUpdateMiddleware(Protocol):
         *,
         bot: TelegramBot,
     ) -> UpdateResult: ...
-
-
-class RuntimeEventSink(Protocol):
-    def __call__(
-        self, level: str, event: str, message: str, /, **fields: RuntimeLogValue,
-    ) -> None: ...
 
 
 def compose_update_handler(
@@ -62,3 +63,10 @@ def log_processed_message(
             replies_sent=result.replies_sent, duration_ms=elapsed_ms(started),
         )
     return result
+
+
+def build_update_pipeline(
+    handler: TelegramUpdateHandler, *, emit: RuntimeEventSink,
+) -> TelegramUpdateHandler:
+    """Install the default middleware for single-pass and continuous polling."""
+    return compose_update_handler(handler, [partial(log_processed_message, emit=emit)])

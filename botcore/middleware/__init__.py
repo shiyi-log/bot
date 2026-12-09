@@ -1,17 +1,11 @@
-"""Telegram reply-planning middleware.
+"""Middleware for Telegram updates and reply planning.
 
 This package provides a lightweight pipeline for generating replies to
 Telegram messages.  Each *reply middleware* receives a :class:`MessageContext`
 and a ``next_handler`` callable.  It may append entries to
-``context.replies``, mutate ``context.welcome_users``, and must call
-``next_handler(context)`` to continue the chain.
-
-Usage::
-
-    from botcore.middleware import DEFAULT_REPLY_MIDDLEWARES, build_reply_pipeline
-
-    pipeline = build_reply_pipeline(DEFAULT_REPLY_MIDDLEWARES)
-    pipeline(context)
+``context.replies``, mutate ``context.welcome_users``, and call
+``next_handler(context)`` to continue the chain. Use
+``plan_message_replies(context)`` to run the default reply pipeline.
 """
 
 from botcore.middleware.base import MessageContext, ReplyMiddleware, build_reply_pipeline
@@ -23,6 +17,8 @@ DEFAULT_REPLY_MIDDLEWARES: list[ReplyMiddleware] = [
     welcome_middleware,
 ]
 
+plan_message_replies = build_reply_pipeline(DEFAULT_REPLY_MIDDLEWARES)
+
 __all__ = [
     "DEFAULT_REPLY_MIDDLEWARES",
     "MessageContext",
@@ -30,5 +26,6 @@ __all__ = [
     "build_reply_pipeline",
     "command_registry",
     "dispatch_middleware",
+    "plan_message_replies",
     "welcome_middleware",
 ]

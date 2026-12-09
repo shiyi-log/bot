@@ -19,12 +19,9 @@ The message parser and runtime log filter consult the same registry.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
 
-from botcore.middleware.base import Handler, MessageContext, ReplyMiddleware
-
-
-CommandHandler = Any  # Callable[[MessageContext], None]
+from botcore.middleware.base import Handler, MessageContext
 
 
 class CommandRegistry:
@@ -37,22 +34,22 @@ class CommandRegistry:
     """
 
     def __init__(self) -> None:
-        self._handlers: dict[str, CommandHandler] = {}
+        self._handlers: dict[str, Handler] = {}
 
-    def register(self, command: str) -> Any:
+    def register(self, command: str) -> Callable[[Handler], Handler]:
         """Decorator that registers *handler* for *command*.
 
         Raises:
             ValueError: If *command* is already registered.
         """
-        def decorator(handler: CommandHandler) -> CommandHandler:
+        def decorator(handler: Handler) -> Handler:
             if command in self._handlers:
                 raise ValueError(f"Command {command!r} is already registered")
             self._handlers[command] = handler
             return handler
         return decorator
 
-    def get(self, command: str | None) -> CommandHandler | None:
+    def get(self, command: str | None) -> Handler | None:
         """Return the handler for *command*, or ``None`` if not registered."""
         if command is None:
             return None

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from botcore.bot.updates import MessageUpdate, Reply
+    from botcore.models import TelegramBot
 
 
 @dataclass
@@ -12,19 +16,19 @@ class MessageContext:
     """Carries a parsed Telegram message through the reply-planning pipeline.
 
     Attributes:
-        message: The parsed ``MessageUpdate`` from ``botcore.services.telegram``.
+        message: The parsed ``MessageUpdate`` from the Bot update handler.
         bot: The ``TelegramBot`` instance this message was received on.
         welcome_users: Telegram user dicts that should receive a welcome reply.
-            Populated by ``botcore.services.telegram._capture_message`` before
+            Populated by ``botcore.bot.updates._capture_message`` before
             the pipeline runs; the ``/start`` handler prepends the sender.
         replies: Accumulated reply dicts.  Each entry matches the ``Reply``
             TypedDict (keys: ``chat_id``, ``text``, ``reply_markup``).
     """
 
-    message: Any  # services.telegram.MessageUpdate at runtime
-    bot: Any      # models.TelegramBot at runtime
+    message: MessageUpdate
+    bot: TelegramBot
     welcome_users: list[dict[str, Any]] = field(default_factory=list)
-    replies: list[dict[str, Any]] = field(default_factory=list)
+    replies: list[Reply] = field(default_factory=list)
 
 
 Handler = Callable[[MessageContext], None]
@@ -33,7 +37,7 @@ Handler = Callable[[MessageContext], None]
 class ReplyMiddleware(Protocol):
     """Protocol for a single layer in the reply-planning pipeline.
 
-    A middleware calls ``next_handler(context)`` to continue the chain.
+    A middleware can call ``next_handler(context)`` to continue the chain.
     It may inspect or modify ``context.replies`` and ``context.welcome_users``
     before or after the call.
     """

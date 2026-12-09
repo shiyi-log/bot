@@ -12,14 +12,16 @@ from django.core.management.base import CommandError
 from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 
+from botcore.bot.polling import BotPoller
+from botcore.bot.transport import TelegramBotIdentity
+from botcore.bot.updates import UpdateResult
 from botcore.crypto import encrypt_text
-from botcore.management.commands.run_bot import BotPoller, Command
+from botcore.management.commands.run_bot import Command
 from botcore.models import TelegramBot, TelegramBotUser
-from botcore.services.telegram import TelegramBotIdentity, UpdateResult
 
 
 class FailClosedCommandTests(TestCase):
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}, clear=False)
     def test_run_bot_rejects_network_by_default(self, transport_class):
         TelegramBot.objects.create(
@@ -35,7 +37,7 @@ class FailClosedCommandTests(TestCase):
 
         transport_class.assert_not_called()
 
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
     def test_local_launcher_rejects_once_and_explicit_bot_ids(self, transport_class):
         for arguments in (("--once",), ("--bot-id", "1")):
@@ -48,7 +50,7 @@ class FailClosedCommandTests(TestCase):
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
     def test_cli_uses_process_lock_only_for_local_launcher(self):
         command = Command(stdout=StringIO(), stderr=StringIO())
-        with patch.object(command, "_supervise") as supervise, patch(
+        with patch.object(command.polling, "supervise") as supervise, patch(
             "botcore.management.commands.run_bot.polling_process_lock",
         ) as lock:
             call_command(command, "--local-launcher")
@@ -74,7 +76,7 @@ class FailClosedCommandTests(TestCase):
         with self.assertRaisesMessage(CommandError, "TRON network is disabled"):
             call_command("scan_tron_blocks", "--once", stdout=StringIO())
 
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     @patch.dict("os.environ", {
         "ENABLE_TELEGRAM_NETWORK": "1",
         "MAIN_BOT_TOKEN": "test-main-token",
@@ -112,7 +114,7 @@ class FailClosedCommandTests(TestCase):
         self.assertEqual(stdout.getvalue().count("空轮询完成。"), 2)
         self.assertRegex(stdout.getvalue(), r"DEBUG botcore\.telegram bot\.poll_finished bot_id=\d+ updates=0 duration_ms=\d+")
 
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
     def test_run_bot_once_hides_token_in_transport_errors(self, transport_class):
         stored_token = "1:fake-error-token-for-local-tests"
@@ -126,7 +128,7 @@ class FailClosedCommandTests(TestCase):
 
         self.assertNotIn(stored_token, "".join(traceback.format_exception(raised.exception)))
 
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
     def test_run_bot_once_logs_processed_messages_and_replies_at_default_verbosity(self, transport_class):
         token = "fake-token-for-runtime-log-test"
@@ -159,8 +161,8 @@ class FailClosedCommandTests(TestCase):
             self.assertNotIn(private_value, logs + stderr.getvalue())
         self.assertNotIn("DEBUG", logs)
 
-    @patch("botcore.management.commands.run_bot.handle_update")
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.handle_update")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
     def test_run_bot_once_debug_logs_polling_progress_without_private_data(
         self, transport_class, handle_update,
@@ -194,7 +196,7 @@ class FailClosedCommandTests(TestCase):
         self.assertIn("开始单次轮询", stdout.getvalue())
         self.assertNotIn("DEBUG", stdout.getvalue())
 
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
     def test_run_bot_once_debug_reports_http_status_without_url_or_response(
         self, transport_class,
@@ -218,7 +220,7 @@ class FailClosedCommandTests(TestCase):
         for private_value in (token, response_text, "https://example.test"):
             self.assertNotIn(private_value, logs)
 
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=False)
     def test_run_bot_once_reports_reply_failure_without_url_or_response(
         self, transport_class,
@@ -279,7 +281,7 @@ class PendingPoll:
 
 
 class TelegramBotSupervisorTests(TransactionTestCase):
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_local_polling_waits_for_api_enable_then_handles_message_and_stop(self, transport_class):
         bot = TelegramBot.objects.create(
             name="Controlled bot", token_ciphertext=encrypt_text("1:fake-local-polling-token"),
@@ -336,7 +338,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             return stop.is_set()
 
         with patch.object(stop, "wait", side_effect=advance_refresh):
-            command._supervise(None, timeout=1, stop_event=stop, local_launcher=True)
+            command.polling.supervise(None, timeout=1, stop_event=stop, local_launcher=True)
 
         logs = stdout.getvalue()
         self.assertFalse(poll.thread.is_alive())
@@ -348,7 +350,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         self.assertNotIn("DEBUG", logs)
 
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1", "TELEGRAM_POLL_TIMEOUT": "1"}, clear=False)
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_local_command_restores_saved_api_state_on_restart(self, transport_class):
         first_token = "11:fake-restart-first-token"
         second_token = "22:fake-restart-second-token"
@@ -372,7 +374,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             transport_class.return_value = poll
             stdout, stderr = StringIO(), StringIO()
             command = Command(stdout=stdout, stderr=stderr)
-            reconcile = command._reconcile_pollers
+            reconcile = command.polling._reconcile_pollers
 
             def run_first_refresh(pollers, bot_ids, timeout):
                 idle = reconcile(pollers, bot_ids, timeout)
@@ -385,7 +387,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
                     poll.release.set()
                 return idle
 
-            with patch.object(command, "_reconcile_pollers", side_effect=run_first_refresh), patch(
+            with patch.object(command.polling, "_reconcile_pollers", side_effect=run_first_refresh), patch(
                 "botcore.management.commands.run_bot.signal.signal",
             ) as register_signal:
                 call_command(command, "--local-launcher")
@@ -405,7 +407,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             )
 
         with TemporaryDirectory() as lock_directory, patch(
-            "botcore.management.dev_polling._LOCK_DIRECTORY", Path(lock_directory),
+            "botcore.bot.dev_polling._LOCK_DIRECTORY", Path(lock_directory),
         ):
             run_supervisor(first, first_token)
             set_enabled(first, False)
@@ -414,8 +416,8 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             set_enabled(second, False)
             run_supervisor(None, None)
 
-    @patch("botcore.management.commands.run_bot.handle_update")
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.handle_update")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_continuous_polling_logs_processed_updates_at_default_verbosity(self, transport_class, handle_update):
         bot = TelegramBot.objects.create(name="Runtime log bot")
         poller = BotPoller(bot, "fake-token-for-continuous-runtime-log-test")
@@ -433,7 +435,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         transport.get_updates.side_effect = get_updates
         stdout = StringIO()
 
-        Command(stdout=stdout, stderr=StringIO())._poll_forever(poller, timeout=1)
+        Command(stdout=stdout, stderr=StringIO()).polling._poll_forever(poller, timeout=1)
 
         self.assertEqual(transport.method_calls, [
             call.get_me(), call.get_updates(offset=None, timeout=0), call.get_updates(offset=18, timeout=1),
@@ -449,7 +451,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         self.assertIn(f"INFO botcore.telegram bot.stopped bot_id={bot.pk}", stopped)
         self.assertNotIn("DEBUG", stdout.getvalue())
 
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_startup_retries_until_identity_and_polling_are_confirmed(self, transport_class):
         bot = TelegramBot.objects.create(name="Local config name")
         token = "fake-token-for-startup-retry"
@@ -475,7 +477,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
 
         transport.get_updates.side_effect = get_updates
         with patch.object(poller.stop_event, "wait", side_effect=wait_before_retry) as retry:
-            command._poll_forever(poller, timeout=30)
+            command.polling._poll_forever(poller, timeout=30)
 
         self.assertEqual(retry.call_args_list, [call(5), call(5)])
         self.assertEqual(transport.method_calls, [
@@ -495,8 +497,8 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         self.assertEqual(bot.name, "Local config name")
         self.assertIsNone(bot.telegram_id)
 
-    @patch("botcore.management.commands.run_bot.handle_update")
-    @patch("botcore.management.commands.run_bot.TelegramBotAPITransport")
+    @patch("botcore.bot.polling.handle_update")
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_running_supervisor_applies_start_stop_restart_and_token_rotation(
         self, transport_class, handle_update,
     ):
@@ -585,7 +587,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             return stop.is_set()
 
         with patch.object(stop, "wait", side_effect=advance_refresh):
-            command._supervise([bot.pk], timeout=1, stop_event=stop)
+            command.polling.supervise([bot.pk], timeout=1, stop_event=stop)
 
         self.assertTrue(stop.is_set())
         self.assertFalse(rotated.thread.is_alive())
