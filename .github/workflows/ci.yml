@@ -91,8 +91,11 @@ jobs:
       - name: Typecheck Vben
         run: pnpm --filter @vben/web-antd typecheck
 
-      - name: Test management workflows
-        run: pnpm exec vitest run apps/web-antd/src/views/telegram apps/web-antd/src/api/bot-api-error.test.ts
+      - name: Test management workflows and form schemas
+        run: >-
+          pnpm exec vitest run apps/web-antd/src/views/telegram
+          apps/web-antd/src/api/bot-api-error.test.ts
+          packages/@core/ui-kit/form-ui/__tests__
 
       - name: Build Vben
         run: pnpm --filter @vben/web-antd build

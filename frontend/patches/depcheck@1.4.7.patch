@@ -1,0 +1,20 @@
+diff --git a/dist/check.js b/dist/check.js
+index 2d50659..ecf581b 100644
+--- a/dist/check.js
++++ b/dist/check.js
+@@ -12 +12 @@ var _readdirp = _interopRequireDefault(require("readdirp"));
+-var _minimatch = _interopRequireDefault(require("minimatch"));
++var _minimatch = require("minimatch");
+@@ -146 +146 @@ function checkFile({
+-  const targets = (0, _lodash.default)(parsers).keys().filter(glob => (0, _minimatch.default)(filename, glob, {
++  const targets = (0, _lodash.default)(parsers).keys().filter(glob => (0, _minimatch.minimatch)(filename, glob, {
+diff --git a/dist/special/gulp-load-plugins.js b/dist/special/gulp-load-plugins.js
+index 71aef8c..8d6194e 100644
+--- a/dist/special/gulp-load-plugins.js
++++ b/dist/special/gulp-load-plugins.js
+@@ -9 +9 @@ var _lodash = _interopRequireDefault(require("lodash"));
+-var _minimatch = _interopRequireDefault(require("minimatch"));
++var _minimatch = require("minimatch");
+@@ -18 +18 @@ function getPluginLookup(deps) {
+-  const lookup = (0, _lodash.default)(deps).filter(dep => patterns.some(pattern => (0, _minimatch.default)(dep, pattern))).map(dep => {
++  const lookup = (0, _lodash.default)(deps).filter(dep => patterns.some(pattern => (0, _minimatch.minimatch)(dep, pattern))).map(dep => {

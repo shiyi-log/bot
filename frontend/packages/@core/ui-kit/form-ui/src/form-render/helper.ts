@@ -1,55 +1,54 @@
-import type {
-  AnyZodObject,
-  ZodDefault,
-  ZodEffects,
-  ZodNumber,
-  ZodString,
-  ZodTypeAny,
-} from 'zod';
+import type { TypedSchema } from 'vee-validate';
 
-import { isObject, isString } from '@vben-core/shared/utils';
+import { isObject } from '@vben-core/shared/utils';
 
-/**
- * Get the lowest level Zod type.
- * This will unpack optionals, refinements, etc.
- */
-export function getBaseRules<
-  ChildType extends AnyZodObject | ZodTypeAny = ZodTypeAny,
->(schema: ChildType | ZodEffects<ChildType>): ChildType | null {
-  if (!schema || isString(schema)) return null;
-  if ('innerType' in schema._def)
-    return getBaseRules(schema._def.innerType as ChildType);
+import { ZodDefault, ZodPipe, ZodPrefault, ZodTransform, ZodType } from 'zod';
 
-  if ('schema' in schema._def)
-    return getBaseRules(schema._def.schema as ChildType);
-
-  return schema as ChildType;
+export function unwrapRule(schema: ZodType): ZodType {
+  if ('innerType' in schema.def && schema.def.innerType instanceof ZodType) {
+    return schema.def.innerType;
+  }
+  return schema;
 }
 
-/**
- * Search for a "ZodDefault" in the Zod stack and return its value.
- */
-export function getDefaultValueInZodStack(schema: ZodTypeAny): any {
-  if (!schema || isString(schema)) {
-    return;
+function getInnerRule(schema: ZodType): ZodType {
+  if (schema instanceof ZodPipe) {
+    const innerRule =
+      schema.in instanceof ZodTransform ? schema.out : schema.in;
+    return innerRule instanceof ZodType ? innerRule : schema;
   }
-  const typedSchema = schema as unknown as ZodDefault<ZodNumber | ZodString>;
+  return unwrapRule(schema);
+}
 
-  if (typedSchema._def.typeName === 'ZodDefault')
-    return typedSchema._def.defaultValue();
+export function getBaseRules(schema: ZodType): ZodType {
+  const innerRule = getInnerRule(schema);
+  return innerRule === schema ? schema : getBaseRules(innerRule);
+}
 
-  if ('innerType' in typedSchema._def) {
-    return getDefaultValueInZodStack(
-      typedSchema._def.innerType as unknown as ZodTypeAny,
-    );
+export function getDefaultValueInZodStack(schema: ZodType): unknown {
+  if (schema instanceof ZodDefault || schema instanceof ZodPrefault) {
+    return schema.def.defaultValue;
   }
-  if ('schema' in typedSchema._def) {
-    return getDefaultValueInZodStack(
-      (typedSchema._def as any).schema as ZodTypeAny,
-    );
-  }
+  const innerRule = getInnerRule(schema);
+  return innerRule === schema
+    ? undefined
+    : getDefaultValueInZodStack(innerRule);
+}
 
-  return undefined;
+export function toFieldSchema(schema: ZodType): TypedSchema<unknown> {
+  return {
+    __type: 'VVTypedSchema',
+    describe: () => ({ exists: true, required: !schema.isOptional() }),
+    async parse(value) {
+      const result = await schema.safeParseAsync(value);
+      if (result.success) {
+        return { errors: [], value: result.data };
+      }
+      return {
+        errors: [{ errors: result.error.issues.map(({ message }) => message) }],
+      };
+    },
+  };
 }
 
 export function isEventObjectLike(obj: any) {

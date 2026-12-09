@@ -46,7 +46,12 @@ const formSchema = computed((): VbenFormSchema[] => {
         rules(values) {
           const { password } = values;
           return z
-            .string({ required_error: $t('authentication.passwordTip') })
+            .string({
+              error: ({ input }) =>
+                input === undefined
+                  ? $t('authentication.passwordTip')
+                  : undefined,
+            })
             .min(1, { message: $t('authentication.passwordTip') })
             .refine((value) => value === password, {
               message: $t('authentication.confirmPasswordTip'),

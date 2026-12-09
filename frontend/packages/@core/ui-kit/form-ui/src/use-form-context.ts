@@ -1,4 +1,4 @@
-import type { ZodRawShape } from 'zod';
+import type { ZodType } from 'zod';
 
 import type { ComputedRef } from 'vue';
 
@@ -47,7 +47,7 @@ export function useFormInitial(
   function generateInitialValues() {
     const initialValues: Record<string, any> = {};
 
-    const zodObject: ZodRawShape = {};
+    const zodObject: Record<string, ZodType> = {};
     (unref(props).schema || []).forEach((item) => {
       if (Reflect.has(item, 'defaultValue')) {
         set(initialValues, item.fieldName, item.defaultValue);
@@ -70,22 +70,22 @@ export function useFormInitial(
     return mergeWithArrayOverride(initialValues, zodDefaults);
   }
   // 自定义默认值提取逻辑
-  function getCustomDefaultValue(rule: any): any {
+  function getCustomDefaultValue(rule: unknown): unknown {
     if (rule instanceof ZodString) {
       return ''; // 默认为空字符串
     } else if (rule instanceof ZodNumber) {
       return null; // 默认为 null（避免显示 0）
     } else if (rule instanceof ZodObject) {
       // 递归提取嵌套对象的默认值
-      const defaultValues: Record<string, any> = {};
+      const defaultValues: Record<string, unknown> = {};
       for (const [key, valueSchema] of Object.entries(rule.shape)) {
         defaultValues[key] = getCustomDefaultValue(valueSchema);
       }
       return defaultValues;
     } else if (rule instanceof ZodIntersection) {
       // 对于交集类型，从schema 提取默认值
-      const leftDefaultValue = getCustomDefaultValue(rule._def.left);
-      const rightDefaultValue = getCustomDefaultValue(rule._def.right);
+      const leftDefaultValue = getCustomDefaultValue(rule.def.left);
+      const rightDefaultValue = getCustomDefaultValue(rule.def.right);
 
       // 如果左右两边都能提取默认值，合并它们
       if (

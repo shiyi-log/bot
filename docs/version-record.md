@@ -1,5 +1,20 @@
 # 版本记录
 
+## 未发布
+
+### 依赖安全更新
+
+2026-12-10 以 `main` 的 `72fba68` 为基线，逐条检查直接依赖范围与锁文件中的所有版本。更新后，Python 的 22 条告警和前端的 245 条告警均无受影响版本命中。另用 npm registry 执行 `pnpm audit`，结果为 0 条告警。[GitHub Dependabot 告警](https://github.com/shiyi-log/bot/security/dependabot)
+
+- `uv.lock` 的 SHA-256 为 `bc96edca4b58bab928a263a426d486b4e8d3b84945ed8c4bd783142bc9413557`。
+- `frontend/pnpm-lock.yaml` 的 SHA-256 为 `23996549ad279e0a128b998ce99f4f3fcc7617d80282f56512eb8d6cfd34a14a`。
+
+后端锁定 Django REST Framework 3.18.3、`cryptography` 50.0.2 和 `pyasn1` 0.6.5。前端统一更新 Vue、Vue I18n 和 Tiptap 相关依赖，并适配 Zod 4 的字段校验、错误提示和默认值。新版 `tar` 要求 Node.js 22 或更高版本，前端支持 Node.js 22.x（22.18 起）和 24.x。Intel Mac 安装 `cryptography` 需要从源码构建。
+
+本地通过 213 项 Django 应用测试、32 项部署测试、18 项发行工具测试、系统检查和迁移漂移检查。使用 Node.js 22.22.0 和 pnpm 10.33.0 通过冻结安装、41 项 Vben 管理流程和表单定向测试、类型检查、生产构建及 VitePress 构建。Docker 的 `version-ui` 构建目标通过。全量前端单元测试有一项偏好设置快照失败，已在基线复现。
+
+本次无需新增数据库迁移。应用程序回退可撤销本次提交并按原锁文件重建，对应依赖漏洞会重新暴露。
+
 ## v0.8.3 - 2026-12-10
 
 ### Telegram 模块按钮

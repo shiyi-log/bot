@@ -20,7 +20,7 @@
 
 ## 技术栈
 
-- 后端：Python 3.11+、Django 5.2、Django REST Framework 3.16、django-filter、SQLite（默认数据库）
+- 后端：Python 3.11+、Django 5.2、Django REST Framework 3.18、django-filter、SQLite（默认数据库）
 - Telegram：Telegram Bot API（自研只读 HTTP transport）、Telethon 1.43+（个人账号登录，独立开关控制）
 - TRON：TRONGrid HTTP API，只读查询账户余额、Energy/Bandwidth 资源、交易和区块事件；使用 Python 标准库 `urllib`，不执行签名、转账、授权或支付
 - 安全与配置：`cryptography`/Fernet 加密机器人令牌和 Telegram 账号敏感字段，`python-dotenv` 加载本地环境变量
@@ -135,7 +135,9 @@ uv run python manage.py check
 uv run python manage.py makemigrations --check --dry-run
 cd frontend
 pnpm --filter @vben/web-antd typecheck
-pnpm exec vitest run apps/web-antd/src/views/telegram apps/web-antd/src/api/bot-api-error.test.ts
+pnpm exec vitest run apps/web-antd/src/views/telegram \
+  apps/web-antd/src/api/bot-api-error.test.ts \
+  packages/@core/ui-kit/form-ui/__tests__
 pnpm --filter @vben/web-antd build
 ```
 
