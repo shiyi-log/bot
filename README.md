@@ -14,6 +14,7 @@
 - TRON 资源变动、授权变动和账户权限变动提醒流；管理页支持类型筛选、搜索、分页和前后快照查看
 - Vben 机器人、按钮、用户、群组、群组成员、TRON 地址和运行设置页面
 - Vben Telegram 账号管理页：手机号、验证码、二级密码三步登录，续登、状态检查、搜索和本地删除
+- Docker 托管实例从 Fuwu 在线升级或回退，切换前备份 SQLite，目标启动失败时自动恢复
 - 独立 Telegram/TRON 命令默认关闭真实网络访问，本地普通 Run 恢复已启用且有可用令牌的机器人轮询
 - 项目专属技能：`skills/telegram-tron-bot/`
 
@@ -115,6 +116,8 @@ TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设�
 ## 开发与维护
 
 新增功能和提交评审遵循 [项目开发规范](docs/development-standards.md)。现有代码的审查结果、改造顺序和验收条件见 [重构计划](docs/refactor-plan.md)。涉及 API 的变更同步更新 [后端 API 契约](docs/backend-api.md) 和前端调用。
+
+Docker 部署及版本切换见 [在线升级与版本回退](docs/managed-deployment.md)。
 
 ## 验证
 

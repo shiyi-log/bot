@@ -1,0 +1,218 @@
+import sqlite3
+import unittest
+from contextlib import closing, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from bot_deploy.releases import Release
+from bot_deploy.runtime import WORKER_RETRY_SECONDS, Runtime, RuntimeFailure
+from bot_deploy.state import State
+from bot_deploy.supervisor import Supervisor, snapshot
+
+PREVIOUS = Release("0.8.1", "1" * 40, "1" * 64)
+CANDIDATE = Release("0.8.2", "2" * 40, "2" * 64)
+
+
+class FakeSource:
+    def __init__(self):
+        self.stable = PREVIOUS
+        self.downloads = []
+
+    def latest(self):
+        return self.stable
+
+    def versions(self):
+        return [CANDIDATE, PREVIOUS]
+
+    def materialize(self, release, target):
+        target.mkdir()
+        self.downloads.append(release.version)
+
+
+class FakeRuntime:
+    def __init__(self, database):
+        self.database = database
+        self.web_version = None
+        self.worker_version = None
+        self.fail_health_for = None
+        self.migrations = []
+
+    def install(self, release):
+        (release / ".venv").mkdir()
+
+    def migrate(self, release, action):
+        assert self.web_version is None and self.worker_version is None
+        self.migrations.append((release.name, action))
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            if action == "install":
+                connection.execute("CREATE TABLE bots (name TEXT PRIMARY KEY)")
+            if release.name == self.fail_health_for:
+                connection.execute("CREATE TABLE failed_migration (name TEXT)")
+                connection.execute("DELETE FROM bots")
+                connection.execute("INSERT INTO bots VALUES ('candidate-only')")
+
+    def start_web(self, release):
+        assert self.web_version is None
+        self.web_version = release.name
+        if release.name == self.fail_health_for:
+            raise RuntimeFailure("HTTP 健康检查失败。")
+
+    def start_workers(self, release):
+        assert self.web_version == release.name and self.worker_version is None
+        self.worker_version = release.name
+
+    def stop(self):
+        self.web_version = None
+        self.worker_version = None
+
+
+class SupervisorTests(unittest.TestCase):
+    def setUp(self):
+        working = TemporaryDirectory()
+        self.addCleanup(working.cleanup)
+        self.enterContext(patch.dict("os.environ", {"BOT_INITIAL_VERSION": ""}))
+        self.enterContext(redirect_stdout(StringIO()))
+        self.state = State(Path(working.name))
+        self.state.initialize()
+        self.runtime = FakeRuntime(self.state.database)
+        self.source = FakeSource()
+        self.supervisor = Supervisor(self.state, self.source, self.runtime)
+        self.supervisor.open_current()
+        self.add_bot("before-upgrade")
+        self.source.stable = CANDIDATE
+
+    def add_bot(self, name):
+        with closing(sqlite3.connect(self.state.database)) as connection, connection:
+            connection.execute("INSERT INTO bots VALUES (?)", [name])
+
+    def bot_names(self, database=None):
+        with closing(sqlite3.connect(database or self.state.database)) as connection:
+            return [name for (name,) in connection.execute("SELECT name FROM bots ORDER BY name")]
+
+    def assert_running(self, version):
+        self.assertEqual(self.state.current_version(), version)
+        self.assertEqual(self.runtime.web_version, version)
+        self.assertEqual(self.runtime.worker_version, version)
+        self.assertIsNone(self.state.journal())
+
+    def queue_upgrade(self):
+        return self.state.enqueue("upgrade", PREVIOUS.version, CANDIDATE.version)
+
+    def test_upgrade_then_rollback_preserves_writes_made_at_both_versions(self):
+        upgrade = self.queue_upgrade()
+        self.supervisor.process(upgrade)
+        self.assert_running(CANDIDATE.version)
+        self.assertEqual(self.state.job().status, "succeeded")
+        self.assertEqual(self.bot_names(self.supervisor.backup_path(upgrade)), ["before-upgrade"])
+
+        self.add_bot("after-upgrade")
+        rollback = self.state.enqueue("rollback", CANDIDATE.version, PREVIOUS.version)
+        self.supervisor.process(rollback)
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "succeeded")
+        self.assertEqual(self.bot_names(), ["after-upgrade", "before-upgrade"])
+        self.assertEqual(self.bot_names(self.supervisor.backup_path(rollback)), self.bot_names())
+        self.assertEqual(self.source.downloads, [PREVIOUS.version, CANDIDATE.version])
+        self.assertEqual(self.runtime.migrations, [
+            (PREVIOUS.version, "install"), (CANDIDATE.version, "upgrade"), (PREVIOUS.version, "rollback"),
+        ])
+
+    def test_failed_target_health_restores_source_database_and_starts_old_workers(self):
+        self.runtime.fail_health_for = CANDIDATE.version
+        self.supervisor.process(self.queue_upgrade())
+
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertIn("HTTP 健康检查失败", self.state.job().message)
+        self.assertEqual(self.bot_names(), ["before-upgrade"])
+        with closing(sqlite3.connect(self.state.database)) as connection:
+            self.assertIsNone(connection.execute(
+                "SELECT name FROM sqlite_master WHERE name = 'failed_migration'"
+            ).fetchone())
+
+    def interrupted_switch(self):
+        job = self.queue_upgrade()
+        self.state.mark(job, "preparing")
+        self.supervisor.prepare(CANDIDATE)
+        self.state.mark(job, "switching")
+        self.runtime.stop()
+        snapshot(self.state.database, self.supervisor.backup_path(job))
+        self.state.write_journal({"job_id": job.id})
+        self.state.activate(CANDIDATE.version)
+        self.add_bot("candidate-only")
+        return job
+
+    def test_restart_during_switch_replays_restore_and_clears_journal(self):
+        self.interrupted_switch()
+        self.supervisor.open_current()
+
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertEqual(self.bot_names(), ["before-upgrade"])
+
+    def test_restart_after_success_but_before_journal_removal_keeps_target_database(self):
+        job = self.interrupted_switch()
+        self.state.mark(job, "succeeded")
+        self.supervisor.open_current()
+
+        self.assert_running(CANDIDATE.version)
+        self.assertEqual(self.state.job().status, "succeeded")
+        self.assertEqual(self.bot_names(), ["before-upgrade", "candidate-only"])
+
+    def test_restart_after_failure_but_before_journal_removal_keeps_source_database(self):
+        job = self.interrupted_switch()
+        self.supervisor.restore_source(job)
+        self.state.mark(job, "failed", "恢复完成")
+        self.runtime.stop()
+        self.supervisor.open_current()
+
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertEqual(self.state.job().message, "恢复完成")
+        self.assertEqual(self.bot_names(), ["before-upgrade"])
+
+    def test_source_changed_between_confirmation_and_worker_fetch(self):
+        job = self.queue_upgrade()
+        self.source.stable = PREVIOUS
+        self.supervisor.process(job)
+
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertIn("稳定渠道已变化", self.state.job().message)
+        self.assertEqual(self.bot_names(), ["before-upgrade"])
+        self.assertEqual(list(self.state.backups.iterdir()), [])
+
+
+class RuntimeWorkerTests(unittest.TestCase):
+    def test_disabled_network_never_starts_background_commands(self):
+        with (
+            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0", "ENABLE_TRON_NETWORK": "0"}),
+            patch.object(Runtime, "spawn") as spawn,
+        ):
+            runtime = Runtime(Path("/bot/data/db.sqlite3"))
+            runtime.start_workers(Path("/bot/releases/0.8.1"))
+            runtime.maintain_workers()
+        spawn.assert_not_called()
+
+    def test_exited_worker_restarts_after_delay_without_touching_healthy_siblings(self):
+        release = Path("/bot/releases/0.8.1")
+        monitor = Mock()
+        monitor.poll.return_value = 1
+        scanner = Mock()
+        scanner.poll.return_value = None
+        with (
+            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0", "ENABLE_TRON_NETWORK": "1"}),
+            patch.object(Runtime, "spawn", side_effect=[monitor, scanner, Mock()]) as spawn,
+            patch("bot_deploy.runtime.monotonic", return_value=0) as clock,
+            redirect_stdout(StringIO()),
+        ):
+            runtime = Runtime(Path("/bot/data/db.sqlite3"))
+            runtime.start_workers(release)
+            runtime.maintain_workers()
+            self.assertEqual(spawn.call_count, 2)
+            clock.return_value = WORKER_RETRY_SECONDS
+            runtime.maintain_workers()
+        self.assertEqual(spawn.call_count, 3)
+        spawn.assert_called_with(release, "manage.py", "monitor_tron")

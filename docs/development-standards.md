@@ -15,7 +15,7 @@
 | Telegram 中间件 | `botcore/middleware/` | 组装轮询更新和回复计划处理链，管理两条链的默认顺序。 |
 | 运行日志 | `botcore/runtime_logging/` | 格式化事件，提供脱敏和警告限频。事件名由发出事件的业务或运行入口维护。 |
 | 常驻任务及启动 | `botcore/management/commands/`、`run.py`、`scripts/start-dev.sh` | 命令处理参数、启停、调度与控制台输出。使用原有业务服务。脚本负责本地进程与端口。 |
-| Vben 管理页 | `frontend/apps/web-antd/` | 现有菜单从 `src/router/routes/modules/admin.ts` 注册，请求与 DTO 放 `src/api/`，业务页面放对应功能目录。页面负责编排交互，功能私有的组件和组合函数与页面同目录。 |
+| Vben 管理页 | `frontend/apps/web-antd/` | 通用菜单使用 `src/router/routes/modules/admin.ts`，独立模块在 `src/router/routes/index.ts` 显式注册。请求与 DTO 放 `src/api/`，业务页面和私有组件放对应功能目录。 |
 
 ## 扩展入口
 

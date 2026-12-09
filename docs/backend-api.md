@@ -4,6 +4,15 @@ Base path: `/api/`. JSON is used for request and response bodies. The router, do
 
 This starter currently uses DRF's `AllowAny` permission so a newly generated Vben frontend can be integrated immediately. A production deployment must replace it with the project's authentication and authorization policy.
 
+## Managed Docker deployment
+
+- `GET /deployment-health/` checks that the running release can query the shared SQLite database. It returns `200` with `{version, status: "ok"}` or `503` when unavailable. Responses disable caching.
+- `GET /api/deployment/` returns `authenticated`, `csrf_token`, `current_version`, `upgrade_version`, `rollback_versions`, `upgrade_error`, `rollback_error`, and `job`. Requests without a Django superuser session receive `authenticated=false`, a fresh CSRF token, and empty deployment fields. Authenticated callers receive the installed version, Fuwu targets, and the most recent job. Fuwu errors are independent for the two target lists.
+- `POST /api/deployment/session/` accepts JSON `{username, password}` and returns `200` with a rotated `csrf_token` after establishing a Django superuser session. Invalid credentials or insufficient privileges return `403`. `DELETE /api/deployment/session/` ends the session and returns `204`.
+- `GET /api/deployment/jobs/` returns `{current_version, job}` for authenticated polling without calling Fuwu. `POST /api/deployment/jobs/` accepts JSON `{action, source_version, target_version, confirm: true}` and returns `202` with `{job}` after queueing. Invalid input returns `400`, an absent session returns `401`, insufficient privileges or invalid CSRF returns `403`, and a stale source version, invalid target direction, or active job returns `409`. While switching, the managed server can briefly return `503` with `Retry-After` outside the health endpoint.
+
+Send the returned `csrf_token` as `X-CSRFToken` with the same-origin session cookie on mutations, including login and logout. Job records contain `id`, `action`, `source_version`, `target_version`, `status`, and `message`. Statuses are `queued`, `preparing`, `switching`, `succeeded`, and `failed`. The Docker control process owns artifact verification, migration checks and recovery. See [managed deployment](managed-deployment.md) for setup and data boundaries.
+
 ## Dashboard
 
 `GET /api/dashboard/summary/`
