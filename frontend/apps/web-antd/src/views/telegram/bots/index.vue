@@ -33,27 +33,31 @@ import { useLatestList } from '../use-latest-list';
 import BotEditorModal from './bot-editor-modal.vue';
 import { tokenStatus } from './credential-status';
 import { useBotEnabled } from './use-bot-enabled';
+import { useBotListAutoRefresh } from './use-bot-list-auto-refresh';
 
 const router = useRouter();
 const editorModal = useTemplateRef('editorModal');
 const keyword = shallowRef('');
+const appliedKeyword = shallowRef('');
 const enabledFilter = shallowRef<'disabled' | 'enabled'>();
 const {
+  cancelRefresh,
   items,
   load: loadData,
   loading,
   pagination,
+  refresh,
 } = useLatestList(
-  (params) =>
+  (params, signal) =>
     getTelegramBotsApi(
       {
         ...params,
         enabled: enabledFilter.value
           ? enabledFilter.value === 'enabled'
           : undefined,
-        search: keyword.value.trim(),
+        search: appliedKeyword.value,
       },
-      { pageHandlesError: true },
+      { pageHandlesError: true, signal },
     ),
   {
     onError: (error) =>
@@ -164,6 +168,7 @@ function openButtons(id: number) {
 }
 
 function search() {
+  appliedKeyword.value = keyword.value.trim();
   pagination.page = 1;
   loadData();
 }
@@ -171,8 +176,7 @@ function search() {
 function resetFilters() {
   keyword.value = '';
   enabledFilter.value = undefined;
-  pagination.page = 1;
-  loadData();
+  search();
 }
 
 function handleTableChange(next: TablePaginationConfig) {
@@ -186,6 +190,7 @@ function formatDate(value: string) {
 }
 
 onMounted(loadData);
+useBotListAutoRefresh(refresh, cancelRefresh);
 </script>
 
 <template>
@@ -259,9 +264,19 @@ onMounted(loadData);
                 <MessageSquareCode :size="16" aria-hidden="true" />
               </span>
               <span class="bot-identity-text">
-                <strong :title="record.name">{{ record.name }}</strong>
+                <strong :title="record.telegram_name || record.name">
+                  {{ record.telegram_name || record.name }}
+                </strong>
                 <span v-if="record.username" :title="`@${record.username}`">
                   @{{ record.username }}
+                </span>
+                <span
+                  v-if="
+                    record.telegram_name && record.telegram_name !== record.name
+                  "
+                  :title="`本地名称 ${record.name}`"
+                >
+                  本地名称 {{ record.name }}
                 </span>
               </span>
             </div>

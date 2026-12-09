@@ -1,0 +1,169 @@
+"""分派 Telegram 模块按钮并生成对应的会话回复。"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
+
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+from django.utils.crypto import constant_time_compare, salted_hmac
+
+from botcore.bot.admin_operations import clone_bot
+from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
+from botcore.middleware.welcome import build_reply_markup, render_welcome
+from botcore.models import TelegramBot, TelegramBotButton, TelegramModuleClone, TronAddress
+from botcore.tron.addresses import is_valid_tron_address
+
+if TYPE_CHECKING:
+    from botcore.bot.updates import Reply
+
+
+CLONE_SIGNATURE_LENGTH = 22
+MODULE_CALLBACK_PATTERN = re.compile(
+    r"module:([1-9][0-9]{0,18}):(tron_monitor|welcome|clone)"
+    rf"(?::confirm:([0-9a-f]{{{CLONE_SIGNATURE_LENGTH}}}))?",
+)
+MONITOR_PROMPT = "发送 /monitor TRON地址，查询这个地址已保存的监控快照。"
+
+
+@dataclass(frozen=True)
+class ButtonCallback:
+    """关联到 Telegram 消息的模块按钮回调。"""
+
+    callback_id: str
+    sender: dict[str, Any]
+    chat: dict[str, Any]
+    button_id: int
+    module: str
+    confirmation: str | None
+
+    @property
+    def chat_id(self) -> int:
+        return self.chat["id"]
+
+
+def parse_button_callback(update: dict[str, Any]) -> ButtonCallback | None:
+    """解析受支持的按钮回调并校验发送者和会话标识。"""
+    query = update.get("callback_query")
+    if not isinstance(query, dict):
+        return None
+    callback_id = query.get("id")
+    sender = query.get("from")
+    message = query.get("message")
+    data = query.get("data")
+    if (
+        not isinstance(callback_id, str) or not callback_id
+        or not isinstance(sender, dict) or not is_valid_update_id(sender.get("id"))
+        or sender.get("is_bot") is True or not isinstance(message, dict)
+        or not isinstance(data, str)
+    ):
+        return None
+    chat = message.get("chat")
+    if not isinstance(chat, dict) or chat.get("type") not in ("private", "group", "supergroup"):
+        return None
+    chat_id = chat.get("id")
+    if type(chat_id) is not int or not 0 < abs(chat_id) <= MAX_TELEGRAM_IDENTIFIER:
+        return None
+    match = MODULE_CALLBACK_PATTERN.fullmatch(data)
+    if match is None:
+        return None
+    identifier, module, confirmation = match.groups()
+    button_id = int(identifier)
+    if not is_valid_update_id(button_id) or (confirmation and module != TelegramBotButton.Module.CLONE):
+        return None
+    return ButtonCallback(callback_id, sender, chat, button_id, module, confirmation)
+
+
+def _clone_signature(button: TelegramBotButton, telegram_user_id: int) -> str:
+    # 签名绑定来源机器人、按钮和用户，并给 Telegram 的回调字节上限留出空间。
+    binding = f"{button.bot_id}:{button.pk}:{telegram_user_id}"
+    digest = salted_hmac("botcore.telegram-module-clone-confirmation", binding, algorithm="sha256").hexdigest()
+    return digest[:CLONE_SIGNATURE_LENGTH]
+
+
+def _create_module_clone(source: TelegramBot, telegram_user_id: int) -> bool:
+    """同一用户重复请求同一来源机器人时只创建一个停用副本。"""
+    requests = TelegramModuleClone.objects.filter(source=source, telegram_user_id=telegram_user_id)
+    if requests.exists():
+        return False
+    try:
+        with transaction.atomic():
+            clone = clone_bot(source, requested_name="", requested_env_var="")
+            TelegramModuleClone.objects.create(source=source, telegram_user_id=telegram_user_id, clone=clone)
+    except IntegrityError:
+        # 先回滚竞争失败时创建的副本，再读回成功的请求。其他写入失败交给轮询重试。
+        if requests.exists():
+            return False
+        raise
+    return True
+
+
+def _reply(callback: ButtonCallback, text: str, reply_markup: dict[str, Any] | None = None) -> list[Reply]:
+    return [{"chat_id": callback.chat_id, "text": text, "reply_markup": reply_markup}]
+
+
+def module_replies(callback: ButtonCallback, bot: TelegramBot) -> list[Reply]:
+    """按机器人的当前配置验证按钮并生成模块回复。"""
+    button = TelegramBotButton.objects.select_related("bot").filter(
+        pk=callback.button_id, bot_id=bot.pk, bot__enabled=True, module=callback.module, enabled=True,
+    ).first()
+    if button is None or button.module not in TelegramBotButton.Module.values:
+        return _reply(callback, "这个按钮已失效。发送 /start 获取当前菜单。")
+
+    source = button.bot
+    if button.module == TelegramBotButton.Module.WELCOME:
+        if not source.welcome_enabled:
+            return _reply(callback, "欢迎消息已停用。")
+        welcome = render_welcome(source.welcome_message, callback.sender, callback.chat)
+        return _reply(callback, welcome, build_reply_markup(source))
+
+    if callback.chat["type"] != "private" or callback.chat_id != callback.sender["id"]:
+        return _reply(callback, "请在机器人私聊中使用此功能。")
+    if button.module == TelegramBotButton.Module.TRON_MONITOR:
+        return _reply(callback, MONITOR_PROMPT)
+    if not source.clone_enabled:
+        return _reply(callback, "该机器人已停用克隆功能。")
+    telegram_user_id = callback.sender["id"]
+    signature = _clone_signature(button, telegram_user_id)
+    if callback.confirmation is None:
+        confirmation = f"module:{button.pk}:{button.module}:confirm:{signature}"
+        return _reply(callback, "确认创建一个默认停用的机器人副本？", {
+            "inline_keyboard": [[{"text": "确认克隆", "callback_data": confirmation}]],
+        })
+    if not constant_time_compare(callback.confirmation, signature):
+        return _reply(callback, "克隆确认无效，请重新点击机器人克隆按钮。")
+    if not _create_module_clone(source, telegram_user_id):
+        return _reply(callback, "你已创建过这个机器人的副本。")
+    return _reply(callback, "机器人副本已创建，默认停用。请联系管理员配置令牌和启用副本。")
+
+
+def monitor_address_reply(raw_text: str, bot: TelegramBot, chat_type: str) -> str:
+    """只读查询用户明确输入的 TRON 地址的监控余额。"""
+    if chat_type != "private":
+        return "请在机器人私聊中查询地址监控。"
+    if not TelegramBotButton.objects.filter(
+        bot_id=bot.pk, bot__enabled=True, module=TelegramBotButton.Module.TRON_MONITOR, enabled=True,
+    ).exists():
+        return "此机器人未启用地址监控查询。"
+
+    arguments = raw_text.split(maxsplit=1)
+    if len(arguments) < 2:
+        return MONITOR_PROMPT
+    address = arguments[1].strip()
+    if not is_valid_tron_address(address):
+        return "请输入有效的 TRON 地址，格式为 /monitor TRON地址。"
+
+    snapshot = TronAddress.objects.filter(address=address, enabled=True).values(
+        "status", "balance_sun", "usdt_balance_sun", "last_checked_at",
+    ).first()
+    if snapshot is None:
+        return "该地址目前没有可查询的监控记录。"
+    if snapshot["status"] != TronAddress.Status.OK or snapshot["last_checked_at"] is None:
+        return "该地址当前暂无可用的监控快照。"
+    balance = Decimal(snapshot["balance_sun"]).scaleb(-6)
+    usdt_balance = Decimal(snapshot["usdt_balance_sun"]).scaleb(-6)
+    checked_at = timezone.localtime(snapshot["last_checked_at"]).strftime("%Y-%m-%d %H:%M:%S %z")
+    return f"监控地址：{address}\nTRX：{balance:f}\nUSDT：{usdt_balance:f}\n快照时间：{checked_at}"

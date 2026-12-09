@@ -26,12 +26,12 @@ class TelegramBotSerializer(serializers.ModelSerializer):
     class Meta:
         model = TelegramBot
         fields = [
-            "id", "name", "username", "telegram_id", "token_env_var", "token", "enabled",
+            "id", "name", "telegram_name", "username", "telegram_id", "token_env_var", "token", "enabled",
             "welcome_enabled", "welcome_message", "clone_enabled", "credential_configured",
             "credential_source", "button_count",
             "clone_count", "cloned_from", "created_at", "updated_at",
         ]
-        read_only_fields = ["created_at", "updated_at"]
+        read_only_fields = ["telegram_name", "created_at", "updated_at"]
 
     def get_credential_configured(self, obj):
         return bool(obj.resolve_token())
@@ -77,10 +77,20 @@ class TelegramBotButtonSerializer(serializers.ModelSerializer):
     class Meta:
         model = TelegramBotButton
         fields = [
-            "id", "bot", "bot_name", "text", "url", "row", "position", "enabled",
+            "id", "bot", "bot_name", "text", "url", "module", "row", "position", "enabled",
             "created_at", "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
+
+    def validate(self, attrs):
+        """合并原值与更新值后校验按钮目标。"""
+        module = attrs.get("module", getattr(self.instance, "module", ""))
+        url = attrs.get("url", getattr(self.instance, "url", ""))
+        if module and url:
+            raise serializers.ValidationError({"url": "Clear the URL when choosing a module."})
+        if not module and not url:
+            raise serializers.ValidationError({"url": "Enter a URL or choose a module."})
+        return attrs
 
     def validate_row(self, value):
         if not 1 <= value <= 20:

@@ -15,6 +15,7 @@ export interface TelegramBot {
   id: number;
   name: string;
   telegram_id: null | number | string;
+  telegram_name?: null | string;
   token_env_var: null | string;
   updated_at: string;
   username: string;
@@ -49,12 +50,15 @@ export interface TelegramBotPayload {
   welcome_message: string;
 }
 
+export type TelegramBotButtonModule = '' | 'clone' | 'tron_monitor' | 'welcome';
+
 export interface TelegramBotButton {
   bot: number;
   bot_name: string;
   created_at: string;
   enabled: boolean;
   id: number;
+  module?: TelegramBotButtonModule;
   position: number;
   row: number;
   text: string;
@@ -65,6 +69,7 @@ export interface TelegramBotButton {
 export interface TelegramBotButtonPayload {
   bot: number;
   enabled: boolean;
+  module?: TelegramBotButtonModule;
   position: number;
   row: number;
   text: string;
@@ -76,11 +81,15 @@ export type TelegramButtonListQuery = TelegramBotListQuery & { bot?: number };
 
 export function getTelegramBotsApi(
   params: TelegramBotListQuery = {},
-  { pageHandlesError = false }: { pageHandlesError?: boolean } = {},
+  {
+    pageHandlesError = false,
+    signal,
+  }: { pageHandlesError?: boolean; signal?: AbortSignal } = {},
 ) {
   return requestBotApi<DrfPaginatedResponse<TelegramBot>>('/bots/', {
     pageHandlesError,
     params,
+    signal,
   });
 }
 

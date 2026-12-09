@@ -102,8 +102,15 @@ export function useBotEditor(onSaved: () => Promise<void>) {
 
     try {
       if (target) {
+        const { telegram_id, username, ...settings } = payload;
         await updateTelegramBotApi(target.id, {
-          ...payload,
+          ...settings,
+          ...(telegramId !== String(target.telegram_id ?? '') && {
+            telegram_id,
+          }),
+          ...(username !== target.username.trim().replace(/^@/, '') && {
+            username,
+          }),
           ...(form.enabled !== target.enabled && { enabled: form.enabled }),
         });
       } else {

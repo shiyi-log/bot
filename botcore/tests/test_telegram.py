@@ -1,4 +1,5 @@
 from datetime import timedelta
+from io import BytesIO
 from unittest.mock import patch
 from urllib.error import HTTPError
 from uuid import uuid4
@@ -58,6 +59,20 @@ class TelegramBotAPITransportTests(TestCase):
             with self.subTest(response=response), patch.object(transport, "_request", return_value=response):
                 with self.assertRaisesMessage(ValueError, "Invalid Telegram bot profile"):
                     transport.get_me()
+
+    def test_get_me_uses_a_shorter_timeout_than_polling_and_replies(self):
+        transport = TelegramBotAPITransport("123:synthetic-transport-token")
+        responses = [
+            BytesIO(b'{"ok": true, "result": {"id": 123, "is_bot": true, "first_name": "Test Bot"}}'),
+            BytesIO(b'{"ok": true, "result": []}'),
+            BytesIO(b'{"ok": true, "result": {}}'),
+        ]
+        with patch("botcore.bot.transport.urllib.request.urlopen", side_effect=responses) as open_url:
+            transport.get_me()
+            transport.get_updates(offset=None, timeout=30)
+            transport.send_message(42, "Reply")
+
+        self.assertEqual([request.kwargs["timeout"] for request in open_url.call_args_list], [10, 60, 60])
 
     def test_permanent_rejection_is_distinct_from_an_uncertain_failure(self):
         transport = TelegramBotAPITransport("1:fake-token-for-send-test")

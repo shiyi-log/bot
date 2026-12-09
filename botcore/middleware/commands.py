@@ -89,6 +89,16 @@ def _start_command(context: MessageContext) -> None:
     context.welcome_users = [context.message.sender, *context.welcome_users]
 
 
+@command_registry.register("/monitor")
+def _monitor_command(context: MessageContext) -> None:
+    """查询用户输入的地址已保存的公开快照。"""
+    from botcore.bot.button_modules import monitor_address_reply
+
+    message = context.message
+    text = monitor_address_reply(message.message["text"], context.bot, message.chat.get("type", ""))
+    context.replies.append({"chat_id": message.chat_id, "text": text, "reply_markup": None})
+
+
 def dispatch_middleware(context: MessageContext, next_handler: Handler) -> None:
     """Route the incoming command to its registered handler, then continue."""
     handler = command_registry.get(context.message.command)

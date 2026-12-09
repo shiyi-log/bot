@@ -9,7 +9,7 @@ from botcore.models import TelegramBot, TelegramBotButton
 def clone_bot(
     source: TelegramBot, *, requested_name: str, requested_env_var: str,
 ) -> TelegramBot:
-    """Copy a bot's welcome configuration and buttons in one transaction."""
+    """在同一事务内复制欢迎配置、链接按钮和模块按钮。"""
     with transaction.atomic():
         clone = TelegramBot.objects.create(
             name=requested_name or f"{source.name} 副本",
@@ -27,6 +27,7 @@ def clone_bot(
                 bot=clone,
                 text=button.text,
                 url=button.url,
+                module=button.module,
                 row=button.row,
                 position=button.position,
                 enabled=button.enabled,

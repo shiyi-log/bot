@@ -22,7 +22,7 @@ class TelegramReplyRejected(RuntimeError):
 
 
 class TelegramTransport(Protocol):
-    """Send replies and fetch updates through the Telegram Bot API."""
+    """收取 Telegram 更新、发送回复，以及确认按钮点击。"""
 
     def send_message(
         self,
@@ -32,6 +32,8 @@ class TelegramTransport(Protocol):
     ) -> None: ...
 
     def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]: ...
+
+    def answer_callback_query(self, callback_query_id: str) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,9 @@ class TelegramBotAPITransport:
 
     def _request(self, method: str, payload: dict[str, Any]) -> Any:
         data = urllib.parse.urlencode(payload).encode()
-        with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=60) as response:
+        # 资料查询和按钮确认共用轮询线程，缩短超时以减少对消息处理的等待。
+        timeout = 10 if method in {"getMe", "answerCallbackQuery"} else 60
+        with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=timeout) as response:
             body = json.load(response)
         if body.get("ok") is not True:
             if method == "sendMessage" and body.get("error_code") in (400, 403):
@@ -83,7 +87,10 @@ class TelegramBotAPITransport:
             raise
 
     def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]:
-        payload: dict[str, Any] = {"timeout": timeout, "allowed_updates": json.dumps(["message"])}
+        payload: dict[str, Any] = {
+            "timeout": timeout,
+            "allowed_updates": json.dumps(["message", "callback_query"]),
+        }
         if offset is not None:
             payload["offset"] = offset
         updates = self._request("getUpdates", payload)
@@ -93,6 +100,10 @@ class TelegramBotAPITransport:
         ):
             raise ValueError("Invalid Telegram update batch")
         return updates
+
+    def answer_callback_query(self, callback_query_id: str) -> None:
+        """确认按钮点击，让 Telegram 客户端结束等待动画。"""
+        self._request("answerCallbackQuery", {"callback_query_id": callback_query_id})
 
     def get_me(self) -> TelegramBotIdentity:
         profile = self._request("getMe", {})

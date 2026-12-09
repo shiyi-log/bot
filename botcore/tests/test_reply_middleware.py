@@ -114,7 +114,7 @@ class CommandRegistryTests(TestCase):
         self.assertIsNone(command_registry.get("/nope"))
 
     def test_supported_commands_cover_builtins(self):
-        self.assertEqual(command_registry.names(), {"/start", "/id", "/chatid"})
+        self.assertEqual(command_registry.names(), {"/start", "/id", "/chatid", "/monitor"})
 
 
 class WelcomeMiddlewareTests(TestCase):

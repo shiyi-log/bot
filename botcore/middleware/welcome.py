@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from botcore.middleware.base import Handler, MessageContext
+from botcore.models import TelegramBotButton
 
 if TYPE_CHECKING:
     from botcore.models import TelegramBot
@@ -32,14 +33,19 @@ def render_welcome(template: str, user: dict[str, Any], chat: dict[str, Any]) ->
 
 
 def build_reply_markup(bot: TelegramBot) -> dict[str, Any] | None:
-    """Build the inline keyboard markup from the bot's enabled buttons.
-
-    Returns ``None`` when the bot has no enabled buttons.
-    """
+    """按行构造链接与模块按钮，跳过已停用的功能。"""
     rows: dict[int, list[dict[str, str]]] = {}
     buttons = bot.buttons.filter(enabled=True).order_by("row", "position", "id")
     for button in buttons:
-        rows.setdefault(button.row, []).append({"text": button.text, "url": button.url})
+        if button.module:
+            if button.module == TelegramBotButton.Module.CLONE and not bot.clone_enabled:
+                continue
+            if button.module == TelegramBotButton.Module.WELCOME and not bot.welcome_enabled:
+                continue
+            destination = {"callback_data": f"module:{button.pk}:{button.module}"}
+        else:
+            destination = {"url": button.url}
+        rows.setdefault(button.row, []).append({"text": button.text, **destination})
     if not rows:
         return None
     return {"inline_keyboard": [rows[row] for row in sorted(rows)]}

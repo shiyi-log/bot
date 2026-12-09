@@ -1,5 +1,6 @@
 import os
 
+from django.core.exceptions import ValidationError
 from django.db import models
 
 from botcore.crypto import decrypt_text, encrypt_text
@@ -10,6 +11,7 @@ DEFAULT_WELCOME_MESSAGE = "欢迎 {first_name} 加入 {group_title}！"
 
 class TelegramBot(models.Model):
     name = models.CharField(max_length=128)
+    telegram_name = models.CharField(max_length=128, null=True, blank=True, editable=False)
     username = models.CharField(max_length=64, blank=True)
     telegram_id = models.BigIntegerField(null=True, blank=True, unique=True)
     token_env_var = models.CharField(max_length=64, unique=True, null=True, blank=True)
@@ -240,9 +242,15 @@ class BotSettings(models.Model):
 
 
 class TelegramBotButton(models.Model):
+    class Module(models.TextChoices):
+        TRON_MONITOR = "tron_monitor", "TRON 地址监控"
+        WELCOME = "welcome", "欢迎消息"
+        CLONE = "clone", "机器人克隆"
+
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="buttons")
     text = models.CharField(max_length=64)
-    url = models.URLField(max_length=500)
+    url = models.URLField(max_length=500, blank=True)
+    module = models.CharField(max_length=16, choices=Module.choices, blank=True, default="")
     row = models.PositiveSmallIntegerField(default=1)
     position = models.PositiveSmallIntegerField(default=1)
     enabled = models.BooleanField(default=True)
@@ -258,8 +266,28 @@ class TelegramBotButton(models.Model):
             ),
         ]
 
+    def clean(self) -> None:
+        """校验自定义链接和已有模块只能选择一种。"""
+        if bool(self.url) == bool(self.module):
+            raise ValidationError({"url": "Choose exactly one button destination."})
+
     def __str__(self) -> str:
         return f"{self.bot}: {self.text}"
+
+
+class TelegramModuleClone(models.Model):
+    """记录每个请求者通过模块为源机器人创建的唯一副本。"""
+
+    source = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="module_clone_requests")
+    telegram_user_id = models.PositiveBigIntegerField()
+    clone = models.OneToOneField(TelegramBot, on_delete=models.CASCADE, related_name="module_clone_request")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["source", "telegram_user_id"], name="unique_telegram_module_clone_request",
+            ),
+        ]
 
 
 class TronAddress(models.Model):
