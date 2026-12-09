@@ -21,9 +21,9 @@ jobs:
       - name: Close Inactive Issues
         uses: actions/stale@v9
         with:
-          days-before-stale: -1 # Issues and PR will never be flagged stale automatically.
-          stale-issue-label: needs-reproduction # Label that flags an issue as stale.
-          only-labels: needs-reproduction # Only process these issues
+          days-before-stale: -1 # 议题和 PR 不会自动标记为长期无活动。
+          stale-issue-label: needs-reproduction # 用来标记议题长期无活动的标签。
+          only-labels: needs-reproduction # 只处理带有此标签的议题
           days-before-issue-close: 3
           ignore-updates: true
           remove-stale-when-updated: false

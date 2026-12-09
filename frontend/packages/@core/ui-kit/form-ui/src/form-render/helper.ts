@@ -10,8 +10,8 @@ import type {
 import { isObject, isString } from '@vben-core/shared/utils';
 
 /**
- * Get the lowest level Zod type.
- * This will unpack optionals, refinements, etc.
+ * 获取最内层的 Zod 类型。
+ * 逐层解开可选类型、自定义校验等包装。
  */
 export function getBaseRules<
   ChildType extends AnyZodObject | ZodTypeAny = ZodTypeAny,
@@ -27,7 +27,7 @@ export function getBaseRules<
 }
 
 /**
- * Search for a "ZodDefault" in the Zod stack and return its value.
+ * 在嵌套的 Zod 类型中查找 ZodDefault 并返回其默认值。
  */
 export function getDefaultValueInZodStack(schema: ZodTypeAny): any {
   if (!schema || isString(schema)) {

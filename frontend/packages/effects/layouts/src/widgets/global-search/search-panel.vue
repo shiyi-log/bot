@@ -76,8 +76,8 @@ function search(searchKey: string) {
   activeIndex.value = 0;
 }
 
-// When the keyboard up and down keys move to an invisible place
-// the scroll bar needs to scroll automatically
+// 使用上下方向键将选中项移出可视区域时
+// 自动滚动以显示选中项
 function scrollIntoView() {
   const element = document.querySelector(
     `[data-search-item="${activeIndex.value}"]`,
@@ -88,7 +88,7 @@ function scrollIntoView() {
   }
 }
 
-// enter keyboard event
+// 处理回车键事件
 async function handleEnter() {
   if (searchResults.value.length === 0) {
     return;
@@ -111,7 +111,7 @@ async function handleEnter() {
   }
 }
 
-// Arrow key up
+// 处理向上方向键
 function handleUp() {
   if (searchResults.value.length === 0) {
     return;
@@ -123,7 +123,7 @@ function handleUp() {
   scrollIntoView();
 }
 
-// Arrow key down
+// 处理向下方向键
 function handleDown() {
   if (searchResults.value.length === 0) {
     return;
@@ -135,13 +135,13 @@ function handleDown() {
   scrollIntoView();
 }
 
-// close search modal
+// 关闭搜索弹窗
 function handleClose() {
   searchResults.value = [];
   emit('close');
 }
 
-// Activate when the mouse moves to a certain line
+// 鼠标移到某一行时选中该行
 function handleMouseenter(e: MouseEvent) {
   const index = (e.target as HTMLElement)?.dataset.index;
   activeIndex.value = Number(index);
@@ -213,12 +213,12 @@ onMounted(() => {
   if (searchHistory.value.length > 0) {
     searchResults.value = searchHistory.value;
   }
-  // enter search
+  // 按回车键确认选中项
   onKeyStroke('Enter', handleEnter);
-  // Monitor keyboard arrow keys
+  // 监听方向键
   onKeyStroke('ArrowUp', handleUp);
   onKeyStroke('ArrowDown', handleDown);
-  // esc close
+  // 按 Esc 键关闭搜索弹窗
   onKeyStroke('Escape', handleClose);
 });
 </script>

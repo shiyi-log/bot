@@ -97,7 +97,7 @@ export function downloadFileFromBlobPart({
 }
 
 /**
- * img url to base64
+ * 将图片 URL 转换为 Base64 编码
  * @param url
  */
 export function urlToBase64(url: string, mineType?: string): Promise<string> {

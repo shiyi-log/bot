@@ -53,7 +53,7 @@ const wrapperClass = computed(() => {
 
 provideFormRenderProps(props);
 
-// @ts-expect-error unused
+// @ts-expect-error 未使用
 const { isCalculated, keepFormItemIndex, wrapperRef } = useExpandable(props);
 
 const shapes = computed(() => {

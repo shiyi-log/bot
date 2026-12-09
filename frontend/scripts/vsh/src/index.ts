@@ -19,26 +19,26 @@ const COMMAND_DESCRIPTIONS = {
 } as const;
 
 /**
- * Initialize and run the CLI
+ * 初始化并运行命令行工具
  */
 async function main(): Promise<void> {
   try {
     const vsh = cac('vsh');
 
-    // Register commands
+    // 注册命令
     defineLintCommand(vsh);
     definePubLintCommand(vsh);
     defineCodeWorkspaceCommand(vsh);
     defineCheckCircularCommand(vsh);
     defineDepcheckCommand(vsh);
 
-    // Set up CLI
+    // 配置命令行接口
     vsh.usage('vsh <command> [options]');
     vsh.help();
     vsh.version(version);
 
-    // Parse arguments without auto-running to detect unknown commands
-    // Note: cac v7 removed EventEmitter; use matchedCommand after parse instead
+    // 解析参数时暂不自动执行命令，以便识别未知命令
+    // cac v7 已移除 EventEmitter，解析后通过 matchedCommand 获取匹配的命令
     vsh.parse(undefined, { run: false });
 
     if (!vsh.matchedCommand && vsh.args.length > 0) {
@@ -66,7 +66,7 @@ async function main(): Promise<void> {
   }
 }
 
-// Run the CLI
+// 运行命令行工具
 main().catch((error) => {
   consola.error(
     colors.red('Failed to start CLI:'),

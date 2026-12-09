@@ -1,13 +1,13 @@
-# For most projects, this workflow file will not need changing; you simply need
-# to commit it to your repository.
+# 大多数项目可以直接将此工作流文件提交到仓库，
+# 无需调整配置。
 #
-# You may wish to alter this file to override the set of languages analyzed,
-# or to provide custom queries or build logic.
+# 如需调整分析的语言范围，或提供自定义查询和构建逻辑，
+# 可修改此文件。
 #
-# ******** NOTE ********
-# We have attempted to detect the languages in your repository. Please check
-# the `language` matrix defined below to confirm you have the correct set of
-# supported CodeQL languages.
+# ******** 注意 ********
+# 此配置已尝试检测仓库使用的语言。请检查下方的
+# `language` 矩阵，确认其中列出的语言均受 CodeQL 支持，
+# 且覆盖需要分析的语言。
 #
 name: 'CodeQL'
 
@@ -23,21 +23,21 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     if: github.repository == 'vbenjs/vue-vben-admin'
-    # Runner size impacts CodeQL analysis time. To learn more, please see:
+    # 运行器规格会影响 CodeQL 分析耗时。详见以下文档。
     #   - https://gh.io/recommended-hardware-resources-for-running-codeql
     #   - https://gh.io/supported-runners-and-hardware-resources
-    #   - https://gh.io/using-larger-runners (GitHub.com only)
-    # Consider using larger runners or machines with greater resources for possible analysis time improvements.
+    #   - https://gh.io/using-larger-runners （仅限 GitHub.com）
+    # 可尝试选择资源更充足的运行器或主机，以缩短分析时间。
     runs-on: ${{ (matrix.language == 'swift' && 'macos-latest') || 'ubuntu-latest' }}
     timeout-minutes: ${{ (matrix.language == 'swift' && 120) || 360 }}
     permissions:
-      # required for all workflows
+      # 所有工作流均需要此权限
       security-events: write
 
-      # required to fetch internal or private CodeQL packs
+      # 获取内部或私有 CodeQL 查询包所需的权限
       packages: read
 
-      # only required for workflows in private repositories
+      # 仅私有仓库中的工作流需要此权限
       actions: read
       contents: read
 
@@ -47,37 +47,37 @@ jobs:
         include:
           - language: javascript-typescript
             build-mode: none
-        # CodeQL supports the following values keywords for 'language': 'c-cpp', 'csharp', 'go', 'java-kotlin', 'javascript-typescript', 'python', 'ruby', 'swift'
-        # Use `c-cpp` to analyze code written in C, C++ or both
-        # Use 'java-kotlin' to analyze code written in Java, Kotlin or both
-        # Use 'javascript-typescript' to analyze code written in JavaScript, TypeScript or both
-        # To learn more about changing the languages that are analyzed or customizing the build mode for your analysis,
-        # see https://docs.github.com/en/code-security/code-scanning/creating-an-advanced-setup-for-code-scanning/customizing-your-advanced-setup-for-code-scanning.
-        # If you are analyzing a compiled language, you can modify the 'build-mode' for that language to customize how
-        # your codebase is analyzed, see https://docs.github.com/en/code-security/code-scanning/creating-an-advanced-setup-for-code-scanning/codeql-code-scanning-for-compiled-languages
+        # CodeQL 的 'language' 支持以下取值：'c-cpp', 'csharp', 'go', 'java-kotlin', 'javascript-typescript', 'python', 'ruby', 'swift'
+        # 使用 `c-cpp` 分析 C 和 C++ 代码
+        # 使用 'java-kotlin' 分析 Java 和 Kotlin 代码
+        # 使用 'javascript-typescript' 分析 JavaScript 和 TypeScript 代码
+        # 更改分析语言或自定义构建模式的说明见
+        # https://docs.github.com/en/code-security/code-scanning/creating-an-advanced-setup-for-code-scanning/customizing-your-advanced-setup-for-code-scanning
+        # 分析编译型语言时，可调整该语言的 'build-mode' 来指定代码库的构建方式。详见
+        # https://docs.github.com/en/code-security/code-scanning/creating-an-advanced-setup-for-code-scanning/codeql-code-scanning-for-compiled-languages
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      # Initializes the CodeQL tools for scanning.
+      # 初始化扫描所需的 CodeQL 工具。
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
-          # If you wish to specify custom queries, you can do so here or in a config file.
-          # By default, queries listed here will override any specified in a config file.
-          # Prefix the list here with "+" to use these queries and those in the config file.
+          # 可在此处或配置文件中指定自定义查询。
+          # 默认情况下，此处的查询列表会覆盖配置文件中的列表。
+          # 在此处的列表前加上 "+"，即可同时使用两处的查询。
 
-          # For more details on CodeQL's query packs, refer to: https://docs.github.com/en/code-security/code-scanning/automatically-scanning-your-code-for-vulnerabilities-and-errors/configuring-code-scanning#using-queries-in-ql-packs
+          # CodeQL 查询包的详细说明见 https://docs.github.com/en/code-security/code-scanning/creating-an-advanced-setup-for-code-scanning/customizing-your-advanced-setup-for-code-scanning#using-queries-in-ql-packs
           # queries: security-extended,security-and-quality
 
-      # If the analyze step fails for one of the languages you are analyzing with
-      # "We were unable to automatically build your code", modify the matrix above
-      # to set the build mode to "manual" for that language. Then modify this step
-      # to build your code.
-      # ℹ️ Command-line programs to run using the OS shell.
-      # 📚 See https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
+      # 如果分析步骤针对某种语言报告无法自动构建代码
+      # （"We were unable to automatically build your code"），请将上方矩阵中该语言的
+      # 构建模式改为 "manual"，再在此步骤中
+      # 增加构建代码的命令。
+      # ℹ️ 命令由操作系统的 Shell 运行。
+      # 📚 详见 https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
       - if: matrix.build-mode == 'manual'
         shell: bash
         run: |

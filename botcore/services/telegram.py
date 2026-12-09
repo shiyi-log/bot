@@ -43,7 +43,7 @@ class TelegramReplyRejected(RuntimeError):
 
 
 class TelegramReplyInProgress(RuntimeError):
-    """Keep the polling offset before a reply owned by another worker."""
+    """其他工作单元持有回复发送权时，暂停推进该条更新的轮询 offset。"""
 
 
 class TelegramTransport(Protocol):
@@ -68,7 +68,7 @@ class TelegramBotAPITransport:
     def __init__(self, token: str, api_base: str = "https://api.telegram.org"):
         self.base_url = f"{api_base.rstrip('/')}/bot{token}"
         prefix, separator, _ = token.partition(":")
-        # The prefix is the public bot ID and remains stable through token replacement.
+        # 前缀是公开的机器人 ID，更换令牌后仍保持不变。
         self.telegram_bot_id = 0
         if separator and len(prefix) <= 19 and prefix.isascii() and prefix.isdecimal():
             bot_id = int(prefix)
@@ -315,7 +315,7 @@ def _plan_replies(
 def _record_update(
     message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int, update_id: int,
 ) -> tuple[TelegramUpdateReceipt, UpdateResult]:
-    # Telegram retains incoming updates for at most one day and can reuse IDs after a week of inactivity.
+    # Telegram 收到的更新最多保留一天，连续一周没有新更新后可能重用更新 ID。
     now = timezone.now()
     TelegramUpdateReceipt.objects.filter(bot=bot, created_at__lt=now - RECEIPT_RETENTION).filter(
         Q(send_lease_until__isnull=True) | Q(send_lease_until__lte=now),
@@ -351,7 +351,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
     owned = TelegramUpdateReceipt.objects.filter(pk=receipt.pk, send_lease_id=lease_id)
     replies_sent = 0
     try:
-        # Read after acquiring the lease in case a concurrent replay already made progress.
+        # 获取租约后再读取，以便纳入并发重放已记录的发送进度。
         pending = owned.values_list("pending_replies", flat=True).get()
         for index, reply in enumerate(pending, start=1):
             rejected_status = None
@@ -361,7 +361,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
                 rejected_status = exc.status_code
             else:
                 replies_sent += 1
-            # A crash between sendMessage and this write leaves its outcome unknown.
+            # 若进程在调用 sendMessage 后、写入前崩溃，则无法确定发送结果。
             if not owned.update(
                 pending_replies=pending[index:], send_lease_until=timezone.now() + REPLY_LEASE_DURATION,
             ):
@@ -381,7 +381,7 @@ def handle_update(
     transport: TelegramTransport,
     bot: TelegramBot | None = None,
 ) -> UpdateResult:
-    """Persist message effects and resume unconfirmed replies for a Telegram update."""
+    """持久化 Telegram 消息更新造成的变更，并继续处理尚未确认的回复。"""
     message = _parse_message(update)
     if message is None:
         return UpdateResult()
@@ -389,7 +389,7 @@ def handle_update(
     bot = bot or TelegramBot.load_default()
     update_id = update.get("update_id")
     if update_id is None:
-        # Local callers can still exercise standalone message handling without an update envelope.
+        # 本地调用方无需完整的更新封装，也能单独执行消息处理。
         with transaction.atomic():
             result, welcome_users = _capture_message(message, bot)
             replies = _plan_replies(message, bot, welcome_users)

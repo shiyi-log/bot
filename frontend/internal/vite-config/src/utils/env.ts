@@ -30,9 +30,9 @@ function getConfFiles() {
 }
 
 /**
- * Get the environment variables starting with the specified prefix
- * @param match prefix
- * @param confFiles ext
+ * 获取以指定前缀开头的环境变量。
+ * @param match 环境变量名前缀
+ * @param confFiles 要读取的配置文件列表
  */
 async function loadEnv<T = Record<string, string>>(
   match = 'VITE_GLOB_',

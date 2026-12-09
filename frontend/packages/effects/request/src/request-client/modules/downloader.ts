@@ -33,7 +33,7 @@ class FileDownloader {
       responseType: 'blob',
     };
 
-    // Prefer a generic request if available; otherwise, dispatch to method-specific calls.
+    // 优先调用通用请求方法，不可用时按 HTTP 方法分派。
     const method = (finalConfig.method || 'GET').toUpperCase();
     const clientAny = this.client as any;
 

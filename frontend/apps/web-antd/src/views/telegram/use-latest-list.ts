@@ -2,8 +2,8 @@ import type { DrfPaginatedResponse } from '#/api/pagination';
 
 import { reactive, shallowRef } from 'vue';
 
-// Keep one request version per table, as in the robot list. An older request
-// cannot change the displayed rows, total, or the newest request's spinner.
+// 沿用机器人列表的做法，分别记录每个表格的请求序号。旧请求不能改动
+// 表格数据、总数或最新请求的加载状态。
 export function useLatestList<T>(
   query: (params: {
     page: number;

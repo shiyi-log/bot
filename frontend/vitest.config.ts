@@ -9,8 +9,8 @@ export default defineConfig({
     environmentOptions: {
       happyDOM: {
         settings: {
-          // happy-dom v20+ disables JS evaluation by default (security fix).
-          // Treat disabled script loading as success to preserve test behavior.
+          // happy-dom v20 及以上版本出于安全考虑默认禁用 JavaScript 求值。
+          // 将脚本加载被禁用的情况视为成功，以保持测试行为一致。
           handleDisabledFileLoadingAsSuccess: true,
         },
       },

@@ -60,7 +60,7 @@ type AnyFunction<T extends any[] = any[], R = void> =
 type Nullable<T> = null | T;
 
 /**
- * T | Not null 包装
+ * 排除 null 和 undefined 的类型
  */
 type NonNullable<T> = T extends null | undefined ? never : T;
 

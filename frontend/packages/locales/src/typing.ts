@@ -8,18 +8,18 @@ export type LoadMessageFn = (
 
 export interface LocaleSetupOptions {
   /**
-   * Default language
+   * 默认语言
    * @default zh-CN
    */
   defaultLocale?: SupportedLanguagesType;
   /**
-   * Load message function
+   * 翻译文案加载函数
    * @param lang
    * @returns
    */
   loadMessages?: LoadMessageFn;
   /**
-   * Whether to warn when the key is not found
+   * 找不到翻译键时是否发出警告
    */
   missingWarn?: boolean;
 }

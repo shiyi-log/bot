@@ -59,8 +59,7 @@ function setupAccessGuard(router: Router) {
       return true;
     }
 
-    // Starter mode mirrors the backend AllowAny policy. Replace this local
-    // identity together with the backend permission policy before production.
+    // 模板模式与后端的 AllowAny 策略一致。上线前需同时替换本地身份和后端权限策略。
     if (!accessStore.accessToken) {
       accessStore.setAccessToken('local-starter');
       userStore.setUserInfo({

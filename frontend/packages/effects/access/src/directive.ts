@@ -1,8 +1,8 @@
 /**
- * Global authority directive
- * Used for fine-grained control of component permissions
- * @Example v-access:role="[ROLE_NAME]" or v-access:role="ROLE_NAME"
- * @Example v-access:code="[ROLE_CODE]" or v-access:code="ROLE_CODE"
+ * 全局权限指令
+ * 用于对组件权限进行细粒度控制
+ * @Example v-access:role="[ROLE_NAME]" 或 v-access:role="ROLE_NAME"
+ * @Example v-access:code="[ROLE_CODE]" 或 v-access:code="ROLE_CODE"
  */
 import type { App, Directive, DirectiveBinding } from 'vue';
 

@@ -25,7 +25,7 @@ DEFAULT_USDT_CONTRACT = "TXLAQ63Xg1NAzckPwKHvzw7CSEmLMEqcdj"
 
 try:
     import fcntl
-except ImportError:  # pragma: no cover - SQLite production is supported on Unix hosts.
+except ImportError:  # pragma: no cover - Unix 主机支持在生产环境中使用 SQLite。
     fcntl = None
 
 
@@ -71,15 +71,15 @@ class TronBlockProvider(Protocol):
 
 
 class TronConfigurationError(Exception):
-    """The runtime settings prevent this TRON operation."""
+    """当前运行设置禁止执行此 TRON 操作。"""
 
 
 class TronAddressChanged(Exception):
-    """The address selected for a snapshot changed before it could be saved."""
+    """用于生成快照的地址在快照保存前发生了变化。"""
 
 
 class TronSnapshotFetchError(Exception):
-    """The provider failed to return a snapshot."""
+    """数据提供方未能返回快照。"""
 
 
 def parse_tron_api_keys(raw: str) -> list[str]:
@@ -92,7 +92,7 @@ def resolve_tron_api_key(settings: BotSettings) -> str:
 
 
 def configure_tron_provider(*, require_monitoring: bool = False) -> tuple[TronGridProvider, BotSettings]:
-    """Enforce the network gate and build a provider for the requested operation."""
+    """检查网络开关，并为请求的操作创建数据提供方。"""
     if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
         raise TronConfigurationError("TRON network is disabled; set ENABLE_TRON_NETWORK=1 explicitly.")
     settings = BotSettings.load()
@@ -105,7 +105,7 @@ def configure_tron_provider(*, require_monitoring: bool = False) -> tuple[TronGr
 
 
 class TronGridProvider:
-    """Read-only provider for public TRON account and transaction endpoints."""
+    """访问 TRON 公开账户和交易接口的只读数据提供方。"""
 
     def __init__(self, api_url: str, api_key: str, usdt_contract: str = DEFAULT_USDT_CONTRACT):
         self.api_url = api_url.rstrip("/")
@@ -204,7 +204,7 @@ def _safe_int(value: Any) -> int:
 
 
 def normalize_tron_resource_state(payload: dict[str, Any]) -> dict[str, Any]:
-    """Return stable account-only Energy/Bandwidth values for change detection."""
+    """返回仅归属于该账户的稳定能量和带宽数值，用于检测变动。"""
 
     energy_limit = _safe_int(payload.get("EnergyLimit"))
     energy_used = _safe_int(payload.get("EnergyUsed"))
@@ -305,7 +305,7 @@ def _transaction_succeeded(tx: dict[str, Any]) -> bool:
 
 @contextmanager
 def _scanner_process_lock():
-    """Serialize SQLite scanner processes; row locks cover other databases."""
+    """让 SQLite 扫块进程串行运行，其他数据库由行锁保护。"""
 
     if connection.vendor != "sqlite":
         yield
@@ -405,7 +405,7 @@ def parse_block_alerts(block: dict[str, Any], block_number: int) -> list[dict[st
 
 
 def scan_blocks(provider: TronBlockProvider, *, confirmations: int = 20, batch_size: int = 20) -> dict[str, int]:
-    """Fetch without a write lock and commit only the block still due at the cursor."""
+    """在没有写锁时获取区块，仅提交游标仍待处理的区块。"""
     latest = provider.get_latest_block_number()
     target = latest - max(confirmations, 0)
     cursor, _ = TronBlockCursor.objects.get_or_create(network="mainnet")
@@ -439,8 +439,8 @@ def _next_scan_block(cursor: TronBlockCursor, target: int) -> int:
 
 
 def _reserve_sqlite_write(queryset: QuerySet, field: str) -> None:
-    # SQLite ignores select_for_update. Make a write before the first in-transaction read,
-    # so a competing writer can finish without forcing a stale read-to-write lock upgrade.
+    # SQLite 忽略 select_for_update。在事务内首次读取前先执行写操作，
+    # 让竞争写入者先完成，避免读取过期快照后再尝试将读锁升级为写锁。
     if connection.vendor == "sqlite":
         queryset.update(**{field: F(field)})
 
@@ -516,11 +516,11 @@ def _record_snapshot_error(
 def check_address(
     monitored: TronAddress, provider: TronProvider, *, require_enabled: bool = False
 ) -> TronAddress:
-    """Fetch an address once and record its result using the shared snapshot writer."""
+    """查询地址一次，并通过共用的快照写入逻辑记录结果。"""
     checked_at = timezone.now()
     try:
         snapshot = provider.get_snapshot(monitored.address)
-    except Exception as exc:  # provider failures are isolated per address
+    except Exception as exc:  # 按地址隔离数据提供方的故障。
         _record_snapshot_error(monitored, checked_at, exc, require_enabled=require_enabled)
         raise TronSnapshotFetchError("TRON address check failed.") from None
     return apply_snapshot(monitored, snapshot, checked_at=checked_at, require_enabled=require_enabled)
@@ -528,7 +528,7 @@ def check_address(
 
 def poll_enabled_addresses(provider: TronProvider) -> dict[str, int]:
     result = {"checked": 0, "updated": 0, "errors": 0}
-    # Finish the database read before calling the provider or acquiring write locks.
+    # 先完成数据库读取，再调用数据提供方或获取写锁。
     for monitored in TronAddress.objects.filter(enabled=True).only("address"):
         result["checked"] += 1
         try:
@@ -549,7 +549,7 @@ def apply_snapshot(
     checked_at: datetime | None = None,
     require_enabled: bool = False,
 ) -> TronAddress:
-    """Persist a snapshot and its resource transition against the current address row."""
+    """依据地址记录的当前状态，保存快照及其资源变动。"""
     checked_at = checked_at or timezone.now()
     with transaction.atomic():
         current = _current_address(monitored, require_enabled=require_enabled)

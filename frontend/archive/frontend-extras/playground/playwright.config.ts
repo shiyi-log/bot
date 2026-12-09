@@ -3,27 +3,27 @@ import type { PlaywrightTestConfig } from '@playwright/test';
 import { devices } from '@playwright/test';
 
 /**
- * Read environment variables from file.
+ * 从文件读取环境变量。
  * https://github.com/motdotla/dotenv
  */
 // require('dotenv').config();
 
 /**
- * See https://playwright.dev/docs/test-configuration.
+ * 测试配置详见 https://playwright.dev/docs/test-configuration
  */
 const config: PlaywrightTestConfig = {
   expect: {
     /**
-     * Maximum time expect() should wait for the condition to be met.
-     * For example in `await expect(locator).toHaveText();`
+     * expect() 等待条件满足的最长时间。
+     * 例如 `await expect(locator).toHaveText();`。
      */
     timeout: 5000,
   },
-  /* Fail the build on CI if you accidentally left test.only in the source code. */
+  /* 如果源码中误留了 test.only，CI 构建会失败。 */
   forbidOnly: !!process.env.CI,
-  /* Folder for test artifacts such as screenshots, videos, traces, etc. */
+  /* 用于保存截图、录像和跟踪记录等测试产物的目录。 */
   outputDir: 'node_modules/.e2e/test-results/',
-  /* Configure projects for major browsers */
+  /* 为主流浏览器配置测试项目 */
   projects: [
     {
       name: 'chromium',
@@ -44,7 +44,7 @@ const config: PlaywrightTestConfig = {
     //   },
     // },
 
-    /* Test against mobile viewports. */
+    /* 使用移动设备视口进行测试。 */
     // {
     //   name: 'Mobile Chrome',
     //   use: {
@@ -58,7 +58,7 @@ const config: PlaywrightTestConfig = {
     //   },
     // },
 
-    /* Test against branded browsers. */
+    /* 使用各品牌浏览器进行测试。 */
     // {
     //   name: 'Microsoft Edge',
     //   use: {
@@ -72,36 +72,36 @@ const config: PlaywrightTestConfig = {
     //   },
     // },
   ],
-  /* Reporter to use. See https://playwright.dev/docs/test-reporters */
+  /* 使用的测试报告器，详见 https://playwright.dev/docs/test-reporters */
   reporter: [
     ['list'],
     ['html', { outputFolder: 'node_modules/.e2e/test-results' }],
   ],
-  /* Retry on CI only */
+  /* 仅在 CI 中重试 */
   retries: process.env.CI ? 2 : 0,
   testDir: './__tests__/e2e',
-  /* Maximum time one test can run for. */
+  /* 单个测试的最长运行时间。 */
   timeout: 30 * 1000,
-  /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
+  /* 以下所有测试项目的共享设置，详见 https://playwright.dev/docs/api/class-testoptions */
   use: {
-    /* Maximum time each action such as `click()` can take. Defaults to 0 (no limit). */
+    /* `click()` 等单次操作的最长等待时间，默认值为 0（不限时）。 */
     actionTimeout: 0,
-    /* Base URL to use in actions like `await page.goto('/')`. */
+    /* `await page.goto('/')` 等操作使用的基础 URL。 */
     baseURL: 'http://localhost:5555',
-    /* Only on CI systems run the tests headless */
+    /* 仅在 CI 中以无头模式运行测试 */
     headless: !!process.env.CI,
-    /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
+    /* 重试失败测试时收集跟踪记录，详见 https://playwright.dev/docs/trace-viewer */
     trace: 'retain-on-failure',
   },
 
-  /* Run your local dev server before starting the tests */
+  /* 运行测试前启动本地开发服务器 */
   webServer: {
     command: process.env.CI ? 'pnpm preview --port 5555' : 'pnpm dev',
     port: 5555,
     reuseExistingServer: !process.env.CI,
   },
 
-  /* Opt out of parallel tests on CI. */
+  /* 在 CI 中禁用并行测试。 */
   workers: process.env.CI ? 1 : undefined,
 };
 

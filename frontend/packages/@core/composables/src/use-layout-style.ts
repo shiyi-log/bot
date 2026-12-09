@@ -15,7 +15,7 @@ import { getElementVisibleRect } from '@vben-core/shared/utils';
 import { useCssVar, useDebounceFn } from '@vueuse/core';
 
 /**
- * @zh_CN content style
+ * @zh_CN 内容区样式
  */
 export function useLayoutContentStyle() {
   let resizeObserver: null | ResizeObserver = null;

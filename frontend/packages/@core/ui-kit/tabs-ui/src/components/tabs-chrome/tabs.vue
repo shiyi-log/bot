@@ -28,9 +28,9 @@ const emit = defineEmits<{
 }>();
 const active = defineModel<string>('active');
 
-// @ts-expect-error - unused
+// @ts-expect-error - 未使用
 const contentRef = ref();
-// @ts-expect-error - unused
+// @ts-expect-error - 未使用
 const tabRef = ref();
 
 const style = computed(() => {
@@ -106,12 +106,12 @@ function onMouseDown(e: MouseEvent, tab: TabConfig) {
           item-class="pr-6"
         >
           <div class="relative size-full px-1">
-            <!-- divider -->
+            <!-- 标签页分隔线 -->
             <div
               v-if="i !== 0 && tab.key !== active"
               class="tabs-chrome__divider absolute top-1/2 left-(--gap) z-0 h-4 w-px translate-y-[-50%] bg-border transition-all"
             ></div>
-            <!-- background -->
+            <!-- 标签页背景 -->
             <div
               class="tabs-chrome__background absolute z-[-1] size-full px-[calc(var(--gap)-1px)] py-0 transition-opacity duration-150"
             >
@@ -134,11 +134,11 @@ function onMouseDown(e: MouseEvent, tab: TabConfig) {
               </svg>
             </div>
 
-            <!-- extra -->
+            <!-- 标签页操作区 -->
             <div
               class="tabs-chrome__extra absolute top-1/2 right-(--gap) z-3 size-4 translate-y-[-50%]"
             >
-              <!-- close-icon -->
+              <!-- 关闭图标 -->
               <X
                 v-show="!tab.affixTab && tabsView.length > 1 && tab.closable"
                 class="mt-0.5 size-3 cursor-pointer rounded-full stroke-accent-foreground/80 text-accent-foreground/80 transition-all group-[.is-active]:text-accent-foreground hover:bg-accent hover:stroke-accent-foreground"
@@ -151,7 +151,7 @@ function onMouseDown(e: MouseEvent, tab: TabConfig) {
               />
             </div>
 
-            <!-- tab-item-main -->
+            <!-- 标签页主体 -->
             <div
               class="tabs-chrome__item-main z-2 mx-[calc(var(--gap)*2)] my-0 flex h-full items-center overflow-hidden rounded-tl-[5px] rounded-tr-[5px] pr-4 pl-2 text-accent-foreground duration-150 group-[.is-active]:text-primary group-[.is-active]:dark:text-accent-foreground"
             >

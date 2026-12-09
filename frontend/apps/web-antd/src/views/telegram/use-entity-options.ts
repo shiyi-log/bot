@@ -72,7 +72,7 @@ export function useEntityOptions<T extends { id: number }>({
         loaded = true;
       }
     } catch {
-      // Keep prior pages available so a failed next page can be retried.
+      // 保留已加载的选项，方便在加载下一页失败时重试。
     } finally {
       if (request === listRequest) listLoading.value = false;
     }

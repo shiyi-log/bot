@@ -228,7 +228,7 @@ async function saveButton() {
       await loadData();
     }
   } catch {
-    // Invalid fields and request failures are already displayed by the form/client.
+    // 字段校验错误由表单提示，请求失败由请求客户端提示。
   } finally {
     saving.value = false;
   }

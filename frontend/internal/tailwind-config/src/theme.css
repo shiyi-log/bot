@@ -4,43 +4,43 @@
 @plugin '@tailwindcss/typography';
 @plugin '@iconify/tailwind4';
 
-/* Monorepo source detection: scan all packages and apps for utility classes */
+/* 在单体仓库中扫描所有包和应用，查找工具类 */
 @source '../../../packages/';
 @source '../../../apps/';
 @source '../../../docs/';
 @source '../../../playground/';
 
-/* Dark mode uses .dark class selector, not prefers-color-scheme */
+/* 深色模式由 .dark 类选择器控制，与 prefers-color-scheme 无关 */
 @custom-variant dark (&:is(.dark *));
 
-/* Explicitly pin Tailwind v4 dynamic spacing for classes like w-150/h-55. */
+/* 显式固定 Tailwind v4 的动态间距，用于 w-150、h-55 等工具类。 */
 @theme {
   --spacing: 0.25rem;
 }
 
 @theme inline {
-  /* Font */
+  /* 字体 */
   --font-sans: var(--font-family);
 
-  /* Border Radius */
+  /* 圆角 */
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 
-  /* Box Shadow */
+  /* 盒阴影 */
   --shadow-float:
     0 6px 16px 0 rgb(0 0 0 / 8%), 0 3px 6px -4px rgb(0 0 0 / 12%),
     0 9px 28px 8px rgb(0 0 0 / 5%);
 
-  /* Animations */
+  /* 动画 */
   --animate-accordion-down: accordion-down 0.2s ease-out;
   --animate-accordion-up: accordion-up 0.2s ease-out;
   --animate-collapsible-down: collapsible-down 0.2s ease-in-out;
   --animate-collapsible-up: collapsible-up 0.2s ease-in-out;
   --animate-float: float 5s linear 0ms infinite;
 
-  /* ===== Semantic Colors (shadcn-ui) ===== */
+  /* ===== 语义色（shadcn-ui） ===== */
 
   --color-background: hsl(var(--background));
   --color-background-deep: hsl(var(--background-deep));
@@ -63,7 +63,7 @@
   --color-secondary-desc: hsl(var(--secondary-desc));
   --color-secondary-foreground: hsl(var(--secondary-foreground));
 
-  /* ===== Custom Semantic Colors ===== */
+  /* ===== 自定义语义色 ===== */
 
   --color-header: hsl(var(--header));
   --color-heavy: hsl(var(--heavy));
@@ -74,7 +74,7 @@
   --color-sidebar: hsl(var(--sidebar));
   --color-sidebar-deep: hsl(var(--sidebar-deep));
 
-  /* ===== Primary Palette ===== */
+  /* ===== 主色色板 ===== */
 
   --color-primary: hsl(var(--primary));
   --color-primary-foreground: hsl(var(--primary-foreground));
@@ -97,7 +97,7 @@
   --color-primary-text-active: hsl(var(--primary-700));
   --color-primary-text-hover: hsl(var(--primary-600));
 
-  /* ===== Destructive Palette ===== */
+  /* ===== 危险操作色板 ===== */
 
   --color-destructive: hsl(var(--destructive));
   --color-destructive-foreground: hsl(var(--destructive-foreground));
@@ -120,7 +120,7 @@
   --color-destructive-text-active: hsl(var(--destructive-700));
   --color-destructive-text-hover: hsl(var(--destructive-600));
 
-  /* ===== Success Palette ===== */
+  /* ===== 成功色板 ===== */
 
   --color-success: hsl(var(--success));
   --color-success-foreground: hsl(var(--success-foreground));
@@ -143,7 +143,7 @@
   --color-success-text-active: hsl(var(--success-700));
   --color-success-text-hover: hsl(var(--success-600));
 
-  /* ===== Warning Palette ===== */
+  /* ===== 警告色板 ===== */
 
   --color-warning: hsl(var(--warning));
   --color-warning-foreground: hsl(var(--warning-foreground));
@@ -166,7 +166,7 @@
   --color-warning-text-active: hsl(var(--warning-700));
   --color-warning-text-hover: hsl(var(--warning-600));
 
-  /* ===== Green Palette (alias for success shades) ===== */
+  /* ===== 绿色色板（成功色阶的别名） ===== */
 
   --color-green-50: hsl(var(--green-50));
   --color-green-100: hsl(var(--green-100));
@@ -188,7 +188,7 @@
   --color-green-text-active: hsl(var(--green-700));
   --color-green-text-hover: hsl(var(--green-600));
 
-  /* ===== Red Palette (alias for destructive shades) ===== */
+  /* ===== 红色色板（危险操作色阶的别名） ===== */
 
   --color-red-50: hsl(var(--red-50));
   --color-red-100: hsl(var(--red-100));
@@ -210,7 +210,7 @@
   --color-red-text-active: hsl(var(--red-700));
   --color-red-text-hover: hsl(var(--red-600));
 
-  /* ===== Yellow Palette (alias for warning shades) ===== */
+  /* ===== 黄色色板（警告色阶的别名） ===== */
 
   --color-yellow-50: hsl(var(--yellow-50));
   --color-yellow-100: hsl(var(--yellow-100));
@@ -233,7 +233,7 @@
   --color-yellow-text-hover: hsl(var(--yellow-600));
 }
 
-/* Keyframes */
+/* 关键帧 */
 @keyframes accordion-down {
   from {
     height: 0;
@@ -288,7 +288,7 @@
   }
 }
 
-/* Base styles */
+/* 基础样式 */
 @layer base {
   *,
   ::after,
@@ -362,7 +362,7 @@
     @apply m-0 appearance-none;
   }
 
-  /* Only adjust scrollbar for non-macOS */
+  /* 仅调整非 macOS 平台的滚动条 */
   html:not([data-platform='macOs']) {
     ::-webkit-scrollbar {
       @apply h-2.5 w-2.5;
@@ -389,7 +389,7 @@
   }
 }
 
-/* Custom utilities (v4 @utility syntax) */
+/* 自定义工具类（v4 的 @utility 语法） */
 @utility flex-center {
   display: flex;
   align-items: center;
@@ -435,7 +435,7 @@
   }
 }
 
-/* Enter animations (converted from enterAnimationPlugin) */
+/* 入场动画（从 enterAnimationPlugin 转换而来） */
 @keyframes enter-x-animation {
   to {
     opacity: 1;

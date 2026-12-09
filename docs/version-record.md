@@ -1,5 +1,11 @@
 # 版本记录
 
+## 未发布 — 中文代码注释与提交规范
+
+将 Django、Vben 管理台、共享组件、测试和开发配置中的英文代码注释翻译为简体中文。迁移文件只调整说明文字，接口、配置值与迁移定义保持原样。[开发规范](development-standards.md#pr-自检与验收)要求提交信息、PR 标题和说明提供简体中文版本。
+
+本地通过 159 项 Django 测试、系统检查、迁移漂移检查、16 项前端定向测试、Vben 类型检查与生产构建。前端全量测试通过 325 项，默认偏好快照的 1 项失败在改动前的提交中同样复现。
+
 ## 未发布 — Telegram 更新中间件
 
 `run_bot.Command` 在构造时组装 `botcore/services/telegram_middleware.py` 中的中间件链，单次和常驻轮询通过 `Command._process_update` 调用，末端继续运行 `handle_update`。首个中间件复用现有控制台事件 `bot.message_processed`，保留 INFO 级别、命令白名单、脱敏规则和耗时字段。处理结果与异常原样传递。常驻轮询遇到处理失败时沿用退避且该条更新的 offset 不推进，单次轮询报告失败。此改动无需迁移。

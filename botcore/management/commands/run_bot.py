@@ -144,11 +144,11 @@ class Command(BaseCommand):
                         identity = transport.get_me()
                         if stop_event.is_set():
                             return
-                    # An immediate first request confirms polling before the normal long polls.
+                    # 首次请求不等待，先确认轮询可用，再进入常规长轮询。
                     phase = "poll"
                     started = time.monotonic()
                     updates = self._get_updates(transport, poller.bot.id, offset, timeout if ready else 0)
-                    # The successful request already acknowledged the previous offset.
+                    # 请求成功后，Telegram 已确认上一次提交的 offset。
                     offset = None
                     if stop_event.is_set():
                         return
@@ -205,7 +205,7 @@ class Command(BaseCommand):
             if not poller.thread.is_alive():
                 del pollers[bot_id]
                 continue
-            # A stopping thread remains registered until it has finished its request.
+            # 正在停止的线程须等当前请求结束后才会从注册表中移除。
             bot, token = desired.get(bot_id, (None, ""))
             if bot is None or poller.token != token:
                 if poller.stop_event.is_set():

@@ -26,7 +26,7 @@ outline: deep
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     // 默认值，可不填
     accessMode: 'frontend',
@@ -86,7 +86,7 @@ authStore.setUserInfo(userInfo);
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     accessMode: 'backend',
   },
@@ -176,7 +176,7 @@ const dashboardMenus = [
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     accessMode: 'mixed',
   },

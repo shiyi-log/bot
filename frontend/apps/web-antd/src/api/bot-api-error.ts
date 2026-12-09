@@ -31,8 +31,8 @@ export async function requestBotApi<T>(
     url,
   };
   try {
-    // The shared request() unwraps failures to the body. Keep the status for
-    // local 404/409 handling while using the same auth and request interceptors.
+    // 通用 request() 在请求失败时只返回响应体。这里保留状态码供页面处理
+    // 404 和 409，同时复用认证和请求拦截器。
     const response = await requestClient.instance.request<T>(requestConfig);
     return response.data;
   } catch (cause) {

@@ -78,7 +78,7 @@ export function useBotEditor(onSaved: () => Promise<void>) {
     try {
       await validate();
     } catch {
-      // The form already identifies the invalid fields.
+      // 表单已标出校验未通过的字段。
       saving.value = false;
       return;
     }

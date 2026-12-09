@@ -316,7 +316,7 @@ class TronAddressSerializer(serializers.ModelSerializer):
         ]
 
     def update(self, instance, validated_data):
-        # Monitoring owns the snapshot fields and can update them after DRF loads the row.
+        # 快照字段由监控维护，DRF 读取记录后，监控仍可能更新这些字段。
         for field, value in validated_data.items():
             setattr(instance, field, value)
         instance.save(update_fields=[*validated_data, "updated_at"])

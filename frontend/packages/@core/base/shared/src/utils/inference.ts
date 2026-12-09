@@ -115,26 +115,26 @@ function isNumber(value: any): value is number {
 }
 
 /**
- * Returns the first value in the provided list that is neither `null` nor `undefined`.
+ * 返回输入值中第一个既不是 `null` 也不是 `undefined` 的值。
  *
- * This function iterates over the input values and returns the first one that is
- * not strictly equal to `null` or `undefined`. If all values are either `null` or
- * `undefined`, it returns `undefined`.
+ * 函数按顺序遍历输入值，并返回第一个
+ * 与 `null` 和 `undefined` 均不严格相等的值。如果所有值都是 `null` 或
+ * `undefined`，则返回 `undefined`。
  *
- * @template T - The type of the input values.
- * @param {...(T | null | undefined)[]} values - A list of values to evaluate.
- * @returns {T | undefined} - The first value that is not `null` or `undefined`, or `undefined` if none are found.
+ * @template T - 输入值的类型。
+ * @param {...(T | null | undefined)[]} values - 要检查的值列表。
+ * @returns {T | undefined} - 第一个既不是 `null` 也不是 `undefined` 的值，找不到时返回 `undefined`。
  *
  * @example
- * // Returns 42 because it is the first non-null, non-undefined value.
+ * // 返回 42，因为它是第一个既不是 null 也不是 undefined 的值。
  * getFirstNonNullOrUndefined(undefined, null, 42, 'hello'); // 42
  *
  * @example
- * // Returns 'hello' because it is the first non-null, non-undefined value.
+ * // 返回 'hello'，因为它是第一个既不是 null 也不是 undefined 的值。
  * getFirstNonNullOrUndefined(null, undefined, 'hello', 123); // 'hello'
  *
  * @example
- * // Returns undefined because all values are either null or undefined.
+ * // 所有值都是 null 或 undefined，因此返回 undefined。
  * getFirstNonNullOrUndefined(undefined, null); // undefined
  */
 function getFirstNonNullOrUndefined<T>(

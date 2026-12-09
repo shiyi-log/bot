@@ -12,7 +12,7 @@ function useAccess() {
 
   /**
    * 基于角色判断是否有权限
-   * @description: Determine whether there is permission，The role is judged by the user's role
+   * @description: 根据用户的角色判断其是否拥有权限
    * @param roles
    */
   function hasAccessByRoles(roles: string[]) {
@@ -23,7 +23,7 @@ function useAccess() {
 
   /**
    * 基于权限码判断是否有权限
-   * @description: Determine whether there is permission，The permission code is judged by the user's permission code
+   * @description: 根据用户的权限码判断其是否拥有权限
    * @param codes
    */
   function hasAccessByCodes(codes: string[]) {

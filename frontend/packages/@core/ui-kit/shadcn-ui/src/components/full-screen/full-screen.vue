@@ -12,11 +12,11 @@ const { isFullscreen, toggle } = useFullscreen();
 // 重新检查全屏状态
 isFullscreen.value = !!(
   document.fullscreenElement ||
-  // @ts-expect-error - vendor fullscreen APIs are not included in the standard DOM typings
+  // @ts-expect-error - 标准 DOM 类型定义未包含浏览器厂商的全屏 API
   document.webkitFullscreenElement ||
-  // @ts-expect-error - vendor fullscreen APIs are not included in the standard DOM typings
+  // @ts-expect-error - 标准 DOM 类型定义未包含浏览器厂商的全屏 API
   document.mozFullScreenElement ||
-  // @ts-expect-error - vendor fullscreen APIs are not included in the standard DOM typings
+  // @ts-expect-error - 标准 DOM 类型定义未包含浏览器厂商的全屏 API
   document.msFullscreenElement
 );
 </script>

@@ -1,11 +1,11 @@
 # https://docs.github.com/cn/get-started/getting-started-with-git/configuring-git-to-handle-line-endings
 
-# Automatically normalize line endings (to LF) for all text-based files.
+# 自动将所有文本文件的换行符统一为 LF。
 * text=auto eol=lf
 
-# Declare files that will always have CRLF line endings on checkout.
+# 指定检出时始终使用 CRLF 换行符的文件。
 *.{cmd,[cC][mM][dD]} text eol=crlf
 *.{bat,[bB][aA][tT]} text eol=crlf
 
-# Denote all files that are truly binary and should not be modified.
+# 将这些文件标记为二进制，避免改动其内容。
 *.{ico,png,jpg,jpeg,gif,webp,svg,woff,woff2} binary

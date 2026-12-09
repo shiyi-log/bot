@@ -214,7 +214,7 @@ class BotSettings(models.Model):
     tron_monitor_enabled = models.BooleanField(default=False)
     tron_api_url = models.URLField(default="https://api.trongrid.io", max_length=255)
     tron_api_key_env_var = models.CharField(max_length=64, default="TRONGRID_API_KEY")
-    # Intentionally plain text per project configuration request. Never expose via API.
+    # 按项目配置要求以明文保存，严禁通过 API 返回。
     tron_api_key = models.TextField(blank=True, default="")
     tron_poll_interval = models.PositiveIntegerField(default=30)
     updated_at = models.DateTimeField(auto_now=True)

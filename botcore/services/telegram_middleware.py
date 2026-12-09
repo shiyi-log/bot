@@ -15,7 +15,7 @@ class TelegramUpdateHandler(Protocol):
 
 
 class TelegramUpdateMiddleware(Protocol):
-    """Call the next handler once on normal pass-through and propagate its failure."""
+    """正常放行时调用一次下游处理器，并继续传播其异常。"""
 
     def __call__(
         self,
@@ -37,7 +37,7 @@ class RuntimeEventSink(Protocol):
 def compose_update_handler(
     handler: TelegramUpdateHandler, middleware: Sequence[TelegramUpdateMiddleware],
 ) -> TelegramUpdateHandler:
-    """Wrap the handler with the first registered middleware on the outside."""
+    """按注册顺序包裹处理器，最先注册的中间件位于最外层。"""
     for layer in reversed(middleware):
         handler = partial(layer, handler)
     return handler
@@ -51,7 +51,7 @@ def log_processed_message(
     bot: TelegramBot,
     emit: RuntimeEventSink,
 ) -> UpdateResult:
-    """Emit the existing INFO event once a recognized message has been processed."""
+    """处理完识别到的消息后，记录既有的 INFO 事件。"""
     started = time.monotonic()
     result = next_handler(update, transport, bot=bot)
     if result.user_id is not None:

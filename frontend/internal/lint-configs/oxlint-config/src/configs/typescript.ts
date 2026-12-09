@@ -3,8 +3,8 @@ import type { OxlintConfig } from 'oxlint';
 const typescript: OxlintConfig = {
   rules: {
     'typescript/ban-ts-comment': 'error',
-    // Keep the first type-aware rollout conservative. These rules currently
-    // produce high-volume diagnostics and need file-by-file cleanup later.
+    // 首次启用类型感知检查时暂缓加入这些规则。它们目前会报告大量问题，
+    // 后续需要逐文件处理。
     'typescript/await-thenable': 'off',
     'typescript/no-base-to-string': 'off',
     'typescript/no-duplicate-type-constituents': 'off',

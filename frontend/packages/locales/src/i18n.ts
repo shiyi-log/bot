@@ -31,7 +31,7 @@ const localesMap = loadLocalesMapFromDir(
 let loadMessages: LoadMessageFn;
 
 /**
- * Load locale modules
+ * 加载语言模块
  * @param modules
  */
 function loadLocalesMap(modules: Record<string, () => Promise<unknown>>) {
@@ -47,10 +47,10 @@ function loadLocalesMap(modules: Record<string, () => Promise<unknown>>) {
 }
 
 /**
- * Load locale modules with directory structure
- * @param regexp - Regular expression to match language and file names
- * @param modules - The modules object containing paths and import functions
- * @returns A map of locales to their corresponding import functions
+ * 按目录结构加载语言模块
+ * @param regexp - 用于匹配语言和文件名的正则表达式
+ * @param modules - 由文件路径和对应导入函数组成的模块映射
+ * @returns 语言代码到对应导入函数的映射
  */
 function loadLocalesMapFromDir(
   regexp: RegExp,
@@ -59,7 +59,7 @@ function loadLocalesMapFromDir(
   const localesRaw: Record<Locale, Record<string, () => Promise<unknown>>> = {};
   const localesMap: Record<Locale, ImportLocaleFn> = {};
 
-  // Iterate over the modules to extract language and file names
+  // 遍历模块并提取语言和文件名
   for (const path in modules) {
     const match = path.match(regexp);
     if (match) {
@@ -75,7 +75,7 @@ function loadLocalesMapFromDir(
     }
   }
 
-  // Convert raw locale data into async import functions
+  // 将收集到的语言数据封装为异步导入函数
   for (const [locale, files] of Object.entries(localesRaw)) {
     localesMap[locale] = async () => {
       const messages: Record<string, any> = {};
@@ -90,7 +90,7 @@ function loadLocalesMapFromDir(
 }
 
 /**
- * Set i18n language
+ * 设置 i18n 语言
  * @param locale
  */
 function setI18nLanguage(locale: Locale) {
@@ -117,7 +117,7 @@ async function setupI18n(app: App, options: LocaleSetupOptions = {}) {
 }
 
 /**
- * Load locale messages
+ * 加载指定语言的翻译文案
  * @param lang
  */
 async function loadLocaleMessages(lang: SupportedLanguagesType) {

@@ -3,12 +3,12 @@ import type { Ref } from 'vue';
 import { computed, ref, unref, watch } from 'vue';
 
 /**
- * Paginates an array of items
- * @param list The array to paginate
- * @param pageNo The current page number (1-based)
- * @param pageSize Number of items per page
- * @returns Paginated array slice
- * @throws {Error} If pageNo or pageSize are invalid
+ * 对数组进行分页
+ * @param list 要分页的数组
+ * @param pageNo 当前页码，从 1 开始
+ * @param pageSize 每页的条目数
+ * @returns 当前页对应的数组切片
+ * @throws {Error} 页码或每页条目数无效时抛出
  */
 function pagination<T = any>(list: T[], pageNo: number, pageSize: number): T[] {
   if (pageNo < 1) throw new Error('Page number must be positive');
@@ -64,7 +64,7 @@ export function usePagination<T = any>(
       throw new Error('Page size must be positive');
     }
     pageSizeRef.value = pageSize;
-    // Reset to first page to prevent invalid state
+    // 重置为第一页，避免页码超出范围
     currentPage.value = 1;
   }
 

@@ -51,7 +51,7 @@ export async function initStores(app: App, options: InitStoreOptions) {
   });
   pinia.use(
     createPersistedState({
-      // key $appName-$store.id
+      // 持久化键格式为 $appName-$store.id
       key: (storeKey) => `${namespace}-${storeKey}`,
       storage: import.meta.env.DEV
         ? localStorage

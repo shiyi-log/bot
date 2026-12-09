@@ -22,7 +22,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   /**
    * 异步处理登录操作
-   * Asynchronously handle the login process
+   * 异步处理登录流程
    * @param params 登录表单数据
    * @param onSuccess 成功之后的回调函数
    */

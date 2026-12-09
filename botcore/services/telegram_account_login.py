@@ -45,7 +45,7 @@ class _AttemptSnapshot:
 
 
 def start_login(phone: str, label: str) -> LoginStep:
-    """Reserve a login attempt before sending a code and apply only its own result."""
+    """发送验证码前先登记本次登录尝试，随后只应用本次尝试的结果。"""
     telegram_accounts.validate_runtime_configuration()
     account_id, attempt_id = _begin_login_attempt(phone, label)
 
@@ -81,7 +81,7 @@ def start_login(phone: str, label: str) -> LoginStep:
 
 
 def submit_code(account: TelegramLoginAccount, code: str) -> LoginStep:
-    """Apply a verification code to the currently active attempt."""
+    """为当前有效的登录尝试提交验证码。"""
     _require_state(account, Status.CODE_SENT)
     attempt = _AttemptSnapshot.from_account(account)
     if not attempt.phone_code_hash or not attempt.session_string:
@@ -102,7 +102,7 @@ def submit_code(account: TelegramLoginAccount, code: str) -> LoginStep:
 
 
 def submit_password(account: TelegramLoginAccount, password: str) -> LoginStep:
-    """Apply a two-step verification password to the currently active attempt."""
+    """为当前有效的登录尝试提交两步验证密码。"""
     _require_state(account, Status.PASSWORD_REQUIRED)
     attempt = _AttemptSnapshot.from_account(account)
     _require_session(attempt)
@@ -117,7 +117,7 @@ def submit_password(account: TelegramLoginAccount, password: str) -> LoginStep:
 
 
 def check_account(account: TelegramLoginAccount) -> TelegramLoginAccount:
-    """Refresh only an authorized local session, guarded against concurrent login."""
+    """仅刷新已授权的本地会话，并防止并发登录干扰刷新。"""
     _require_state(account, Status.LOGGED_IN)
     attempt = _AttemptSnapshot.from_account(account)
     _require_session(attempt)
@@ -149,7 +149,7 @@ def check_account(account: TelegramLoginAccount) -> TelegramLoginAccount:
 
 
 def safe_error_message(message: str) -> str:
-    """Keep an already public account error on one line and within its API limit."""
+    """将可公开的账号错误信息限制为一行，并满足 API 长度限制。"""
     return " ".join(message.split())[:500]
 
 
@@ -222,7 +222,7 @@ def _lock_matching_attempt(account_id: int, attempt: _AttemptSnapshot) -> Telegr
 def _lock_account(account_id: int) -> TelegramLoginAccount | None:
     selected = TelegramLoginAccount.objects.filter(pk=account_id)
     if connection.vendor == "sqlite":
-        # SQLite has no row lock. Reserve the writer before reading the compare-and-set state.
+        # SQLite 不支持行锁，先取得写锁，再读取比较并更新所需的状态。
         selected.update(status=F("status"))
     return selected.select_for_update().first()
 
@@ -244,7 +244,7 @@ def _require_session(attempt: _AttemptSnapshot) -> None:
 def _record_attempt_error(account_id: int, attempt: _AttemptSnapshot, message: str) -> None:
     with _account_write():
         account = _lock_matching_attempt(account_id, attempt)
-        # Keep updated_at unchanged so an overlapping successful result can still apply.
+        # 保持 updated_at 不变，让同时进行的操作仍能应用其成功结果。
         account.last_error = safe_error_message(message)
         account.save(update_fields=["last_error"])
 
