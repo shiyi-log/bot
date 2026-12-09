@@ -1,12 +1,12 @@
 # 版本记录
 
-## 未发布
+## v0.8.4 - 2026-12-10
 
 ### 依赖安全更新
 
-2026-12-10 以 `main` 的 `72fba68` 为基线，逐条检查直接依赖范围与锁文件中的所有版本。更新后，Python 的 22 条告警和前端的 245 条告警均无受影响版本命中。另用 npm registry 执行 `pnpm audit`，结果为 0 条告警。[GitHub Dependabot 告警](https://github.com/shiyi-log/bot/security/dependabot)
+2026-12-10 以 `main` 的 `72fba68` 为基线，逐条检查直接依赖范围与锁文件中的所有版本。更新后，Python 的 22 条告警和前端的 245 条告警均无受影响版本命中。另用 npm registry 执行 `pnpm audit`，结果为 0 条告警。安全修复合入 `main` 的 `dc5c7ef` 后，GitHub 将原有 267 条告警全部标记为已修复，开放告警数为 0。[安全修复 PR](https://github.com/shiyi-log/bot/pull/8) · [GitHub Dependabot 告警](https://github.com/shiyi-log/bot/security/dependabot)
 
-- `uv.lock` 的 SHA-256 为 `bc96edca4b58bab928a263a426d486b4e8d3b84945ed8c4bd783142bc9413557`。
+- 安全修复提交的 `uv.lock` SHA-256 为 `bc96edca4b58bab928a263a426d486b4e8d3b84945ed8c4bd783142bc9413557`。发行提交仅将锁文件中的项目版本更新为 0.8.4。
 - `frontend/pnpm-lock.yaml` 的 SHA-256 为 `23996549ad279e0a128b998ce99f4f3fcc7617d80282f56512eb8d6cfd34a14a`。
 
 后端锁定 Django REST Framework 3.18.3、`cryptography` 50.0.2 和 `pyasn1` 0.6.5。前端统一更新 Vue、Vue I18n 和 Tiptap 相关依赖，并适配 Zod 4 的字段校验、错误提示和默认值。新版 `tar` 要求 Node.js 22 或更高版本，前端支持 Node.js 22.x（22.18 起）和 24.x。Intel Mac 安装 `cryptography` 需要从源码构建。
