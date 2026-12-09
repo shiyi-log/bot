@@ -1,6 +1,8 @@
 # 版本记录
 
-## 未发布 · Docker 在线升级与版本回退
+## v0.8.2 - 2026-12-10
+
+### Docker 在线升级与版本回退
 
 Docker 通过独立托管进程运行 Fuwu 中的 Django 和 Vben 制品。Vben 的独立「版本管理」模块内完成 Django 超级管理员登录、目标确认和任务跟踪。Docker 镜像保留同一个 Vben 模块，在运行不含版本管理菜单的旧发行版时可访问 `/version-management/#/admin/releases`。升级读取 `stable`，回退读取已发布历史版本。切换会保留运行配置、SQLite 和 Telegram 更新收据。回退前检查已应用迁移和目标版本的兼容性，目标启动失败时恢复切换前的 SQLite 快照及程序版本。
 
