@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 
 from botcore.crypto import decrypt_text, encrypt_text
 from botcore.models import BotSettings, TelegramBot, TelegramGroup, TelegramGroupMember, TelegramUser, TronAddress, TronAlert
+from botcore.api.bot.serializers import TelegramBotSerializer
 
 VALID_ADDRESS = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
 
@@ -297,6 +298,46 @@ class ApiContractTests(TestCase):
         listed = self.client.get("/api/bot-buttons/", {"bot": created.data["id"]})
         self.assertEqual(listed.data["count"], 1)
         self.assertEqual(listed.data["results"][0]["text"], "Help")
+
+    @override_settings(DEBUG=False)
+    def test_bot_start_and_stop_configuration_logs_at_info_after_commit(self):
+        bot = TelegramBot.objects.create(name="Synthetic bot", enabled=False)
+        url = f"/api/bots/{bot.pk}/"
+
+        with self.assertLogs("botcore.views", level="INFO") as logs:
+            for enabled in (True, False):
+                with self.captureOnCommitCallbacks(execute=True):
+                    response = self.client.patch(url, {"enabled": enabled}, format="json")
+                self.assertEqual(response.status_code, 200)
+                self.assertIs(response.data["enabled"], enabled)
+
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                f"bot.enabled_saved bot_id={bot.pk} enabled=true 已保存机器人启动配置。",
+                f"bot.enabled_saved bot_id={bot.pk} enabled=false 已保存机器人停止配置。",
+            ],
+        )
+        self.assertEqual([record.levelname for record in logs.records], ["INFO", "INFO"])
+
+        with self.assertNoLogs("botcore.views", level="INFO"):
+            with self.captureOnCommitCallbacks(execute=True):
+                renamed = self.client.patch(url, {"name": "Renamed"}, format="json")
+                invalid = self.client.patch(url, {"enabled": "invalid"}, format="json")
+            self.assertEqual(renamed.status_code, 200)
+            self.assertEqual(invalid.status_code, 400)
+
+    def test_update_without_enabled_does_not_restore_a_stale_enabled_value(self):
+        stale_bot = TelegramBot.objects.create(name="Original bot")
+        edit = TelegramBotSerializer(stale_bot, data={"name": "Renamed bot"}, partial=True)
+        self.assertTrue(edit.is_valid(), edit.errors)
+
+        response = self.client.patch(f"/api/bots/{stale_bot.pk}/", {"enabled": True}, format="json")
+        self.assertEqual(response.status_code, 200)
+        updated = edit.save()
+
+        self.assertEqual(updated.name, "Renamed bot")
+        self.assertTrue(updated.enabled)
 
     def test_bot_token_can_be_created_replaced_and_cleared_without_exposing_it(self):
         initial_token = "1:fake-initial-token-for-local-tests"

@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-import json
 import logging
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Any, Protocol, TypedDict
-from urllib.error import HTTPError
+from typing import Any, TypedDict
 from uuid import uuid4
 
 from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
+from botcore.bot.transport import TelegramReplyRejected, TelegramTransport, is_valid_update_id
+from botcore.middleware import MessageContext, plan_message_replies
+from botcore.middleware.commands import command_registry
 from botcore.models import (
     TelegramBot,
     TelegramBotUser,
@@ -24,11 +23,11 @@ from botcore.models import (
 )
 
 
-logger = logging.getLogger(__name__)
+# Keep the component name used by existing runtime log readers.
+logger = logging.getLogger("botcore.services.telegram")
 REPLY_LEASE_DURATION = timedelta(minutes=2)
 RECEIPT_RETENTION = timedelta(days=2)
-MAX_TELEGRAM_IDENTIFIER = 2**63 - 1
-SUPPORTED_COMMANDS = {"/start", "/id", "/chatid"}
+
 MEMBER_MESSAGE_FIELDS = {
     "animation", "audio", "caption", "contact", "dice", "document", "game",
     "location", "photo", "poll", "sticker", "story", "text", "venue", "video",
@@ -36,105 +35,14 @@ MEMBER_MESSAGE_FIELDS = {
 }
 
 
-class TelegramReplyRejected(RuntimeError):
-    def __init__(self, status_code: int):
-        self.status_code = status_code
-        super().__init__(f"Telegram rejected the reply (HTTP {status_code})")
-
-
 class TelegramReplyInProgress(RuntimeError):
     """Keep the polling offset before a reply owned by another worker."""
 
 
-class TelegramTransport(Protocol):
-    def send_message(
-        self,
-        chat_id: int,
-        text: str,
-        reply_markup: dict[str, Any] | None = None,
-    ) -> None: ...
-
-    def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]: ...
-
-
-@dataclass(frozen=True)
-class TelegramBotIdentity:
-    telegram_id: int
-    name: str
-    username: str | None
-
-
-class TelegramBotAPITransport:
-    def __init__(self, token: str, api_base: str = "https://api.telegram.org"):
-        self.base_url = f"{api_base.rstrip('/')}/bot{token}"
-        prefix, separator, _ = token.partition(":")
-        # The prefix is the public bot ID and remains stable through token replacement.
-        self.telegram_bot_id = 0
-        if separator and len(prefix) <= 19 and prefix.isascii() and prefix.isdecimal():
-            bot_id = int(prefix)
-            if bot_id <= MAX_TELEGRAM_IDENTIFIER:
-                self.telegram_bot_id = bot_id
-
-    def _request(self, method: str, payload: dict[str, Any]) -> Any:
-        data = urllib.parse.urlencode(payload).encode()
-        with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=60) as response:
-            body = json.load(response)
-        if body.get("ok") is not True:
-            if method == "sendMessage" and body.get("error_code") in (400, 403):
-                raise TelegramReplyRejected(body["error_code"])
-            raise RuntimeError(f"Telegram API request failed: {method}")
-        return body.get("result")
-
-    def send_message(
-        self,
-        chat_id: int,
-        text: str,
-        reply_markup: dict[str, Any] | None = None,
-    ) -> None:
-        payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
-        if reply_markup:
-            payload["reply_markup"] = json.dumps(reply_markup)
-        try:
-            self._request("sendMessage", payload)
-        except HTTPError as exc:
-            if exc.code in (400, 403):
-                raise TelegramReplyRejected(exc.code) from None
-            raise
-
-    def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]:
-        payload: dict[str, Any] = {"timeout": timeout, "allowed_updates": json.dumps(["message"])}
-        if offset is not None:
-            payload["offset"] = offset
-        updates = self._request("getUpdates", payload)
-        if not isinstance(updates, list) or any(
-            not isinstance(update, dict) or not _valid_update_id(update.get("update_id"))
-            for update in updates
-        ):
-            raise ValueError("Invalid Telegram update batch")
-        return updates
-
-    def get_me(self) -> TelegramBotIdentity:
-        profile = self._request("getMe", {})
-        if not isinstance(profile, dict) or profile.get("is_bot") is not True:
-            raise ValueError("Invalid Telegram bot profile")
-        telegram_id = profile.get("id")
-        first_name = profile.get("first_name")
-        last_name = profile.get("last_name") or ""
-        username = profile.get("username")
-        if (
-            type(telegram_id) is not int or not 0 < telegram_id <= MAX_TELEGRAM_IDENTIFIER
-            or not isinstance(first_name, str) or not first_name.strip()
-            or not isinstance(last_name, str)
-            or (username is not None and not isinstance(username, str))
-        ):
-            raise ValueError("Invalid Telegram bot profile")
-        self.telegram_bot_id = telegram_id
-        name = f"{first_name} {last_name}".strip()
-        return TelegramBotIdentity(telegram_id, name, username or None)
-
-
 @dataclass(frozen=True)
 class UpdateResult:
+    """Summary of a persisted update and its confirmed replies."""
+
     user_id: int | None = None
     group_id: int | None = None
     replies_sent: int = 0
@@ -143,6 +51,8 @@ class UpdateResult:
 
 @dataclass(frozen=True)
 class MessageUpdate:
+    """The message fields used by Bot processing and reply middleware."""
+
     message: dict[str, Any]
     sender: dict[str, Any]
     chat: dict[str, Any]
@@ -152,6 +62,8 @@ class MessageUpdate:
 
 
 class Reply(TypedDict):
+    """A pending outgoing Telegram message stored on an update receipt."""
+
     chat_id: int
     text: str
     reply_markup: dict[str, Any] | None
@@ -220,31 +132,6 @@ def _persist_group_member(
     return member
 
 
-def _render_welcome(template: str, user: dict[str, Any], chat: dict[str, Any]) -> str:
-    values = {
-        "first_name": user.get("first_name", "") or user.get("username", "") or str(user.get("id", "")),
-        "last_name": user.get("last_name", ""),
-        "username": user.get("username", ""),
-        "user_id": user.get("id", ""),
-        "group_title": chat.get("title", ""),
-        "group_id": chat.get("id", ""),
-    }
-    try:
-        return template.format_map(values)
-    except (KeyError, ValueError):
-        return template
-
-
-def _build_reply_markup(bot: TelegramBot) -> dict[str, Any] | None:
-    rows: dict[int, list[dict[str, str]]] = {}
-    buttons = bot.buttons.filter(enabled=True).order_by("row", "position", "id")
-    for button in buttons:
-        rows.setdefault(button.row, []).append({"text": button.text, "url": button.url})
-    if not rows:
-        return None
-    return {"inline_keyboard": [rows[row] for row in sorted(rows)]}
-
-
 def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
     message = update.get("message") or {}
     sender = message.get("from") or {}
@@ -252,12 +139,8 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
     if not sender.get("id") or not chat.get("id"):
         return None
     text = (message.get("text") or "").split("@", 1)[0].strip().lower()
-    command = text if text in SUPPORTED_COMMANDS else None
+    command = text if command_registry.get(text) is not None else None
     return MessageUpdate(message, sender, chat, int(chat["id"]), text, command)
-
-
-def _valid_update_id(value: Any) -> bool:
-    return type(value) is int and 0 < value <= MAX_TELEGRAM_IDENTIFIER
 
 
 def _capture_message(
@@ -292,23 +175,9 @@ def _plan_replies(
     bot: TelegramBot,
     welcome_users: list[dict[str, Any]],
 ) -> list[Reply]:
-    replies: list[Reply] = []
-    if message.command == "/start":
-        welcome_users = [message.sender, *welcome_users]
-    elif message.command == "/id":
-        replies.append(Reply(chat_id=message.chat_id, text=f"用户 ID: {int(message.sender['id'])}", reply_markup=None))
-    elif message.command == "/chatid":
-        replies.append(Reply(chat_id=message.chat_id, text=f"群组 ID: {message.chat['id']}", reply_markup=None))
-
-    if welcome_users:
-        reply_markup = _build_reply_markup(bot)
-        for user in welcome_users:
-            replies.append(Reply(
-                chat_id=message.chat_id,
-                text=_render_welcome(bot.welcome_message, user, message.chat),
-                reply_markup=reply_markup,
-            ))
-    return replies
+    ctx = MessageContext(message=message, bot=bot, welcome_users=list(welcome_users))
+    plan_message_replies(ctx)
+    return ctx.replies
 
 
 @transaction.atomic
@@ -396,7 +265,7 @@ def handle_update(
         for reply in replies:
             transport.send_message(**reply)
         return replace(result, replies_sent=len(replies))
-    if not _valid_update_id(update_id):
+    if not is_valid_update_id(update_id):
         raise ValueError("Invalid Telegram update identifier")
 
     telegram_bot_id = getattr(transport, "telegram_bot_id", 0)

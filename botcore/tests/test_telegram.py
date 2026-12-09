@@ -6,6 +6,8 @@ from uuid import uuid4
 from django.test import TestCase
 from django.utils import timezone
 
+from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity, TelegramReplyRejected
+from botcore.bot.updates import TelegramReplyInProgress, handle_update
 from botcore.models import (
     TelegramBot,
     TelegramBotButton,
@@ -14,13 +16,6 @@ from botcore.models import (
     TelegramGroupMember,
     TelegramUpdateReceipt,
     TelegramUser,
-)
-from botcore.services.telegram import (
-    TelegramBotAPITransport,
-    TelegramBotIdentity,
-    TelegramReplyInProgress,
-    TelegramReplyRejected,
-    handle_update,
 )
 
 
@@ -194,7 +189,7 @@ class TelegramUpdateTests(TestCase):
         update = {"update_id": 76, "message": {
             "from": {"id": 42}, "chat": {"id": -42, "type": "group"}, "text": "/start",
         }}
-        with patch("botcore.services.telegram._build_reply_markup", side_effect=RuntimeError):
+        with patch("botcore.middleware.welcome.build_reply_markup", side_effect=RuntimeError):
             with self.assertRaises(RuntimeError):
                 handle_update(update, self.transport)
         self.assertFalse(TelegramUpdateReceipt.objects.exists())

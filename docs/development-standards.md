@@ -7,9 +7,13 @@
 | 变更 | 首选位置 | 职责边界 |
 | --- | --- | --- |
 | Django 配置、入口路由 | `config/` | 集中配置和入口，业务决策留给 `botcore/`。 |
-| REST 接口、输入、输出 | `botcore/urls.py`、`views.py`、`serializers.py` | View 处理 HTTP、权限与响应。Serializer 校验输入和塑造输出。跨步骤的状态迁移交给所属业务服务。新增独立业务域时可在 `/api/` 下显式挂载该域路由。 |
+| REST 接口、输入、输出 | `botcore/api/` | `urls.py` 注册资源，`pagination.py` 提供通用分页。各域的 View 处理 HTTP、权限和响应，Serializer 校验输入和塑造输出。跨步骤的状态迁移交给所属业务模块。 |
 | 持久化 | `botcore/models.py`、`migrations/` | 模型和数据库约束保证数据不变量。已共享的迁移保留历史，通过新迁移演进。 |
-| Telegram Bot、个人账号、TRON | `botcore/services/` | 按业务域放规则。外部请求走各域已有的客户端或适配边界，可用假对象替换。Telegram Bot API 与 Telethon 各自管理凭据和网络开关。 |
+| Telegram Bot | `botcore/bot/` | Bot API 传输、更新处理、轮询监督和机器人管理。 |
+| Telegram 个人账号 | `botcore/services/telegram_accounts.py`、`telegram_account_login.py` | Telethon 适配和个人账号登录流程，使用独立凭据和网络开关。 |
+| TRON | `botcore/tron/` | 地址校验、TRONGrid 适配、快照监控和确认区块扫描。使用只读服务。 |
+| Telegram 中间件 | `botcore/middleware/` | 组装轮询更新和回复计划处理链，管理两条链的默认顺序。 |
+| 运行日志 | `botcore/runtime_logging/` | 格式化事件，提供脱敏和警告限频。事件名由发出事件的业务或运行入口维护。 |
 | 常驻任务及启动 | `botcore/management/commands/`、`run.py`、`scripts/start-dev.sh` | 命令处理参数、启停、调度与控制台输出。使用原有业务服务。脚本负责本地进程与端口。 |
 | Vben 管理页 | `frontend/apps/web-antd/` | 现有菜单从 `src/router/routes/modules/admin.ts` 注册，请求与 DTO 放 `src/api/`，业务页面放对应功能目录。页面负责编排交互，功能私有的组件和组合函数与页面同目录。 |
 
@@ -17,12 +21,20 @@
 
 | 场景 | 接入方式 | 验收 |
 | --- | --- | --- |
-| 添加管理功能 | 从 `botcore/urls.py` 注册资源或显式包含本域 URL 模块。Vben 通过已注册的 `admin.ts` 增加菜单和懒加载页面。拆分独立前端路由模块时，同时更新 `src/router/routes/index.ts` 的注册范围。 | API 名称、权限、旧路由及反向解析可验证。前端菜单可进入，直接访问和刷新可用，需要授权的页面遵循现有路由权限。 |
-| 添加机器人命令或事件 | 通过 `botcore/services/telegram.py` 的 `handle_update` 识别更新并分派。命令的业务规则写入所属模块，复用现有身份、持久化及回复边界。增加新类型前先核对支持的 Telegram 更新范围和现有回复顺序。 | 用假传输覆盖命令识别、真正执行的数据库变更、回复、未知命令或无关更新，以及适用的重放行为。 |
+| 添加管理功能 | 从 `botcore/api/urls.py` 注册资源或显式包含本域 URL 模块。Vben 通过已注册的 `admin.ts` 增加菜单和懒加载页面。拆分独立前端路由模块时，同时更新 `src/router/routes/index.ts` 的注册范围。 | API 名称、权限、旧路由及反向解析可验证。前端菜单可进入，直接访问和刷新可用，需要授权的页面遵循现有路由权限。 |
+| 添加机器人命令或事件 | 通过 `botcore/bot/updates.py` 的 `handle_update` 识别更新，通过 `botcore/middleware/commands.py` 注册并分派命令。命令的业务规则写入所属模块，复用现有身份、持久化及回复边界。增加新类型前先核对支持的 Telegram 更新范围和现有回复顺序。 | 用假传输覆盖命令识别、真正执行的数据库变更、回复、未知命令或无关更新，以及适用的重放行为。 |
 | 添加定时任务或异步执行 | 从 `botcore/management/commands/` 或现有运行管理器接入，业务操作用同一应用服务。显式定义启停、持有者、超时、重试和任务失败后的状态。 | 命令或调度入口实际可执行，测试覆盖重复执行、部分失败和退出。首次采用 Redis 队列或跨进程锁时，单独验证运行和恢复语义。 |
 | 添加外部数据源 | 在对应业务域的客户端或适配层接入，沿用服务层的数据合同，按集成定义配置、超时和错误映射。 | 测试可用假对象触发成功、超时、回包异常和停用。生产调用所需凭据仅由后端读取。 |
 
 新域先用现有注册点串通真实功能。当导航、权限或事务边界需要独立演进时，再把该域逐步移到自己的模块。
+
+### Telegram 更新中间件
+
+在 [`update.py`](../botcore/middleware/update.py) 实现符合 `TelegramUpdateMiddleware` 的包装器，并在同一模块的 `build_update_pipeline` 中注册。`compose_update_handler` 按列表顺序从外到内包裹处理器。`BotPolling` 构造时组装一次，供单次和常驻轮询共用。多个机器人线程共享已组装的链，每条更新的状态应保存在当次调用内。回复规划链在 [中间件包](../botcore/middleware/__init__.py) 注册，默认先分派命令，再生成欢迎文案和按钮。
+
+处理器接收 `update`、`transport` 和关键字参数 `bot`，返回 `UpdateResult`。链末端调用 `handle_update(update, transport, bot=bot)`，其直接调用方式仍可使用。中间件正常放行时必须恰好调用一次下游，原样返回结果并让异常继续传播。短路并正常返回 `UpdateResult` 时，常驻轮询将该条更新视为已消费并推进 offset。处理失败抛出的异常沿用既有失败路径，常驻轮询进入退避且该条更新的 offset 不推进，单次轮询结束并报告失败。
+
+日志中间件使用轮询传入的事件输出函数，在成功处理且结果含 `user_id` 时记录 INFO `bot.message_processed`。日志仅包含本地机器人编号、白名单内的命令、已发送回复数和处理耗时，省略 Telegram 用户或聊天标识、聊天正文和凭据。使用假传输验证包装顺序、单次调用、结果与异常原样传递，并覆盖普通控制台的日志字段和重试路径。
 
 ## 代码组织
 
@@ -41,7 +53,10 @@
 
 ## 外部网络和本地运行
 
-- Telegram Bot、Telegram 个人账号、TRON 的三个网络开关各自显式启用，默认关闭。自动化验证使用假传输和隔离数据库。TRON 只读监控，禁止签名、转账、支付或授权执行。
+- Telegram Bot、Telegram 个人账号、TRON 使用独立网络开关。直接运行 `run_bot` 时必须设置 `ENABLE_TELEGRAM_NETWORK=1`，包括 `--once` 和 `--bot-id`。本地启动器只为轮询子进程开启 Bot API 网络。Django 和 Vite 均绑定回环 IP 时自动启动监督进程，非回环绑定可用 `--with-bot` 显式启动。
+- 轮询启动和定期检查均以数据库中的 `TelegramBot.enabled` 为准。已启用且有可用令牌的机器人恢复轮询，停用的机器人在创建 Telegram 传输前跳过。管理 API 省略 `enabled` 时保留现值，进程退出时保留所有机器人已保存的启停状态。
+- 本地启动器的轮询进程以 SQLite 数据库的绝对路径为键持有 Unix 文件锁。竞争者在控制台提示一次后等待，持有进程退出后可以接管。独立 `run_bot` 在锁范围之外，同库使用一种轮询入口。启动器回归覆盖默认子进程、非回环与显式启用、同库互斥、接管和退出清理。
+- 自动化验证使用假传输和独立临时数据库，显式设置 `ENABLE_TELEGRAM_NETWORK=0`、`ENABLE_TELEGRAM_ACCOUNT_NETWORK=0`、`ENABLE_TRON_NETWORK=0` 和 `PYTHON_DOTENV_DISABLED=1`。TRON 只读监控，禁止签名、转账、支付或授权执行。
 - 本地端口保持在 `2000–2020`，前端优先 `2000`，后端优先 `2001`。改启动器时验证端口回退、Vite 代理和退出清理。开发占位身份和开放权限仅用于本地开发，公开部署前须落实正式认证与授权。
 
 ## 运行日志
@@ -50,13 +65,13 @@
 
 | 级别 | 输出条件 |
 | --- | --- |
-| `INFO` | 服务可用、实际业务处理、配置变更生效、受控停止。机器人在 `getMe` 与首批 `getUpdates` 都成功后输出一次 `bot.started`，记录本地编号、公开名称、`@用户名` 与 Telegram 机器人 ID。收到实际消息时记录允许公开的命令类型和成功回复数。 |
+| `INFO` | 服务可用、实际业务处理、配置提交、受控停止。启停保存后记录 `bot.enabled_saved`。机器人在 `getMe` 与首批 `getUpdates` 都成功后输出一次 `bot.started`，记录本地编号、公开名称、`@用户名` 与 Telegram 机器人 ID。收到实际消息时记录允许公开的命令类型和成功回复数。 |
 | `DEBUG` | 空轮询、每批请求或处理耗时、端口探测和子进程诊断。 |
 | `WARNING` | 会继续尝试的外部失败、缓存降级和配置等待。持续失败按组件、操作与本地对象限频，避免同一原因逐次刷屏。 |
 | `ERROR` | 当前操作最终失败、必需进程启动失败或异常退出。只在掌握最终结果的层记录一次。 |
 
 ```text
-2026-12-05T22:35:27+0800 INFO botcore.telegram bot.started bot_id=1 telegram_bot_id=123456 username=@example_bot name="示例机器人" 机器人启动成功。
+2026-12-05T22:35:27+0800 INFO botcore.telegram bot.started bot_id=1 telegram_bot_id=123456 username=@example_bot name="示例机器人" 机器人启动成功，已进入轮询。
 2026-12-05T22:35:57+0800 DEBUG botcore.telegram bot.poll_finished bot_id=1 updates=0 duration_ms=30018 空轮询完成。
 ```
 

@@ -1,0 +1,97 @@
+"""Built-in Telegram command handlers and the command registry.
+
+The ``command_registry`` is the global registry that ``dispatch_middleware``
+uses to route incoming commands.  Register additional handlers with
+:meth:`CommandRegistry.register`::
+
+    from botcore.middleware.commands import command_registry
+
+    @command_registry.register("/ping")
+    def ping_command(context):
+        context.replies.append({
+            "chat_id": context.message.chat_id,
+            "text": "pong",
+            "reply_markup": None,
+        })
+
+The message parser and runtime log filter consult the same registry.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from botcore.middleware.base import Handler, MessageContext
+
+
+class CommandRegistry:
+    """Maps command strings (``"/foo"``) to handler callables.
+
+    Each handler receives the current :class:`MessageContext` and may append
+    entries to ``context.replies`` or mutate ``context.welcome_users``.
+    Handlers are plain functions — they do *not* receive a ``next_handler``
+    argument; use a full :class:`ReplyMiddleware` if you need that control.
+    """
+
+    def __init__(self) -> None:
+        self._handlers: dict[str, Handler] = {}
+
+    def register(self, command: str) -> Callable[[Handler], Handler]:
+        """Decorator that registers *handler* for *command*.
+
+        Raises:
+            ValueError: If *command* is already registered.
+        """
+        def decorator(handler: Handler) -> Handler:
+            if command in self._handlers:
+                raise ValueError(f"Command {command!r} is already registered")
+            self._handlers[command] = handler
+            return handler
+        return decorator
+
+    def get(self, command: str | None) -> Handler | None:
+        """Return the handler for *command*, or ``None`` if not registered."""
+        if command is None:
+            return None
+        return self._handlers.get(command)
+
+    def names(self) -> frozenset[str]:
+        """Return the set of currently registered command names."""
+        return frozenset(self._handlers)
+
+
+command_registry = CommandRegistry()
+
+
+@command_registry.register("/id")
+def _id_command(context: MessageContext) -> None:
+    """Reply with the sender's Telegram user ID."""
+    context.replies.append({
+        "chat_id": context.message.chat_id,
+        "text": f"用户 ID: {int(context.message.sender['id'])}",
+        "reply_markup": None,
+    })
+
+
+@command_registry.register("/chatid")
+def _chatid_command(context: MessageContext) -> None:
+    """Reply with the current chat ID."""
+    context.replies.append({
+        "chat_id": context.message.chat_id,
+        "text": f"群组 ID: {context.message.chat['id']}",
+        "reply_markup": None,
+    })
+
+
+@command_registry.register("/start")
+def _start_command(context: MessageContext) -> None:
+    """Prepend the sender to the welcome recipients on /start."""
+    context.welcome_users = [context.message.sender, *context.welcome_users]
+
+
+def dispatch_middleware(context: MessageContext, next_handler: Handler) -> None:
+    """Route the incoming command to its registered handler, then continue."""
+    handler = command_registry.get(context.message.command)
+    if handler is not None:
+        handler(context)
+    next_handler(context)

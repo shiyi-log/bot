@@ -1,19 +1,16 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from .views import (
-    BotSettingsView,
-    DashboardSummaryView,
+from botcore.api.accounts.views import TelegramLoginAccountViewSet
+from botcore.api.bot.views import (
     TelegramBotButtonViewSet,
     TelegramBotViewSet,
     TelegramGroupMemberViewSet,
     TelegramGroupViewSet,
-    TelegramLoginAccountViewSet,
     TelegramUserViewSet,
-    TronAddressViewSet,
-    TronAlertViewSet,
-    TronTransferEventViewSet,
 )
+from botcore.api.system.views import BotSettingsView, DashboardSummaryView
+from botcore.api.tron.views import TronAddressViewSet, TronAlertViewSet, TronTransferEventViewSet
 
 router = DefaultRouter()
 router.register("bots", TelegramBotViewSet, basename="telegram-bot")

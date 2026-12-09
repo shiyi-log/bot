@@ -11,16 +11,8 @@ MAX_PORT=2020
 WITH_BOT=0
 DEBUG_LOGS=0
 
-# 项目自有事件保持单行，Django 与 Vite 的原生输出继续直通终端。
-runtime_log() {
-  local level="$1" event="$2" message="$3" fields=''
-  shift 3
-  if (($#)); then
-    printf -v fields ' %s' "$@"
-  fi
-  printf '%s %s launcher %s%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
-    "${level}" "${event}" "${fields}" "${message}"
-}
+# shellcheck source=../botcore/runtime_logging/launcher.sh
+source "${ROOT_DIR}/botcore/runtime_logging/launcher.sh"
 
 for option in "$@"; do
   case "${option}" in
@@ -66,6 +58,20 @@ valid_port() {
   [[ "$1" =~ ^[0-9]{4}$ ]] && ((10#$1 >= MIN_PORT && 10#$1 <= MAX_PORT))
 }
 
+is_loopback_host() {
+  local host="$1" _ second third fourth
+  if [[ "${host}" == "::1" || "${host}" == "[::1]" ]]; then
+    return 0
+  fi
+  [[ "${host}" =~ ^127(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
+  IFS=. read -r _ second third fourth <<< "${host}"
+  ((second <= 255 && third <= 255 && fourth <= 255))
+}
+
+# Django and HTTP URLs use brackets for IPv6. Vite expects a bare listen address.
+if [[ "${BACKEND_HOST}" == "::1" ]]; then BACKEND_HOST='[::1]'; fi
+if [[ "${FRONTEND_HOST}" == '[::1]' ]]; then FRONTEND_HOST='::1'; fi
+
 if ! valid_port "${PREFERRED_BACKEND_PORT}" || ! valid_port "${PREFERRED_FRONTEND_PORT}"; then
   runtime_log ERROR launcher.invalid_port 'BACKEND_PORT 和 FRONTEND_PORT 必须在允许的范围内。' \
     "min_port=${MIN_PORT}" "max_port=${MAX_PORT}" >&2
@@ -81,7 +87,9 @@ if ! BACKEND_PORT=$(select_port "${PREFERRED_BACKEND_PORT}" "${PREFERRED_FRONTEN
 fi
 
 cd "${ROOT_DIR}"
-runtime_log INFO launcher.migration_started '正在检查并应用数据库迁移。'
+APP_VERSION=$(sed -nE 's/^version = "([^"]+)"$/\1/p' pyproject.toml | head -n 1)
+runtime_log INFO launcher.version '启动 Telegram TRON Bot。' "version=${APP_VERSION}"
+runtime_log INFO launcher.migration_started '正在检查并应用数据库迁移。' "version=${APP_VERSION}"
 if "${PYTHON[@]}" -u manage.py migrate --noinput; then
   runtime_log INFO launcher.migration_finished '数据库迁移检查完成。'
 else
@@ -142,21 +150,23 @@ esac
 ) &
 pids+=("$!")
 services+=(Vite)
+frontend_url_host="${FRONTEND_HOST}"
+if [[ "${frontend_url_host}" == "::1" ]]; then frontend_url_host='[::1]'; fi
 runtime_log INFO launcher.frontend_starting 'Vite 前端地址。' "port=${FRONTEND_PORT}" \
-  "$(printf 'url=%q' "http://${FRONTEND_HOST}:${FRONTEND_PORT}/")"
+  "$(printf 'url=%q' "http://${frontend_url_host}:${FRONTEND_PORT}/")"
 debug_log launcher.child_started 'Vite 进程已创建。' 'service=Vite' "pid=${pids[1]}" \
   "$(printf 'api_proxy=%q' "http://${proxy_host}:${BACKEND_PORT}")"
 
-if ((WITH_BOT)); then
+if ((WITH_BOT)) || { is_loopback_host "${BACKEND_HOST}" && is_loopback_host "${FRONTEND_HOST}"; }; then
   verbosity=1
   if ((DEBUG_LOGS)); then verbosity=2; fi
   runtime_log INFO launcher.bot_starting '正在启动 Telegram 轮询，日志将显示在本终端。'
-  ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py run_bot --verbosity "${verbosity}" &
+  ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py run_bot --local-launcher --verbosity "${verbosity}" &
   pids+=("$!")
   services+=(Telegram)
   debug_log launcher.child_started 'Telegram 轮询进程已创建。' 'service=Telegram' "pid=${pids[2]}"
 else
-  runtime_log INFO launcher.bot_disabled '本次未启动轮询。运行 python3 run.py --with-bot 可同时查看机器人日志。'
+  runtime_log INFO launcher.bot_disabled '自动轮询要求两个 Web 服务均使用回环 IP。运行 python3 run.py --with-bot 可明确启动。'
 fi
 runtime_log INFO launcher.waiting '按 Ctrl+C 停止本次启动的服务。'
 
