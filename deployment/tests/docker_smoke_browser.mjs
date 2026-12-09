@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const requireFrontend = createRequire(new URL('../../frontend/package.json', import.meta.url));
+const { chromium } = requireFrontend('playwright');
+const [base, original, target, scenario] = process.argv.slice(2);
+const releaseRoute = '#/admin/releases';
+const stableReleasePath = `/version-management/${releaseRoute}`;
+const deploymentSessionPath = '/api/deployment/session/';
+const deploymentJobsPath = '/api/deployment/jobs/';
+
+async function readHealth(page, expectedVersion) {
+  const response = await page.request.get('/deployment-health/');
+  assert.equal(response.status(), 200);
+  assert.deepEqual(await response.json(), { status: 'ok', version: expectedVersion });
+}
+
+async function verifyApplication(page, expectedVersion) {
+  await readHealth(page, expectedVersion);
+  const response = await page.request.get('/api/bots/');
+  assert.equal(response.status(), 200);
+  const { results } = await response.json();
+  assert.ok(results.some((bot) => bot.name === process.env.BOT_SMOKE_RECORD && bot.enabled === false),
+    'The SQLite record must survive the version switch.');
+  const index = await page.request.get('/');
+  assert.equal(index.status(), 200);
+  const entry = await page.evaluate((html) => {
+    const document = new DOMParser().parseFromString(html, 'text/html');
+    return document.querySelector('script[type=module][src]')?.getAttribute('src');
+  }, await index.text());
+  assert.ok(entry, 'The installed Vben build must supply a JavaScript entry point.');
+  const asset = await page.request.get(entry);
+  assert.equal(asset.status(), 200);
+  assert.match(asset.headers()['content-type'], /javascript/);
+  return entry;
+}
+
+async function stayInModule(page, operation) {
+  const originalUrl = page.url();
+  const originalPageCount = page.context().pages().length;
+  const visited = [];
+  function trackMainFrame(frame) {
+    if (frame === page.mainFrame()) {
+      visited.push(frame.url());
+    }
+  }
+  page.on('framenavigated', trackMainFrame);
+  try {
+    await operation();
+    assert.equal(page.url(), originalUrl);
+    assert.equal(page.context().pages().length, originalPageCount);
+    assert.deepEqual(visited, [], 'The operation must stay inside the mounted Vben module.');
+  } finally {
+    page.off('framenavigated', trackMainFrame);
+  }
+}
+
+function waitForPost(page, path) {
+  return page.waitForResponse((response) =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname === path);
+}
+
+async function waitForCurrentVersion(page, version) {
+  await page.getByTestId('current-version').filter({ hasText: version }).waitFor({ state: 'visible' });
+}
+
+async function openStableModule(page) {
+  await page.goto(stableReleasePath);
+  assert.equal(page.url(), new URL(stableReleasePath, base).href);
+}
+
+async function login(page) {
+  await page.getByLabel('管理员账号').fill(process.env.DJANGO_SUPERUSER_USERNAME);
+  await page.getByLabel('密码', { exact: true }).fill(process.env.DJANGO_SUPERUSER_PASSWORD);
+  await stayInModule(page, async () => {
+    const submitted = waitForPost(page, deploymentSessionPath);
+    await page.getByRole('button', { name: '登录版本管理', exact: true }).click();
+    assert.equal((await submitted).status(), 200);
+    await waitForCurrentVersion(page, original);
+  });
+}
+
+async function changeVersion(page, action, version, status) {
+  const updating = action === 'upgrade';
+  await stayInModule(page, async () => {
+    if (updating) {
+      await page.getByTestId('upgrade-version').filter({ hasText: version }).waitFor({ state: 'visible' });
+    } else {
+      await page.getByLabel('回退目标版本').selectOption(version);
+    }
+    const buttonName = updating ? '在线升级' : '版本回退';
+    await page.getByRole('button', { name: buttonName, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: `确认${buttonName}`, exact: true });
+    await dialog.getByText(version, { exact: false }).first().waitFor({ state: 'visible' });
+    const confirmButton = updating ? '确认升级' : '确认回退';
+    const submitted = waitForPost(page, deploymentJobsPath);
+    await dialog.getByRole('button', { name: confirmButton, exact: true }).click();
+    const response = await submitted;
+    assert.equal(response.status(), 202);
+    const { job } = await response.json();
+    assert.ok(job.id, 'The version switch response must identify the accepted job.');
+    assert.equal(job.action, action);
+    assert.equal(job.target_version, version);
+    const terminalJob = page.locator(`[data-testid="release-job"][data-job-id="${job.id}"]:is([data-status="succeeded"], [data-status="failed"])`);
+    await terminalJob.waitFor({ state: 'visible', timeout: 180_000 });
+    assert.equal(await terminalJob.getAttribute('data-status'), status, await terminalJob.textContent());
+  });
+}
+
+const browser = await chromium.launch({
+  executablePath: process.env.BOT_SMOKE_CHROME || undefined,
+  headless: true,
+});
+try {
+  const page = await browser.newPage({ baseURL: base });
+  await openStableModule(page);
+  await login(page);
+  if (scenario === 'switch') {
+    const originalAsset = await verifyApplication(page, original);
+    await changeVersion(page, 'upgrade', target, 'succeeded');
+    await waitForCurrentVersion(page, target);
+    const updatedAsset = await verifyApplication(page, target);
+    assert.notEqual(updatedAsset, originalAsset);
+    await page.goto('/#/admin/overview');
+    const releaseMenu = page.getByRole('menuitem', { name: '版本管理', exact: true });
+    await releaseMenu.click();
+    await page.waitForURL((url) => url.pathname === '/' && url.hash === releaseRoute);
+    await waitForCurrentVersion(page, target);
+    await changeVersion(page, 'rollback', original, 'succeeded');
+    await waitForCurrentVersion(page, original);
+    assert.equal(await verifyApplication(page, original), originalAsset);
+    await openStableModule(page);
+    await waitForCurrentVersion(page, original);
+    await page.getByTestId('upgrade-version').filter({ hasText: target }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: '在线升级', exact: true }).waitFor({ state: 'visible' });
+    console.log(`Vben completed inline upgrade to ${target} and rollback to ${original} without leaving the module, with data and session retained.`);
+  } else {
+    assert.ok(['corrupt', 'migration'].includes(scenario));
+    await changeVersion(page, 'upgrade', target, 'failed');
+    await waitForCurrentVersion(page, original);
+    await verifyApplication(page, original);
+    if (scenario === 'migration') {
+      assert.match(await page.getByTestId('release-job').textContent(), /原版本已恢复运行/);
+      console.log(`Browser verified a partial ${target} migration restored ${original} and the original SQLite data.`);
+    } else {
+      console.log(`Browser verified a corrupt ${target} download left ${original} healthy with unchanged data.`);
+    }
+  }
+} finally {
+  const closed = await Promise.race([
+    browser.close().then(() => true),
+    delay(10000).then(() => false),
+  ]);
+  if (!closed && browser.isConnected()) {
+    throw new Error('Chrome did not disconnect after the smoke test.');
+  }
+}
+
+// Playwright's request transport can keep Node alive after a connection reset.
+process.exit(0);

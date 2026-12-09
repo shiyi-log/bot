@@ -1,0 +1,14 @@
+**
+!deployment/
+!deployment/bot_deploy/
+!deployment/bot_deploy/**
+!frontend/
+!frontend/**
+**/__pycache__
+**/*.pyc
+**/node_modules
+**/dist
+**/dist.zip
+**/.turbo
+**/.env*
+!frontend/apps/web-antd/.env.production
