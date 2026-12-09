@@ -5,11 +5,12 @@ import type { TelegramUser } from '#/api/telegram-directory';
 
 import { onMounted, ref } from 'vue';
 
-import { Button, Card, Input, Table, Tag } from 'ant-design-vue';
+import { Card, Table, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getTelegramUsersApi } from '#/api/telegram-directory';
 
+import ListSearchToolbar from '../components/list-search-toolbar.vue';
 import ManagementPage from '../components/management-page.vue';
 import { useLatestList } from '../use-latest-list';
 
@@ -91,21 +92,16 @@ onMounted(loadData);
   >
     <Card>
       <template #title>
-        <div class="management-toolbar">
+        <div class="management-toolbar management-toolbar--single-row">
           <h2 class="text-base font-semibold">用户列表</h2>
-          <div class="management-toolbar-actions">
-            <Input.Search
-              v-model:value="keyword"
-              allow-clear
-              enter-button="搜索"
-              placeholder="搜索 ID、用户名或姓名"
-              aria-label="搜索 Telegram 用户"
-              class="management-search"
-              @search="search"
-            />
-            <Button @click="resetSearch">重置</Button>
-            <Button @click="loadData">刷新</Button>
-          </div>
+          <ListSearchToolbar
+            v-model="keyword"
+            label="搜索 Telegram 用户"
+            placeholder="搜索 ID、用户名或姓名"
+            @refresh="loadData"
+            @reset="resetSearch"
+            @search="search"
+          />
         </div>
       </template>
       <Table

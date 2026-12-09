@@ -43,6 +43,7 @@ import {
   updateTelegramBotButtonApi,
 } from '#/api/telegram-bots';
 
+import ListSearchToolbar from '../components/list-search-toolbar.vue';
 import ManagementPage from '../components/management-page.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
@@ -311,35 +312,31 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
     />
     <Card>
       <template #title>
-        <div class="management-toolbar">
+        <div class="management-toolbar management-toolbar--single-row">
           <h2 class="text-base font-semibold">
             {{ selectedBot ? `${selectedBot.label} 的按钮` : '按钮列表' }}
           </h2>
-          <div class="management-toolbar-actions">
-            <Input.Search
-              v-model:value="keyword"
-              allow-clear
-              enter-button="搜索"
-              placeholder="搜索按钮文字或链接"
-              aria-label="搜索按钮"
-              class="management-search"
-              @search="search"
-            />
-            <Button @click="resetSearch">重置</Button>
-            <Button @click="selectedBot ? loadData() : restoreBot()">
-              刷新
-            </Button>
+          <ListSearchToolbar
+            v-model="keyword"
+            label="搜索按钮"
+            placeholder="搜索按钮文字或链接"
+            @refresh="selectedBot ? loadData() : restoreBot()"
+            @reset="resetSearch"
+            @search="search"
+          >
             <Button
               :disabled="!selectedBot || changingBot || saving"
+              aria-label="新增按钮"
+              title="新增按钮"
               type="primary"
               @click="openCreate"
             >
               <template #icon>
                 <Plus aria-hidden="true" class="inline size-4" />
               </template>
-              新增按钮
+              <span class="button-add-label">新增按钮</span>
             </Button>
-          </div>
+          </ListSearchToolbar>
         </div>
       </template>
       <Table
@@ -526,6 +523,12 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
 .button-url svg {
   margin-inline-end: 0.25rem;
   vertical-align: -0.15em;
+}
+
+@container (max-width: 32rem) {
+  .button-add-label {
+    display: none;
+  }
 }
 
 @media (pointer: coarse) {

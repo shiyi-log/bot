@@ -114,9 +114,18 @@ const headingId = useId();
   justify-content: space-between;
 }
 
-.management-page :deep(.management-search) {
+.management-page :deep(.management-toolbar-actions .management-search) {
   width: min(22rem, 100%);
   max-width: 100%;
+}
+
+.management-page :deep(.management-toolbar--single-row) {
+  flex-wrap: nowrap;
+}
+
+.management-page :deep(.management-toolbar--single-row h2) {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .management-page :deep(.management-search .ant-input-search-button) {
@@ -170,12 +179,18 @@ const headingId = useId();
   outline-offset: 2px;
 }
 
+@container (max-width: 44rem) {
+  .management-page :deep(.management-toolbar--single-row) {
+    flex-wrap: wrap;
+  }
+}
+
 @container (max-width: 38rem) {
   .management-page :deep(.management-toolbar-actions) {
     width: 100%;
   }
 
-  .management-page :deep(.management-search) {
+  .management-page :deep(.management-toolbar-actions .management-search) {
     width: 100%;
   }
 
