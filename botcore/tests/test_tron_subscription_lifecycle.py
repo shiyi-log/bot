@@ -12,6 +12,7 @@ from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from botcore.admin import TronAddressAdmin
 from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.bot.updates import handle_update
@@ -204,6 +205,7 @@ class TronSubscriptionConcurrencyTests(TransactionTestCase):
         bot = TelegramBot.objects.create(name="删除并发测试")
         user = TelegramUser.objects.create(telegram_id=123)
         collect = Collector.collect
+        preview = TronAddressAdmin.get_deleted_objects
 
         def submit_subscription(address_id):
             try:
@@ -213,14 +215,23 @@ class TronSubscriptionConcurrencyTests(TransactionTestCase):
             finally:
                 connections.close_all()
 
+        def try_concurrent_subscription(address_id):
+            interleaved.append(address_id)
+            future = executor.submit(submit_subscription, address_id)
+            with self.assertRaisesRegex(OperationalError, "locked"):
+                future.result(timeout=5)
+
         def collect_with_competing_writer(collector, objects, *args, **kwargs):
             collect(collector, objects, *args, **kwargs)
             if type(collector) is Collector and getattr(objects, "model", None) is TronAddress:
                 # 级联对象已收集。其他连接此时不能写入会逃过级联的新订阅。
-                interleaved.append(address.pk)
-                future = executor.submit(submit_subscription, address.pk)
-                with self.assertRaisesRegex(OperationalError, "locked"):
-                    future.result(timeout=5)
+                try_concurrent_subscription(address.pk)
+
+        def preview_with_competing_writer(model_admin, objects, request):
+            result = preview(model_admin, objects, request)
+            # 单条后台删除在记录审计日志前已读取关联记录，写锁必须在这之前取得。
+            try_concurrent_subscription(address.pk)
+            return result
 
         admin_client = APIClient()
         admin_client.force_login(get_user_model().objects.create_superuser("address-admin"))
@@ -238,6 +249,16 @@ class TronSubscriptionConcurrencyTests(TransactionTestCase):
             })
             self.assertEqual(response.status_code, 302)
             self.assertEqual(len(interleaved), 2)
+            self.assertEqual(interleaved[-1], address.pk)
+            self.assertFalse(TronAddress.objects.filter(pk=address.pk).exists())
+
+        with ThreadPoolExecutor(max_workers=1) as executor, patch.object(
+            TronAddressAdmin, "get_deleted_objects", preview_with_competing_writer,
+        ):
+            address = TronAddress.objects.create(address=FIRST_ADDRESS)
+            response = admin_client.post(f"/admin/botcore/tronaddress/{address.pk}/delete/", {"post": "yes"})
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(len(interleaved), 3)
             self.assertEqual(interleaved[-1], address.pk)
             self.assertFalse(TronAddress.objects.filter(pk=address.pk).exists())
 

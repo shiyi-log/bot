@@ -14,7 +14,14 @@ from django.utils import timezone
 from botcore.bot.support_config import support_admin_ids
 from botcore.bot.transport import is_valid_update_id
 from botcore.bot.tron_subscription_menu import subscription_message_replies
-from botcore.models import PrivateSupportTask, SupportReplyDraft, SupportReplyLink, TelegramBot, TelegramUser
+from botcore.models import (
+    PrivateSupportTask,
+    SupportReplyDraft,
+    SupportReplyLink,
+    TelegramBot,
+    TelegramUser,
+    TronSubscriptionDraft,
+)
 from botcore.tron.addresses import is_valid_tron_address
 
 if TYPE_CHECKING:
@@ -87,6 +94,12 @@ def _reply(chat_id: int, text: str) -> list[Reply]:
     return [{"chat_id": chat_id, "text": text, "reply_markup": None}]
 
 
+def _subscription_drafts(bot_id: int, telegram_bot_id: int, chat_id: int) -> QuerySet[TronSubscriptionDraft]:
+    return TronSubscriptionDraft.objects.filter(
+        bot_id=bot_id, telegram_bot_id=telegram_bot_id, telegram_user_id=chat_id,
+    )
+
+
 def support_callback_replies(
     callback: SupportCallback, bot: TelegramBot, telegram_bot_id: int,
 ) -> list[Reply]:
@@ -102,6 +115,7 @@ def support_callback_replies(
     if link is None:
         return _reply(admin_chat_id, REPLY_LINK_UNAVAILABLE)
 
+    _subscription_drafts(bot.pk, telegram_bot_id, admin_chat_id).delete()
     SupportReplyDraft.objects.update_or_create(
         bot=bot, telegram_bot_id=telegram_bot_id, admin_chat_id=admin_chat_id,
         defaults={"link": link, "expires_at": min(link.expires_at, timezone.now() + REPLY_DRAFT_DURATION)},
@@ -193,6 +207,11 @@ def _admin_reply(
     draft = drafts.first()
     if draft is None:
         return None
+    # 旧版本可能已保存两份草稿，不能猜测未引用消息要发给谁。
+    deleted, _ = _subscription_drafts(support.bot_id, support.telegram_bot_id, support.chat_id).delete()
+    if deleted:
+        draft.delete()
+        return _reply(support.chat_id, "存在两项待处理的输入，请重新选择客服回复或地址监听。")
     link = links.filter(pk=draft.link_id).first() if draft.expires_at > timezone.now() else None
     if link is None:
         draft.delete()

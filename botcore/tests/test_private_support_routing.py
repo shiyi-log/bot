@@ -231,14 +231,64 @@ class PrivateSupportRoutingTests(TestCase):
         })
         self.assertFalse(SupportReplyDraft.objects.exists())
 
-    def test_cancel_clears_support_and_subscription_drafts_without_swallowing_subscription_reply(self):
+    def create_legacy_overlapping_drafts(self):
         link = self.support_link()
         button = TelegramBotButton.objects.create(bot=self.bot, text="监听地址", module="tron_monitor")
         self.process(self.callback(f"module:{button.pk}:tron_monitor:transfer"))
+        draft = TronSubscriptionDraft.objects.get()
         self.process(self.callback(f"support:reply:{link.forward_task.reference.hex}"))
+        # 旧版本可以保留两份草稿，模拟此类存量数据。
+        draft.pk = None
+        draft.save(force_insert=True)
         self.assertTrue(TronSubscriptionDraft.objects.exists())
         self.assertTrue(SupportReplyDraft.objects.exists())
 
+    def test_latest_subscription_prompt_does_not_relay_address_into_old_support_reply(self):
+        link = self.support_link()
+        button = TelegramBotButton.objects.create(bot=self.bot, text="监听地址", module="tron_monitor")
+        older_callback = self.callback(f"support:reply:{link.forward_task.reference.hex}")
+        self.process(older_callback)
+        self.assertTrue(SupportReplyDraft.objects.exists())
+
+        self.process(self.callback(f"module:{button.pk}:tron_monitor:transfer"))
+        self.assertFalse(SupportReplyDraft.objects.exists())
+        self.assertEqual(self.process(older_callback).replies_sent, 0)
+        self.process(self.message(self.ADDRESS, user_id=self.ADMIN))
+        self.assertEqual(TronSubscription.objects.get().user.telegram_id, self.ADMIN)
+        self.process(self.message("监听后的普通文字", user_id=self.ADMIN))
+        self.assertFalse(PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.REPLY).exists())
+
+    def test_latest_support_prompt_discards_own_subscription_input(self):
+        link = self.support_link()
+        button = TelegramBotButton.objects.create(bot=self.bot, text="监听地址", module="tron_monitor")
+        self.process(self.callback(f"module:{button.pk}:tron_monitor:transfer"))
+        unrelated = TronSubscriptionDraft.objects.create(
+            bot=self.bot, telegram_bot_id=901, telegram_user_id=self.ADMIN, button=button,
+            action="resource", expires_at=timezone.now() + timedelta(minutes=10),
+        )
+
+        self.process(self.callback(f"support:reply:{link.forward_task.reference.hex}"))
+        self.assertEqual(TronSubscriptionDraft.objects.get(), unrelated)
+        self.process(self.message("客服的回复", user_id=self.ADMIN))
+        reply = PrivateSupportTask.objects.get(kind=PrivateSupportTask.Kind.REPLY)
+        self.assertEqual(reply.chat_id, link.user_chat_id)
+        self.process(self.message(self.ADDRESS, user_id=self.ADMIN))
+        self.assertFalse(TronSubscription.objects.exists())
+        self.assertEqual(PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.REPLY).count(), 1)
+
+    def test_legacy_overlapping_drafts_discard_ambiguous_unquoted_input(self):
+        self.create_legacy_overlapping_drafts()
+        self.transport.send_message.reset_mock()
+        self.process(self.message(self.ADDRESS, user_id=self.ADMIN))
+
+        self.assertIn("请重新选择", self.transport.send_message.call_args_list[0].kwargs["text"])
+        self.assertFalse(TronSubscriptionDraft.objects.exists())
+        self.assertFalse(SupportReplyDraft.objects.exists())
+        self.assertFalse(TronSubscription.objects.exists())
+        self.assertFalse(PrivateSupportTask.objects.exclude(kind=PrivateSupportTask.Kind.FORWARD).exists())
+
+    def test_cancel_clears_support_and_subscription_drafts_without_swallowing_subscription_reply(self):
+        self.create_legacy_overlapping_drafts()
         self.process(self.message("/cancel", user_id=self.ADMIN))
         self.assertFalse(TronSubscriptionDraft.objects.exists())
         self.assertFalse(SupportReplyDraft.objects.exists())

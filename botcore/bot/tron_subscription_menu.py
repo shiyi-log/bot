@@ -13,7 +13,14 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from botcore.bot.transport import is_valid_update_id
-from botcore.models import TelegramBotButton, TelegramUser, TronAddress, TronSubscription, TronSubscriptionDraft
+from botcore.models import (
+    SupportReplyDraft,
+    TelegramBotButton,
+    TelegramUser,
+    TronAddress,
+    TronSubscription,
+    TronSubscriptionDraft,
+)
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.subscriptions import cancel_notifications
 
@@ -80,6 +87,11 @@ class SubscriptionOwner:
             bot_id=self.bot_id, telegram_bot_id=self.telegram_bot_id, telegram_user_id=self.chat_id,
         )
 
+    def clear_support_draft(self) -> None:
+        SupportReplyDraft.objects.filter(
+            bot_id=self.bot_id, telegram_bot_id=self.telegram_bot_id, admin_chat_id=self.chat_id,
+        ).delete()
+
 
 def parse_subscription_callback(data: str) -> SubscriptionCallback | None:
     """识别 64 字节以内的操作回调和一次性确认标识。"""
@@ -114,6 +126,7 @@ def _draft(
     subscription: TronSubscription | None = None,
     metric: str = "",
 ) -> TronSubscriptionDraft:
+    owner.clear_support_draft()
     draft, _ = TronSubscriptionDraft.objects.update_or_create(
         bot_id=owner.bot_id, telegram_bot_id=owner.telegram_bot_id, telegram_user_id=owner.chat_id,
         defaults={
@@ -268,7 +281,10 @@ def subscription_callback_replies(
     if not uses_subscriptions:
         user = users.filter(telegram_id=telegram_user_id).first()
         if user is not None:
-            SubscriptionOwner(button.bot_id, telegram_bot_id, user).drafts().delete()
+            owner = SubscriptionOwner(button.bot_id, telegram_bot_id, user)
+            owner.drafts().delete()
+            if action in {"gram", "price_888"}:
+                owner.clear_support_draft()
         return None
 
     # 所有写入先锁同一个用户行，避免并发新增绕过每位用户的地址上限。

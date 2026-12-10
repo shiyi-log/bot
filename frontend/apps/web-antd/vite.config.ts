@@ -9,13 +9,9 @@ export default defineConfig(async () => {
     vite: {
       server: {
         proxy: {
-          '/api/private-support/': {
+          '/api': {
             // 保留浏览器访问前端时的 Host，供 Django 校验同源请求。
             changeOrigin: false,
-            target: backendTarget,
-          },
-          '/api': {
-            changeOrigin: true,
             target: backendTarget,
             ws: true,
           },

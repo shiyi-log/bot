@@ -21,11 +21,18 @@ import { refreshTokenApi } from './core';
 
 const { apiURL } = useAppConfig(import.meta.env, import.meta.env.PROD);
 
+// 采用 Axios 的同源判断，跨源请求不会携带此页面的 CSRF 令牌。
+const djangoSessionOptions = {
+  withCredentials: true,
+  xsrfCookieName: 'csrftoken',
+  xsrfHeaderName: 'X-CSRFToken',
+} satisfies RequestClientOptions;
+
 function createRequestClient(baseURL: string, options?: RequestClientOptions) {
   const client = new RequestClient({
     ...options,
+    ...djangoSessionOptions,
     baseURL,
-    withCredentials: true,
   });
 
   /**
@@ -121,6 +128,6 @@ export const requestClient = createRequestClient(apiURL, {
 });
 
 export const baseRequestClient = new RequestClient({
+  ...djangoSessionOptions,
   baseURL: apiURL,
-  withCredentials: true,
 });

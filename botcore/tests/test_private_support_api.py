@@ -98,6 +98,23 @@ class PrivateSupportApiTests(TestCase):
         self.assertFalse(logged_out.json()["authenticated"])
         self.assertEqual(self.client.get(self.settings_url, **same_origin).status_code, 401)
 
+    @override_settings(ALLOWED_HOSTS=["127.0.0.1"])
+    def test_support_session_can_start_and_edit_bot_with_the_csrf_cookie_value(self):
+        headers = {"HTTP_HOST": "127.0.0.1:2000", "HTTP_ORIGIN": "http://127.0.0.1:2000"}
+        self.login(**headers)
+        bot_url = reverse("telegram-bot-detail", args=[self.bot.pk])
+        rejected = self.client.patch(bot_url, {"enabled": True}, content_type="application/json", **headers)
+        self.assertEqual(rejected.status_code, 403)
+
+        headers["HTTP_X_CSRFTOKEN"] = self.client.cookies["csrftoken"].value
+        for changes in ({"enabled": True}, {"name": "已编辑的测试机器人"}):
+            with self.subTest(changes=changes):
+                saved = self.client.patch(bot_url, changes, content_type="application/json", **headers)
+                self.assertEqual(saved.status_code, 200, saved.content)
+        self.bot.refresh_from_db()
+        self.assertTrue(self.bot.enabled)
+        self.assertEqual(self.bot.name, "已编辑的测试机器人")
+
     @patch("botcore.bot.transport.TelegramBotAPITransport._request")
     def test_save_uses_current_credential_identity_and_preserves_exact_chat_ids(self, telegram_request):
         csrf_token = self.login()
