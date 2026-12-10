@@ -119,6 +119,8 @@ def _reply(callback: ButtonCallback, text: str, reply_markup: dict[str, Any] | N
 
 
 def _monitor_menu_replies(callback: ButtonCallback) -> list[Reply]:
+    if callback.monitor_action == "transfer":
+        return _reply(callback, "转账监听\n请输入要监听的 TRON 地址。")
     if callback.monitor_action is not None:
         label = MONITOR_MENU_ACTIONS[callback.monitor_action]
         return _reply(callback, f"「{label}」功能待接入。")

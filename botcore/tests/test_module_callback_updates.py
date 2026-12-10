@@ -100,10 +100,16 @@ class ModuleCallbackUpdateTests(TestCase):
         for update_id, entry in enumerate(entries, start=2):
             with self.subTest(button=entry["text"]):
                 self.assertLessEqual(len(entry["callback_data"].encode("utf-8")), 64)
-                result = handle_update(self.callback(update_id, entry["callback_data"]), self.transport, self.bot)
+                click = self.callback(update_id, entry["callback_data"])
+                result = handle_update(click, self.transport, self.bot)
                 self.assertEqual(result.replies_sent, 1)
                 self.transport.answer_callback_query.assert_called_with(f"test-{update_id}")
-                self.assertIn(entry["text"], self.transport.send_message.call_args.kwargs["text"])
+                reply = self.transport.send_message.call_args.kwargs["text"]
+                if entry["callback_data"] == f"{menu_data}:transfer":
+                    self.assertEqual(reply, "转账监听\n请输入要监听的 TRON 地址。")
+                    self.assertEqual(handle_update(click, self.transport, self.bot).replies_sent, 0)
+                else:
+                    self.assertEqual(reply, f"「{entry['text']}」功能待接入。")
 
     def test_confirmed_clone_is_not_repeated_when_a_reply_times_out(self):
         clone_button = TelegramBotButton.objects.create(bot=self.bot, text="克隆", module="clone")
