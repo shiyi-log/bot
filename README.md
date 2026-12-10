@@ -106,6 +106,7 @@ ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot --bot-id 2
 ENABLE_TRON_NETWORK=1 uv run python manage.py monitor_tron
 ENABLE_TRON_NETWORK=1 uv run python manage.py scan_tron_blocks --once
 ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py deliver_tron_notifications
+ENABLE_TELEGRAM_NETWORK=1 ENABLE_TRON_NETWORK=1 uv run python manage.py process_private_messages
 ```
 
 个人 Telegram 账号登录需要另外配置 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH` 或运行设置中的对应值，并显式开启 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。账号会话、验证码哈希和 API Hash 使用 `CONFIG_ENCRYPTION_KEY`（未配置时从 Django `SECRET_KEY` 派生）加密保存；接口只返回公开身份、状态和脱敏预览，不返回会话、验证码或 Hash 原值。测试不会连接 Telegram 网络。
@@ -121,6 +122,14 @@ TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设�
 - **机器人克隆** 在私聊确认后复制欢迎配置和按钮，创建默认停用的副本。同一用户对同一原机器人只保留一个现存副本，由管理员另行配置令牌和启用。
 
 机器人列表的“克隆”操作只复制欢迎配置和按钮。克隆结果默认停用，编辑时可录入自己的令牌。`POST /api/bots/{id}/clone/` 已预留 `billing_plan` 字段和计费状态返回，当前不执行收费或支付。
+
+### 私聊客服和 TRON 实时查询
+
+在「机器人管理 → 客服管理员」使用 Django 超级管理员会话，为选中的机器人添加一个或多个管理员 Telegram 私聊 ID。管理员先在 Telegram 打开该机器人并发送 `/start`，才能收到客服消息。清空名单会关闭该机器人的转发。
+
+用户私聊单独发送有效 TRON 地址时，机器人读链返回账户、余额、质押、资源、权限和近期确认交易。用户发送普通文字或常用媒体时，机器人将消息转给客服。管理员可以引用客服标题或消息副本，也可以点击「回复用户」发送下一条回复。群组继续走原有命令和欢迎规则。
+
+`process_private_messages` 分开处理客服待发和实时查链。本地用独立命令启动。托管容器使用包含新版监督进程的镜像时会按网络开关启动该进程。实时查询需要现有 TRONGrid Key，不要求启用定时监控。监听登记和 `/monitor` 快照查询仍使用各自的入口。
 
 ### 日志管理
 

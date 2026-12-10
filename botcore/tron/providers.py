@@ -9,12 +9,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import Any, Protocol
 
 from botcore.models import BotSettings
 from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state
 
 DEFAULT_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+ADDRESS_LOOKUP_TIMEOUT = 30
+ADDRESS_HISTORY_LIMIT = 20
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,17 @@ class TronSnapshot:
     latest_transaction_id: str = ""
     resource_state: dict[str, Any] = field(default_factory=dict)
     permission_state: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TronAddressDetails:
+    """用于实时地址查询的独立读取结果。"""
+
+    account: dict[str, Any]
+    resources: dict[str, Any]
+    balances: dict[str, Any]
+    token_transfers: list[dict[str, Any]]
+    native_transactions: list[dict[str, Any]]
 
 
 class TronProvider(Protocol):
@@ -70,6 +84,22 @@ def configure_tron_provider(*, require_monitoring: bool = False) -> tuple[TronGr
     return TronGridProvider(settings.tron_api_url, api_key, os.getenv("TRON_USDT_CONTRACT", "")), settings
 
 
+def _address_lookup_object(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict) or payload.get("success") is False or "Error" in payload or "error" in payload:
+        raise ValueError("Invalid TRON address lookup response")
+    return payload
+
+
+def _address_lookup_rows(payload: Any, limit: int) -> list[dict[str, Any]]:
+    rows = _address_lookup_object(payload).get("data")
+    if not isinstance(rows, list):
+        raise ValueError("Invalid TRON address lookup records")
+    rows = rows[:limit]
+    if any(not isinstance(row, dict) for row in rows):
+        raise ValueError("Invalid TRON address lookup record")
+    return rows
+
+
 class TronGridProvider:
     """Read-only provider for public TRON account and transaction endpoints."""
 
@@ -79,24 +109,31 @@ class TronGridProvider:
         self.usdt_contract = usdt_contract.strip() or DEFAULT_USDT_CONTRACT
         self._key_index = 0
 
-    def _get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+    def _get(
+        self, path: str, params: dict[str, str] | None = None, *, deadline: float | None = None,
+    ) -> dict[str, Any]:
         url = f"{self.api_url}{path}"
         if params:
             url = f"{url}?{urllib.parse.urlencode(params)}"
-        return self._request_json(url)
+        return self._request_json(url, deadline=deadline)
 
-    def _request_json(self, url: str, *, data: bytes | None = None) -> dict[str, Any]:
+    def _request_json(
+        self, url: str, *, data: bytes | None = None, deadline: float | None = None,
+    ) -> dict[str, Any]:
         keys = self.api_keys or [""]
         start = self._key_index % len(keys)
         self._key_index += 1
         for offset in range(len(keys)):
+            timeout = min(20, deadline - monotonic()) if deadline is not None else 20
+            if timeout <= 0:
+                raise TimeoutError("TRON address lookup timed out")
             key = keys[(start + offset) % len(keys)]
             headers = {"TRON-PRO-API-KEY": key} if key else {}
             if data is not None:
                 headers["Content-Type"] = "application/json"
             request = urllib.request.Request(url, data=data, headers=headers)
             try:
-                with urllib.request.urlopen(request, timeout=20) as response:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
                     return json.load(response)
             except urllib.error.HTTPError as exc:
                 if exc.code == 401 and offset < len(keys) - 1:
@@ -132,6 +169,32 @@ class TronGridProvider:
             permission_state=normalize_account_permission_state(account_data),
         )
 
+    def get_address_details(self, address: str) -> TronAddressDetails | None:
+        """在同一超时窗口内只读查询账户与近期确认交易。"""
+        deadline = monotonic() + ADDRESS_LOOKUP_TIMEOUT
+        account_request = {"address": address, "visible": True}
+        account = _address_lookup_object(self._post("/wallet/getaccount", account_request, deadline=deadline))
+        if not account:
+            return None
+
+        resources = _address_lookup_object(self._post("/wallet/getaccountresource", account_request, deadline=deadline))
+        account_path = f"/v1/accounts/{address}"
+        balance_rows = _address_lookup_rows(self._get(account_path, deadline=deadline), 1)
+        history_params = {
+            "limit": str(ADDRESS_HISTORY_LIMIT), "only_confirmed": "true", "order_by": "block_timestamp,desc",
+        }
+        token_transfers = _address_lookup_rows(self._get(
+            f"{account_path}/transactions/trc20",
+            {**history_params, "contract_address": self.usdt_contract},
+            deadline=deadline,
+        ), ADDRESS_HISTORY_LIMIT)
+        native_transactions = _address_lookup_rows(self._get(
+            f"{account_path}/transactions", history_params, deadline=deadline,
+        ), ADDRESS_HISTORY_LIMIT)
+        return TronAddressDetails(
+            account, resources, balance_rows[0] if balance_rows else {}, token_transfers, native_transactions,
+        )
+
     def get_latest_block_number(self) -> int:
         payload = self._post("/wallet/getnowblock", {})
         return int(((payload.get("block_header") or {}).get("raw_data") or {}).get("number", 0))
@@ -139,5 +202,5 @@ class TronGridProvider:
     def get_block(self, number: int) -> dict[str, Any]:
         return self._post("/wallet/getblockbynum", {"num": number})
 
-    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._request_json(f"{self.api_url}{path}", data=json.dumps(payload).encode())
+    def _post(self, path: str, payload: dict[str, Any], *, deadline: float | None = None) -> dict[str, Any]:
+        return self._request_json(f"{self.api_url}{path}", data=json.dumps(payload).encode(), deadline=deadline)

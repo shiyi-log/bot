@@ -98,6 +98,18 @@ The management page's Start and Stop buttons write `enabled` on `PATCH /api/bots
 
 The response confirms the saved configuration. After committing an update that includes `enabled`, Django logs `bot.enabled_saved` at INFO with the local bot ID and saved setting. A running `run_bot` applies the configuration on its next check, confirms token availability, and reports the polling lifecycle separately.
 
+## Private Telegram Support
+
+- `GET /api/private-support/session/` returns `authenticated` and a `csrf_token`. Authentication requires an active Django superuser session.
+- `POST /api/private-support/session/` accepts a Django `username` and `password` and returns the new session status and CSRF token. `DELETE` signs out. The API requires the same-origin session cookie and `X-CSRFToken` on writes.
+- `GET /api/private-support/bots/{id}/settings/` returns `{admin_chat_ids}`. `PUT` replaces the list. Values are positive Telegram private chat IDs supplied as decimal strings. An empty list disables support forwarding for that bot. This API requires the superuser session.
+
+Admin lists are scoped to the configured local bot and Telegram bot identity. The sender verifies the identity through Telegram before delivery. A token rotation for the same bot preserves access. Administrators must open a private chat with the bot before it can deliver user messages to them.
+
+In a private chat, commands and active TRON subscription inputs retain priority. A standalone valid TRON address requests real-time public account details, unrelated to the `/monitor` snapshot command. Ordinary supported text and media enter the support queue. Groups, supergroups and channels skip this routing and retain their existing handlers. Support forwards use Telegram message copies and store the returned message IDs. A configured administrator can quote the header or copy, or open a 10-minute reply draft. Reply links expire after seven days. Neither message copy nor address lookup changes TRON subscriptions or snapshots.
+
+Run `python manage.py process_private_messages` for the separate support and lookup lanes. It requires `ENABLE_TELEGRAM_NETWORK=1`, supports a bounded `--once` pass, and uses `ENABLE_TRON_NETWORK=1` with the existing TRONGrid configuration for live queries. Confirmed progress is persisted per destination. The worker rechecks identity and admin authorization before sending, respects rate limits, and bounds retries on transient errors. Unknown Telegram send outcomes may produce a duplicate on retry. Managed Docker starts the worker when the Telegram network flag is enabled and the selected release provides it.
+
 ## Telegram Users and Groups
 
 - `GET /api/users/`

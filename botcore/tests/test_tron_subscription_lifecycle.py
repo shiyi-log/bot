@@ -114,15 +114,14 @@ class TronSubscriptionMigrationTests(TransactionTestCase):
         return MigrationExecutor(connection).loader.project_state(targets).apps
 
     def test_upgrade_preserves_existing_address_and_cursor(self):
-        latest = "0018_tron_subscriptions"
-        self.addCleanup(self.migrate, latest)
+        self.addCleanup(self.migrate, "0019_private_support")
         before = self.migrate("0017_operation_logs")
         Address = before.get_model("botcore", "TronAddress")
         Cursor = before.get_model("botcore", "TronBlockCursor")
         old = Address.objects.create(address=FIRST_ADDRESS, enabled=False, balance_sun=125)
         Cursor.objects.create(network="mainnet", next_block=81, last_scanned_block=80)
 
-        after = self.migrate(latest)
+        after = self.migrate("0019_private_support")
         address = after.get_model("botcore", "TronAddress").objects.get(pk=old.pk)
         cursor = after.get_model("botcore", "TronBlockCursor").objects.get(network="mainnet")
         self.assertTrue(address.admin_managed)
@@ -131,6 +130,22 @@ class TronSubscriptionMigrationTests(TransactionTestCase):
         self.assertIsNone(address.resource_sampled_at)
         self.assertEqual(cursor.next_block, 81)
         self.assertFalse(after.get_model("botcore", "TronSubscription").objects.exists())
+
+    def test_private_support_upgrade_preserves_existing_bot_and_user(self):
+        self.addCleanup(self.migrate, "0019_private_support")
+        before = self.migrate("0018_tron_subscriptions")
+        bot = before.get_model("botcore", "TelegramBot").objects.create(
+            name="原有机器人", enabled=True, telegram_id=456,
+        )
+        user = before.get_model("botcore", "TelegramUser").objects.create(telegram_id=123)
+
+        after = self.migrate("0019_private_support")
+        upgraded_bot = after.get_model("botcore", "TelegramBot").objects.get(pk=bot.pk)
+        self.assertTrue(upgraded_bot.enabled)
+        self.assertEqual(upgraded_bot.telegram_id, 456)
+        self.assertIsNone(upgraded_bot.private_support_retry_at)
+        self.assertEqual(after.get_model("botcore", "TelegramUser").objects.get(pk=user.pk).telegram_id, 123)
+        self.assertFalse(after.get_model("botcore", "BotSupportSettings").objects.exists())
 
 
 class TronSubscriptionDeliveryWorkflowTests(TestCase):

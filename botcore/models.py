@@ -23,6 +23,7 @@ class TelegramBot(models.Model):
     welcome_message = models.TextField(default=DEFAULT_WELCOME_MESSAGE)
     clone_enabled = models.BooleanField(default=True)
     tron_notification_retry_at = models.DateTimeField(null=True, blank=True, editable=False)
+    private_support_retry_at = models.DateTimeField(null=True, blank=True, editable=False)
     cloned_from = models.ForeignKey(
         "self",
         blank=True,
@@ -70,6 +71,87 @@ class TelegramUpdateReceipt(models.Model):
             models.UniqueConstraint(
                 fields=["bot", "telegram_bot_id", "update_id"],
                 name="unique_telegram_update_in_bot_stream",
+            ),
+        ]
+
+
+class BotSupportSettings(models.Model):
+    bot = models.OneToOneField(TelegramBot, on_delete=models.CASCADE, related_name="support_settings")
+    telegram_bot_id = models.PositiveBigIntegerField()
+    admin_chat_ids = models.JSONField(default=list)
+
+
+class PrivateSupportTask(models.Model):
+    class Kind(models.TextChoices):
+        FORWARD = "forward", "转发用户消息"
+        REPLY = "reply", "回复用户"
+        LOOKUP = "lookup", "实时查询地址"
+        NOTICE = "notice", "投递结果提示"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "待处理"
+        SENT = "sent", "已发送"
+        FAILED = "failed", "发送失败"
+        CANCELLED = "cancelled", "已取消"
+
+    bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="private_support_tasks")
+    telegram_bot_id = models.PositiveBigIntegerField()
+    update_id = models.PositiveBigIntegerField()
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    chat_id = models.PositiveBigIntegerField()
+    actor_chat_id = models.PositiveBigIntegerField(default=0)
+    source_message_id = models.PositiveBigIntegerField(null=True, blank=True)
+    target_message_id = models.PositiveBigIntegerField(null=True, blank=True)
+    payload = models.JSONField(default=dict)
+    reference = models.UUIDField(default=uuid4, unique=True, editable=False)
+    status = models.CharField(max_length=9, choices=Status.choices, default=Status.PENDING)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(default=timezone.now)
+    lease_id = models.UUIDField(null=True, blank=True)
+    lease_until = models.DateTimeField(null=True, blank=True)
+    header_message_id = models.PositiveBigIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["status", "kind", "next_attempt_at"], name="private_support_due_idx")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bot", "telegram_bot_id", "update_id", "kind", "chat_id"],
+                name="unique_private_support_update_destination",
+            ),
+        ]
+
+
+class SupportReplyLink(models.Model):
+    bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="support_reply_links")
+    telegram_bot_id = models.PositiveBigIntegerField()
+    admin_chat_id = models.PositiveBigIntegerField()
+    admin_message_id = models.PositiveBigIntegerField()
+    user_chat_id = models.PositiveBigIntegerField()
+    user_message_id = models.PositiveBigIntegerField()
+    expires_at = models.DateTimeField(db_index=True)
+    forward_task = models.ForeignKey(PrivateSupportTask, on_delete=models.CASCADE, related_name="reply_links")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bot", "telegram_bot_id", "admin_chat_id", "admin_message_id"], name="unique_support_reply_target",
+            ),
+        ]
+
+
+class SupportReplyDraft(models.Model):
+    bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="support_reply_drafts")
+    telegram_bot_id = models.PositiveBigIntegerField()
+    admin_chat_id = models.PositiveBigIntegerField()
+    link = models.ForeignKey(SupportReplyLink, on_delete=models.CASCADE)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bot", "telegram_bot_id", "admin_chat_id"], name="unique_support_reply_draft_owner",
             ),
         ]
 

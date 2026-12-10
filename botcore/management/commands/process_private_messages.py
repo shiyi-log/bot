@@ -1,0 +1,134 @@
+import os
+import signal
+import threading
+from argparse import ArgumentParser
+from queue import Empty, SimpleQueue
+from time import monotonic
+
+from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError, close_old_connections, connections
+
+from botcore.bot.private_support_delivery import PrivateSupportDelivery, cleanup_expired_reply_links
+from botcore.runtime_logging import (
+    RuntimeLogValue,
+    RuntimeWarningLimiter,
+    elapsed_ms,
+    format_runtime_event,
+    write_runtime_event,
+)
+
+LOG_COMPONENT = "botcore.telegram"
+POLL_INTERVAL = 2
+LANES = ("relay", "lookup")
+
+
+class Command(BaseCommand):
+    help = "Process private Telegram support and TRON lookup tasks (network access is disabled by default)."
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.output_lock = threading.Lock()
+
+    def add_arguments(self, parser: ArgumentParser) -> None:
+        parser.add_argument("--once", action="store_true", help="Process a bounded batch from each queue and exit.")
+
+    def _event(self, level: str, event: str, message: str, **fields: RuntimeLogValue) -> None:
+        output = self.stderr if level in {"WARNING", "ERROR"} else self.stdout
+        with self.output_lock:
+            write_runtime_event(output, LOG_COMPONENT, level, event, message, **fields)
+
+    def handle(self, *args, once: bool, verbosity: int, **options) -> None:
+        if os.getenv("ENABLE_TELEGRAM_NETWORK") != "1":
+            raise CommandError(format_runtime_event(
+                LOG_COMPONENT, "ERROR", "support.network_disabled",
+                "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
+            ))
+        stop = threading.Event()
+        previous_handlers = {}
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                previous_handlers[signum] = signal.signal(signum, lambda *_: stop.set())
+        self._event("INFO", "support.worker_started", "Telegram 私聊任务进程已启动。")
+        try:
+            if once:
+                for lane in LANES:
+                    if stop.is_set():
+                        break
+                    self._tick(PrivateSupportDelivery(), lane, stop, show_empty=True, once=True)
+            else:
+                self._supervise(stop, verbosity >= 2)
+        except CommandError:
+            raise
+        except Exception as error:
+            raise CommandError(format_runtime_event(
+                LOG_COMPONENT, "ERROR", "support.worker_failed",
+                "Telegram 私聊任务处理异常。", error_type=type(error).__name__,
+            )) from None
+        finally:
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
+            self._event("INFO", "support.worker_stopped", "Telegram 私聊任务进程已停止。")
+
+    def _supervise(self, stop: threading.Event, show_empty: bool) -> None:
+        errors: SimpleQueue[str] = SimpleQueue()
+        workers = []
+        try:
+            for lane in LANES:
+                worker = threading.Thread(
+                    target=self._run_lane, args=(lane, stop, show_empty, errors), name=f"private-support-{lane}",
+                )
+                worker.start()
+                workers.append(worker)
+            stop.wait()
+        finally:
+            stop.set()
+            for worker in workers:
+                worker.join()
+        try:
+            failure = errors.get_nowait()
+        except Empty:
+            return
+        raise CommandError(format_runtime_event(
+            LOG_COMPONENT, "ERROR", "support.worker_failed", "Telegram 私聊任务工作循环异常。",
+            error_type=failure,
+        ))
+
+    def _run_lane(
+        self, lane: str, stop: threading.Event, show_empty: bool, errors: SimpleQueue[str],
+    ) -> None:
+        warnings = RuntimeWarningLimiter()
+        try:
+            delivery = PrivateSupportDelivery()
+            while not stop.is_set():
+                try:
+                    self._tick(delivery, lane, stop, show_empty=show_empty)
+                except DatabaseError as error:
+                    error_type = type(error).__name__
+                    if warnings.permits(lane, error_type):
+                        self._event(
+                            "WARNING", "support.database_retry", "Telegram 私聊任务数据库暂不可用，将重试。",
+                            lane=lane, error_type=error_type, retry_in_s=POLL_INTERVAL,
+                        )
+                stop.wait(POLL_INTERVAL)
+        except Exception as error:
+            errors.put(type(error).__name__)
+            stop.set()
+        finally:
+            connections.close_all()
+
+    def _tick(
+        self, delivery: PrivateSupportDelivery, lane: str, stop: threading.Event,
+        *, show_empty: bool, once: bool = False,
+    ) -> None:
+        started = monotonic()
+        close_old_connections()
+        counts = delivery.deliver_batch(lookup_lane=lane == "lookup", stopping=stop.is_set)
+        if lane == "relay" and not stop.is_set():
+            counts["expired_links"] = cleanup_expired_reply_links()
+        has_results = any(counts.values())
+        if show_empty or has_results:
+            self._event(
+                "INFO" if once or has_results else "DEBUG",
+                "support.batch_finished", "本批 Telegram 私聊任务已处理。",
+                lane=lane, duration_ms=elapsed_ms(started), **counts,
+            )

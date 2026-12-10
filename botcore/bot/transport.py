@@ -88,9 +88,10 @@ class TelegramBotAPITransport:
         data = urllib.parse.urlencode(payload).encode()
         # 资料查询和按钮确认共用轮询线程，缩短超时以减少对消息处理的等待。
         timeout = 10 if method in {"getMe", "answerCallbackQuery"} else 60
-        if method == "sendMessage":
+        outbound_message = method in {"sendMessage", "copyMessage"}
+        if outbound_message:
             timeout = self.send_timeout
-        report_rate_limit = method in {"getMe", "sendMessage"}
+        report_rate_limit = outbound_message or method == "getMe"
         try:
             with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=timeout) as response:
                 body = json.load(response)
@@ -111,7 +112,7 @@ class TelegramBotAPITransport:
                     raise TelegramRateLimited.from_body(body)
                 if body.get("error_code") == 401:
                     raise TelegramCredentialsRejected(f"Telegram API request failed: {method}")
-            if method == "sendMessage" and body.get("error_code") in (400, 403):
+            if outbound_message and body.get("error_code") in (400, 403):
                 raise TelegramReplyRejected(body["error_code"])
             raise RuntimeError(f"Telegram API request failed: {method}")
         return body.get("result")
@@ -122,15 +123,45 @@ class TelegramBotAPITransport:
         text: str,
         reply_markup: dict[str, Any] | None = None,
     ) -> None:
+        self._send_message(chat_id, text, reply_markup)
+
+    def send_message_with_id(
+        self, chat_id: int, text: str, reply_markup: dict[str, Any] | None = None,
+    ) -> int:
+        return self._message_id(self._send_message(chat_id, text, reply_markup))
+
+    def _send_message(
+        self, chat_id: int, text: str, reply_markup: dict[str, Any] | None,
+    ) -> Any:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_markup:
             payload["reply_markup"] = json.dumps(reply_markup)
+        return self._request_message("sendMessage", payload)
+
+    def copy_message(
+        self, chat_id: int, from_chat_id: int, message_id: int, *, reply_to_message_id: int | None = None,
+    ) -> int:
+        payload: dict[str, Any] = {"chat_id": chat_id, "from_chat_id": from_chat_id, "message_id": message_id}
+        if reply_to_message_id is not None:
+            payload["reply_parameters"] = json.dumps({
+                "message_id": reply_to_message_id, "allow_sending_without_reply": True,
+            })
+        return self._message_id(self._request_message("copyMessage", payload))
+
+    def _request_message(self, method: str, payload: dict[str, Any]) -> Any:
         try:
-            self._request("sendMessage", payload)
+            return self._request(method, payload)
         except HTTPError as exc:
             if exc.code in (400, 403):
                 raise TelegramReplyRejected(exc.code) from None
             raise
+
+    @staticmethod
+    def _message_id(result: Any) -> int:
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        if not is_valid_update_id(message_id):
+            raise ValueError("Invalid Telegram message ID")
+        return message_id
 
     def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]:
         payload: dict[str, Any] = {

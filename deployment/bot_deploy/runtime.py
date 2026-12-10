@@ -49,8 +49,9 @@ class Runtime:
         commands = []
         if self.env.get("ENABLE_TELEGRAM_NETWORK") == "1":
             commands.append("run_bot")
-            if (release / "botcore/management/commands/deliver_tron_notifications.py").is_file():
-                commands.append("deliver_tron_notifications")
+            for command in ("deliver_tron_notifications", "process_private_messages"):
+                if (release / "botcore/management/commands" / f"{command}.py").is_file():
+                    commands.append(command)
         if self.env.get("ENABLE_TRON_NETWORK") == "1":
             commands.extend(("monitor_tron", "scan_tron_blocks"))
         return commands

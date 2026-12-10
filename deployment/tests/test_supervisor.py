@@ -196,7 +196,7 @@ class RuntimeWorkerTests(unittest.TestCase):
             runtime.maintain_workers()
         spawn.assert_not_called()
 
-    def test_telegram_network_starts_delivery_only_when_the_release_supports_it(self):
+    def test_telegram_network_starts_workers_only_when_the_release_supports_them(self):
         worker = Mock()
         worker.poll.return_value = None
         with (
@@ -210,13 +210,15 @@ class RuntimeWorkerTests(unittest.TestCase):
             self.assertEqual(runtime.worker_commands, ["run_bot"])
             spawn.assert_called_once_with(release, "manage.py", "run_bot")
 
-            command = release / "botcore/management/commands/deliver_tron_notifications.py"
-            command.parent.mkdir(parents=True)
-            command.touch()
+            commands = release / "botcore/management/commands"
+            commands.mkdir(parents=True)
+            (commands / "deliver_tron_notifications.py").touch()
+            (commands / "process_private_messages.py").touch()
             runtime.start_workers(release)
-            self.assertEqual(runtime.worker_commands, ["run_bot", "deliver_tron_notifications"])
-            self.assertEqual(spawn.call_count, 2)
-            spawn.assert_called_with(release, "manage.py", "deliver_tron_notifications")
+            self.assertEqual(runtime.worker_commands, ["run_bot", "deliver_tron_notifications", "process_private_messages"])
+            self.assertEqual(spawn.call_count, 3)
+            spawn.assert_any_call(release, "manage.py", "deliver_tron_notifications")
+            spawn.assert_called_with(release, "manage.py", "process_private_messages")
 
     def test_exited_worker_restarts_after_delay_without_touching_healthy_siblings(self):
         release = Path("/bot/releases/0.8.1")

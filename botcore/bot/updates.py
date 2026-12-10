@@ -11,8 +11,12 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from botcore.bot.button_modules import ButtonCallback, module_replies, parse_button_callback
+from botcore.bot.private_support import (
+    SupportCallback,
+    parse_support_callback,
+    support_callback_replies,
+)
 from botcore.bot.transport import TelegramReplyRejected, TelegramTransport, is_valid_update_id
-from botcore.bot.tron_subscription_menu import subscription_message_replies
 from botcore.middleware import MessageContext, plan_message_replies
 from botcore.middleware.commands import command_registry
 from botcore.models import (
@@ -192,9 +196,13 @@ def _plan_replies(
     bot: TelegramBot,
     welcome_users: list[dict[str, Any]],
     telegram_bot_id: int = 0,
+    *,
+    update_id: int | None = None,
+    user: TelegramUser | None = None,
 ) -> list[Reply]:
     ctx = MessageContext(
         message=message, bot=bot, welcome_users=list(welcome_users), telegram_bot_id=telegram_bot_id,
+        update_id=update_id, user=user,
     )
     plan_message_replies(ctx)
     return ctx.replies
@@ -225,10 +233,9 @@ def _record_update(
         return receipt, UpdateResult(user_id=int(message.sender["id"]), group_id=group_id, command=message.command)
 
     result, welcome_users, user = _capture_message(message, bot)
-    # 用户行已由 _persist_user 锁定。保存监听变更和待发回复时沿用更新回执事务。
-    replies = subscription_message_replies(message, bot, telegram_bot_id, user)
-    receipt.pending_replies = replies if replies is not None else _plan_replies(
-        message, bot, welcome_users, telegram_bot_id,
+    # 用户行已由 _persist_user 锁定。监听变更、客服任务和待发回复沿用更新回执事务。
+    receipt.pending_replies = _plan_replies(
+        message, bot, welcome_users, telegram_bot_id, update_id=update_id, user=user,
     )
     if receipt.pending_replies:
         receipt.save(update_fields=["pending_replies"])
@@ -237,12 +244,15 @@ def _record_update(
 
 @transaction.atomic
 def _record_button_callback(
-    callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: int, update_id: int,
+    callback: ButtonCallback | SupportCallback, bot: TelegramBot, telegram_bot_id: int, update_id: int,
 ) -> TelegramUpdateReceipt:
     # 模块操作和待发回复一并提交，发送失败时只重试回复。
     receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
     if created:
-        receipt.pending_replies = module_replies(callback, bot, telegram_bot_id)
+        if isinstance(callback, SupportCallback):
+            receipt.pending_replies = support_callback_replies(callback, bot, telegram_bot_id)
+        else:
+            receipt.pending_replies = module_replies(callback, bot, telegram_bot_id)
         if receipt.pending_replies:
             receipt.save(update_fields=["pending_replies"])
     return receipt
@@ -294,7 +304,7 @@ def handle_update(
     bot: TelegramBot | None = None,
 ) -> UpdateResult:
     """记录消息或按钮的处理结果，并续发尚未确认的回复。"""
-    callback = parse_button_callback(update)
+    callback = parse_button_callback(update) or parse_support_callback(update)
     if callback is not None:
         update_id = update.get("update_id")
         if not is_valid_update_id(update_id):
@@ -305,7 +315,8 @@ def handle_update(
             transport.answer_callback_query(callback.callback_id)
         except (OSError, RuntimeError, ValueError) as exc:
             logger.debug("bot.callback_answer_failed bot_id=%d error_type=%s", bot.pk, type(exc).__name__)
-        return UpdateResult(user_id=callback.sender["id"], replies_sent=_send_pending_replies(receipt, transport))
+        user_id = callback.admin_chat_id if isinstance(callback, SupportCallback) else callback.sender["id"]
+        return UpdateResult(user_id=user_id, replies_sent=_send_pending_replies(receipt, transport))
 
     message = _parse_message(update)
     if message is None:
