@@ -123,6 +123,8 @@ def _monitor_menu_replies(callback: ButtonCallback) -> list[Reply]:
         label = MONITOR_MENU_ACTIONS[callback.monitor_action]
         if callback.monitor_action in ("transfer", "resource"):
             return _reply(callback, f"{label}\n请输入要监听的 TRON 地址。")
+        if callback.monitor_action == "gram":
+            return _reply(callback, f"{label}\n请输入要监听的地址。")
         return _reply(callback, f"「{label}」功能待接入。")
 
     prefix = f"module:{callback.button_id}:{callback.module}"

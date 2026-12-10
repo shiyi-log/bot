@@ -97,19 +97,21 @@ class ModuleCallbackUpdateTests(TestCase):
             entries,
             [{"text": label, "callback_data": f"{menu_data}:{action}"} for label, action in actions],
         )
-        for update_id, entry in enumerate(entries, start=2):
-            with self.subTest(button=entry["text"]):
+        address_prompts = {
+            "transfer": "转账监听\n请输入要监听的 TRON 地址。",
+            "resource": "资源监听\n请输入要监听的 TRON 地址。",
+            "gram": "gram地址监听\n请输入要监听的地址。",
+        }
+        for update_id, (entry, (label, action)) in enumerate(zip(entries, actions, strict=True), start=2):
+            with self.subTest(button=label):
                 self.assertLessEqual(len(entry["callback_data"].encode("utf-8")), 64)
                 click = self.callback(update_id, entry["callback_data"])
                 result = handle_update(click, self.transport, self.bot)
                 self.assertEqual(result.replies_sent, 1)
                 self.transport.answer_callback_query.assert_called_with(f"test-{update_id}")
                 reply = self.transport.send_message.call_args.kwargs["text"]
-                if entry["callback_data"] in (f"{menu_data}:transfer", f"{menu_data}:resource"):
-                    self.assertEqual(reply, f"{entry['text']}\n请输入要监听的 TRON 地址。")
-                    self.assertEqual(handle_update(click, self.transport, self.bot).replies_sent, 0)
-                else:
-                    self.assertEqual(reply, f"「{entry['text']}」功能待接入。")
+                self.assertEqual(reply, address_prompts.get(action, f"「{label}」功能待接入。"))
+                self.assertEqual(handle_update(click, self.transport, self.bot).replies_sent, 0)
 
     def test_confirmed_clone_is_not_repeated_when_a_reply_times_out(self):
         clone_button = TelegramBotButton.objects.create(bot=self.bot, text="克隆", module="clone")
