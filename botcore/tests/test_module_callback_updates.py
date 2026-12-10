@@ -103,6 +103,7 @@ class ModuleCallbackUpdateTests(TestCase):
             "gram": "gram地址监听\n请输入要监听的地址。",
             "price_888": "888价格监听\n请输入要监听的 888 号码。",
             "threshold": "监听阈值设置\n请输入要设置的监听阈值。",
+            "addresses": "地址管理\n请输入要管理的地址。",
         }
         for update_id, (entry, (label, action)) in enumerate(zip(entries, actions, strict=True), start=2):
             with self.subTest(button=label):
@@ -112,7 +113,7 @@ class ModuleCallbackUpdateTests(TestCase):
                 self.assertEqual(result.replies_sent, 1)
                 self.transport.answer_callback_query.assert_called_with(f"test-{update_id}")
                 reply = self.transport.send_message.call_args.kwargs["text"]
-                self.assertEqual(reply, input_prompts.get(action, f"「{label}」功能待接入。"))
+                self.assertEqual(reply, input_prompts[action])
                 self.assertEqual(handle_update(click, self.transport, self.bot).replies_sent, 0)
 
     def test_confirmed_clone_is_not_repeated_when_a_reply_times_out(self):

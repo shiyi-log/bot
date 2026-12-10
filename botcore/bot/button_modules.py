@@ -34,7 +34,7 @@ MONITOR_MENU_ACTIONS = {
     "gram": ("gram地址监听", "请输入要监听的地址。"),
     "price_888": ("888价格监听", "请输入要监听的 888 号码。"),
     "threshold": ("监听阈值设置", "请输入要设置的监听阈值。"),
-    "addresses": ("地址管理", None),
+    "addresses": ("地址管理", "请输入要管理的地址。"),
 }
 
 
@@ -122,9 +122,7 @@ def _reply(callback: ButtonCallback, text: str, reply_markup: dict[str, Any] | N
 def _monitor_menu_replies(callback: ButtonCallback) -> list[Reply]:
     if callback.monitor_action is not None:
         label, prompt = MONITOR_MENU_ACTIONS[callback.monitor_action]
-        if prompt is not None:
-            return _reply(callback, f"{label}\n{prompt}")
-        return _reply(callback, f"「{label}」功能待接入。")
+        return _reply(callback, f"{label}\n{prompt}")
 
     prefix = f"module:{callback.button_id}:{callback.module}"
     buttons = [
