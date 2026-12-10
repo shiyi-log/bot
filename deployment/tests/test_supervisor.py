@@ -196,6 +196,28 @@ class RuntimeWorkerTests(unittest.TestCase):
             runtime.maintain_workers()
         spawn.assert_not_called()
 
+    def test_telegram_network_starts_delivery_only_when_the_release_supports_it(self):
+        worker = Mock()
+        worker.poll.return_value = None
+        with (
+            TemporaryDirectory() as working,
+            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1", "ENABLE_TRON_NETWORK": "0"}),
+            patch.object(Runtime, "spawn", return_value=worker) as spawn,
+        ):
+            release = Path(working)
+            runtime = Runtime(Path("/bot/data/db.sqlite3"))
+            runtime.start_workers(release)
+            self.assertEqual(runtime.worker_commands, ["run_bot"])
+            spawn.assert_called_once_with(release, "manage.py", "run_bot")
+
+            command = release / "botcore/management/commands/deliver_tron_notifications.py"
+            command.parent.mkdir(parents=True)
+            command.touch()
+            runtime.start_workers(release)
+            self.assertEqual(runtime.worker_commands, ["run_bot", "deliver_tron_notifications"])
+            self.assertEqual(spawn.call_count, 2)
+            spawn.assert_called_with(release, "manage.py", "deliver_tron_notifications")
+
     def test_exited_worker_restarts_after_delay_without_touching_healthy_siblings(self):
         release = Path("/bot/releases/0.8.1")
         monitor = Mock()

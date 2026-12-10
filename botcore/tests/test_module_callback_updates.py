@@ -11,7 +11,9 @@ from botcore.models import TelegramBot, TelegramBotButton, TelegramModuleClone, 
 
 class ModuleCallbackUpdateTests(TestCase):
     def setUp(self):
-        self.bot = TelegramBot.objects.create(name="Test bot", enabled=True, welcome_message="欢迎 {first_name}")
+        self.bot = TelegramBot.objects.create(
+            name="Test bot", telegram_id=123, enabled=True, welcome_message="欢迎 {first_name}",
+        )
         self.transport = Mock(spec=TelegramTransport)
         self.transport.telegram_bot_id = 123
 
@@ -102,8 +104,8 @@ class ModuleCallbackUpdateTests(TestCase):
             "resource": "资源监听\n请输入要监听的 TRON 地址。",
             "gram": "gram地址监听\n请输入要监听的地址。",
             "price_888": "888价格监听\n请输入要监听的 888 号码。",
-            "threshold": "监听阈值设置\n请输入要设置的监听阈值。",
-            "addresses": "地址管理\n请输入要管理的地址。",
+            "threshold": "你还没有监听地址。",
+            "addresses": "你还没有监听地址。",
         }
         for update_id, (entry, (label, action)) in enumerate(zip(entries, actions, strict=True), start=2):
             with self.subTest(button=label):

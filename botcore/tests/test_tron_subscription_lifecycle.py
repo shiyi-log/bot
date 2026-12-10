@@ -1,0 +1,230 @@
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
+from unittest.mock import Mock, patch
+
+from django.db import OperationalError, connection, connections
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity
+from botcore.bot.tron_notification_delivery import TronNotificationDelivery
+from botcore.bot.updates import handle_update
+from botcore.models import TelegramBot, TelegramBotButton, TelegramUser, TronAddress, TronNotification, TronSubscription
+from botcore.tests.test_tron_notification_events import FakeTransferBlockProvider, RECIPIENT_HEX, native_transfer
+from botcore.tron.addresses import hex_to_address
+from botcore.tron.monitoring import apply_snapshot
+from botcore.tron.providers import TronSnapshot
+from botcore.tron.scanner import scan_blocks
+from botcore.tron.subscriptions import eligible_addresses
+
+
+FIRST_ADDRESS = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+SECOND_ADDRESS = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+
+
+class TronSubscriptionLifecycleTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.bot = TelegramBot.objects.create(name="监控机器人", enabled=True)
+        self.user = TelegramUser.objects.create(telegram_id=123)
+        self.observed_at = timezone.now()
+
+    def subscribe(self, address):
+        return TronSubscription.objects.create(
+            bot=self.bot, telegram_bot_id=456, user=self.user, address=address,
+            transfer_started_at=self.observed_at - timedelta(seconds=10),
+        )
+
+    def make_pending(self, subscription):
+        return TronNotification.objects.create(
+            subscription=subscription, kind=TronNotification.Kind.TRANSFER, source_id=1,
+            observed_at=self.observed_at, text="转账监听测试",
+        )
+
+    def test_existing_and_self_service_addresses_have_separate_collection_lifecycles(self):
+        managed = TronAddress.objects.create(address=FIRST_ADDRESS)
+        self_service = TronAddress.objects.create(address=SECOND_ADDRESS, admin_managed=False)
+        self.assertCountEqual(eligible_addresses(), [managed])
+        self.subscribe(self_service)
+        self.assertCountEqual(eligible_addresses(), [managed, self_service])
+        self_service.subscriptions.update(transfer_started_at=None)
+        self.assertCountEqual(eligible_addresses(), [managed])
+        self_service.subscriptions.update(resource_started_at=self.observed_at)
+        self.assertCountEqual(eligible_addresses(), [managed, self_service])
+        self_service.subscriptions.all().delete()
+        self.assertCountEqual(eligible_addresses(), [managed])
+        self.assertTrue(TronAddress.objects.get(pk=self_service.pk).enabled)
+
+    def test_admin_disable_cancels_pending_and_resume_starts_from_new_time(self):
+        address = TronAddress.objects.create(address=FIRST_ADDRESS)
+        subscription = self.subscribe(address)
+        pending = self.make_pending(subscription)
+        endpoint = f"/api/tron/addresses/{address.pk}/"
+
+        response = self.client.patch(endpoint, {"enabled": False}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("subscriptions", response.data)
+        self.assertNotIn("admin_managed", response.data)
+        self.assertFalse(eligible_addresses().filter(pk=address.pk).exists())
+        pending.refresh_from_db()
+        subscription.refresh_from_db()
+        self.assertEqual(pending.status, TronNotification.Status.CANCELLED)
+        self.assertLess(subscription.transfer_started_at, self.observed_at)
+
+        response = self.client.patch(endpoint, {"enabled": True}, format="json")
+        self.assertEqual(response.status_code, 200)
+        subscription.refresh_from_db()
+        self.assertGreater(subscription.transfer_started_at, self.observed_at)
+        self.assertIsNone(subscription.resource_started_at)
+        self.assertEqual(subscription.usdt_threshold_sun, 1_000_000)
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, TronNotification.Status.CANCELLED)
+
+    def test_admin_address_change_does_not_retarget_existing_subscription(self):
+        address = TronAddress.objects.create(
+            address=FIRST_ADDRESS, label="测试地址", balance_sun=456, usdt_balance_sun=789,
+            resource_snapshot={"energy_available": 123}, resource_sampled_at=self.observed_at,
+            status=TronAddress.Status.OK, last_checked_at=self.observed_at,
+        )
+        subscription = self.subscribe(address)
+        pending = self.make_pending(subscription)
+        response = self.client.patch(
+            f"/api/tron/addresses/{address.pk}/", {"address": SECOND_ADDRESS}, format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["address"], SECOND_ADDRESS)
+        self.assertEqual(response.data["label"], "测试地址")
+        self.assertEqual(response.data["status"], TronAddress.Status.PENDING)
+        address.refresh_from_db()
+        self.assertIsNone(address.resource_sampled_at)
+        self.assertEqual(address.resource_snapshot, {})
+        self.assertFalse(TronSubscription.objects.filter(pk=subscription.pk).exists())
+        self.assertFalse(TronNotification.objects.filter(pk=pending.pk).exists())
+
+
+class TronSubscriptionMigrationTests(TransactionTestCase):
+    def migrate(self, name):
+        targets = [("botcore", name)]
+        executor = MigrationExecutor(connection)
+        executor.migrate(targets)
+        return MigrationExecutor(connection).loader.project_state(targets).apps
+
+    def test_upgrade_preserves_existing_address_and_cursor(self):
+        latest = "0018_tron_subscriptions"
+        self.addCleanup(self.migrate, latest)
+        before = self.migrate("0017_operation_logs")
+        Address = before.get_model("botcore", "TronAddress")
+        Cursor = before.get_model("botcore", "TronBlockCursor")
+        old = Address.objects.create(address=FIRST_ADDRESS, enabled=False, balance_sun=125)
+        Cursor.objects.create(network="mainnet", next_block=81, last_scanned_block=80)
+
+        after = self.migrate(latest)
+        address = after.get_model("botcore", "TronAddress").objects.get(pk=old.pk)
+        cursor = after.get_model("botcore", "TronBlockCursor").objects.get(network="mainnet")
+        self.assertTrue(address.admin_managed)
+        self.assertFalse(address.enabled)
+        self.assertEqual(address.balance_sun, 125)
+        self.assertIsNone(address.resource_sampled_at)
+        self.assertEqual(cursor.next_block, 81)
+        self.assertFalse(after.get_model("botcore", "TronSubscription").objects.exists())
+
+
+class TronSubscriptionDeliveryWorkflowTests(TestCase):
+    def test_private_menu_subscription_delivers_transfer_and_resource_events(self):
+        bot = TelegramBot.objects.create(
+            name="TRON 订阅测试", enabled=True, telegram_id=456, token_env_var="TRON_WORKFLOW_TEST_TOKEN",
+        )
+        button = TelegramBotButton.objects.create(bot=bot, text="地址监听", module="tron_monitor")
+        transport = Mock(spec=TelegramBotAPITransport)
+        transport.telegram_bot_id = 456
+        transport.get_me.return_value = TelegramBotIdentity(456, "TRON 订阅测试", None)
+        sender = {"id": 123, "is_bot": False}
+        chat = {"id": 123, "type": "private"}
+        address_value = hex_to_address(RECIPIENT_HEX)
+        for index, kind in enumerate(("transfer", "resource")):
+            handle_update({
+                "update_id": 2 * index + 1,
+                "callback_query": {
+                    "id": f"click-{kind}", "from": sender, "message": {"chat": chat},
+                    "data": f"module:{button.pk}:tron_monitor:{kind}",
+                },
+            }, transport, bot)
+            handle_update({
+                "update_id": 2 * index + 2,
+                "message": {"from": sender, "chat": chat, "text": address_value},
+            }, transport, bot)
+
+        subscription = TronSubscription.objects.select_related("address").get()
+        observed_at = timezone.now() + timedelta(seconds=1)
+        block = FakeTransferBlockProvider(native_transfer(), observed_at)
+        self.assertEqual(scan_blocks(block, confirmations=0, batch_size=1)["notifications"], 1)
+        apply_snapshot(subscription.address, TronSnapshot(
+            balance_sun=0, resource_state={"energy_available": 20, "bandwidth_available": 100},
+        ), checked_at=observed_at)
+        apply_snapshot(subscription.address, TronSnapshot(
+            balance_sun=0, resource_state={"energy_available": 18, "bandwidth_available": 100},
+        ), checked_at=observed_at + timedelta(seconds=1))
+
+        self.assertEqual(TronNotification.objects.filter(status=TronNotification.Status.PENDING).count(), 2)
+        transport.send_message.reset_mock()
+        delivery = TronNotificationDelivery(transport_factory=lambda token: transport)
+        with patch.dict("os.environ", {"TRON_WORKFLOW_TEST_TOKEN": "456:synthetic-workflow-token"}):
+            self.assertEqual(delivery.deliver_batch(stopping=lambda: False)["sent"], 2)
+            self.assertEqual(delivery.deliver_batch(stopping=lambda: False)["sent"], 0)
+
+        messages = transport.send_message.call_args_list
+        self.assertEqual([call.args[0] for call in messages], [123, 123])
+        self.assertIn("收入 1 TRX", messages[0].args[1])
+        self.assertIn("可用能量：20 → 18（-2）", messages[1].args[1])
+
+
+class TronSubscriptionConcurrencyTests(TransactionTestCase):
+    def test_two_concurrent_inputs_consume_one_draft_and_keep_address_limit(self):
+        bot = TelegramBot.objects.create(name="订阅并发测试", telegram_id=456, enabled=True, welcome_enabled=False)
+        user = TelegramUser.objects.create(telegram_id=123)
+        button = TelegramBotButton.objects.create(bot=bot, text="地址监听", module="tron_monitor")
+        for index in range(9):
+            address = TronAddress.objects.create(address=hex_to_address(f"41{index:040x}"))
+            TronSubscription.objects.create(bot=bot, telegram_bot_id=456, user=user, address=address)
+
+        chat = {"id": 123, "type": "private"}
+        sender = {"id": 123, "is_bot": False}
+        transport = Mock(spec=TelegramBotAPITransport)
+        transport.telegram_bot_id = 456
+        handle_update({
+            "update_id": 1,
+            "callback_query": {
+                "id": "transfer-click", "from": sender, "message": {"chat": chat},
+                "data": f"module:{button.pk}:tron_monitor:transfer",
+            },
+        }, transport, bot)
+        barrier = Barrier(2, timeout=10)
+
+        def submit(update_id):
+            transport = Mock(spec=TelegramBotAPITransport)
+            transport.telegram_bot_id = 456
+            value = hex_to_address(f"41{update_id + 10:040x}")
+            update = {"update_id": update_id, "message": {"chat": chat, "from": sender, "text": value}}
+            try:
+                barrier.wait()
+                for attempt in range(10):
+                    try:
+                        return handle_update(update, transport, bot).replies_sent
+                    except OperationalError as error:
+                        # SQLite 测试库可能先报告锁冲突，模拟轮询对同一更新的续跑。
+                        if "locked" not in str(error) or attempt == 9:
+                            raise
+                        time.sleep(0.01)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            replies = list(executor.map(submit, (2, 3)))
+
+        self.assertEqual(sum(replies), 1)
+        self.assertEqual(TronSubscription.objects.count(), 10)
+        self.assertEqual(TronSubscription.objects.filter(transfer_started_at__isnull=False).count(), 1)

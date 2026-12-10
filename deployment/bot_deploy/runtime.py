@@ -44,10 +44,16 @@ class Runtime:
         self.workers: dict[str, subprocess.Popen] = {}
         self.worker_retry_at: dict[str, float] = {}
         self.worker_commands: list[str] = []
+
+    def _worker_commands(self, release: Path) -> list[str]:
+        commands = []
         if self.env.get("ENABLE_TELEGRAM_NETWORK") == "1":
-            self.worker_commands.append("run_bot")
+            commands.append("run_bot")
+            if (release / "botcore/management/commands/deliver_tron_notifications.py").is_file():
+                commands.append("deliver_tron_notifications")
         if self.env.get("ENABLE_TRON_NETWORK") == "1":
-            self.worker_commands.extend(("monitor_tron", "scan_tron_blocks"))
+            commands.extend(("monitor_tron", "scan_tron_blocks"))
+        return commands
 
     def command(self, release: Path, *args: str) -> list[str]:
         return [str(release / ".venv/bin/python"), *args]
@@ -108,6 +114,7 @@ class Runtime:
 
     def start_workers(self, release: Path) -> None:
         self.worker_release = release
+        self.worker_commands = self._worker_commands(release)
         self.maintain_workers()
 
     def maintain_workers(self) -> None:

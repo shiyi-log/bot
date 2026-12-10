@@ -1,0 +1,80 @@
+import os
+import signal
+import threading
+from argparse import ArgumentParser
+from time import monotonic
+
+from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError, close_old_connections
+
+from botcore.bot.tron_notification_delivery import TronNotificationDelivery
+from botcore.runtime_logging import RuntimeWarningLimiter, elapsed_ms, format_runtime_event, write_runtime_event
+
+LOG_COMPONENT = "botcore.telegram"
+POLL_INTERVAL = 2
+
+
+class Command(BaseCommand):
+    help = "Deliver pending TRON alerts through Telegram (network access is disabled by default)."
+
+    def add_arguments(self, parser: ArgumentParser) -> None:
+        parser.add_argument("--once", action="store_true", help="Process one due batch and exit.")
+
+    def handle(self, *args, once: bool, verbosity: int, **options) -> None:
+        if os.getenv("ENABLE_TELEGRAM_NETWORK") != "1":
+            raise CommandError(format_runtime_event(
+                LOG_COMPONENT, "ERROR", "tron.delivery_network_disabled",
+                "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
+            ))
+
+        delivery = TronNotificationDelivery()
+        stop = threading.Event()
+        warnings = RuntimeWarningLimiter()
+        previous_handlers = {}
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                previous_handlers[signum] = signal.signal(signum, lambda *_: stop.set())
+        write_runtime_event(
+            self.stdout, LOG_COMPONENT, "INFO", "tron.delivery_started", "TRON 通知投递已启动。",
+        )
+        try:
+            while not stop.is_set():
+                started = monotonic()
+                try:
+                    close_old_connections()
+                    counts = delivery.deliver_batch(stopping=stop.is_set)
+                except DatabaseError as error:
+                    self._handle_database_error(error, once, warnings)
+                else:
+                    has_results = any(counts.values())
+                    if once or verbosity >= 2 or has_results:
+                        write_runtime_event(
+                            self.stdout, LOG_COMPONENT, "INFO" if once or has_results else "DEBUG",
+                            "tron.delivery_batch_finished", "本批 TRON 通知投递已结束。",
+                            duration_ms=elapsed_ms(started), **counts,
+                        )
+                if once:
+                    return
+                stop.wait(POLL_INTERVAL)
+        finally:
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
+            write_runtime_event(
+                self.stdout, LOG_COMPONENT, "INFO", "tron.delivery_stopped", "TRON 通知投递已停止。",
+            )
+
+    def _handle_database_error(
+        self, error: DatabaseError, once: bool, warnings: RuntimeWarningLimiter,
+    ) -> None:
+        event = "tron.delivery_database_failed"
+        error_type = type(error).__name__
+        if once:
+            raise CommandError(format_runtime_event(
+                LOG_COMPONENT, "ERROR", event, "TRON 通知投递暂时无法写入数据库。",
+                error_type=error_type,
+            )) from None
+        if warnings.permits(event, error_type):
+            write_runtime_event(
+                self.stderr, LOG_COMPONENT, "WARNING", event, "TRON 通知投递暂时无法写入数据库，将重试。",
+                error_type=error_type, retry_in_s=POLL_INTERVAL,
+            )

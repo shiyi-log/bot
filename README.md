@@ -105,17 +105,18 @@ ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot
 ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot --bot-id 2
 ENABLE_TRON_NETWORK=1 uv run python manage.py monitor_tron
 ENABLE_TRON_NETWORK=1 uv run python manage.py scan_tron_blocks --once
+ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py deliver_tron_notifications
 ```
 
 个人 Telegram 账号登录需要另外配置 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH` 或运行设置中的对应值，并显式开启 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。账号会话、验证码哈希和 API Hash 使用 `CONFIG_ENCRYPTION_KEY`（未配置时从 Django `SECRET_KEY` 派生）加密保存；接口只返回公开身份、状态和脱敏预览，不返回会话、验证码或 Hash 原值。测试不会连接 Telegram 网络。
 
 独立 `run_bot` 默认并发运行全部已启用且有可用令牌的机器人。`--bot-id` 可重复指定范围，`--once` 只读取当前配置并获取一批更新。两个选项均要求 `ENABLE_TELEGRAM_NETWORK=1`。
 
-TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设置”配置；Key 支持换行、逗号或分号分隔并在 401 时轮换，数据库值优先于环境变量。`monitor_tron` 首次保存资源基线，后续 Energy/Bandwidth 快照变化会写入提醒流。`scan_tron_blocks` 支持 `--confirmations` 与 `--batch-size`，扫描游标保存在数据库中，转账与链上提醒按交易 ID、合约索引和类型幂等。当前提醒展示在管理页。TRON 功能仅进行只读查询，不包含私钥、签名、转账、链上授权或支付执行。
+TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设置”配置；Key 支持换行、逗号或分号分隔并在 401 时轮换，数据库值优先于环境变量。`monitor_tron` 首次保存资源基线，后续 Energy/Bandwidth 快照变化会写入提醒流。`scan_tron_blocks` 支持 `--confirmations` 与 `--batch-size`，扫描游标保存在数据库中，转账与链上提醒按交易 ID、合约索引和类型幂等。满足订阅阈值的转账和资源变动会写入数据库待发队列，由 `deliver_tron_notifications` 发到订阅者在对应机器人的私聊。持续监听时，扫块命令使用常驻模式。TRON 功能仅进行只读查询，不包含私钥、签名、转账、链上授权或支付执行。
 
 在「按钮设置 → 新增按钮」可选自定义链接、地址监控、欢迎消息或机器人克隆。内联键盘随 `/start`、首次私聊欢迎和新成员欢迎发送。点击模块按钮可在 Telegram 内使用对应功能。
 
-- **地址监控** 在私聊点击后，机器人发送一条「地址监听」消息，带有转账监听、资源监听、gram地址监听、888价格监听、监听阈值设置和地址管理六个按钮。点击「转账监听」或「资源监听」会提示输入 TRON 地址，「gram地址监听」提示输入要监听的地址，「888价格监听」提示输入要监听的 888 号码，「监听阈值设置」提示输入要设置的监听阈值，「地址管理」提示输入要管理的地址。发送 `/monitor <TRON地址>` 可继续查询最近一次成功监控的 TRX、USDT 和快照时间。
+- **地址监控** 在私聊打开「地址监听」，选择「转账监听」或「资源监听」并发送 TRON 地址，即可开启对应订阅。每位用户在每个机器人下最多保存 10 个地址。用「监听阈值设置」选择地址和指标，用「地址管理」暂停、恢复或删除自己的订阅。转账金额达到阈值时提醒，可用能量或带宽的增减达到阈值时也提醒。`gram地址监听` 和 `888价格监听` 保留输入提示。发送 `/monitor <TRON地址>` 可继续查询最近一次成功监控的 TRX、USDT 和快照时间。
 - **欢迎消息** 使用该机器人当前启用的欢迎文案，并按点击者填充模板。
 - **机器人克隆** 在私聊确认后复制欢迎配置和按钮，创建默认停用的副本。同一用户对同一原机器人只保留一个现存副本，由管理员另行配置令牌和启用。
 

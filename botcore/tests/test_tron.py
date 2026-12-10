@@ -13,7 +13,7 @@ from rest_framework.test import APITestCase
 
 from botcore.api.tron.serializers import TronAddressSerializer
 from botcore.models import BotSettings, TronAddress, TronAlert, TronBlockCursor, TronTransferEvent
-from botcore.tron.addresses import is_valid_tron_address
+from botcore.tron.addresses import hex_to_address, is_valid_tron_address
 from botcore.tron.monitoring import TronAddressChanged, apply_snapshot, check_address, poll_enabled_addresses
 from botcore.tron.normalization import normalize_tron_resource_state
 from botcore.tron.providers import (
@@ -339,7 +339,7 @@ class TronProviderTests(SimpleTestCase):
                 {"txID": "usdt-tx", "ret": [{"contractRet": "SUCCESS"}], "raw_data": {"contract": [{"type": "TriggerSmartContract", "parameter": {"value": {"owner_address": owner, "contract_address": contract, "data": "a9059cbb" + ("00" * 12) + recipient[2:] + ("00" * 31) + "07"}}}]}},
             ],
         }
-        events = parse_block_transfers(block, 123)
+        events = parse_block_transfers(block, 123, usdt_contract=hex_to_address(contract))
         self.assertEqual([event["currency"] for event in events], ["TRX", "USDT"])
         self.assertEqual(events[1]["amount_sun"], 7)
 

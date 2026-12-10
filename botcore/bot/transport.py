@@ -2,10 +2,12 @@ import json
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from http.client import HTTPException
 from typing import Any, Protocol
 from urllib.error import HTTPError
 
 MAX_TELEGRAM_IDENTIFIER = 2**63 - 1
+DEFAULT_RATE_LIMIT_SECONDS = 30
 
 
 def is_valid_update_id(value: Any) -> bool:
@@ -19,6 +21,27 @@ class TelegramReplyRejected(RuntimeError):
     def __init__(self, status_code: int) -> None:
         self.status_code = status_code
         super().__init__(f"Telegram rejected the reply (HTTP {status_code})")
+
+
+class TelegramCredentialsRejected(RuntimeError):
+    """Telegram 拒绝当前机器人令牌。"""
+
+
+class TelegramRateLimited(HTTPError):
+    """携带 Telegram 的重试间隔，省略请求地址和响应原文。"""
+
+    def __init__(self, retry_after: object = None) -> None:
+        self.retry_after = (
+            min(retry_after, 365 * 86400)
+            if type(retry_after) is int and retry_after > 0
+            else DEFAULT_RATE_LIMIT_SECONDS
+        )
+        super().__init__("", 429, "Telegram rate limit exceeded", None, None)
+
+    @classmethod
+    def from_body(cls, body: object) -> "TelegramRateLimited":
+        parameters = body.get("parameters") if isinstance(body, dict) else None
+        return cls(parameters.get("retry_after") if isinstance(parameters, dict) else None)
 
 
 class TelegramTransport(Protocol):
@@ -48,8 +71,11 @@ class TelegramBotIdentity:
 class TelegramBotAPITransport:
     """Wrap Telegram Bot API operations for a configured token."""
 
-    def __init__(self, token: str, api_base: str = "https://api.telegram.org") -> None:
+    def __init__(
+        self, token: str, api_base: str = "https://api.telegram.org", *, send_timeout: int = 60,
+    ) -> None:
         self.base_url = f"{api_base.rstrip('/')}/bot{token}"
+        self.send_timeout = send_timeout
         prefix, separator, _ = token.partition(":")
         # The prefix is the public bot ID and remains stable through token replacement.
         self.telegram_bot_id = 0
@@ -62,9 +88,29 @@ class TelegramBotAPITransport:
         data = urllib.parse.urlencode(payload).encode()
         # 资料查询和按钮确认共用轮询线程，缩短超时以减少对消息处理的等待。
         timeout = 10 if method in {"getMe", "answerCallbackQuery"} else 60
-        with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=timeout) as response:
-            body = json.load(response)
+        if method == "sendMessage":
+            timeout = self.send_timeout
+        report_rate_limit = method in {"getMe", "sendMessage"}
+        try:
+            with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=timeout) as response:
+                body = json.load(response)
+        except HTTPError as exc:
+            if exc.code != 429 or not report_rate_limit:
+                raise
+            with exc:
+                try:
+                    body = json.loads(exc.read(16_384))
+                except (HTTPException, OSError, ValueError):
+                    body = None
+            raise TelegramRateLimited.from_body(body) from None
+        if not isinstance(body, dict):
+            raise ValueError("Invalid Telegram API response")
         if body.get("ok") is not True:
+            if report_rate_limit:
+                if body.get("error_code") == 429:
+                    raise TelegramRateLimited.from_body(body)
+                if body.get("error_code") == 401:
+                    raise TelegramCredentialsRejected(f"Telegram API request failed: {method}")
             if method == "sendMessage" and body.get("error_code") in (400, 403):
                 raise TelegramReplyRejected(body["error_code"])
             raise RuntimeError(f"Telegram API request failed: {method}")

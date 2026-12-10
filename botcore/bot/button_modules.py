@@ -8,13 +8,19 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from django.db import IntegrityError, transaction
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from botcore.bot.admin_operations import clone_bot
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
+from botcore.bot.tron_subscription_menu import (
+    SubscriptionCallback,
+    parse_subscription_callback,
+    subscription_callback_replies,
+)
 from botcore.middleware.welcome import build_reply_markup, render_welcome
-from botcore.models import TelegramBot, TelegramBotButton, TelegramModuleClone, TronAddress
+from botcore.models import TelegramBot, TelegramBotButton, TelegramModuleClone, TronAddress, TronSubscription
 from botcore.tron.addresses import is_valid_tron_address
 
 if TYPE_CHECKING:
@@ -49,6 +55,7 @@ class ButtonCallback:
     module: str
     confirmation: str | None
     monitor_action: str | None
+    subscription_action: SubscriptionCallback | None = None
 
     @property
     def chat_id(self) -> int:
@@ -79,7 +86,13 @@ def parse_button_callback(update: dict[str, Any]) -> ButtonCallback | None:
         return None
     match = MODULE_CALLBACK_PATTERN.fullmatch(data)
     if match is None:
-        return None
+        subscription = parse_subscription_callback(data)
+        if subscription is None:
+            return None
+        return ButtonCallback(
+            callback_id, sender, chat, subscription.button_id, TelegramBotButton.Module.TRON_MONITOR,
+            None, None, subscription,
+        )
     identifier, module, confirmation, monitor_action = match.groups()
     button_id = int(identifier)
     if not is_valid_update_id(button_id) or (confirmation and module != TelegramBotButton.Module.CLONE):
@@ -119,7 +132,14 @@ def _reply(callback: ButtonCallback, text: str, reply_markup: dict[str, Any] | N
     return [{"chat_id": callback.chat_id, "text": text, "reply_markup": reply_markup}]
 
 
-def _monitor_menu_replies(callback: ButtonCallback) -> list[Reply]:
+def _monitor_menu_replies(
+    callback: ButtonCallback, button: TelegramBotButton, telegram_bot_id: int,
+) -> list[Reply]:
+    replies = subscription_callback_replies(
+        button, telegram_bot_id, callback.sender["id"], callback.monitor_action, callback.subscription_action,
+    )
+    if replies is not None:
+        return replies
     if callback.monitor_action is not None:
         label, prompt = MONITOR_MENU_ACTIONS[callback.monitor_action]
         return _reply(callback, f"{label}\n{prompt}")
@@ -134,7 +154,7 @@ def _monitor_menu_replies(callback: ButtonCallback) -> list[Reply]:
     })
 
 
-def module_replies(callback: ButtonCallback, bot: TelegramBot) -> list[Reply]:
+def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: int = 0) -> list[Reply]:
     """按机器人的当前配置验证按钮并生成模块回复。"""
     button = TelegramBotButton.objects.select_related("bot").filter(
         pk=callback.button_id, bot_id=bot.pk, bot__enabled=True, module=callback.module, enabled=True,
@@ -152,7 +172,7 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot) -> list[Reply]:
     if callback.chat["type"] != "private" or callback.chat_id != callback.sender["id"]:
         return _reply(callback, "请在机器人私聊中使用此功能。")
     if button.module == TelegramBotButton.Module.TRON_MONITOR:
-        return _monitor_menu_replies(callback)
+        return _monitor_menu_replies(callback, button, telegram_bot_id)
     if not source.clone_enabled:
         return _reply(callback, "该机器人已停用克隆功能。")
     telegram_user_id = callback.sender["id"]
@@ -169,7 +189,14 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot) -> list[Reply]:
     return _reply(callback, "机器人副本已创建，默认停用。请联系管理员配置令牌和启用副本。")
 
 
-def monitor_address_reply(raw_text: str, bot: TelegramBot, chat_type: str) -> str:
+def monitor_address_reply(
+    raw_text: str,
+    bot: TelegramBot,
+    chat_type: str,
+    *,
+    telegram_bot_id: int = 0,
+    telegram_user_id: int | None = None,
+) -> str:
     """只读查询用户明确输入的 TRON 地址的监控余额。"""
     if chat_type != "private":
         return "请在机器人私聊中查询地址监控。"
@@ -185,7 +212,14 @@ def monitor_address_reply(raw_text: str, bot: TelegramBot, chat_type: str) -> st
     if not is_valid_tron_address(address):
         return "请输入有效的 TRON 地址，格式为 /monitor TRON地址。"
 
-    snapshot = TronAddress.objects.filter(address=address, enabled=True).values(
+    visible = Q(admin_managed=True)
+    if is_valid_update_id(telegram_bot_id) and is_valid_update_id(telegram_user_id):
+        owned_subscriptions = TronSubscription.objects.filter(
+            address_id=OuterRef("pk"), bot=bot, telegram_bot_id=telegram_bot_id,
+            user__telegram_id=telegram_user_id,
+        )
+        visible |= Q(Exists(owned_subscriptions))
+    snapshot = TronAddress.objects.filter(visible, address=address, enabled=True).values(
         "status", "balance_sun", "usdt_balance_sun", "last_checked_at",
     ).first()
     if snapshot is None:

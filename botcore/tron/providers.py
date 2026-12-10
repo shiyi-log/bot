@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from botcore.models import BotSettings
 from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state
 
-DEFAULT_USDT_CONTRACT = "TXLAQ63Xg1NAzckPwKHvzw7CSEmLMEqcdj"
+DEFAULT_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 
 
 @dataclass(frozen=True)

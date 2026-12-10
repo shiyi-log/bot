@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from botcore.bot.button_modules import ButtonCallback, module_replies, parse_button_callback
 from botcore.bot.transport import TelegramReplyRejected, TelegramTransport, is_valid_update_id
+from botcore.bot.tron_subscription_menu import subscription_message_replies
 from botcore.middleware import MessageContext, plan_message_replies
 from botcore.middleware.commands import command_registry
 from botcore.models import (
@@ -60,6 +61,18 @@ class MessageUpdate:
     chat_id: int
     text: str
     command: str | None
+
+    @property
+    def private_user_id(self) -> int | None:
+        user_id = self.sender.get("id")
+        chat_id = self.chat.get("id")
+        if (
+            self.chat.get("type") != "private" or type(chat_id) is not int or chat_id != user_id
+            or not is_valid_update_id(user_id) or self.sender.get("is_bot") is True
+            or self.message.get("sender_chat")
+        ):
+            return None
+        return user_id
 
 
 class Reply(TypedDict):
@@ -149,7 +162,7 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
 
 def _capture_message(
     message: MessageUpdate, bot: TelegramBot,
-) -> tuple[UpdateResult, list[dict[str, Any]]]:
+) -> tuple[UpdateResult, list[dict[str, Any]], TelegramUser]:
     user, first_interaction = _persist_user(message.sender, bot)
     group = _persist_group(message.chat)
     _persist_group_member(message.message, bot, group, user, message.sender)
@@ -171,15 +184,18 @@ def _capture_message(
         group_id=group.telegram_id if group else None,
         command=message.command,
     )
-    return result, welcome_users
+    return result, welcome_users, user
 
 
 def _plan_replies(
     message: MessageUpdate,
     bot: TelegramBot,
     welcome_users: list[dict[str, Any]],
+    telegram_bot_id: int = 0,
 ) -> list[Reply]:
-    ctx = MessageContext(message=message, bot=bot, welcome_users=list(welcome_users))
+    ctx = MessageContext(
+        message=message, bot=bot, welcome_users=list(welcome_users), telegram_bot_id=telegram_bot_id,
+    )
     plan_message_replies(ctx)
     return ctx.replies
 
@@ -208,8 +224,12 @@ def _record_update(
         group_id = message.chat_id if message.chat.get("type") in TelegramGroup.GroupType.values else None
         return receipt, UpdateResult(user_id=int(message.sender["id"]), group_id=group_id, command=message.command)
 
-    result, welcome_users = _capture_message(message, bot)
-    receipt.pending_replies = _plan_replies(message, bot, welcome_users)
+    result, welcome_users, user = _capture_message(message, bot)
+    # 用户行已由 _persist_user 锁定。保存监听变更和待发回复时沿用更新回执事务。
+    replies = subscription_message_replies(message, bot, telegram_bot_id, user)
+    receipt.pending_replies = replies if replies is not None else _plan_replies(
+        message, bot, welcome_users, telegram_bot_id,
+    )
     if receipt.pending_replies:
         receipt.save(update_fields=["pending_replies"])
     return receipt, result
@@ -222,7 +242,7 @@ def _record_button_callback(
     # 模块操作和待发回复一并提交，发送失败时只重试回复。
     receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
     if created:
-        receipt.pending_replies = module_replies(callback, bot)
+        receipt.pending_replies = module_replies(callback, bot, telegram_bot_id)
         if receipt.pending_replies:
             receipt.save(update_fields=["pending_replies"])
     return receipt
@@ -296,7 +316,7 @@ def handle_update(
     if update_id is None:
         # Local callers can still exercise standalone message handling without an update envelope.
         with transaction.atomic():
-            result, welcome_users = _capture_message(message, bot)
+            result, welcome_users, _ = _capture_message(message, bot)
             replies = _plan_replies(message, bot, welcome_users)
         for reply in replies:
             transport.send_message(**reply)
@@ -310,4 +330,4 @@ def handle_update(
 
 def _public_bot_id(transport: TelegramTransport) -> int:
     bot_id = getattr(transport, "telegram_bot_id", 0)
-    return bot_id if type(bot_id) is int else 0
+    return bot_id if is_valid_update_id(bot_id) else 0

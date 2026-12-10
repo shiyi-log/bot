@@ -91,11 +91,14 @@ def _start_command(context: MessageContext) -> None:
 
 @command_registry.register("/monitor")
 def _monitor_command(context: MessageContext) -> None:
-    """查询用户输入的地址已保存的公开快照。"""
+    """查询用户输入的地址在当前私聊中可见的快照。"""
     from botcore.bot.button_modules import monitor_address_reply
 
     message = context.message
-    text = monitor_address_reply(message.message["text"], context.bot, message.chat.get("type", ""))
+    text = monitor_address_reply(
+        message.message["text"], context.bot, message.chat.get("type", ""),
+        telegram_bot_id=context.telegram_bot_id, telegram_user_id=message.private_user_id,
+    )
     context.replies.append({"chat_id": message.chat_id, "text": text, "reply_markup": None})
 
 
