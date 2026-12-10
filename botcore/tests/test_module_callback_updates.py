@@ -97,10 +97,11 @@ class ModuleCallbackUpdateTests(TestCase):
             entries,
             [{"text": label, "callback_data": f"{menu_data}:{action}"} for label, action in actions],
         )
-        address_prompts = {
+        input_prompts = {
             "transfer": "转账监听\n请输入要监听的 TRON 地址。",
             "resource": "资源监听\n请输入要监听的 TRON 地址。",
             "gram": "gram地址监听\n请输入要监听的地址。",
+            "price_888": "888价格监听\n请输入要监听的 888 号码。",
         }
         for update_id, (entry, (label, action)) in enumerate(zip(entries, actions, strict=True), start=2):
             with self.subTest(button=label):
@@ -110,7 +111,7 @@ class ModuleCallbackUpdateTests(TestCase):
                 self.assertEqual(result.replies_sent, 1)
                 self.transport.answer_callback_query.assert_called_with(f"test-{update_id}")
                 reply = self.transport.send_message.call_args.kwargs["text"]
-                self.assertEqual(reply, address_prompts.get(action, f"「{label}」功能待接入。"))
+                self.assertEqual(reply, input_prompts.get(action, f"「{label}」功能待接入。"))
                 self.assertEqual(handle_update(click, self.transport, self.bot).replies_sent, 0)
 
     def test_confirmed_clone_is_not_repeated_when_a_reply_times_out(self):

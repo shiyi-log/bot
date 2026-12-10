@@ -27,13 +27,14 @@ MODULE_CALLBACK_PATTERN = re.compile(
     rf"(?::(?:confirm:([0-9a-f]{{{CLONE_SIGNATURE_LENGTH}}})|([a-z][a-z0-9_]{{0,15}})))?",
 )
 MONITOR_PROMPT = "发送 /monitor TRON地址，查询这个地址已保存的监控快照。"
+TRON_ADDRESS_PROMPT = "请输入要监听的 TRON 地址。"
 MONITOR_MENU_ACTIONS = {
-    "transfer": "转账监听",
-    "resource": "资源监听",
-    "gram": "gram地址监听",
-    "price_888": "888价格监听",
-    "threshold": "监听阈值设置",
-    "addresses": "地址管理",
+    "transfer": ("转账监听", TRON_ADDRESS_PROMPT),
+    "resource": ("资源监听", TRON_ADDRESS_PROMPT),
+    "gram": ("gram地址监听", "请输入要监听的地址。"),
+    "price_888": ("888价格监听", "请输入要监听的 888 号码。"),
+    "threshold": ("监听阈值设置", None),
+    "addresses": ("地址管理", None),
 }
 
 
@@ -120,17 +121,15 @@ def _reply(callback: ButtonCallback, text: str, reply_markup: dict[str, Any] | N
 
 def _monitor_menu_replies(callback: ButtonCallback) -> list[Reply]:
     if callback.monitor_action is not None:
-        label = MONITOR_MENU_ACTIONS[callback.monitor_action]
-        if callback.monitor_action in ("transfer", "resource"):
-            return _reply(callback, f"{label}\n请输入要监听的 TRON 地址。")
-        if callback.monitor_action == "gram":
-            return _reply(callback, f"{label}\n请输入要监听的地址。")
+        label, prompt = MONITOR_MENU_ACTIONS[callback.monitor_action]
+        if prompt is not None:
+            return _reply(callback, f"{label}\n{prompt}")
         return _reply(callback, f"「{label}」功能待接入。")
 
     prefix = f"module:{callback.button_id}:{callback.module}"
     buttons = [
         {"text": label, "callback_data": f"{prefix}:{action}"}
-        for action, label in MONITOR_MENU_ACTIONS.items()
+        for action, (label, _) in MONITOR_MENU_ACTIONS.items()
     ]
     return _reply(callback, f"地址监听\n请选择功能。\n\n{MONITOR_PROMPT}", {
         "inline_keyboard": [buttons[index:index + 2] for index in range(0, len(buttons), 2)],
