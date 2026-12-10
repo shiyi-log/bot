@@ -35,6 +35,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "botcore.operation_log_middleware.OperationLogMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"

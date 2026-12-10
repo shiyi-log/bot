@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .operation_logs import OperationLogListView, OperationLogSettingsView
 from .views import (
     BotSettingsView,
     DashboardSummaryView,
@@ -29,5 +30,7 @@ router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")
 urlpatterns = [
     path("dashboard/summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("settings/", BotSettingsView.as_view(), name="bot-settings"),
+    path("logs/", OperationLogListView.as_view(), name="operation-log-list"),
+    path("logs/settings/", OperationLogSettingsView.as_view(), name="operation-log-settings"),
     path("", include(router.urls)),
 ]
