@@ -28,6 +28,24 @@ With `REDIS_URL` configured, the Telegram user and group counts and TRON statist
 
 Writable fields: `telegram_api_id`, `telegram_api_hash`, `tron_monitor_enabled`, `tron_api_url`, `tron_api_key_env_var`, `tron_api_key`, and `tron_poll_interval`. Telegram API Hash and TRON API Key are write-only; responses return only configured flags and masked previews. Telegram API ID and Hash use database values first and `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` as fallbacks. Telegram Hash is encrypted with the project Fernet helper; the TRON key remains plain text by explicit project policy. Telegram account login also requires `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`.
 
+## Operation Logs
+
+- `GET /api/logs/settings/` returns `{"operation_log_enabled": true, "tron_scan_log_enabled": true}` by default.
+- `PATCH /api/logs/settings/` accepts one or both fields as explicit JSON booleans and returns both saved settings. Omitted fields retain their values. Repeating the same value is idempotent.
+- `GET /api/logs/` returns `{count, next, previous, results}` with the newest log IDs first. Use `page` and `page_size` (maximum 100). Each item has `id`, `created_at` (ISO 8601 with an offset), `resource`, `action`, `status_code`, and `duration_ms`.
+
+| `resource` | Recorded `action` values |
+| --- | --- |
+| `bots` | `create`, `update` (including enable and disable), `delete`, `clone` |
+| `bot-buttons` | `create`, `update`, `delete` |
+| `telegram-accounts` | `login_start`, `login_code`, `login_password`, `check`, `delete` |
+| `tron-addresses` | `create`, `update`, `delete`, `check` |
+| `settings` | `update_settings` |
+
+`operation_log_enabled` is checked when an allowlisted request finishes. When enabled, an HTTP result (including errors) creates one record and one `operation.completed` console line. Each HTTP retry is a separate attempt. Reads, the log settings endpoint, and unregistered operations are excluded. Records contain only the fields above. Request content, original URLs, credentials, and operator and target identifiers are omitted. Disabling preserves history. The most recent 1,000 rows are retained, and insertion and pruning commit together. On a log storage error, the operation keeps its original response and the server emits a rate-limited warning with the error type.
+
+`tron_scan_log_enabled` controls the start, batch and stop console events from `scan_tron_blocks`. The running command reads it when about to emit each eligible event. Existing verbosity and `--once` rules determine which batch events are eligible. Startup configuration and scan failures always retain their error output. The scanner uses normal output if the setting cannot be read.
+
 ## Telegram Client Accounts
 
 - `GET /api/telegram-accounts/`

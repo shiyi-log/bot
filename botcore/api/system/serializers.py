@@ -3,7 +3,7 @@ import re
 
 from rest_framework import serializers
 
-from botcore.models import BotSettings
+from botcore.models import BotSettings, OperationLog
 from botcore.tron.providers import parse_tron_api_keys, resolve_tron_api_key
 
 
@@ -95,3 +95,27 @@ class BotSettingsSerializer(serializers.ModelSerializer):
         if not 5 <= value <= 3600:
             raise serializers.ValidationError("Polling interval must be between 5 and 3600 seconds.")
         return value
+
+
+class OperationLogSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = OperationLog
+        fields = ("id", "created_at", "resource", "action", "status_code", "duration_ms")
+        read_only_fields = fields
+
+
+class LogSwitchField(serializers.BooleanField):
+    def to_internal_value(self, value: object) -> bool:
+        if not isinstance(value, bool):
+            raise serializers.ValidationError("日志开关必须为 JSON 布尔值。")
+        return value
+
+
+class OperationLogSettingsSerializer(serializers.Serializer):
+    operation_log_enabled = LogSwitchField(required=False)
+    tron_scan_log_enabled = LogSwitchField(required=False)
+
+    def validate(self, attrs: dict[str, bool]) -> dict[str, bool]:
+        if not attrs:
+            raise serializers.ValidationError("请提供至少一个日志开关。")
+        return attrs
