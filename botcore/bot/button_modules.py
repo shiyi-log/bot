@@ -33,7 +33,7 @@ MONITOR_MENU_ACTIONS = {
     "resource": ("资源监听", TRON_ADDRESS_PROMPT),
     "gram": ("gram地址监听", "请输入要监听的地址。"),
     "price_888": ("888价格监听", "请输入要监听的 888 号码。"),
-    "threshold": ("监听阈值设置", None),
+    "threshold": ("监听阈值设置", "请输入要设置的监听阈值。"),
     "addresses": ("地址管理", None),
 }
 
