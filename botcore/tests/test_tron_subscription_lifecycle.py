@@ -4,8 +4,10 @@ from datetime import timedelta
 from threading import Barrier
 from unittest.mock import Mock, patch
 
+from django.contrib.auth import get_user_model
 from django.db import OperationalError, connection, connections
 from django.db.migrations.executor import MigrationExecutor
+from django.db.models.deletion import Collector
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -198,6 +200,49 @@ class TronSubscriptionDeliveryWorkflowTests(TestCase):
 
 
 class TronSubscriptionConcurrencyTests(TransactionTestCase):
+    def test_admin_delete_locks_address_before_collecting_subscriptions(self):
+        bot = TelegramBot.objects.create(name="删除并发测试")
+        user = TelegramUser.objects.create(telegram_id=123)
+        collect = Collector.collect
+
+        def submit_subscription(address_id):
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("PRAGMA busy_timeout = 100")
+                TronSubscription.objects.create(bot=bot, telegram_bot_id=456, user=user, address_id=address_id)
+            finally:
+                connections.close_all()
+
+        def collect_with_competing_writer(collector, objects, *args, **kwargs):
+            collect(collector, objects, *args, **kwargs)
+            if type(collector) is Collector and getattr(objects, "model", None) is TronAddress:
+                # 级联对象已收集。其他连接此时不能写入会逃过级联的新订阅。
+                interleaved.append(address.pk)
+                future = executor.submit(submit_subscription, address.pk)
+                with self.assertRaisesRegex(OperationalError, "locked"):
+                    future.result(timeout=5)
+
+        admin_client = APIClient()
+        admin_client.force_login(get_user_model().objects.create_superuser("address-admin"))
+        interleaved = []
+        with ThreadPoolExecutor(max_workers=1) as executor, patch.object(Collector, "collect", collect_with_competing_writer):
+            address = TronAddress.objects.create(address=FIRST_ADDRESS)
+            response = APIClient().delete(f"/api/tron/addresses/{address.pk}/")
+            self.assertEqual(response.status_code, 204)
+            self.assertEqual(interleaved, [address.pk])
+            self.assertFalse(TronAddress.objects.filter(pk=address.pk).exists())
+
+            address = TronAddress.objects.create(address=SECOND_ADDRESS)
+            response = admin_client.post("/admin/botcore/tronaddress/", {
+                "action": "delete_selected", "post": "yes", "_selected_action": str(address.pk),
+            })
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(len(interleaved), 2)
+            self.assertEqual(interleaved[-1], address.pk)
+            self.assertFalse(TronAddress.objects.filter(pk=address.pk).exists())
+
+        self.assertFalse(TronSubscription.objects.exists())
+
     def test_two_concurrent_inputs_consume_one_draft_and_keep_address_limit(self):
         bot = TelegramBot.objects.create(name="订阅并发测试", telegram_id=456, enabled=True, welcome_enabled=False)
         user = TelegramUser.objects.create(telegram_id=123)

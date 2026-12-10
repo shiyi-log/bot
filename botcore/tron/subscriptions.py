@@ -58,3 +58,13 @@ def update_managed_address(instance: TronAddress, values: dict[str, str | bool])
         setattr(current, field, value)
     current.save()
     return current
+
+
+@transaction.atomic
+def delete_managed_addresses(addresses: QuerySet[TronAddress]) -> None:
+    """删除地址前先锁定采集和订阅写入所用的地址行。"""
+    if transaction.get_connection().vendor == "sqlite":
+        reserve_sqlite_write(addresses, "enabled")
+    else:
+        list(addresses.order_by("pk").select_for_update().values_list("pk", flat=True))
+    addresses.delete()
