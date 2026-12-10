@@ -105,8 +105,8 @@ class ModuleCallbackUpdateTests(TestCase):
                 self.assertEqual(result.replies_sent, 1)
                 self.transport.answer_callback_query.assert_called_with(f"test-{update_id}")
                 reply = self.transport.send_message.call_args.kwargs["text"]
-                if entry["callback_data"] == f"{menu_data}:transfer":
-                    self.assertEqual(reply, "转账监听\n请输入要监听的 TRON 地址。")
+                if entry["callback_data"] in (f"{menu_data}:transfer", f"{menu_data}:resource"):
+                    self.assertEqual(reply, f"{entry['text']}\n请输入要监听的 TRON 地址。")
                     self.assertEqual(handle_update(click, self.transport, self.bot).replies_sent, 0)
                 else:
                     self.assertEqual(reply, f"「{entry['text']}」功能待接入。")
