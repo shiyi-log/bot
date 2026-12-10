@@ -42,7 +42,8 @@ class ButtonModulesTests(TestCase):
         for data in (
             "url:1", "module:0:clone", "module:9223372036854775808:welcome",
             f"module:1:welcome:confirm:{signature}", "module:1:clone:confirm",
-            "module:1:clone:confirm:a",
+            "module:1:clone:confirm:a", "module:1:clone:transfer",
+            "module:1:tron_monitor:unknown", f"module:1:tron_monitor:confirm:{signature}",
         ):
             with self.subTest(data=data):
                 self.assertIsNone(parse_button_callback(self.click(data)))
@@ -109,6 +110,28 @@ class ButtonModulesTests(TestCase):
         TelegramBot.objects.filter(pk=self.bot.pk).update(clone_enabled=False)
         self.assertIn("已停用克隆", self.replies(confirmation)[0]["text"])
         self.assertFalse(TelegramModuleClone.objects.exists())
+
+    def test_monitor_menu_and_actions_require_the_current_enabled_button_in_private(self):
+        button = self.button(TelegramBotButton.Module.TRON_MONITOR)
+        other_bot = TelegramBot.objects.create(name="另一个机器人", enabled=True)
+        menu_data = f"module:{button.pk}:tron_monitor"
+        for data in (menu_data, f"{menu_data}:transfer"):
+            with self.subTest(data=data):
+                group_reply = self.replies(data, chat_type="supergroup", chat_id=-63)[0]
+                self.assertIn("私聊", group_reply["text"])
+                self.assertIsNone(group_reply["reply_markup"])
+                self.assertIn("私聊", self.replies(data, chat_id=97)[0]["text"])
+
+                callback = parse_button_callback(self.click(data))
+                self.assertIsNotNone(callback)
+                self.assertIn("已失效", module_replies(callback, other_bot)[0]["text"])
+
+        TelegramBotButton.objects.filter(pk=button.pk).update(enabled=False)
+        for data in (menu_data, f"{menu_data}:transfer"):
+            with self.subTest(disabled_data=data):
+                reply = self.replies(data)[0]
+                self.assertIn("已失效", reply["text"])
+                self.assertIsNone(reply["reply_markup"])
 
     @patch("botcore.tron.providers.configure_tron_provider")
     def test_monitor_reads_only_an_entered_existing_private_snapshot(self, configure_provider):

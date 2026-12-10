@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from botcore.bot.updates import MessageUpdate, Reply
-    from botcore.models import TelegramBot
+    from botcore.models import TelegramBot, TelegramUser
 
 
 @dataclass
@@ -29,6 +29,11 @@ class MessageContext:
     bot: TelegramBot
     welcome_users: list[dict[str, Any]] = field(default_factory=list)
     replies: list[Reply] = field(default_factory=list)
+    # 由接收更新的传输提供。独立调用没有已确认的机器人身份时使用 0。
+    telegram_bot_id: int = 0
+    # 持久化的更新和用户用于同一回执事务内创建业务任务。
+    receipt_id: int | None = None
+    user: TelegramUser | None = None
 
 
 Handler = Callable[[MessageContext], None]

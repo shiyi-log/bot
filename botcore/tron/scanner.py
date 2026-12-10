@@ -9,8 +9,10 @@ from django.utils import timezone
 from botcore.models import TronAddress, TronAlert, TronBlockCursor, TronTransferEvent
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.normalization import normalize_permission_state
+from botcore.tron.notification_events import enqueue_transfer_notifications
 from botcore.tron.persistence import reserve_sqlite_write, scanner_process_lock
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
+from botcore.tron.subscriptions import eligible_addresses
 
 
 def _transaction_succeeded(tx: dict[str, Any]) -> bool:
@@ -104,7 +106,7 @@ def scan_blocks(provider: TronBlockProvider, *, confirmations: int = 20, batch_s
     latest = provider.get_latest_block_number()
     target = latest - max(confirmations, 0)
     cursor, _ = TronBlockCursor.objects.get_or_create(network="mainnet")
-    result = {"latest": latest, "scanned": 0, "events": 0, "matched": 0, "alerts": 0}
+    result = {"latest": latest, "scanned": 0, "events": 0, "matched": 0, "alerts": 0, "notifications": 0}
     while result["scanned"] < max(batch_size, 1):
         number = _next_scan_block(cursor, target)
         if number > target:
@@ -118,7 +120,7 @@ def scan_blocks(provider: TronBlockProvider, *, confirmations: int = 20, batch_s
             cursor = TronBlockCursor.objects.select_for_update().get(pk=cursor.pk)
             if number != _next_scan_block(cursor, target):
                 continue
-            matched, created_alerts = _write_scanned_block(events, alerts)
+            matched, created_alerts, notifications = _write_scanned_block(events, alerts)
             cursor.last_scanned_block = number
             cursor.next_block = number + 1
             cursor.save(update_fields=["last_scanned_block", "next_block", "updated_at"])
@@ -126,6 +128,7 @@ def scan_blocks(provider: TronBlockProvider, *, confirmations: int = 20, batch_s
         result["events"] += len(events)
         result["matched"] += matched
         result["alerts"] += created_alerts
+        result["notifications"] += notifications
     return result
 
 
@@ -133,25 +136,25 @@ def _next_scan_block(cursor: TronBlockCursor, target: int) -> int:
     return cursor.next_block if cursor.next_block > 0 else max(0, target)
 
 
-def _write_scanned_block(events: list[dict[str, Any]], alerts: list[dict[str, Any]]) -> tuple[int, int]:
+def _write_scanned_block(events: list[dict[str, Any]], alerts: list[dict[str, Any]]) -> tuple[int, int, int]:
     relevant_addresses = {alert["address_value"] for alert in alerts}
     for event in events:
         relevant_addresses.update((event["from_address"], event["to_address"]))
-    monitored = (
-        TronAddress.objects.select_for_update()
-        .filter(enabled=True)
-        .order_by("pk")
-        .in_bulk(sorted(relevant_addresses), field_name="address")
+    monitored = eligible_addresses(TronAddress.objects.select_for_update().order_by("pk")).in_bulk(
+        sorted(relevant_addresses), field_name="address",
     )
     matched = 0
+    notifications = 0
     for event in events:
         if event["from_address"] not in monitored and event["to_address"] not in monitored:
             continue
-        TronTransferEvent.objects.get_or_create(
+        stored, created = TronTransferEvent.objects.get_or_create(
             tx_id=event["tx_id"],
             event_index=event["event_index"],
             defaults=event,
         )
+        if created:
+            notifications += enqueue_transfer_notifications(stored)
         matched += 1
 
     created_alerts = 0
@@ -173,4 +176,4 @@ def _write_scanned_block(events: list[dict[str, Any]], alerts: list[dict[str, An
             if permission_changed and address.permission_snapshot != alert["current_value"]:
                 address.permission_snapshot = alert["current_value"]
                 address.save(update_fields=["permission_snapshot", "updated_at"])
-    return matched, created_alerts
+    return matched, created_alerts, notifications

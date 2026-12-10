@@ -7,6 +7,7 @@ from django.utils import timezone
 from redis.exceptions import RedisError
 
 from botcore.models import BotSettings, TelegramBot, TelegramGroup, TelegramUser, TronAddress
+from botcore.tron.subscriptions import eligible_addresses
 
 logger = logging.getLogger(__name__)
 SUMMARY_KEY = "dashboard:summary"
@@ -33,7 +34,7 @@ def _log_cache_fallback(operation: str, error: Exception) -> None:
 
 
 def _collect_statistics() -> dict:
-    tron = TronAddress.objects.filter(enabled=True).aggregate(
+    tron = eligible_addresses().aggregate(
         active_tron_addresses=Count("pk"),
         total_balance_sun=Sum("balance_sun", default=0),
         tron_errors=Count("pk", filter=Q(status=TronAddress.Status.ERROR)),

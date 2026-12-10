@@ -32,11 +32,13 @@ import ManagementPage from '../components/management-page.vue';
 import { useLatestList } from '../use-latest-list';
 import BotEditorModal from './bot-editor-modal.vue';
 import { tokenStatus } from './credential-status';
+import PrivateSupportModal from './private-support-modal.vue';
 import { useBotEnabled } from './use-bot-enabled';
 import { useBotListAutoRefresh } from './use-bot-list-auto-refresh';
 
 const router = useRouter();
 const editorModal = useTemplateRef('editorModal');
+const privateSupportModal = useTemplateRef('privateSupportModal');
 const keyword = shallowRef('');
 const appliedKeyword = shallowRef('');
 const enabledFilter = shallowRef<'disabled' | 'enabled'>();
@@ -108,7 +110,7 @@ const columns: TableColumnsType<TelegramBot> = [
     width: 76,
   },
   { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 164 },
-  { title: '操作', key: 'actions', fixed: 'right', width: 244 },
+  { title: '操作', key: 'actions', fixed: 'right', width: 320 },
 ];
 
 function asTelegramBot(record: unknown) {
@@ -253,7 +255,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
           showTotal: (total: number) => `共 ${total} 条`,
         }"
         row-key="id"
-        :scroll="{ x: 1278 }"
+        :scroll="{ x: 1354 }"
         sticky
         @change="handleTableChange"
       >
@@ -347,6 +349,13 @@ useBotListAutoRefresh(refresh, cancelRefresh);
               <Button size="small" type="link" @click="openButtons(record.id)">
                 按钮
               </Button>
+              <Button
+                size="small"
+                type="link"
+                @click="privateSupportModal?.open(asTelegramBot(record))"
+              >
+                客服设置
+              </Button>
               <Popconfirm
                 title="删除机器人会同时删除它的按钮配置，确认继续？"
                 @confirm="removeBot(record.id)"
@@ -368,6 +377,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
     </details>
 
     <BotEditorModal ref="editorModal" :on-saved="loadData" />
+    <PrivateSupportModal ref="privateSupportModal" />
   </ManagementPage>
 </template>
 

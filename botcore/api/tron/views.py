@@ -6,6 +6,7 @@ from botcore.api.tron.serializers import TronAddressSerializer, TronAlertSeriali
 from botcore.models import TronAddress, TronAlert, TronTransferEvent
 from botcore.tron.monitoring import TronAddressChanged, TronSnapshotFetchError, check_address
 from botcore.tron.providers import TronConfigurationError, configure_tron_provider
+from botcore.tron.subscriptions import delete_managed_addresses
 
 
 class TronAddressViewSet(viewsets.ModelViewSet):
@@ -14,6 +15,9 @@ class TronAddressViewSet(viewsets.ModelViewSet):
     filterset_fields = ["enabled", "status"]
     search_fields = ["address", "label"]
     ordering_fields = ["created_at", "updated_at", "last_checked_at", "balance_sun"]
+
+    def perform_destroy(self, instance: TronAddress) -> None:
+        delete_managed_addresses(self.get_queryset().filter(pk=instance.pk))
 
     @action(detail=True, methods=["post"])
     def check(self, request, pk=None):

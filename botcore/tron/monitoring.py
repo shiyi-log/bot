@@ -7,8 +7,10 @@ from django.db import transaction
 from django.utils import timezone
 
 from botcore.models import TronAddress, TronAlert
+from botcore.tron.notification_events import enqueue_resource_notifications
 from botcore.tron.persistence import reserve_sqlite_write
 from botcore.tron.providers import TronProvider, TronSnapshot
+from botcore.tron.subscriptions import eligible_addresses
 
 
 class TronAddressChanged(Exception):
@@ -22,7 +24,7 @@ class TronSnapshotFetchError(Exception):
 def _current_address(monitored: TronAddress, *, require_enabled: bool) -> TronAddress:
     selected = TronAddress.objects.filter(pk=monitored.pk, address=monitored.address)
     if require_enabled:
-        selected = selected.filter(enabled=True)
+        selected = eligible_addresses(selected)
     reserve_sqlite_write(selected, "last_checked_at")
     try:
         return selected.select_for_update().get()
@@ -61,7 +63,7 @@ def poll_enabled_addresses(provider: TronProvider) -> dict[str, int]:
     """Refresh enabled addresses and report independently handled outcomes."""
     result = {"checked": 0, "updated": 0, "errors": 0}
     # Finish the database read before calling the provider or acquiring write locks.
-    for monitored in TronAddress.objects.filter(enabled=True).only("address"):
+    for monitored in eligible_addresses().only("address"):
         result["checked"] += 1
         try:
             check_address(monitored, provider, require_enabled=True)
@@ -94,14 +96,19 @@ def apply_snapshot(
         if snapshot.resource_state:
             previous_resources = current.resource_snapshot
             if previous_resources and previous_resources != snapshot.resource_state:
-                TronAlert.objects.create(
+                alert = TronAlert.objects.create(
                     address=current,
                     alert_type=TronAlert.Type.RESOURCE_CHANGED,
                     previous_value=previous_resources,
                     current_value=snapshot.resource_state,
                 )
+                if current.enabled:
+                    enqueue_resource_notifications(
+                        alert, previous_sampled_at=current.resource_sampled_at, sampled_at=checked_at,
+                    )
             current.resource_snapshot = snapshot.resource_state
-            fields.append("resource_snapshot")
+            current.resource_sampled_at = checked_at
+            fields.extend(["resource_snapshot", "resource_sampled_at"])
         if not current.permission_snapshot and snapshot.permission_state:
             current.permission_snapshot = snapshot.permission_state
             fields.append("permission_snapshot")

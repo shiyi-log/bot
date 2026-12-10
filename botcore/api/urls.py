@@ -9,6 +9,7 @@ from botcore.api.bot.views import (
     TelegramGroupViewSet,
     TelegramUserViewSet,
 )
+from botcore.api.private_support import support_session, support_settings
 from botcore.api.system.views import (
     BotSettingsView,
     DashboardSummaryView,
@@ -33,5 +34,7 @@ urlpatterns = [
     path("settings/", BotSettingsView.as_view(), name="bot-settings"),
     path("logs/", OperationLogListView.as_view(), name="operation-log-list"),
     path("logs/settings/", OperationLogSettingsView.as_view(), name="operation-log-settings"),
+    path("private-support/session/", support_session, name="private-support-session"),
+    path("private-support/bots/<int:bot_id>/settings/", support_settings, name="private-support-settings"),
     path("", include(router.urls)),
 ]

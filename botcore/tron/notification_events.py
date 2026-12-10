@@ -1,0 +1,98 @@
+"""在链上事件落库时生成当前订阅的待发送提醒。"""
+
+import logging
+from datetime import datetime
+from decimal import Decimal
+
+from django.db import transaction
+from django.utils import timezone
+
+from botcore.models import TronAlert, TronNotification, TronSubscription, TronTransferEvent
+
+logger = logging.getLogger(__name__)
+
+
+def enqueue_transfer_notifications(event: TronTransferEvent) -> int:
+    """调用方在区块事务中保存转账和对应提醒。"""
+    if event.block_timestamp is None:
+        return 0
+
+    threshold_field = "usdt_threshold_sun" if event.currency == "USDT" else "trx_threshold_sun"
+    subscriptions = TronSubscription.objects.filter(
+        address__address__in=(event.from_address, event.to_address),
+        address__enabled=True,
+        transfer_started_at__lt=event.block_timestamp,
+        **{f"{threshold_field}__lte": event.amount_sun},
+    ).select_related("address")
+    amount = Decimal(event.amount_sun).scaleb(-6).normalize()
+    formatted_time = timezone.localtime(event.block_timestamp).strftime("%Y-%m-%d %H:%M:%S %z")
+    notifications = []
+    for subscription in subscriptions:
+        address = subscription.address.address
+        if event.from_address == event.to_address:
+            direction = "自转账"
+        else:
+            direction = "收入" if address == event.to_address else "支出"
+        notifications.append(TronNotification(
+            subscription=subscription,
+            kind=TronNotification.Kind.TRANSFER,
+            source_id=event.pk,
+            observed_at=event.block_timestamp,
+            text=(
+                f"TRON 转账提醒\n{direction} {amount:f} {event.currency}\n"
+                f"监听地址：{address}\n付款地址：{event.from_address}\n收款地址：{event.to_address}\n"
+                f"区块时间：{formatted_time}\n交易哈希：{event.tx_id}"
+            ),
+        ))
+    TronNotification.objects.bulk_create(notifications)
+    return len(notifications)
+
+
+def enqueue_resource_notifications(
+    alert: TronAlert, *, previous_sampled_at: datetime | None, sampled_at: datetime,
+) -> None:
+    """仅推送两次有效采样之间达到订阅阈值的可用资源变化。"""
+    if previous_sampled_at is None:
+        return
+
+    changes = []
+    for field, label, threshold_field in (
+        ("energy_available", "可用能量", "energy_threshold"),
+        ("bandwidth_available", "可用带宽", "bandwidth_threshold"),
+    ):
+        previous = alert.previous_value.get(field)
+        current = alert.current_value.get(field)
+        if type(previous) is int and type(current) is int and previous != current:
+            changes.append((label, threshold_field, previous, current, current - previous))
+    if not changes:
+        return
+
+    subscriptions = TronSubscription.objects.filter(
+        address=alert.address, resource_started_at__lte=previous_sampled_at,
+    )
+    address = alert.address.address
+    formatted_time = timezone.localtime(sampled_at).strftime("%Y-%m-%d %H:%M:%S %z")
+    notifications = []
+    for subscription in subscriptions:
+        lines = [
+            f"{label}：{previous} → {current}（{delta:+d}）"
+            for label, threshold_field, previous, current, delta in changes
+            if abs(delta) >= getattr(subscription, threshold_field)
+        ]
+        if lines:
+            text = "\n".join([
+                "TRON 资源变动提醒", f"监听地址：{address}", *lines, f"检查时间：{formatted_time}",
+            ])
+            notifications.append(TronNotification(
+                subscription=subscription,
+                kind=TronNotification.Kind.RESOURCE,
+                source_id=alert.pk,
+                observed_at=sampled_at,
+                text=text,
+            ))
+    TronNotification.objects.bulk_create(notifications)
+    if notifications:
+        count = len(notifications)
+        transaction.on_commit(lambda: logger.info(
+            "tron.resource_notifications_enqueued notifications=%d 已将资源变动通知写入待发队列。", count,
+        ))

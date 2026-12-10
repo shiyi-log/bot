@@ -105,21 +105,31 @@ ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot
 ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot --bot-id 2
 ENABLE_TRON_NETWORK=1 uv run python manage.py monitor_tron
 ENABLE_TRON_NETWORK=1 uv run python manage.py scan_tron_blocks --once
+ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py deliver_tron_notifications
+ENABLE_TELEGRAM_NETWORK=1 ENABLE_TRON_NETWORK=1 uv run python manage.py process_private_messages
 ```
 
 个人 Telegram 账号登录需要另外配置 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH` 或运行设置中的对应值，并显式开启 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。账号会话、验证码哈希和 API Hash 使用 `CONFIG_ENCRYPTION_KEY`（未配置时从 Django `SECRET_KEY` 派生）加密保存；接口只返回公开身份、状态和脱敏预览，不返回会话、验证码或 Hash 原值。测试不会连接 Telegram 网络。
 
 独立 `run_bot` 默认并发运行全部已启用且有可用令牌的机器人。`--bot-id` 可重复指定范围，`--once` 只读取当前配置并获取一批更新。两个选项均要求 `ENABLE_TELEGRAM_NETWORK=1`。
 
-TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设置”配置；Key 支持换行、逗号或分号分隔并在 401 时轮换，数据库值优先于环境变量。`monitor_tron` 首次保存资源基线，后续 Energy/Bandwidth 快照变化会写入提醒流。`scan_tron_blocks` 支持 `--confirmations` 与 `--batch-size`，扫描游标保存在数据库中，转账与链上提醒按交易 ID、合约索引和类型幂等。当前提醒展示在管理页。TRON 功能仅进行只读查询，不包含私钥、签名、转账、链上授权或支付执行。
+TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设置”配置；Key 支持换行、逗号或分号分隔并在 401 时轮换，数据库值优先于环境变量。`monitor_tron` 首次保存资源基线，后续 Energy/Bandwidth 快照变化会写入提醒流。`scan_tron_blocks` 支持 `--confirmations` 与 `--batch-size`，扫描游标保存在数据库中，转账与链上提醒按交易 ID、合约索引和类型幂等。满足订阅阈值的转账和资源变动会写入数据库待发队列，由 `deliver_tron_notifications` 发到订阅者在对应机器人的私聊。持续监听时，扫块命令使用常驻模式。TRON 功能仅进行只读查询，不包含私钥、签名、转账、链上授权或支付执行。
 
 在「按钮设置 → 新增按钮」可选自定义链接、地址监控、欢迎消息或机器人克隆。内联键盘随 `/start`、首次私聊欢迎和新成员欢迎发送。点击模块按钮可在 Telegram 内使用对应功能。
 
-- **地址监控** 在私聊按提示发送 `/monitor <TRON地址>`，查询这个地址最近一次成功监控的 TRX、USDT 和快照时间。监控地址仍由后台管理。
+- **地址监控** 在私聊打开「地址监听」，选择「转账监听」或「资源监听」并发送 TRON 地址，即可开启对应订阅。每位用户在每个机器人下最多保存 10 个地址。用「监听阈值设置」选择地址和指标，用「地址管理」暂停、恢复或删除自己的订阅。转账金额达到阈值时提醒，可用能量或带宽的增减达到阈值时也提醒。`gram地址监听` 和 `888价格监听` 保留输入提示。发送 `/monitor <TRON地址>` 可继续查询最近一次成功监控的 TRX、USDT 和快照时间。
 - **欢迎消息** 使用该机器人当前启用的欢迎文案，并按点击者填充模板。
 - **机器人克隆** 在私聊确认后复制欢迎配置和按钮，创建默认停用的副本。同一用户对同一原机器人只保留一个现存副本，由管理员另行配置令牌和启用。
 
 机器人列表的“克隆”操作只复制欢迎配置和按钮。克隆结果默认停用，编辑时可录入自己的令牌。`POST /api/bots/{id}/clone/` 已预留 `billing_plan` 字段和计费状态返回，当前不执行收费或支付。
+
+### 私聊客服和 TRON 实时查询
+
+在「机器人管理 → 客服管理员」使用 Django 超级管理员会话，为选中的机器人添加一个或多个管理员 Telegram 私聊 ID。管理员先在 Telegram 打开该机器人并发送 `/start`，才能收到客服消息。清空名单会关闭该机器人的转发。
+
+用户私聊单独发送有效 TRON 地址时，机器人读链返回账户、余额、质押、资源、权限和近期确认交易。用户发送普通文字或常用媒体时，机器人将消息转给客服。管理员可以引用客服标题或消息副本，也可以点击「回复用户」发送下一条回复。群组继续走原有命令和欢迎规则。
+
+`process_private_messages` 分开处理客服待发和实时查链。本地用独立命令启动。托管容器使用包含新版监督进程的镜像时会按网络开关启动该进程。实时查询需要现有 TRONGrid Key，不要求启用定时监控。监听登记和 `/monitor` 快照查询仍使用各自的入口。
 
 ### 日志管理
 
@@ -145,6 +155,8 @@ cd frontend
 pnpm --filter @vben/web-antd typecheck
 pnpm exec vitest run apps/web-antd/src/views/telegram \
   apps/web-antd/src/api/bot-api-error.test.ts \
+  apps/web-antd/src/api/private-support.test.ts \
+  apps/web-antd/src/api/request-csrf.test.ts \
   packages/@core/ui-kit/form-ui/__tests__
 pnpm --filter @vben/web-antd build
 ```

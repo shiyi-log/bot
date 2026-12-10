@@ -2,6 +2,7 @@ from rest_framework import serializers
 
 from botcore.models import TronAddress, TronAlert, TronTransferEvent
 from botcore.tron.addresses import is_valid_tron_address
+from botcore.tron.subscriptions import update_managed_address
 
 
 class TronAddressSerializer(serializers.ModelSerializer):
@@ -17,12 +18,7 @@ class TronAddressSerializer(serializers.ModelSerializer):
         ]
 
     def update(self, instance, validated_data):
-        # Monitoring owns the snapshot fields and can update them after DRF loads the row.
-        for field, value in validated_data.items():
-            setattr(instance, field, value)
-        instance.save(update_fields=[*validated_data, "updated_at"])
-        instance.refresh_from_db()
-        return instance
+        return update_managed_address(instance, validated_data)
 
     def validate_address(self, value):
         value = value.strip()

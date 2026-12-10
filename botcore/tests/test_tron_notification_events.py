@@ -1,0 +1,214 @@
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+from django.test import TestCase
+
+from botcore.models import (
+    TelegramBot,
+    TelegramUser,
+    TronAddress,
+    TronAlert,
+    TronBlockCursor,
+    TronNotification,
+    TronSubscription,
+    TronTransferEvent,
+)
+from botcore.tron.addresses import hex_to_address
+from botcore.tron.monitoring import apply_snapshot, poll_enabled_addresses
+from botcore.tron.providers import TronSnapshot
+from botcore.tron.scanner import scan_blocks
+
+
+SENDER_HEX = "41" + "00" * 20
+RECIPIENT_HEX = "41" + "00" * 19 + "01"
+MAINNET_USDT_HEX = "41a614f803b6fd780986a42c78ec9c7f77e6ded13c"
+
+
+class FakeTransferBlockProvider:
+    def __init__(self, transaction: dict, block_time: datetime | None):
+        self.block = {"transactions": [transaction]}
+        if block_time is not None:
+            self.block["block_header"] = {"raw_data": {"timestamp": int(block_time.timestamp() * 1000)}}
+
+    def get_latest_block_number(self) -> int:
+        return 100
+
+    def get_block(self, number: int) -> dict:
+        return self.block
+
+
+def native_transfer(recipient: str = RECIPIENT_HEX) -> dict:
+    return {
+        "txID": "native-transfer",
+        "ret": [{"contractRet": "SUCCESS"}],
+        "raw_data": {"contract": [{
+            "type": "TransferContract",
+            "parameter": {"value": {"owner_address": SENDER_HEX, "to_address": recipient, "amount": 1_000_000}},
+        }]},
+    }
+
+
+def usdt_transfer() -> dict:
+    value = {
+        "owner_address": SENDER_HEX,
+        "contract_address": MAINNET_USDT_HEX,
+        "data": f"a9059cbb{RECIPIENT_HEX[2:]:0>64}{1_000_000:064x}",
+    }
+    return {
+        "txID": "usdt-transfer",
+        "ret": [{"contractRet": "SUCCESS"}],
+        "raw_data": {"contract": [{"type": "TriggerSmartContract", "parameter": {"value": value}}]},
+    }
+
+
+class TronNotificationEventTests(TestCase):
+    def setUp(self):
+        self.block_time = datetime(2026, 12, 11, 1, tzinfo=UTC)
+        self.started_at = self.block_time - timedelta(minutes=1)
+        self.bot = TelegramBot.objects.create(name="Bot A", telegram_id=101, enabled=True)
+        self.user = TelegramUser.objects.create(telegram_id=201)
+        self.address = TronAddress.objects.create(address=hex_to_address(RECIPIENT_HEX), admin_managed=False)
+
+    def subscribe(self, *, bot=None, user=None, address=None, **fields) -> TronSubscription:
+        bot = bot or self.bot
+        return TronSubscription.objects.create(
+            bot=bot,
+            telegram_bot_id=bot.telegram_id,
+            user=user or self.user,
+            address=address or self.address,
+            **fields,
+        )
+
+    def test_confirmed_mainnet_usdt_fans_out_per_address_and_respects_time_and_threshold(self):
+        second_bot = TelegramBot.objects.create(name="Bot B", telegram_id=102, enabled=True)
+        sender = TronAddress.objects.create(address=hex_to_address(SENDER_HEX), admin_managed=False)
+        income = self.subscribe(transfer_started_at=self.started_at, usdt_threshold_sun=1_000_000)
+        second_income = self.subscribe(bot=second_bot, transfer_started_at=self.started_at, usdt_threshold_sun=1_000_000)
+        expense = self.subscribe(address=sender, transfer_started_at=self.started_at, usdt_threshold_sun=1_000_000)
+        self.subscribe(
+            user=TelegramUser.objects.create(telegram_id=202),
+            transfer_started_at=self.block_time,
+            usdt_threshold_sun=1,
+        )
+        self.subscribe(
+            user=TelegramUser.objects.create(telegram_id=203),
+            transfer_started_at=self.started_at,
+            usdt_threshold_sun=1_000_001,
+        )
+        block = FakeTransferBlockProvider(usdt_transfer(), self.block_time)
+
+        scan_blocks(block, confirmations=0, batch_size=1)
+        TronBlockCursor.objects.update(next_block=100)
+        scan_blocks(block, confirmations=0, batch_size=1)
+
+        event = TronTransferEvent.objects.get()
+        self.assertEqual(event.currency, "USDT")
+        rows = {row.subscription_id: row for row in TronNotification.objects.all()}
+        self.assertEqual(rows.keys(), {income.pk, second_income.pk, expense.pk})
+        for notification in rows.values():
+            self.assertEqual(notification.source_id, event.pk)
+            self.assertEqual(notification.kind, TronNotification.Kind.TRANSFER)
+            self.assertEqual(notification.observed_at, self.block_time)
+        self.assertIn("收入 1 USDT", rows[income.pk].text)
+        self.assertIn("支出 1 USDT", rows[expense.pk].text)
+
+    def test_transfer_with_missing_block_time_does_not_notify(self):
+        self.subscribe(transfer_started_at=self.started_at, trx_threshold_sun=1)
+
+        scan_blocks(FakeTransferBlockProvider(native_transfer(), None), confirmations=0, batch_size=1)
+
+        self.assertIsNone(TronTransferEvent.objects.get().block_timestamp)
+        self.assertFalse(TronNotification.objects.exists())
+
+    def test_self_transfer_enqueues_once_and_rolls_back_with_cursor_on_failure(self):
+        address = TronAddress.objects.create(address=hex_to_address(SENDER_HEX), admin_managed=False)
+        self.subscribe(address=address, transfer_started_at=self.started_at, trx_threshold_sun=1_000_000)
+        cursor = TronBlockCursor.objects.create(next_block=100, last_scanned_block=99)
+        block = FakeTransferBlockProvider(native_transfer(SENDER_HEX), self.block_time)
+
+        with patch.object(TronBlockCursor, "save", side_effect=RuntimeError("cursor write failed")):
+            with self.assertRaisesRegex(RuntimeError, "cursor write failed"):
+                scan_blocks(block, confirmations=0, batch_size=1)
+
+        cursor.refresh_from_db()
+        self.assertEqual(cursor.next_block, 100)
+        self.assertFalse(TronTransferEvent.objects.exists())
+        self.assertFalse(TronNotification.objects.exists())
+
+        scan_blocks(block, confirmations=0, batch_size=1)
+
+        self.assertIn("自转账 1 TRX", TronNotification.objects.get().text)
+
+    def test_resources_use_post_subscription_baseline_then_absolute_deltas(self):
+        self.subscribe(resource_started_at=self.started_at, energy_threshold=5, bandwidth_threshold=7)
+        self.subscribe(
+            user=TelegramUser.objects.create(telegram_id=202),
+            resource_started_at=self.started_at,
+            energy_threshold=6,
+            bandwidth_threshold=8,
+        )
+        old = TronSnapshot(balance_sun=0, resource_state={"energy_available": 20, "bandwidth_available": 20})
+        baseline = TronSnapshot(balance_sun=0, resource_state={"energy_available": 15, "bandwidth_available": 27})
+        changed = TronSnapshot(balance_sun=0, resource_state={"energy_available": 10, "bandwidth_available": 34})
+
+        apply_snapshot(self.address, old, checked_at=self.started_at - timedelta(seconds=1))
+        apply_snapshot(self.address, baseline, checked_at=self.block_time)
+
+        self.assertEqual(TronAlert.objects.count(), 1)
+        self.assertFalse(TronNotification.objects.exists())
+
+        sampled_at = self.block_time + timedelta(minutes=1)
+        apply_snapshot(self.address, changed, checked_at=sampled_at)
+        apply_snapshot(self.address, changed, checked_at=sampled_at + timedelta(minutes=1))
+
+        notification = TronNotification.objects.get()
+        self.assertEqual(notification.kind, TronNotification.Kind.RESOURCE)
+        self.assertEqual(notification.observed_at, sampled_at)
+        self.assertIn("可用能量：15 → 10（-5）", notification.text)
+        self.assertIn("可用带宽：27 → 34（+7）", notification.text)
+
+    def test_resource_notification_rolls_back_with_snapshot_and_alert(self):
+        self.subscribe(resource_started_at=self.started_at, energy_threshold=1)
+        initial = TronSnapshot(balance_sun=0, resource_state={"energy_available": 10})
+        changed = TronSnapshot(balance_sun=0, resource_state={"energy_available": 8})
+        apply_snapshot(self.address, initial, checked_at=self.started_at)
+
+        with patch.object(TronAddress, "save", side_effect=RuntimeError("snapshot write failed")):
+            with self.assertRaisesRegex(RuntimeError, "snapshot write failed"):
+                apply_snapshot(self.address, changed, checked_at=self.block_time)
+
+        self.address.refresh_from_db()
+        self.assertEqual(self.address.resource_sampled_at, self.started_at)
+        self.assertEqual(self.address.resource_snapshot, initial.resource_state)
+        self.assertFalse(TronAlert.objects.exists())
+        self.assertFalse(TronNotification.objects.exists())
+
+    def test_manual_check_on_a_disabled_address_updates_snapshot_without_notification(self):
+        self.subscribe(resource_started_at=self.started_at, energy_threshold=1)
+        initial = TronSnapshot(balance_sun=0, resource_state={"energy_available": 10})
+        changed = TronSnapshot(balance_sun=0, resource_state={"energy_available": 8})
+        apply_snapshot(self.address, initial, checked_at=self.started_at)
+        TronAddress.objects.filter(pk=self.address.pk).update(enabled=False)
+
+        apply_snapshot(self.address, changed, checked_at=self.block_time)
+
+        self.address.refresh_from_db()
+        self.assertEqual(self.address.resource_snapshot, changed.resource_state)
+        self.assertEqual(TronAlert.objects.count(), 1)
+        self.assertFalse(TronNotification.objects.exists())
+
+    def test_scheduled_snapshot_rechecks_after_last_subscription_is_disabled(self):
+        subscription = self.subscribe(resource_started_at=self.started_at)
+
+        class DisableDuringFetch:
+            def get_snapshot(self, address: str) -> TronSnapshot:
+                TronSubscription.objects.filter(pk=subscription.pk).update(resource_started_at=None)
+                return TronSnapshot(balance_sun=25, resource_state={"energy_available": 10})
+
+        result = poll_enabled_addresses(DisableDuringFetch())
+
+        self.assertEqual(result, {"checked": 1, "updated": 0, "errors": 0})
+        self.address.refresh_from_db()
+        self.assertEqual(self.address.balance_sun, 0)
+        self.assertIsNone(self.address.resource_sampled_at)
+        self.assertEqual(poll_enabled_addresses(DisableDuringFetch())["checked"], 0)
