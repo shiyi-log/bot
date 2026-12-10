@@ -90,6 +90,25 @@ def _address_lookup_object(payload: Any) -> dict[str, Any]:
     return payload
 
 
+def _validate_address_lookup_permissions(account: dict[str, Any]) -> None:
+    active_permissions = account.get("active_permission")
+    if active_permissions is None:
+        active_permissions = []
+    if not isinstance(active_permissions, list):
+        raise ValueError("Invalid TRON address lookup active permissions")
+
+    permissions = [
+        permission for name in ("owner_permission", "witness_permission")
+        if (permission := account.get(name)) is not None
+    ]
+    for permission in [*permissions, *active_permissions]:
+        if not isinstance(permission, dict):
+            raise ValueError("Invalid TRON address lookup permission")
+        keys = permission.get("keys")
+        if keys is not None and (not isinstance(keys, list) or any(not isinstance(key, dict) for key in keys)):
+            raise ValueError("Invalid TRON address lookup permission keys")
+
+
 def _address_lookup_rows(payload: Any, limit: int) -> list[dict[str, Any]]:
     rows = _address_lookup_object(payload).get("data")
     if not isinstance(rows, list):
@@ -176,6 +195,7 @@ class TronGridProvider:
         account = _address_lookup_object(self._post("/wallet/getaccount", account_request, deadline=deadline))
         if not account:
             return None
+        _validate_address_lookup_permissions(account)
 
         resources = _address_lookup_object(self._post("/wallet/getaccountresource", account_request, deadline=deadline))
         account_path = f"/v1/accounts/{address}"

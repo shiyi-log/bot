@@ -36,9 +36,10 @@ class PrivateSupportApiTests(TestCase):
         self.assertTrue(response.json()["authenticated"])
         return response.json()["csrf_token"]
 
-    def store(self, chat_ids, csrf_token):
+    def store(self, chat_ids, csrf_token, telegram_bot_id="123"):
         return self.client.put(
-            self.settings_url, {"admin_chat_ids": chat_ids}, content_type="application/json", HTTP_X_CSRFTOKEN=csrf_token,
+            self.settings_url, {"admin_chat_ids": chat_ids, "telegram_bot_id": telegram_bot_id},
+            content_type="application/json", HTTP_X_CSRFTOKEN=csrf_token,
         )
 
     def test_settings_are_superuser_only_and_absent_from_public_bot_routes(self):
@@ -76,7 +77,7 @@ class PrivateSupportApiTests(TestCase):
         )
         self.assertEqual(denied.status_code, 403)
         valid_csrf = self.login(**same_origin)
-        payload = {"admin_chat_ids": self.CHAT_IDS}
+        payload = {"admin_chat_ids": self.CHAT_IDS, "telegram_bot_id": "123"}
         stale = self.client.put(
             self.settings_url, payload, content_type="application/json", HTTP_X_CSRFTOKEN=original_csrf, **same_origin,
         )
@@ -100,23 +101,42 @@ class PrivateSupportApiTests(TestCase):
     @patch("botcore.bot.transport.TelegramBotAPITransport._request")
     def test_save_uses_current_credential_identity_and_preserves_exact_chat_ids(self, telegram_request):
         csrf_token = self.login()
-        self.assertEqual(self.client.get(self.settings_url).json(), {"admin_chat_ids": []})
+        self.assertEqual(self.client.get(self.settings_url).json(), {"admin_chat_ids": [], "telegram_bot_id": "123"})
         repeated_ids = [*self.CHAT_IDS, self.CHAT_IDS[0]]
-        self.assertEqual(self.store(repeated_ids, csrf_token).json(), {"admin_chat_ids": self.CHAT_IDS})
+        saved = {"admin_chat_ids": self.CHAT_IDS, "telegram_bot_id": "123"}
+        self.assertEqual(self.store(repeated_ids, csrf_token).json(), saved)
         settings = BotSupportSettings.objects.get(bot=self.bot)
         self.assertEqual(settings.telegram_bot_id, 123)
         self.assertNotEqual(settings.telegram_bot_id, self.bot.telegram_id)
         self.assertEqual(settings.admin_chat_ids, self.CHAT_IDS)
 
-        TelegramBot.objects.filter(pk=self.bot.pk).update(token_ciphertext=encrypt_text("456:replacement-token"))
+        bots = TelegramBot.objects.filter(pk=self.bot.pk)
+        bots.update(token_ciphertext=encrypt_text("123:rotated-token"))
+        self.assertEqual(self.client.get(self.settings_url).json(), saved)
         self.assertEqual(self.store(self.CHAT_IDS, csrf_token).status_code, 200)
+
+        new_id = "9223372036854775807"
+        bots.update(token_ciphertext=encrypt_text(f"{new_id}:replacement-token"))
+        current = self.client.get(self.settings_url).json()
+        self.assertEqual(current, {"admin_chat_ids": [], "telegram_bot_id": new_id})
+        self.assertEqual(self.store(["432"], csrf_token).status_code, 409)
+        self.assertEqual(self.store([], csrf_token).status_code, 409)
         settings.refresh_from_db()
-        self.assertEqual(settings.telegram_bot_id, 456)
+        self.assertEqual(settings.telegram_bot_id, 123)
+        self.assertEqual(settings.admin_chat_ids, self.CHAT_IDS)
+
+        self.assertEqual(
+            self.store(["432"], csrf_token, current["telegram_bot_id"]).json(),
+            {"admin_chat_ids": ["432"], "telegram_bot_id": new_id},
+        )
+        settings.refresh_from_db()
+        self.assertEqual(settings.telegram_bot_id, int(new_id))
+        self.assertEqual(settings.admin_chat_ids, ["432"])
         self.assertEqual(BotSupportSettings.objects.count(), 1)
 
         other_bot = TelegramBot.objects.create(name="另一个测试机器人")
         other_url = reverse("private-support-settings", args=[other_bot.pk])
-        self.assertEqual(self.client.get(other_url).json(), {"admin_chat_ids": []})
+        self.assertEqual(self.client.get(other_url).json(), {"admin_chat_ids": [], "telegram_bot_id": None})
         telegram_request.assert_not_called()
 
     def test_invalid_ids_cannot_modify_settings_but_empty_list_can_clear_without_token(self):
@@ -133,11 +153,18 @@ class PrivateSupportApiTests(TestCase):
             content_type="application/json", HTTP_X_CSRFTOKEN=csrf_token,
         )
         self.assertEqual(rogue.status_code, 400)
+        missing_identity = self.client.put(
+            self.settings_url, {"admin_chat_ids": ["431"]}, content_type="application/json", HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(missing_identity.status_code, 400)
 
         TelegramBot.objects.filter(pk=self.bot.pk).update(token_ciphertext="")
-        self.assertEqual(self.store(["432"], csrf_token).status_code, 400)
+        blank_settings = {"admin_chat_ids": [], "telegram_bot_id": None}
+        self.assertEqual(self.client.get(self.settings_url).json(), blank_settings)
+        self.assertEqual(self.store([], csrf_token).status_code, 409)
+        self.assertEqual(self.store(["432"], csrf_token, None).status_code, 400)
         settings.refresh_from_db()
         self.assertEqual(settings.admin_chat_ids, self.CHAT_IDS)
-        self.assertEqual(self.store([], csrf_token).json(), {"admin_chat_ids": []})
+        self.assertEqual(self.store([], csrf_token, None).json(), blank_settings)
         self.assertFalse(BotSupportSettings.objects.exists())
-        self.assertEqual(self.store([], csrf_token).status_code, 200)
+        self.assertEqual(self.store([], csrf_token, None).status_code, 200)

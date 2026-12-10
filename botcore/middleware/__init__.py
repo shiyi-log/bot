@@ -14,8 +14,8 @@ from botcore.middleware.private_support import private_support_middleware
 from botcore.middleware.welcome import welcome_middleware
 
 DEFAULT_REPLY_MIDDLEWARES: list[ReplyMiddleware] = [
-    private_support_middleware,
     dispatch_middleware,
+    private_support_middleware,
     welcome_middleware,
 ]
 

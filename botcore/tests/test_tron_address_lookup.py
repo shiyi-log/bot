@@ -170,3 +170,33 @@ class TronAddressLookupTests(SimpleTestCase):
         ):
             with self.assertRaises(ValueError):
                 build_address_lookup_reply(ADDRESS)
+
+    def test_wallet_rejects_malformed_permission_shapes_before_more_requests(self):
+        for permissions in (
+            {"active_permission": 1},
+            {"owner_permission": {"keys": 1}},
+            {"active_permission": [1]},
+            {"witness_permission": {"keys": [1]}},
+        ):
+            body = BytesIO(json.dumps({"address": ADDRESS, **permissions}).encode())
+            with self.subTest(permissions=permissions), patch(
+                "botcore.tron.address_lookup.configure_tron_provider", return_value=(self.provider, None),
+            ), patch("botcore.tron.providers.urllib.request.urlopen", return_value=body) as urlopen:
+                with self.assertRaisesRegex(ValueError, "Invalid TRON address lookup .*permission"):
+                    build_address_lookup_reply(ADDRESS)
+                urlopen.assert_called_once()
+
+    def test_resource_numeric_overflow_is_a_retryable_response_error(self):
+        account = {
+            "address": ADDRESS,
+            "owner_permission": None,
+            "active_permission": [{"keys": None}],
+            "witness_permission": {},
+        }
+        responses = [BytesIO(json.dumps(account).encode()), BytesIO(b'{"EnergyLimit":1e999}')]
+        responses.extend(BytesIO(b'{"data":[]}') for _ in range(3))
+        with patch("botcore.tron.address_lookup.configure_tron_provider", return_value=(self.provider, None)), patch(
+            "botcore.tron.providers.urllib.request.urlopen", side_effect=responses,
+        ):
+            with self.assertRaisesRegex(ValueError, "Invalid TRON address lookup numeric value"):
+                build_address_lookup_reply(ADDRESS)

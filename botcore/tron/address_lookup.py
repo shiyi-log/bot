@@ -255,4 +255,7 @@ def build_address_lookup_reply(address: str) -> AddressLookupReply:
             "text": f"此 TRON 地址尚未激活：{address}",
             "reply_markup": {"inline_keyboard": [_address_links(address)]},
         }
-    return _format_reply(address, contract, details)
+    try:
+        return _format_reply(address, contract, details)
+    except OverflowError:
+        raise ValueError("Invalid TRON address lookup numeric value") from None

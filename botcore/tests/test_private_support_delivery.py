@@ -9,7 +9,13 @@ from django.core.management import CommandError, call_command
 from django.test import TestCase
 from django.utils import timezone
 
-from botcore.bot.private_support_delivery import LOOKUP_UNAVAILABLE, PrivateSupportDelivery, cleanup_expired_reply_links
+from botcore.bot import private_support_delivery
+from botcore.bot.private_support_delivery import (
+    LOOKUP_UNAVAILABLE,
+    PrivateSupportDelivery,
+    cleanup_expired_reply_links,
+    cleanup_expired_support_tasks,
+)
 from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity, TelegramRateLimited, TelegramReplyRejected
 from botcore.crypto import encrypt_text
 from botcore.management.commands.process_private_messages import Command
@@ -40,9 +46,9 @@ class PrivateSupportDeliveryTests(TestCase):
         self.lookup = Mock(return_value={"text": "链上查询结果", "reply_markup": None})
         self.delivery = PrivateSupportDelivery(self.factory, self.lookup)
 
-    def enqueue(self, kind=Kind.FORWARD, chat_id=6021, actor=None, update_id=1, **fields):
+    def enqueue(self, kind=Kind.FORWARD, chat_id=6021, actor=None, receipt_id=1, **fields):
         return PrivateSupportTask.objects.create(
-            bot=self.bot, telegram_bot_id=101, update_id=update_id, kind=kind, chat_id=chat_id,
+            bot=self.bot, telegram_bot_id=101, receipt_id=receipt_id, kind=kind, chat_id=chat_id,
             actor_chat_id=self.user if actor is None else actor, next_attempt_at=self.now,
             **{"source_message_id": 60, "payload": {"content_type": "photo", "label": "测试用户"}, **fields},
         )
@@ -63,7 +69,9 @@ class PrivateSupportDeliveryTests(TestCase):
         })
         self.transport.copy_message.assert_any_call(6021, self.user, 60, reply_to_message_id=300)
         markup = self.transport.send_message_with_id.call_args_list[0].args[2]
-        self.assertEqual(markup["inline_keyboard"][0][0]["callback_data"], f"support:reply:{first.reference.hex}")
+        self.assertEqual(markup["inline_keyboard"][0][0], {
+            "text": "回复用户", "callback_data": f"support:reply:{first.reference.hex}",
+        })
         self.assertEqual(PrivateSupportTask.objects.filter(kind=Kind.NOTICE).count(), 1)
         self.assertEqual(self.batch()["sent"], 1)
         self.transport.send_message.assert_called_once_with(self.user, "已转发给管理员。")
@@ -126,6 +134,24 @@ class PrivateSupportDeliveryTests(TestCase):
         self.assertEqual(task.status, Status.CANCELLED)
         self.assertFalse(SupportReplyLink.objects.exists())
 
+    def test_final_reservation_cannot_use_a_revoked_allowlist_snapshot(self):
+        task = self.enqueue()
+        reserve = private_support_delivery._reserve
+
+        def change_allowlist_before_reservation(*args, **kwargs):
+            if not kwargs["new_attempt"]:
+                BotSupportSettings.objects.filter(pk=self.settings.pk).update(admin_chat_ids=["6022"])
+            return reserve(*args, **kwargs)
+
+        with patch.object(private_support_delivery, "_reserve", side_effect=change_allowlist_before_reservation):
+            self.assertEqual(self.batch()["skipped"], 1)
+        self.transport.get_me.assert_called_once()
+        self.transport.send_message_with_id.assert_not_called()
+        self.transport.copy_message.assert_not_called()
+        self.assertEqual(self.batch()["cancelled"], 1)
+        task.refresh_from_db()
+        self.assertEqual(task.status, Status.CANCELLED)
+
     def test_reply_quotes_original_and_receipt_requires_admin_scope(self):
         self.enqueue(kind=Kind.REPLY, chat_id=self.user, actor=6021, target_message_id=39)
         self.assertEqual(self.batch()["sent"], 1)
@@ -156,7 +182,7 @@ class PrivateSupportDeliveryTests(TestCase):
 
     def test_lookup_has_separate_lane_and_reuses_persisted_reply_after_send_timeout(self):
         task = self.enqueue(kind=Kind.LOOKUP, chat_id=self.user, payload={"address": "Tsynthetic"})
-        self.enqueue(update_id=2)
+        self.enqueue(receipt_id=2)
         self.assertEqual(self.batch()["sent"], 1)
         self.lookup.assert_not_called()
         self.transport.send_message.side_effect = TimeoutError
@@ -172,12 +198,17 @@ class PrivateSupportDeliveryTests(TestCase):
 
     def test_lookup_failure_persists_unavailable_reply_after_bounded_attempts(self):
         task = self.enqueue(kind=Kind.LOOKUP, chat_id=self.user, payload={"address": "Tsynthetic"})
-        self.lookup.side_effect = TimeoutError
-        for attempt in range(1, 6):
-            self.assertEqual(self.batch(lookup=True)["retried"], 1)
+        self.enqueue(receipt_id=2)
+        self.lookup.side_effect = ValueError("Invalid TRON address lookup permission object")
+        self.assertEqual(self.batch(lookup=True)["retried"], 1)
+        self.assertEqual(self.batch()["sent"], 1)
+        for attempt in range(1, 5):
             task.refresh_from_db()
-            self.assertEqual(task.attempts, attempt if attempt < 5 else 0)
+            self.assertEqual(task.attempts, attempt)
             self.now = task.next_attempt_at
+            self.assertEqual(self.batch(lookup=True)["retried"], 1)
+        task.refresh_from_db()
+        self.assertEqual(task.attempts, 0)
         self.assertEqual(task.payload["rendered"]["text"], LOOKUP_UNAVAILABLE)
         self.assertEqual(self.batch(lookup=True)["sent"], 1)
         self.assertEqual(self.lookup.call_count, 5)
@@ -206,6 +237,38 @@ class PrivateSupportDeliveryTests(TestCase):
         self.assertFalse(SupportReplyLink.objects.exists())
         task.refresh_from_db()
         self.assertEqual(task.payload, {})
+
+    def test_cleanup_keeps_receipt_with_pending_sibling_and_unexpired_links(self):
+        forward = self.enqueue()
+        self.assertEqual(self.batch()["sent"], 1)
+        self.assertEqual(self.batch()["sent"], 1)
+        notice = PrivateSupportTask.objects.get(kind=Kind.NOTICE)
+        sibling = self.enqueue(chat_id=6022)
+        old_lookup = self.enqueue(
+            kind=Kind.LOOKUP, chat_id=self.user, receipt_id=2, status=Status.FAILED, finished_at=self.now,
+        )
+        self.now += timedelta(days=7)
+        self.assertEqual(cleanup_expired_support_tasks(), 1)
+        self.assertFalse(PrivateSupportTask.objects.filter(pk=old_lookup.pk).exists())
+        self.assertTrue(PrivateSupportTask.objects.filter(pk=notice.pk).exists())
+
+        PrivateSupportTask.objects.filter(pk=sibling.pk).update(status=Status.FAILED, finished_at=notice.finished_at)
+        SupportReplyLink.objects.filter(forward_task=forward).update(expires_at=self.now + timedelta(seconds=1))
+        self.assertEqual(cleanup_expired_support_tasks(), 2)
+        self.assertTrue(PrivateSupportTask.objects.filter(pk=forward.pk).exists())
+        self.assertEqual(SupportReplyLink.objects.filter(forward_task=forward).count(), 2)
+        self.now += timedelta(seconds=1)
+        self.assertEqual(cleanup_expired_support_tasks(), 1)
+        self.assertFalse(SupportReplyLink.objects.exists())
+
+    def test_cleanup_limits_terminal_deletes_per_batch(self):
+        for receipt in (1, 2, 3):
+            self.enqueue(receipt_id=receipt, status=Status.CANCELLED, finished_at=self.now)
+        self.now += timedelta(days=7)
+        with patch.object(private_support_delivery, "CLEANUP_BATCH_SIZE", 2):
+            self.assertEqual(cleanup_expired_support_tasks(), 2)
+            self.assertEqual(PrivateSupportTask.objects.count(), 1)
+            self.assertEqual(cleanup_expired_support_tasks(), 1)
 
 
 class PrivateSupportCommandTests(TestCase):

@@ -30,7 +30,7 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('telegram_bot_id', models.PositiveBigIntegerField()),
-                ('update_id', models.PositiveBigIntegerField()),
+                ('receipt_id', models.PositiveBigIntegerField()),
                 ('kind', models.CharField(choices=[('forward', '转发用户消息'), ('reply', '回复用户'), ('lookup', '实时查询地址'), ('notice', '投递结果提示')], max_length=8)),
                 ('chat_id', models.PositiveBigIntegerField()),
                 ('actor_chat_id', models.PositiveBigIntegerField(default=0)),
@@ -80,7 +80,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='privatesupporttask',
-            constraint=models.UniqueConstraint(fields=('bot', 'telegram_bot_id', 'update_id', 'kind', 'chat_id'), name='unique_private_support_update_destination'),
+            constraint=models.UniqueConstraint(fields=('receipt_id', 'kind', 'chat_id'), name='unique_private_support_receipt_destination'),
         ),
         migrations.AddConstraint(
             model_name='supportreplylink',

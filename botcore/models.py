@@ -96,7 +96,8 @@ class PrivateSupportTask(models.Model):
 
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="private_support_tasks")
     telegram_bot_id = models.PositiveBigIntegerField()
-    update_id = models.PositiveBigIntegerField()
+    # 任务可晚于更新回执完成。保留独立的回执编号，避免 Telegram 重用更新编号时串联任务。
+    receipt_id = models.PositiveBigIntegerField()
     kind = models.CharField(max_length=8, choices=Kind.choices)
     chat_id = models.PositiveBigIntegerField()
     actor_chat_id = models.PositiveBigIntegerField(default=0)
@@ -117,8 +118,7 @@ class PrivateSupportTask(models.Model):
         indexes = [models.Index(fields=["status", "kind", "next_attempt_at"], name="private_support_due_idx")]
         constraints = [
             models.UniqueConstraint(
-                fields=["bot", "telegram_bot_id", "update_id", "kind", "chat_id"],
-                name="unique_private_support_update_destination",
+                fields=["receipt_id", "kind", "chat_id"], name="unique_private_support_receipt_destination",
             ),
         ]
 

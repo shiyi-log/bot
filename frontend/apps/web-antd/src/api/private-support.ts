@@ -3,8 +3,9 @@ export type PrivateSupportSession = {
   csrf_token: string;
 };
 
-type PrivateSupportSettings = {
+export type PrivateSupportSettings = {
   admin_chat_ids: string[];
+  telegram_bot_id: null | string;
 };
 
 type PrivateSupportMutation = {
@@ -14,7 +15,7 @@ type PrivateSupportMutation = {
 };
 
 const API_ROOT = '/api/private-support';
-const MAX_ADMIN_CHAT_ID = '9223372036854775807';
+const MAX_TELEGRAM_ID = '9223372036854775807';
 
 export class PrivateSupportApiError extends Error {
   constructor(
@@ -30,11 +31,11 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function isAdminChatId(value: unknown): value is string {
+function isTelegramId(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     /^[1-9][0-9]{0,18}$/u.test(value) &&
-    (value.length < MAX_ADMIN_CHAT_ID.length || value <= MAX_ADMIN_CHAT_ID)
+    (value.length < MAX_TELEGRAM_ID.length || value <= MAX_TELEGRAM_ID)
   );
 }
 
@@ -43,7 +44,7 @@ export function parseSupportAdminChatIds(value: string): string[] {
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter(Boolean);
-  if (!ids.every(isAdminChatId)) {
+  if (!ids.every(isTelegramId)) {
     throw new Error('每行请输入一个有效的正整数 Telegram 用户 ID。');
   }
   return [...new Set(ids)];
@@ -97,11 +98,15 @@ function readSettings(data: unknown): PrivateSupportSettings {
   if (
     !isObject(data) ||
     !Array.isArray(data.admin_chat_ids) ||
-    !data.admin_chat_ids.every(isAdminChatId)
+    !data.admin_chat_ids.every(isTelegramId) ||
+    (data.telegram_bot_id !== null && !isTelegramId(data.telegram_bot_id))
   ) {
     throw new Error('客服设置响应无效。');
   }
-  return { admin_chat_ids: data.admin_chat_ids };
+  return {
+    admin_chat_ids: data.admin_chat_ids,
+    telegram_bot_id: data.telegram_bot_id,
+  };
 }
 
 export async function getPrivateSupportSession(signal: AbortSignal) {
@@ -145,13 +150,13 @@ export async function getPrivateSupportSettings(
 
 export async function savePrivateSupportSettings(
   botId: number,
-  adminChatIds: string[],
+  settings: PrivateSupportSettings,
   csrfToken: string,
   signal: AbortSignal,
 ) {
   return readSettings(
     await privateSupportRequest(`/bots/${botId}/settings/`, signal, {
-      body: { admin_chat_ids: adminChatIds },
+      body: settings,
       csrfToken,
       method: 'PUT',
     }),

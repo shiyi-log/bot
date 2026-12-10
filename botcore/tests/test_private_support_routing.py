@@ -63,7 +63,7 @@ class PrivateSupportRoutingTests(TestCase):
 
     def support_link(self, *, message_id=501, user_id=USER, user_message_id=202, expires_at=None, **task_fields):
         task = PrivateSupportTask.objects.create(
-            bot=self.bot, telegram_bot_id=self.bot.telegram_id, update_id=next(self.update_ids),
+            bot=self.bot, telegram_bot_id=self.bot.telegram_id, receipt_id=next(self.update_ids),
             kind=PrivateSupportTask.Kind.FORWARD, chat_id=self.ADMIN,
             actor_chat_id=user_id, source_message_id=user_message_id,
             **{"status": PrivateSupportTask.Status.SENT, **task_fields},
@@ -95,23 +95,43 @@ class PrivateSupportRoutingTests(TestCase):
             self.assertEqual(task.source_message_id, update["message"]["message_id"])
             self.assertEqual(task.payload, {"label": "客服 测试", "username": "test_user", "content_type": "text"})
         receipt = TelegramUpdateReceipt.objects.get(bot=self.bot, update_id=update["update_id"])
-        self.assertEqual(len(receipt.pending_replies), 1)
+        self.assertEqual(len(receipt.pending_replies), 2)
         self.assertIn("客服", receipt.pending_replies[0]["text"])
+        self.assertEqual(receipt.pending_replies[1]["text"], "欢迎")
 
         self.transport.send_message.side_effect = None
-        self.assertEqual(self.process(update).replies_sent, 1)
+        self.assertEqual(self.process(update).replies_sent, 2)
+        self.assertEqual(self.last_reply, "欢迎")
         self.assertEqual(self.process(update).replies_sent, 0)
         self.assertEqual(PrivateSupportTask.objects.count(), 2)
+
+    def test_telegram_update_id_can_be_reused_after_receipt_expires(self):
+        original = self.message("旧的消息")
+        self.process(original)
+        receipts = TelegramUpdateReceipt.objects.filter(bot=self.bot, update_id=original["update_id"])
+        old_receipt_id = receipts.get().pk
+        receipts.update(created_at=timezone.now() - timedelta(days=8))
+
+        replacement = self.message("新消息使用相同的 Telegram 更新编号")
+        replacement["update_id"] = original["update_id"]
+        self.process(replacement)
+        self.process(replacement)
+
+        self.assertNotEqual(receipts.get().pk, old_receipt_id)
+        self.assertCountEqual(PrivateSupportTask.objects.filter(chat_id=self.ADMIN).values_list("source_message_id", flat=True), [
+            original["message"]["message_id"], replacement["message"]["message_id"],
+        ])
 
     def test_address_precedes_forwarding_and_only_plain_valid_exact_address_queues_lookup(self):
         display = f" {self.ADDRESS} "
         update = self.message(display)
-        self.assertEqual(self.process(update).replies_sent, 0)
+        self.assertEqual(self.process(update).replies_sent, 1)
+        self.assertEqual(self.last_reply, "欢迎")
         task = PrivateSupportTask.objects.get()
         self.assertEqual(task.kind, PrivateSupportTask.Kind.LOOKUP)
         self.assertEqual(task.payload, {"address": self.ADDRESS})
         self.assertEqual(task.chat_id, self.USER)
-        self.process(update)
+        self.assertEqual(self.process(update).replies_sent, 0)
         self.assertEqual(PrivateSupportTask.objects.count(), 1)
 
         self.process(self.message(self.ADDRESS[:-1] + "0"))
@@ -130,7 +150,7 @@ class PrivateSupportRoutingTests(TestCase):
     def test_no_admin_config_keeps_lookup_and_explains_unavailable_support(self):
         self.settings.delete()
         self.process(self.message("有人在吗"))
-        self.assertIn("暂未配置客服", self.last_reply)
+        self.assertIn("暂未配置客服", self.transport.send_message.call_args_list[0].kwargs["text"])
         self.assertFalse(PrivateSupportTask.objects.exists())
         self.process(self.message(self.ADDRESS))
         self.assertEqual(PrivateSupportTask.objects.get().kind, PrivateSupportTask.Kind.LOOKUP)
@@ -231,10 +251,11 @@ class PrivateSupportRoutingTests(TestCase):
         )
         for link in cases:
             with self.subTest(message_id=link.admin_message_id):
+                self.transport.send_message.reset_mock()
                 self.process(self.message(
                     "客服回复", user_id=self.ADMIN, reply_to_message={"message_id": link.admin_message_id},
                 ))
-                self.assertIn("无法回复", self.last_reply)
+                self.assertIn("无法回复", self.transport.send_message.call_args_list[0].kwargs["text"])
                 self.assertFalse(PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.REPLY).exists())
 
         link = self.support_link(message_id=503)

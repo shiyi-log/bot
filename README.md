@@ -155,6 +155,7 @@ cd frontend
 pnpm --filter @vben/web-antd typecheck
 pnpm exec vitest run apps/web-antd/src/views/telegram \
   apps/web-antd/src/api/bot-api-error.test.ts \
+  apps/web-antd/src/api/private-support.test.ts \
   packages/@core/ui-kit/form-ui/__tests__
 pnpm --filter @vben/web-antd build
 ```

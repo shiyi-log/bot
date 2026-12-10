@@ -129,7 +129,7 @@ def _display_label(sender: dict[str, Any]) -> str:
 class PrivateSupportMessage:
     bot_id: int
     telegram_bot_id: int
-    update_id: int
+    receipt_id: int
     chat_id: int
     source_message_id: int | None
     content_type: str | None
@@ -148,7 +148,7 @@ class PrivateSupportMessage:
         target_message_id: int | None = None,
     ) -> None:
         PrivateSupportTask.objects.get_or_create(
-            bot_id=self.bot_id, telegram_bot_id=self.telegram_bot_id, update_id=self.update_id,
+            bot_id=self.bot_id, telegram_bot_id=self.telegram_bot_id, receipt_id=self.receipt_id,
             kind=kind, chat_id=chat_id,
             defaults={
                 "actor_chat_id": self.chat_id,
@@ -228,7 +228,7 @@ def _fallback_reply(
 
 
 def private_message_replies(
-    message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int, update_id: int, user: TelegramUser,
+    message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int, receipt_id: int, user: TelegramUser,
 ) -> list[Reply] | None:
     """在更新回执事务内判断私聊优先级并写入对应任务。"""
     chat_id = message.private_user_id
@@ -252,7 +252,7 @@ def private_message_replies(
 
     source_message_id = message.message.get("message_id")
     support = PrivateSupportMessage(
-        bot.pk, telegram_bot_id, update_id, chat_id,
+        bot.pk, telegram_bot_id, receipt_id, chat_id,
         source_message_id if is_valid_update_id(source_message_id) else None,
         _content_type(message.message, text),
     )

@@ -32,7 +32,7 @@ class MessageContext:
     # 由接收更新的传输提供。独立调用没有已确认的机器人身份时使用 0。
     telegram_bot_id: int = 0
     # 持久化的更新和用户用于同一回执事务内创建业务任务。
-    update_id: int | None = None
+    receipt_id: int | None = None
     user: TelegramUser | None = None
 
 

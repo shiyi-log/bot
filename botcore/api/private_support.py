@@ -2,6 +2,7 @@
 
 import json
 import re
+from typing import TypeGuard
 
 from django.contrib.auth import get_user_model, login, logout
 from django.contrib.auth.forms import AuthenticationForm
@@ -18,7 +19,7 @@ from botcore.bot.transport import TelegramBotAPITransport, is_valid_update_id
 from botcore.models import BotSupportSettings, TelegramBot
 
 
-_CHAT_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+_TELEGRAM_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 
 
 def _detail(message: str, status: int) -> JsonResponse:
@@ -69,22 +70,24 @@ def support_session(request: HttpRequest) -> JsonResponse:
     return _session_status(request)
 
 
-def _parse_chat_ids(request: HttpRequest) -> list[str] | None:
+def _is_telegram_id(value: object) -> TypeGuard[str]:
+    return (
+        isinstance(value, str) and _TELEGRAM_ID_PATTERN.fullmatch(value) is not None
+        and is_valid_update_id(int(value))
+    )
+
+
+def _parse_settings(request: HttpRequest) -> tuple[list[str], int] | None:
     payload = _json_object(request)
-    if payload is None or payload.keys() != {"admin_chat_ids"}:
+    if payload is None or payload.keys() != {"admin_chat_ids", "telegram_bot_id"}:
+        return None
+    expected_id = payload["telegram_bot_id"]
+    if expected_id is not None and not _is_telegram_id(expected_id):
         return None
     values = payload["admin_chat_ids"]
-    if not isinstance(values, list):
+    if not isinstance(values, list) or not all(_is_telegram_id(value) for value in values):
         return None
-    chat_ids = []
-    for value in values:
-        if (
-            not isinstance(value, str) or _CHAT_ID_PATTERN.fullmatch(value) is None
-            or not is_valid_update_id(int(value))
-        ):
-            return None
-        chat_ids.append(value)
-    return list(dict.fromkeys(chat_ids))
+    return list(dict.fromkeys(values)), int(expected_id) if expected_id is not None else 0
 
 
 @sensitive_variables("token")
@@ -95,8 +98,15 @@ def _current_token_identity(bot: TelegramBot) -> int:
     return TelegramBotAPITransport(token).telegram_bot_id
 
 
+def _settings_response(telegram_bot_id: int, chat_ids: list[str]) -> JsonResponse:
+    return JsonResponse({
+        "telegram_bot_id": str(telegram_bot_id) if telegram_bot_id else None,
+        "admin_chat_ids": chat_ids,
+    })
+
+
 @transaction.atomic
-def _save_admin_chat_ids(bot_id: int, user_id: int, chat_ids: list[str]) -> JsonResponse:
+def _save_admin_chat_ids(bot_id: int, user_id: int, chat_ids: list[str], expected_id: int) -> JsonResponse:
     bots = TelegramBot.objects.filter(pk=bot_id)
     if connection.vendor == "sqlite":
         # SQLite 忽略行锁。先取得写锁，再读取管理员权限和机器人令牌。
@@ -106,17 +116,19 @@ def _save_admin_chat_ids(bot_id: int, user_id: int, chat_ids: list[str]) -> Json
     bot = bots.select_for_update().first()
     if bot is None:
         return _detail("机器人不存在。", 404)
+    telegram_bot_id = _current_token_identity(bot)
+    if telegram_bot_id != expected_id:
+        return _detail("机器人令牌身份已变更，请重新读取客服设置。", 409)
     if not chat_ids:
         BotSupportSettings.objects.filter(bot=bot).delete()
-        return JsonResponse({"admin_chat_ids": []})
+        return _settings_response(telegram_bot_id, [])
 
-    telegram_bot_id = _current_token_identity(bot)
     if not is_valid_update_id(telegram_bot_id):
         return _detail("请先为机器人配置有效的 Telegram 令牌。", 400)
     BotSupportSettings.objects.update_or_create(
         bot=bot, defaults={"telegram_bot_id": telegram_bot_id, "admin_chat_ids": chat_ids},
     )
-    return JsonResponse({"admin_chat_ids": chat_ids})
+    return _settings_response(telegram_bot_id, chat_ids)
 
 
 @never_cache
@@ -131,10 +143,15 @@ def support_settings(request: HttpRequest, bot_id: int) -> JsonResponse:
         bot = TelegramBot.objects.select_related("support_settings").filter(pk=bot_id).first()
         if bot is None:
             return _detail("机器人不存在。", 404)
+        telegram_bot_id = _current_token_identity(bot)
         settings = getattr(bot, "support_settings", None)
-        return JsonResponse({"admin_chat_ids": settings.admin_chat_ids if settings is not None else []})
+        chat_ids = []
+        if telegram_bot_id and settings is not None and settings.telegram_bot_id == telegram_bot_id:
+            chat_ids = settings.admin_chat_ids
+        return _settings_response(telegram_bot_id, chat_ids)
 
-    chat_ids = _parse_chat_ids(request)
-    if chat_ids is None:
-        return _detail("接收者必须是有效的 Telegram 正整数私聊 ID，使用字符串提交。", 400)
-    return _save_admin_chat_ids(bot_id, user.pk, chat_ids)
+    settings_data = _parse_settings(request)
+    if settings_data is None:
+        return _detail("请提交读取到的机器人身份和有效的 Telegram 正整数私聊 ID 列表。", 400)
+    chat_ids, expected_id = settings_data
+    return _save_admin_chat_ids(bot_id, user.pk, chat_ids, expected_id)

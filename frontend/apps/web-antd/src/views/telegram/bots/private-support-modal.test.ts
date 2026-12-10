@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import PrivateSupportModal from './private-support-modal.vue';
 
 const ADMIN_ID_FIELD = 'textarea:not([aria-hidden="true"])';
+const LOADED_BOT_ID = '9007199254740993';
 let unmount: (() => void) | undefined;
 
 afterEach(() => {
@@ -63,9 +64,17 @@ describe('机器人私聊客服设置', () => {
       .mockResolvedValueOnce(
         jsonResponse({ authenticated: true, csrf_token: 'post-login' }),
       )
-      .mockResolvedValueOnce(jsonResponse({ admin_chat_ids: ['42'] }))
       .mockResolvedValueOnce(
-        jsonResponse({ admin_chat_ids: ['9223372036854775807'] }),
+        jsonResponse({
+          admin_chat_ids: ['42'],
+          telegram_bot_id: LOADED_BOT_ID,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          admin_chat_ids: ['9223372036854775807'],
+          telegram_bot_id: LOADED_BOT_ID,
+        }),
       )
       .mockResolvedValueOnce(
         jsonResponse({ authenticated: false, csrf_token: 'post-logout' }),
@@ -107,7 +116,7 @@ describe('机器人私聊客服设置', () => {
     const save = fetcher.mock.calls[3]?.[1];
     expect(fetcher.mock.calls[3]?.[0]).toBe(botSettings);
     expect(save).toMatchObject({
-      body: '{"admin_chat_ids":["9223372036854775807"]}',
+      body: '{"admin_chat_ids":["9223372036854775807"],"telegram_bot_id":"9007199254740993"}',
       credentials: 'same-origin',
       method: 'PUT',
     });
@@ -134,7 +143,12 @@ describe('机器人私聊客服设置', () => {
       .mockResolvedValueOnce(
         jsonResponse({ authenticated: true, csrf_token: 'active' }),
       )
-      .mockResolvedValueOnce(jsonResponse({ admin_chat_ids: ['42'] }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          admin_chat_ids: ['42'],
+          telegram_bot_id: LOADED_BOT_ID,
+        }),
+      )
       .mockResolvedValueOnce(jsonResponse({ detail: '请登录。' }, 401))
       .mockResolvedValueOnce(
         jsonResponse({ authenticated: false, csrf_token: 'expired' }),
@@ -161,5 +175,66 @@ describe('机器人私聊客服设置', () => {
       'PUT',
       'GET',
     ]);
+  });
+
+  it('机器人身份变更时立即丢弃旧名单，重新读取并等待再次保存', async () => {
+    const currentBotId = '9007199254740995';
+    const freshSettings = {
+      admin_chat_ids: ['77'],
+      telegram_bot_id: currentBotId,
+    };
+    let respondToReload: (response: Response) => void = () => {};
+    const reload = new Promise<Response>((resolve) => {
+      respondToReload = resolve;
+    });
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ authenticated: true, csrf_token: 'active' }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          admin_chat_ids: ['42'],
+          telegram_bot_id: LOADED_BOT_ID,
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ detail: '身份已变更。' }, 409))
+      .mockReturnValueOnce(reload)
+      .mockResolvedValueOnce(jsonResponse(freshSettings));
+    vi.stubGlobal('fetch', fetcher);
+    mountDialog().open({ id: 19, name: '测试机器人' });
+
+    await vi.waitFor(() =>
+      expect(document.querySelector(ADMIN_ID_FIELD)).toBeTruthy(),
+    );
+    await inputValue(ADMIN_ID_FIELD, '43');
+    button('保存客服设置').click();
+
+    await vi.waitFor(() => {
+      expect(fetcher).toHaveBeenCalledTimes(4);
+      expect(document.querySelector(ADMIN_ID_FIELD)).toBeNull();
+    });
+    const [settingsPath, reread] = fetcher.mock.calls[3] ?? [];
+    expect(settingsPath).toBe('/api/private-support/bots/19/settings/');
+    expect(reread?.method).toBe('GET');
+    expect(document.body.textContent).toContain(
+      '机器人 Telegram 身份已变更，已清除原输入。',
+    );
+    expect(document.body.textContent).not.toContain(LOADED_BOT_ID);
+
+    respondToReload(jsonResponse(freshSettings));
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector<HTMLTextAreaElement>(ADMIN_ID_FIELD)?.value,
+      ).toBe('77'),
+    );
+    expect(document.body.textContent).toContain(currentBotId);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+
+    button('保存客服设置').click();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(5));
+    expect(fetcher.mock.calls[4]?.[1]?.body).toBe(
+      JSON.stringify(freshSettings),
+    );
   });
 });

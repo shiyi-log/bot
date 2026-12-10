@@ -197,12 +197,12 @@ def _plan_replies(
     welcome_users: list[dict[str, Any]],
     telegram_bot_id: int = 0,
     *,
-    update_id: int | None = None,
+    receipt_id: int | None = None,
     user: TelegramUser | None = None,
 ) -> list[Reply]:
     ctx = MessageContext(
         message=message, bot=bot, welcome_users=list(welcome_users), telegram_bot_id=telegram_bot_id,
-        update_id=update_id, user=user,
+        receipt_id=receipt_id, user=user,
     )
     plan_message_replies(ctx)
     return ctx.replies
@@ -235,7 +235,7 @@ def _record_update(
     result, welcome_users, user = _capture_message(message, bot)
     # 用户行已由 _persist_user 锁定。监听变更、客服任务和待发回复沿用更新回执事务。
     receipt.pending_replies = _plan_replies(
-        message, bot, welcome_users, telegram_bot_id, update_id=update_id, user=user,
+        message, bot, welcome_users, telegram_bot_id, receipt_id=receipt.pk, user=user,
     )
     if receipt.pending_replies:
         receipt.save(update_fields=["pending_replies"])

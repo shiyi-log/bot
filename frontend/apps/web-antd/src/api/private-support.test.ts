@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getPrivateSupportSettings,
   parseSupportAdminChatIds,
+  savePrivateSupportSettings,
 } from './private-support';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -38,11 +39,44 @@ describe('私聊客服设置请求', () => {
   it('拒绝以 JSON 数字表示的管理员 ID', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(new Response('{"admin_chat_ids":[42]}')),
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response('{"admin_chat_ids":[42],"telegram_bot_id":"100"}'),
+        ),
     );
     await expect(
       getPrivateSupportSettings(1, new AbortController().signal),
     ).rejects.toThrow('响应无效');
+  });
+
+  it.each([
+    '{"admin_chat_ids":[]}',
+    '{"admin_chat_ids":[],"telegram_bot_id":100}',
+  ])('拒绝缺失或未以字符串表示的机器人 ID', async (data) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(data)));
+    await expect(
+      getPrivateSupportSettings(1, new AbortController().signal),
+    ).rejects.toThrow('响应无效');
+  });
+
+  it('没有可用身份时保存清空请求仍携带 null', async () => {
+    const settings = { admin_chat_ids: [], telegram_bot_id: null };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(JSON.stringify(settings)));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(
+      savePrivateSupportSettings(
+        1,
+        settings,
+        'csrf',
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual(settings);
+    expect(fetcher.mock.calls[0]?.[1]?.body).toBe(
+      '{"admin_chat_ids":[],"telegram_bot_id":null}',
+    );
   });
 
   it('保留非 JSON 响应的会话拒绝状态', async () => {

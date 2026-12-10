@@ -8,7 +8,11 @@ from time import monotonic
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connections
 
-from botcore.bot.private_support_delivery import PrivateSupportDelivery, cleanup_expired_reply_links
+from botcore.bot.private_support_delivery import (
+    PrivateSupportDelivery,
+    cleanup_expired_reply_links,
+    cleanup_expired_support_tasks,
+)
 from botcore.runtime_logging import (
     RuntimeLogValue,
     RuntimeWarningLimiter,
@@ -19,6 +23,7 @@ from botcore.runtime_logging import (
 
 LOG_COMPONENT = "botcore.telegram"
 POLL_INTERVAL = 2
+CLEANUP_INTERVAL = 60
 LANES = ("relay", "lookup")
 
 
@@ -54,7 +59,7 @@ class Command(BaseCommand):
                 for lane in LANES:
                     if stop.is_set():
                         break
-                    self._tick(PrivateSupportDelivery(), lane, stop, show_empty=True, once=True)
+                    self._tick(PrivateSupportDelivery(), lane, stop, show_empty=True, once=True, cleanup=lane == "relay")
             else:
                 self._supervise(stop, verbosity >= 2)
         except CommandError:
@@ -99,9 +104,13 @@ class Command(BaseCommand):
         warnings = RuntimeWarningLimiter()
         try:
             delivery = PrivateSupportDelivery()
+            next_cleanup_at = 0.0
             while not stop.is_set():
+                cleanup = lane == "relay" and monotonic() >= next_cleanup_at
                 try:
-                    self._tick(delivery, lane, stop, show_empty=show_empty)
+                    self._tick(delivery, lane, stop, show_empty=show_empty, cleanup=cleanup)
+                    if cleanup:
+                        next_cleanup_at = monotonic() + CLEANUP_INTERVAL
                 except DatabaseError as error:
                     error_type = type(error).__name__
                     if warnings.permits(lane, error_type):
@@ -118,13 +127,14 @@ class Command(BaseCommand):
 
     def _tick(
         self, delivery: PrivateSupportDelivery, lane: str, stop: threading.Event,
-        *, show_empty: bool, once: bool = False,
+        *, show_empty: bool, once: bool = False, cleanup: bool = False,
     ) -> None:
         started = monotonic()
         close_old_connections()
         counts = delivery.deliver_batch(lookup_lane=lane == "lookup", stopping=stop.is_set)
-        if lane == "relay" and not stop.is_set():
+        if cleanup and not stop.is_set():
             counts["expired_links"] = cleanup_expired_reply_links()
+            counts["expired_tasks"] = cleanup_expired_support_tasks()
         has_results = any(counts.values())
         if show_empty or has_results:
             self._event(

@@ -6,10 +6,10 @@ from urllib.error import HTTPError
 from uuid import uuid4
 
 from django.db import transaction
-from django.db.models import F, Q, QuerySet
+from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from django.utils import timezone
 
-from botcore.bot.support_config import support_admin_ids
+from botcore.bot.support_config import support_admin_allowlist
 from botcore.bot.transport import (
     DEFAULT_RATE_LIMIT_SECONDS,
     TelegramBotAPITransport,
@@ -25,6 +25,8 @@ from botcore.tron.address_lookup import AddressLookupReply, build_address_lookup
 BATCH_SIZE = 30
 LEASE_DURATION = timedelta(seconds=90)
 LINK_LIFETIME = timedelta(days=7)
+TERMINAL_TASK_RETENTION = timedelta(days=7)
+CLEANUP_BATCH_SIZE = 200
 BACKOFF = (30, 60, 120, 240)
 MAX_ATTEMPTS = len(BACKOFF) + 1
 CREDENTIAL_RECHECK_SECONDS = 300
@@ -77,7 +79,7 @@ def _required_admin(task: PrivateSupportTask) -> int | None:
     return None
 
 
-def _authorized(task: PrivateSupportTask) -> bool:
+def _valid_destination(task: PrivateSupportTask) -> bool:
     if not is_valid_update_id(task.chat_id) or not isinstance(task.payload, dict):
         return False
     if task.kind in {Kind.FORWARD, Kind.REPLY} and (
@@ -86,13 +88,12 @@ def _authorized(task: PrivateSupportTask) -> bool:
         or task.actor_chat_id == task.chat_id
     ):
         return False
-    admin = _required_admin(task)
-    return admin is None or admin in support_admin_ids(task.bot_id, task.telegram_bot_id)
+    return True
 
 
 def _enqueue_notice(task: PrivateSupportTask, chat_id: int, text: str, *, admin: bool = False) -> None:
     PrivateSupportTask.objects.get_or_create(
-        bot_id=task.bot_id, telegram_bot_id=task.telegram_bot_id, update_id=task.update_id,
+        bot_id=task.bot_id, telegram_bot_id=task.telegram_bot_id, receipt_id=task.receipt_id,
         kind=Kind.NOTICE, chat_id=chat_id,
         defaults={
             "actor_chat_id": chat_id if admin else 0, "payload": {"text": text}, "next_attempt_at": timezone.now(),
@@ -107,7 +108,7 @@ def _forward_receipt(task: PrivateSupportTask, status: Status) -> None:
         _enqueue_notice(task, task.actor_chat_id, "已转发给管理员。")
         return
     siblings = PrivateSupportTask.objects.filter(
-        bot_id=task.bot_id, telegram_bot_id=task.telegram_bot_id, update_id=task.update_id,
+        bot_id=task.bot_id, telegram_bot_id=task.telegram_bot_id, receipt_id=task.receipt_id,
         kind=Kind.FORWARD, actor_chat_id=task.actor_chat_id,
     )
     if not siblings.filter(status__in=(Status.SENT, Status.PENDING)).exists():
@@ -189,7 +190,7 @@ def _telegram_failure(owned: QuerySet[PrivateSupportTask], task: PrivateSupportT
 
 def _context(
     owned: QuerySet[PrivateSupportTask], token: str | None = None, identity: int | None = None,
-) -> PrivateSupportTask | str:
+) -> tuple[PrivateSupportTask, list[object] | None] | str:
     now = timezone.now()
     current = owned.filter(_ready_bots(now), lease_until__gt=now)
     task = current.select_related("bot").first()
@@ -198,19 +199,32 @@ def _context(
     if token is not None and task.bot.resolve_token() != token:
         owned.filter(attempts__gt=0).update(attempts=F("attempts") - 1)
         return "deferred"
-    if not _authorized(task) or (identity is not None and task.telegram_bot_id != identity):
+    if not _valid_destination(task) or (identity is not None and task.telegram_bot_id != identity):
         return _finish(current, task, Status.CANCELLED)
-    return task
+    admin = _required_admin(task)
+    if admin is None:
+        return task, None
+    allowlist = support_admin_allowlist(task.bot_id, task.telegram_bot_id)
+    if allowlist is None or admin not in allowlist.ids:
+        return _finish(current, task, Status.CANCELLED)
+    return task, allowlist.stored
 
 
 def _reserve(
-    owned: QuerySet[PrivateSupportTask], task: PrivateSupportTask, *, new_attempt: bool,
+    owned: QuerySet[PrivateSupportTask], task: PrivateSupportTask, *, admin_allowlist: list[object] | None,
+    new_attempt: bool,
 ) -> bool:
     now = timezone.now()
     guarded = owned.filter(
         _ready_bots(now), lease_until__gt=now, attempts=task.attempts,
         bot__token_ciphertext=task.bot.token_ciphertext, bot__token_env_var=task.bot.token_env_var,
     )
+    if admin_allowlist is not None:
+        # 名单和机器人身份必须在最后一次写入时仍有效。写入后已开始的外部请求可以完成。
+        guarded = guarded.filter(
+            bot__support_settings__telegram_bot_id=task.telegram_bot_id,
+            bot__support_settings__admin_chat_ids=admin_allowlist,
+        )
     fields: dict[str, Any] = {"lease_until": now + LEASE_DURATION}
     if new_attempt:
         fields["attempts"] = F("attempts") + 1
@@ -227,18 +241,37 @@ def _header(task: PrivateSupportTask) -> tuple[str, dict[str, Any]]:
     content_type = " ".join(str(task.payload.get("content_type") or "消息").split())[:32]
     sender = f"{label} (@{username.lstrip('@')})" if username else label
     return f"客服消息\n来自：{sender}\n类型：{content_type}", {
-        "inline_keyboard": [[{"text": "回复", "callback_data": f"support:reply:{task.reference.hex}"}]],
+        "inline_keyboard": [[{"text": "回复用户", "callback_data": f"support:reply:{task.reference.hex}"}]],
     }
 
 
 def cleanup_expired_reply_links() -> int:
     """分批移除过期的客服回复映射。"""
     expired = SupportReplyLink.objects.filter(expires_at__lte=timezone.now())
-    ids = list(expired.order_by("pk").values_list("pk", flat=True)[:200])
+    ids = list(expired.order_by("pk").values_list("pk", flat=True)[:CLEANUP_BATCH_SIZE])
     if not ids:
         return 0
     _, counts = expired.filter(pk__in=ids).delete()
     return counts.get(SupportReplyLink._meta.label, 0)
+
+
+def cleanup_expired_support_tasks() -> int:
+    """保留仍有任务或可用回复映射的回执。"""
+    now = timezone.now()
+    cutoff = now - TERMINAL_TASK_RETENTION
+    recent_or_pending = PrivateSupportTask.objects.filter(receipt_id=OuterRef("receipt_id")).filter(
+        Q(status=Status.PENDING) | Q(finished_at__isnull=True) | Q(finished_at__gt=cutoff),
+    )
+    active_links = SupportReplyLink.objects.filter(forward_task_id=OuterRef("pk"), expires_at__gt=now)
+    expired = PrivateSupportTask.objects.filter(
+        ~Exists(recent_or_pending), ~Exists(active_links),
+        status__in=(Status.SENT, Status.FAILED, Status.CANCELLED), finished_at__lte=cutoff,
+    )
+    ids = list(expired.order_by("pk").values_list("pk", flat=True)[:CLEANUP_BATCH_SIZE])
+    if not ids:
+        return 0
+    _, counts = expired.filter(pk__in=ids).delete()
+    return counts.get(PrivateSupportTask._meta.label, 0)
 
 
 class PrivateSupportDelivery:
@@ -286,16 +319,17 @@ class PrivateSupportDelivery:
         profiles: dict[str, tuple[SupportTransport, TelegramBotIdentity]],
         stopping: Callable[[], bool],
     ) -> str:
-        task = _context(owned)
-        if isinstance(task, str) or stopping():
-            return task if isinstance(task, str) else "skipped"
+        context = _context(owned)
+        if isinstance(context, str) or stopping():
+            return context if isinstance(context, str) else "skipped"
+        task, admin_allowlist = context
         if task.attempts >= MAX_ATTEMPTS:
             return _retry_or_finish(owned, task, lookup_error=task.kind == Kind.LOOKUP and "address" in task.payload)
         token = task.bot.resolve_token()
         if not token:
             owned.update(next_attempt_at=timezone.now() + timedelta(seconds=BACKOFF[0]))
             return "deferred"
-        if not _reserve(owned, task, new_attempt=True):
+        if not _reserve(owned, task, admin_allowlist=admin_allowlist, new_attempt=True):
             return "skipped"
         try:
             if token not in profiles:
@@ -304,7 +338,7 @@ class PrivateSupportDelivery:
             transport, identity = profiles[token]
         except NETWORK_ERRORS as error:
             current = _context(owned, token)
-            return current if isinstance(current, str) else _telegram_failure(owned, current, error)
+            return current if isinstance(current, str) else _telegram_failure(owned, current[0], error)
 
         task = self._before_request(owned, token, identity.telegram_id, stopping)
         if isinstance(task, str):
@@ -338,9 +372,12 @@ class PrivateSupportDelivery:
     ) -> PrivateSupportTask | str:
         if stopping():
             return "skipped"
-        task = _context(owned, token, identity)
-        if isinstance(task, str) or not _reserve(owned, task, new_attempt=new_attempt):
-            return task if isinstance(task, str) else "skipped"
+        context = _context(owned, token, identity)
+        if isinstance(context, str):
+            return context
+        task, admin_allowlist = context
+        if not _reserve(owned, task, admin_allowlist=admin_allowlist, new_attempt=new_attempt):
+            return "skipped"
         return task
 
     def _forward(
