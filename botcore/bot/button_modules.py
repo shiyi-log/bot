@@ -24,9 +24,17 @@ if TYPE_CHECKING:
 CLONE_SIGNATURE_LENGTH = 22
 MODULE_CALLBACK_PATTERN = re.compile(
     r"module:([1-9][0-9]{0,18}):(tron_monitor|welcome|clone)"
-    rf"(?::confirm:([0-9a-f]{{{CLONE_SIGNATURE_LENGTH}}}))?",
+    rf"(?::(?:confirm:([0-9a-f]{{{CLONE_SIGNATURE_LENGTH}}})|([a-z][a-z0-9_]{{0,15}})))?",
 )
 MONITOR_PROMPT = "发送 /monitor TRON地址，查询这个地址已保存的监控快照。"
+MONITOR_MENU_ACTIONS = {
+    "transfer": "转账监听",
+    "resource": "资源监听",
+    "gram": "gram地址监听",
+    "price_888": "888价格监听",
+    "threshold": "监听阈值设置",
+    "addresses": "地址管理",
+}
 
 
 @dataclass(frozen=True)
@@ -39,6 +47,7 @@ class ButtonCallback:
     button_id: int
     module: str
     confirmation: str | None
+    monitor_action: str | None
 
     @property
     def chat_id(self) -> int:
@@ -70,11 +79,15 @@ def parse_button_callback(update: dict[str, Any]) -> ButtonCallback | None:
     match = MODULE_CALLBACK_PATTERN.fullmatch(data)
     if match is None:
         return None
-    identifier, module, confirmation = match.groups()
+    identifier, module, confirmation, monitor_action = match.groups()
     button_id = int(identifier)
     if not is_valid_update_id(button_id) or (confirmation and module != TelegramBotButton.Module.CLONE):
         return None
-    return ButtonCallback(callback_id, sender, chat, button_id, module, confirmation)
+    if monitor_action and (
+        module != TelegramBotButton.Module.TRON_MONITOR or monitor_action not in MONITOR_MENU_ACTIONS
+    ):
+        return None
+    return ButtonCallback(callback_id, sender, chat, button_id, module, confirmation, monitor_action)
 
 
 def _clone_signature(button: TelegramBotButton, telegram_user_id: int) -> str:
@@ -105,6 +118,21 @@ def _reply(callback: ButtonCallback, text: str, reply_markup: dict[str, Any] | N
     return [{"chat_id": callback.chat_id, "text": text, "reply_markup": reply_markup}]
 
 
+def _monitor_menu_replies(callback: ButtonCallback) -> list[Reply]:
+    if callback.monitor_action is not None:
+        label = MONITOR_MENU_ACTIONS[callback.monitor_action]
+        return _reply(callback, f"「{label}」功能待接入。")
+
+    prefix = f"module:{callback.button_id}:{callback.module}"
+    buttons = [
+        {"text": label, "callback_data": f"{prefix}:{action}"}
+        for action, label in MONITOR_MENU_ACTIONS.items()
+    ]
+    return _reply(callback, f"地址监听\n请选择功能。\n\n{MONITOR_PROMPT}", {
+        "inline_keyboard": [buttons[index:index + 2] for index in range(0, len(buttons), 2)],
+    })
+
+
 def module_replies(callback: ButtonCallback, bot: TelegramBot) -> list[Reply]:
     """按机器人的当前配置验证按钮并生成模块回复。"""
     button = TelegramBotButton.objects.select_related("bot").filter(
@@ -123,7 +151,7 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot) -> list[Reply]:
     if callback.chat["type"] != "private" or callback.chat_id != callback.sender["id"]:
         return _reply(callback, "请在机器人私聊中使用此功能。")
     if button.module == TelegramBotButton.Module.TRON_MONITOR:
-        return _reply(callback, MONITOR_PROMPT)
+        return _monitor_menu_replies(callback)
     if not source.clone_enabled:
         return _reply(callback, "该机器人已停用克隆功能。")
     telegram_user_id = callback.sender["id"]

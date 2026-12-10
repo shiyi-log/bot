@@ -69,6 +69,42 @@ class ModuleCallbackUpdateTests(TestCase):
         self.assertIn("USDT：0.25", snapshot)
         self.assertNotIn("仅后台使用的标签", snapshot)
 
+    def test_monitor_menu_sends_six_entries_and_retries_the_pending_reply(self):
+        monitor = TelegramBotButton.objects.create(bot=self.bot, text="地址监听", module="tron_monitor")
+        menu_data = f"module:{monitor.pk}:tron_monitor"
+        menu_click = self.callback(1, menu_data)
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            handle_update(menu_click, self.transport, self.bot)
+        first_reply = self.transport.send_message.call_args.kwargs
+
+        self.transport.send_message.side_effect = None
+        self.assertEqual(handle_update(menu_click, self.transport, self.bot).replies_sent, 1)
+        self.assertEqual(self.transport.send_message.call_args.kwargs, first_reply)
+        self.assertEqual(handle_update(menu_click, self.transport, self.bot).replies_sent, 0)
+        self.assertEqual(self.transport.send_message.call_count, 2)
+        self.assertEqual(first_reply["chat_id"], 42)
+
+        rows = first_reply["reply_markup"]["inline_keyboard"]
+        self.assertEqual([len(row) for row in rows], [2, 2, 2])
+        actions = (
+            ("转账监听", "transfer"), ("资源监听", "resource"),
+            ("gram地址监听", "gram"), ("888价格监听", "price_888"),
+            ("监听阈值设置", "threshold"), ("地址管理", "addresses"),
+        )
+        entries = [entry for row in rows for entry in row]
+        self.assertEqual(
+            entries,
+            [{"text": label, "callback_data": f"{menu_data}:{action}"} for label, action in actions],
+        )
+        for update_id, entry in enumerate(entries, start=2):
+            with self.subTest(button=entry["text"]):
+                self.assertLessEqual(len(entry["callback_data"].encode("utf-8")), 64)
+                result = handle_update(self.callback(update_id, entry["callback_data"]), self.transport, self.bot)
+                self.assertEqual(result.replies_sent, 1)
+                self.transport.answer_callback_query.assert_called_with(f"test-{update_id}")
+                self.assertIn(entry["text"], self.transport.send_message.call_args.kwargs["text"])
+
     def test_confirmed_clone_is_not_repeated_when_a_reply_times_out(self):
         clone_button = TelegramBotButton.objects.create(bot=self.bot, text="克隆", module="clone")
         handle_update(self.callback(5, f"module:{clone_button.pk}:clone"), self.transport, self.bot)
