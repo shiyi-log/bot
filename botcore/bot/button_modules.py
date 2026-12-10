@@ -101,8 +101,8 @@ def _create_module_clone(source: TelegramBot, telegram_user_id: int) -> bool:
     return True
 
 
-def _reply(callback: ButtonCallback, text: str, reply_markup: dict[str, Any] | None = None) -> list[Reply]:
-    return [{"chat_id": callback.chat_id, "text": text, "reply_markup": reply_markup}]
+def _reply(chat_id: int, text: str, reply_markup: dict[str, Any] | None = None) -> list[Reply]:
+    return [{"chat_id": chat_id, "text": text, "reply_markup": reply_markup}]
 
 
 def module_replies(callback: ButtonCallback, bot: TelegramBot) -> list[Reply]:
@@ -110,34 +110,63 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot) -> list[Reply]:
     button = TelegramBotButton.objects.select_related("bot").filter(
         pk=callback.button_id, bot_id=bot.pk, bot__enabled=True, module=callback.module, enabled=True,
     ).first()
-    if button is None or button.module not in TelegramBotButton.Module.values:
-        return _reply(callback, "这个按钮已失效。发送 /start 获取当前菜单。")
+    if button is None or button.module not in TelegramBotButton.Module.values or (
+        callback.confirmation is None and button.placement != TelegramBotButton.Placement.INLINE
+    ):
+        return _reply(callback.chat_id, "这个按钮已失效。发送 /start 获取当前菜单。")
+    return _module_action_replies(button, callback.sender, callback.chat, confirmation=callback.confirmation)
 
+
+def keyboard_button_replies(
+    text: str, bot: TelegramBot, sender: dict[str, Any], chat: dict[str, Any],
+) -> list[Reply]:
+    """在当前机器人的私聊里按按钮原文匹配底部键盘动作。"""
+    sender_id = sender.get("id")
+    if (
+        chat.get("type") != "private" or not is_valid_update_id(sender_id)
+        or chat.get("id") != sender_id or sender.get("is_bot") is True
+        or not 1 <= len(text) <= 64 or text.startswith("/")
+    ):
+        return []
+    button = TelegramBotButton.objects.select_related("bot").filter(
+        bot_id=bot.pk, bot__enabled=True, placement=TelegramBotButton.Placement.KEYBOARD, enabled=True, text=text,
+    ).first()
+    if button is None:
+        return []
+    if button.module in TelegramBotButton.Module.values:
+        return _module_action_replies(button, sender, chat)
+    return _reply(sender_id, button.url) if button.url else []
+
+
+def _module_action_replies(
+    button: TelegramBotButton, sender: dict[str, Any], chat: dict[str, Any], *, confirmation: str | None = None,
+) -> list[Reply]:
     source = button.bot
+    chat_id = chat["id"]
     if button.module == TelegramBotButton.Module.WELCOME:
         if not source.welcome_enabled:
-            return _reply(callback, "欢迎消息已停用。")
-        welcome = render_welcome(source.welcome_message, callback.sender, callback.chat)
-        return _reply(callback, welcome, build_reply_markup(source))
+            return _reply(chat_id, "欢迎消息已停用。")
+        welcome = render_welcome(source.welcome_message, sender, chat)
+        return _reply(chat_id, welcome, build_reply_markup(source))
 
-    if callback.chat["type"] != "private" or callback.chat_id != callback.sender["id"]:
-        return _reply(callback, "请在机器人私聊中使用此功能。")
+    if chat["type"] != "private" or chat_id != sender["id"]:
+        return _reply(chat_id, "请在机器人私聊中使用此功能。")
     if button.module == TelegramBotButton.Module.TRON_MONITOR:
-        return _reply(callback, MONITOR_PROMPT)
+        return _reply(chat_id, MONITOR_PROMPT)
     if not source.clone_enabled:
-        return _reply(callback, "该机器人已停用克隆功能。")
-    telegram_user_id = callback.sender["id"]
+        return _reply(chat_id, "该机器人已停用克隆功能。")
+    telegram_user_id = sender["id"]
     signature = _clone_signature(button, telegram_user_id)
-    if callback.confirmation is None:
-        confirmation = f"module:{button.pk}:{button.module}:confirm:{signature}"
-        return _reply(callback, "确认创建一个默认停用的机器人副本？", {
-            "inline_keyboard": [[{"text": "确认克隆", "callback_data": confirmation}]],
+    if confirmation is None:
+        callback_data = f"module:{button.pk}:{button.module}:confirm:{signature}"
+        return _reply(chat_id, "确认创建一个默认停用的机器人副本？", {
+            "inline_keyboard": [[{"text": "确认克隆", "callback_data": callback_data}]],
         })
-    if not constant_time_compare(callback.confirmation, signature):
-        return _reply(callback, "克隆确认无效，请重新点击机器人克隆按钮。")
+    if not constant_time_compare(confirmation, signature):
+        return _reply(chat_id, "克隆确认无效，请重新点击机器人克隆按钮。")
     if not _create_module_clone(source, telegram_user_id):
-        return _reply(callback, "你已创建过这个机器人的副本。")
-    return _reply(callback, "机器人副本已创建，默认停用。请联系管理员配置令牌和启用副本。")
+        return _reply(chat_id, "你已创建过这个机器人的副本。")
+    return _reply(chat_id, "机器人副本已创建，默认停用。请联系管理员配置令牌和启用副本。")
 
 
 def monitor_address_reply(raw_text: str, bot: TelegramBot, chat_type: str) -> str:

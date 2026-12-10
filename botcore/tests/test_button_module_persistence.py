@@ -130,10 +130,12 @@ class BotButtonModuleMigrationTests(TransactionTestCase):
             bot=bot, text="Existing link", url="https://example.com/docs",
         )
 
-        MigrationExecutor(connection).migrate(target)
-
-        migrated = TelegramBotButton.objects.get(pk=button.pk)
+        migrated_apps = MigrationExecutor(connection).migrate(target).apps
+        migrated = migrated_apps.get_model("botcore", "TelegramBotButton").objects.get(pk=button.pk)
         self.assertEqual((migrated.url, migrated.module), ("https://example.com/docs", ""))
+
+        self.restore_schema()
+        migrated = TelegramBotButton.objects.get(pk=button.pk)
         self.assertEqual(build_reply_markup(migrated.bot), {"inline_keyboard": [[
             {"text": "Existing link", "url": "https://example.com/docs"},
         ]]})

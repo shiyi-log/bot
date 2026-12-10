@@ -87,7 +87,7 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
 class TelegramBotButtonViewSet(viewsets.ModelViewSet):
     queryset = TelegramBotButton.objects.select_related("bot")
     serializer_class = TelegramBotButtonSerializer
-    filterset_fields = ["bot", "enabled"]
+    filterset_fields = ["bot", "enabled", "placement"]
     search_fields = ["text", "url", "bot__name"]
     ordering_fields = ["row", "position", "created_at", "updated_at"]
 

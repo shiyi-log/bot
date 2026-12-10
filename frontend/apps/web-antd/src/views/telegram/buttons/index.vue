@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import type {
   FormInstance,
+  FormItemProps,
   TableColumnsType,
   TablePaginationConfig,
 } from 'ant-design-vue';
@@ -11,9 +12,10 @@ import type {
   TelegramBotButton,
   TelegramBotButtonModule,
   TelegramBotButtonPayload,
+  TelegramBotButtonPlacement,
 } from '#/api/telegram-bots';
 
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Link2, MessageSquareCode, Plus } from '@vben/icons';
@@ -82,10 +84,12 @@ const modalOpen = ref(false);
 const editingId = ref<null | number>(null);
 const originalBotId = ref<number>();
 const keyword = ref('');
+const saveError = shallowRef('');
 const formRef = ref<FormInstance>();
 const form = reactive<Required<Omit<TelegramBotButtonPayload, 'bot'>>>({
   enabled: true,
   module: '',
+  placement: 'inline',
   position: 1,
   row: 1,
   text: '',
@@ -127,8 +131,18 @@ const { clear, items, load, loading, pagination } = useLatestList((params) =>
     search: keyword.value.trim(),
   }),
 );
-const modalTitle = computed(() => (editingId.value ? '编辑按钮' : '新增按钮'));
+const isKeyboard = computed(() => form.placement === 'keyboard');
+const editorLabel = computed(() => (isKeyboard.value ? '底部键盘' : '按钮'));
+const modalTitle = computed(
+  () => `${editingId.value ? '编辑' : '添加'}${editorLabel.value}`,
+);
 const selectedModule = computed(() => buttonModules[form.module]);
+const textRules = computed<FormItemProps['rules']>(() => [
+  { required: !form.module, whitespace: true, message: '请输入按钮文字' },
+  ...(isKeyboard.value
+    ? [{ pattern: /^(?!\s*\/)/u, message: '底部键盘文字不能以 / 开头' }]
+    : []),
+]);
 const botErrorMessage = computed(() =>
   botError.value === 'invalid'
     ? '链接指定的机器人不存在或 ID 无效，请选择机器人。'
@@ -143,6 +157,7 @@ const columns: TableColumnsType<TelegramBotButton> = [
     width: 180,
   },
   { title: '按钮文字', dataIndex: 'text', key: 'text', width: 180 },
+  { title: '显示位置', dataIndex: 'placement', key: 'placement', width: 112 },
   { title: '模块或链接', dataIndex: 'url', key: 'url', width: 360 },
   { title: '行', dataIndex: 'row', key: 'row', width: 80 },
   { title: '列', dataIndex: 'position', key: 'position', width: 80 },
@@ -185,7 +200,7 @@ async function changeBot(option: EntityOption | undefined) {
   }
 }
 
-function openCreate() {
+function openCreate(placement: TelegramBotButtonPlacement) {
   const bot = selectedBot.value;
   if (!bot || changingBot.value || saving.value) return;
   editingId.value = null;
@@ -194,11 +209,13 @@ function openCreate() {
   Object.assign(form, {
     enabled: true,
     module: '',
+    placement,
     position: 1,
     row: 1,
     text: '',
     url: '',
   });
+  saveError.value = '';
   formRef.value?.clearValidate();
   modalOpen.value = true;
 }
@@ -219,13 +236,36 @@ function openEdit(id: number) {
   Object.assign(form, {
     enabled: record.enabled,
     module: record.module ?? '',
+    placement: record.placement ?? 'inline',
     position: record.position,
     row: record.row,
     text: record.text,
     url: record.url,
   });
+  saveError.value = '';
   formRef.value?.clearValidate();
   modalOpen.value = true;
+}
+
+function getButtonSaveError(error: unknown): string {
+  if (!error || typeof error !== 'object') {
+    return '';
+  }
+  if ('detail' in error && typeof error.detail === 'string') {
+    return error.detail;
+  }
+  for (const [field, errors] of Object.entries(error)) {
+    if (
+      (field === 'non_field_errors' ||
+        field === 'bot' ||
+        Object.hasOwn(form, field)) &&
+      Array.isArray(errors) &&
+      typeof errors[0] === 'string'
+    ) {
+      return errors[0];
+    }
+  }
+  return '';
 }
 
 async function saveButton() {
@@ -234,12 +274,20 @@ async function saveButton() {
   const originalId = originalBotId.value;
   if (!target || !formRef.value || saving.value) return;
   saving.value = true;
+  saveError.value = '';
   try {
-    await formRef.value.validate();
+    const valid = await formRef.value.validate().then(
+      () => true,
+      () => false,
+    );
+    if (!valid) {
+      return;
+    }
     const payload: TelegramBotButtonPayload = {
       bot: target.value,
       enabled: form.enabled,
       module: form.module,
+      placement: form.placement,
       position: form.position,
       row: form.row,
       text: form.text.trim() || selectedModule.value.label,
@@ -248,7 +296,7 @@ async function saveButton() {
     await (id
       ? updateTelegramBotButtonApi(id, payload)
       : createTelegramBotButtonApi(payload));
-    message.success(id ? '按钮已更新' : '按钮已创建');
+    message.success(`${editorLabel.value}${id ? '已更新' : '已添加'}`);
     modalOpen.value = false;
     const displayedBotId = selectedBot.value?.value;
     if (
@@ -257,8 +305,9 @@ async function saveButton() {
     ) {
       await loadData();
     }
-  } catch {
-    // Invalid fields and request failures are already displayed by the form/client.
+  } catch (error) {
+    saveError.value =
+      getButtonSaveError(error) || `保存${editorLabel.value}失败，请重试。`;
   } finally {
     saving.value = false;
   }
@@ -275,7 +324,9 @@ async function removeButton(id: number) {
     return;
   const page = pagination.page;
   await deleteTelegramBotButtonApi(record.id);
-  message.success('按钮已删除');
+  message.success(
+    record.placement === 'keyboard' ? '底部键盘已删除' : '按钮已删除',
+  );
   if (record.bot !== selectedBot.value?.value) return;
   if (
     page > 1 &&
@@ -312,7 +363,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
 
 <template>
   <ManagementPage
-    description="为 /start、首次私聊和入群欢迎配置 Telegram 模块或链接按钮。"
+    description="为每个机器人配置消息下方的内联按钮和私聊底部键盘。"
     title="按钮设置"
   >
     <div class="button-scope">
@@ -342,7 +393,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
     />
     <Card>
       <template #title>
-        <div class="management-toolbar management-toolbar--single-row">
+        <div class="management-toolbar">
           <h2 class="text-base font-semibold">
             {{ selectedBot ? `${selectedBot.label} 的按钮` : '按钮列表' }}
           </h2>
@@ -354,18 +405,24 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
             @reset="resetSearch"
             @search="search"
           >
-            <Button
-              :disabled="!selectedBot || changingBot || saving"
-              aria-label="新增按钮"
-              title="新增按钮"
-              type="primary"
-              @click="openCreate"
-            >
-              <template #icon>
-                <Plus aria-hidden="true" class="inline size-4" />
-              </template>
-              <span class="button-add-label">新增按钮</span>
-            </Button>
+            <div class="button-add-actions">
+              <Button
+                :disabled="!selectedBot || changingBot || saving"
+                type="primary"
+                @click="openCreate('inline')"
+              >
+                <template #icon>
+                  <Plus aria-hidden="true" class="inline size-4" />
+                </template>
+                添加按钮
+              </Button>
+              <Button
+                :disabled="!selectedBot || changingBot || saving"
+                @click="openCreate('keyboard')"
+              >
+                添加底部键盘
+              </Button>
+            </div>
           </ListSearchToolbar>
         </div>
       </template>
@@ -388,13 +445,16 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
           showTotal: (total: number) => `共 ${total} 条`,
         }"
         row-key="id"
-        :scroll="{ x: 1130 }"
+        :scroll="{ x: 1242 }"
         sticky
         @change="handleTableChange"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'bot_name'">
             {{ record.bot_name }}
+          </template>
+          <template v-else-if="column.key === 'placement'">
+            {{ record.placement === 'keyboard' ? '底部键盘' : '内联按钮' }}
           </template>
           <template v-else-if="column.key === 'url'">
             <Tag v-if="record.module" color="processing">
@@ -422,7 +482,11 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
                 编辑
               </Button>
               <Popconfirm
-                title="确认删除这个按钮？"
+                :title="
+                  record.placement === 'keyboard'
+                    ? '确认删除这个底部键盘项？'
+                    : '确认删除这个按钮？'
+                "
                 @confirm="removeButton(record.id)"
               >
                 <Button danger size="small" type="link">删除</Button>
@@ -442,6 +506,13 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
       width="600px"
       @ok="saveButton"
     >
+      <Alert
+        v-if="saveError"
+        :message="saveError"
+        class="mb-4"
+        show-icon
+        type="error"
+      />
       <Form ref="formRef" :disabled="saving" :model="form" layout="vertical">
         <FormItem label="机器人" required>
           <EntitySelect
@@ -462,16 +533,17 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
         <FormItem
           label="按钮文字"
           name="text"
-          :rules="
-            form.module
-              ? []
-              : [{ required: true, whitespace: true, message: '请输入按钮文字' }]
+          :extra="
+            isKeyboard
+              ? '点击时发送这段文字。同一机器人下不得重复。'
+              : undefined
           "
+          :rules="textRules"
         >
           <Input
             v-model:value="form.text"
             :maxlength="64"
-            :placeholder="form.module ? selectedModule.label : '例如：打开帮助中心'"
+            :placeholder="form.module ? selectedModule.label : '例如：帮助中心'"
             show-count
           />
         </FormItem>
@@ -479,6 +551,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
           v-if="!form.module"
           label="链接"
           name="url"
+          :extra="isKeyboard ? '点击后，机器人将回复此链接。' : undefined"
           :rules="[
             { required: true, message: '请输入链接' },
             { type: 'url', message: '请输入完整的 http 或 https 链接' },
@@ -567,10 +640,10 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
   vertical-align: -0.15em;
 }
 
-@container (max-width: 32rem) {
-  .button-add-label {
-    display: none;
-  }
+.button-add-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
 @media (pointer: coarse) {

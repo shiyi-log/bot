@@ -10,11 +10,13 @@ and a ``next_handler`` callable.  It may append entries to
 
 from botcore.middleware.base import MessageContext, ReplyMiddleware, build_reply_pipeline
 from botcore.middleware.commands import command_registry, dispatch_middleware
+from botcore.middleware.keyboard import keyboard_middleware
 from botcore.middleware.welcome import welcome_middleware
 
 DEFAULT_REPLY_MIDDLEWARES: list[ReplyMiddleware] = [
     dispatch_middleware,
     welcome_middleware,
+    keyboard_middleware,
 ]
 
 plan_message_replies = build_reply_pipeline(DEFAULT_REPLY_MIDDLEWARES)
