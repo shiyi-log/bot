@@ -3,6 +3,7 @@ import type { RouteRecordRaw } from 'vue-router';
 import {
   LayoutDashboard,
   Link2,
+  Logs,
   MessageCircle,
   MessageSquareCode,
   MonitorSmartphone,
@@ -90,6 +91,12 @@ const routes: RouteRecordRaw[] = [
     path: '/admin/settings',
     component: () => import('#/views/telegram/settings/index.vue'),
     meta: { icon: Settings2, order: 40, title: '运行设置' },
+  },
+  {
+    name: 'OperationLogs',
+    path: '/admin/logs',
+    component: () => import('#/views/telegram/operation-logs/index.vue'),
+    meta: { icon: Logs, order: 45, title: '日志管理' },
   },
 ];
 

@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import OperationalError
 from django.test import TestCase as DjangoTestCase
 
 from botcore.models import BotSettings
@@ -201,6 +202,12 @@ class TronCommandLoggingTests(DjangoTestCase):
         settings.tron_api_key = "synthetic-tron-key-for-command-tests"
         settings.save()
 
+    def _set_scanner_output(self, enabled):
+        response = self.client.patch(
+            "/api/logs/settings/", {"tron_scan_log_enabled": enabled}, content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.monitor_tron.poll_enabled_addresses")
     def test_monitor_reports_start_business_activity_and_stop(self, poll):
@@ -219,6 +226,7 @@ class TronCommandLoggingTests(DjangoTestCase):
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
     def test_scanner_failure_surfaces_only_status_and_type(self, scan):
+        self._set_scanner_output(False)
         scan.side_effect = HTTPError("https://example.test/synthetic-tron-key", 429, "private detail", None, None)
         stdout, stderr = StringIO(), StringIO()
 
@@ -228,6 +236,54 @@ class TronCommandLoggingTests(DjangoTestCase):
         failure = str(raised.exception)
         self.assertIn("ERROR botcore.tron tron.scan_failed", failure)
         self.assertIn("error_type=HTTPError http_status=429", failure)
+        self.assertEqual(stdout.getvalue(), "")
         logs = stdout.getvalue() + stderr.getvalue() + "".join(traceback.format_exception(raised.exception))
         for private_value in ("synthetic-tron-key", "private detail", "https://example.test"):
             self.assertNotIn(private_value, logs)
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks", return_value={"scanned": 2})
+    def test_scanner_runs_silently_when_output_is_disabled(self, scan):
+        self._set_scanner_output(False)
+        stdout = StringIO()
+
+        call_command("scan_tron_blocks", "--once", "--verbosity", "2", stdout=stdout)
+
+        scan.assert_called_once()
+        self.assertEqual(stdout.getvalue(), "")
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.time.sleep", side_effect=[None, None, KeyboardInterrupt])
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
+    def test_running_scanner_observes_changes_without_restart(self, scan, sleep):
+        def batch(*args, **kwargs):
+            number = scan.call_count
+            if number == 2:
+                self._set_scanner_output(False)
+            if number == 3:
+                self._set_scanner_output(True)
+            return {"scanned": number}
+
+        scan.side_effect = batch
+        stdout = StringIO()
+        with self.assertRaises(KeyboardInterrupt):
+            call_command("scan_tron_blocks", stdout=stdout)
+
+        started, first, third, stopped = stdout.getvalue().splitlines()
+        self.assertIn("tron.scan_started", started)
+        self.assertIn("scanned=1", first)
+        self.assertIn("scanned=3", third)
+        self.assertIn("tron.scan_stopped", stopped)
+        self.assertEqual(sleep.call_count, 3)
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.get_tron_scan_log_enabled", side_effect=OperationalError)
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks", return_value={"scanned": 1})
+    def test_scanner_restores_normal_output_when_switch_cannot_be_read(self, scan, read_setting):
+        stdout = StringIO()
+
+        call_command("scan_tron_blocks", "--once", stdout=stdout)
+
+        scan.assert_called_once()
+        self.assertEqual(read_setting.call_count, 3)
+        self.assertIn("tron.scan_finished", stdout.getvalue())

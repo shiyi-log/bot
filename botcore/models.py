@@ -241,6 +241,46 @@ class BotSettings(models.Model):
         return "Bot settings"
 
 
+class OperationLogSettings(models.Model):
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    operation_log_enabled = models.BooleanField(default=True)
+    tron_scan_log_enabled = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(id=1), name="operation_log_settings_singleton"),
+        ]
+
+
+class OperationLog(models.Model):
+    class Resource(models.TextChoices):
+        BOTS = "bots", "机器人"
+        BOT_BUTTONS = "bot-buttons", "机器人按钮"
+        TELEGRAM_ACCOUNTS = "telegram-accounts", "Telegram 账号"
+        TRON_ADDRESSES = "tron-addresses", "TRON 地址"
+        SETTINGS = "settings", "运行设置"
+
+    class Action(models.TextChoices):
+        CREATE = "create", "创建"
+        UPDATE = "update", "更新"
+        DELETE = "delete", "删除"
+        CLONE = "clone", "克隆"
+        LOGIN_START = "login_start", "发起登录"
+        LOGIN_CODE = "login_code", "提交验证码"
+        LOGIN_PASSWORD = "login_password", "提交二级密码"
+        CHECK = "check", "检查"
+        UPDATE_SETTINGS = "update_settings", "更新设置"
+
+    resource = models.CharField(max_length=20, choices=Resource.choices)
+    action = models.CharField(max_length=20, choices=Action.choices)
+    status_code = models.PositiveSmallIntegerField()
+    duration_ms = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+
+
 class TelegramBotButton(models.Model):
     class Module(models.TextChoices):
         TRON_MONITOR = "tron_monitor", "TRON 地址监控"
