@@ -45,6 +45,8 @@ def _available_buttons(bot: TelegramBot, placement: TelegramBotButton.Placement)
 
 def build_reply_markup(bot: TelegramBot) -> dict[str, Any] | None:
     """按行构造消息下方的链接与模块按钮。"""
+    if not bot.inline_buttons_visible:
+        return None
     rows: dict[int, list[dict[str, str]]] = {}
     for button in _available_buttons(bot, TelegramBotButton.Placement.INLINE):
         if button.module:
@@ -58,6 +60,8 @@ def build_reply_markup(bot: TelegramBot) -> dict[str, Any] | None:
 
 
 def _build_keyboard_markup(bot: TelegramBot) -> dict[str, Any] | None:
+    if not bot.reply_keyboard_visible:
+        return {"remove_keyboard": True}
     rows: dict[int, list[dict[str, str]]] = {}
     for button in _available_buttons(bot, TelegramBotButton.Placement.KEYBOARD):
         rows.setdefault(button.row, []).append({"text": button.text})
@@ -67,7 +71,7 @@ def _build_keyboard_markup(bot: TelegramBot) -> dict[str, Any] | None:
 
 
 def welcome_middleware(context: MessageContext, next_handler: Handler) -> None:
-    """生成欢迎消息，在私聊中同时展示已配置的底部键盘。"""
+    """生成欢迎消息，并在私聊中按配置展示或收起底部键盘。"""
     if context.welcome_users:
         chat = context.message.chat
         reply_markup = build_reply_markup(context.bot)
@@ -82,7 +86,7 @@ def welcome_middleware(context: MessageContext, next_handler: Handler) -> None:
             # Telegram 每条消息只能携带一种键盘。
             context.replies.append({
                 "chat_id": context.message.chat_id,
-                "text": "请选择下方菜单。",
+                "text": "请选择下方菜单。" if context.bot.reply_keyboard_visible else "底部键盘已隐藏。",
                 "reply_markup": keyboard_markup,
             })
     next_handler(context)

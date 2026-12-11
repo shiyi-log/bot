@@ -67,6 +67,8 @@ class ReplyKeyboardTests(TestCase):
         ])
         button.enabled = False
         button.save(update_fields=["enabled"])
+        self.bot.reply_keyboard_visible = False
+        self.bot.save(update_fields=["reply_keyboard_visible"])
         self.transport.reset_mock(side_effect=True)
         self.assertEqual(handle_update(update, self.transport, self.bot).replies_sent, 1)
         self.assertEqual(handle_update(update, self.transport, self.bot).replies_sent, 0)
@@ -87,6 +89,65 @@ class ReplyKeyboardTests(TestCase):
             call(chat_id=-123, text="欢迎 测试用户", reply_markup=markup),
             call(chat_id=-123, text="欢迎 新成员", reply_markup=markup),
         ])
+
+    def test_hidden_keyboard_is_removed_in_private_welcome_while_inline_buttons_stay_visible(self):
+        TelegramBotButton.objects.create(bot=self.bot, text="网页", url="https://example.com")
+        self.keyboard_button("说明", url="https://example.com/manual")
+        self.bot.reply_keyboard_visible = False
+        self.bot.save(update_fields=["reply_keyboard_visible"])
+
+        handle_update(self.update(1, "你好"), self.transport, self.bot)
+        handle_update(self.update(2, "/start", chat_type="supergroup"), self.transport, self.bot)
+
+        inline = {"inline_keyboard": [[{"text": "网页", "url": "https://example.com"}]]}
+        self.assertEqual(self.transport.send_message.call_args_list, [
+            call(chat_id=42, text="欢迎 测试用户", reply_markup=inline),
+            call(chat_id=42, text="底部键盘已隐藏。", reply_markup={"remove_keyboard": True}),
+            call(chat_id=-123, text="欢迎 测试用户", reply_markup=inline),
+        ])
+
+    def test_inline_visibility_can_be_disabled_independently_of_the_keyboard(self):
+        TelegramBotButton.objects.create(bot=self.bot, text="网页", url="https://example.com")
+        self.keyboard_button("说明", url="https://example.com/manual")
+        self.bot.inline_buttons_visible = False
+        self.bot.save(update_fields=["inline_buttons_visible"])
+
+        handle_update(self.update(1, "/start"), self.transport, self.bot)
+        self.bot.reply_keyboard_visible = False
+        self.bot.save(update_fields=["reply_keyboard_visible"])
+        handle_update(self.update(2, "/start"), self.transport, self.bot)
+        handle_update(self.update(3, "/start", chat_type="supergroup"), self.transport, self.bot)
+
+        self.assertEqual(self.transport.send_message.call_args_list, [
+            call(chat_id=42, text="欢迎 测试用户", reply_markup={
+                "keyboard": [[{"text": "说明"}]], "resize_keyboard": True,
+            }),
+            call(chat_id=42, text="欢迎 测试用户", reply_markup={"remove_keyboard": True}),
+            call(chat_id=-123, text="欢迎 测试用户", reply_markup=None),
+        ])
+
+    def test_hidden_menus_do_not_dispatch_previously_displayed_entry_points(self):
+        TelegramBotButton.objects.create(bot=self.bot, text="欢迎", module="welcome")
+        self.keyboard_button("说明", url="https://example.com/manual")
+        start = self.update(1, "/start")
+        handle_update(start, self.transport, self.bot)
+        inline = self.transport.send_message.call_args_list[0].kwargs["reply_markup"]["inline_keyboard"]
+        self.transport.reset_mock()
+        TelegramBot.objects.filter(pk=self.bot.pk).update(inline_buttons_visible=False, reply_keyboard_visible=False)
+
+        callback = {"update_id": 2, "callback_query": {
+            "id": "test-hidden-inline-button",
+            "data": inline[0][0]["callback_data"],
+            "from": start["message"]["from"],
+            "message": {"chat": start["message"]["chat"]},
+        }}
+        handle_update(callback, self.transport, self.bot)
+        self.assertEqual(handle_update(self.update(3, "说明"), self.transport, self.bot).replies_sent, 0)
+
+        self.transport.answer_callback_query.assert_called_once_with("test-hidden-inline-button")
+        self.transport.send_message.assert_called_once_with(
+            chat_id=42, text="这个按钮已失效。发送 /start 获取当前菜单。", reply_markup=None,
+        )
 
     def test_link_dispatched_by_exact_text_only_for_the_current_private_keyboard(self):
         button = self.keyboard_button("Docs", url="https://example.com/manual")
@@ -165,6 +226,7 @@ class ReplyKeyboardTests(TestCase):
         confirmation = self.transport.send_message.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]
         self.assertEqual(confirmation["text"], "确认克隆")
         self.assertEqual(handle_update(click, self.transport, self.bot).replies_sent, 0)
+        TelegramBot.objects.filter(pk=self.bot.pk).update(inline_buttons_visible=False, reply_keyboard_visible=False)
 
         message = click["message"]
         confirmed = {"update_id": 17, "callback_query": {

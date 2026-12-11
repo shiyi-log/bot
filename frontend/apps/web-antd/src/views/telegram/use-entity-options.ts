@@ -123,11 +123,11 @@ export function useEntityOptions<T extends { id: number }>({
           ? (await list({ page: 1, page_size: 1, search: '' })).results[0]
           : await find?.(id);
       if (request === selectionRequest) {
-        selected.value =
-          item && (id === undefined || item.id === id)
-            ? toOption(item)
-            : undefined;
+        const matched =
+          item && (id === undefined || item.id === id) ? item : undefined;
+        selected.value = matched ? toOption(matched) : undefined;
         if (id !== undefined && !selected.value) error.value = 'invalid';
+        if (selected.value) return matched;
       }
     } catch (cause) {
       if (request === selectionRequest) {

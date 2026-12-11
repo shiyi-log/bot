@@ -19,6 +19,8 @@ def clone_bot(
             enabled=False,
             welcome_enabled=source.welcome_enabled,
             welcome_message=source.welcome_message,
+            reply_keyboard_visible=source.reply_keyboard_visible,
+            inline_buttons_visible=source.inline_buttons_visible,
             clone_enabled=source.clone_enabled,
             cloned_from=source,
         )

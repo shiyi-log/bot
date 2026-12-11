@@ -116,6 +116,30 @@ class TelegramUpdateReceiptMigrationTests(TransactionTestCase):
 
 
 class TelegramBotSchemaCompatibilityTests(TransactionTestCase):
+    def test_button_visibility_upgrade_and_rollback_preserve_keyboard_rows(self):
+        previous = [("botcore", "0020_telegrambot_button_placement")]
+        target = [("botcore", "0021_telegrambot_button_visibility")]
+        self.addCleanup(TelegramUpdateReceiptMigrationTests.restore_latest_schema)
+        old_apps = MigrationExecutor(connection).migrate(previous).apps
+        old_bots = old_apps.get_model("botcore", "TelegramBot").objects
+        old_buttons = old_apps.get_model("botcore", "TelegramBotButton").objects
+        bot = old_bots.create(name="旧版机器人", enabled=True)
+        keyboard = old_buttons.create(
+            bot=bot, text="帮助", url="https://example.com/help", placement="keyboard",
+        )
+
+        new_apps = MigrationExecutor(connection).migrate(target).apps
+        new_bots = new_apps.get_model("botcore", "TelegramBot").objects
+        migrated = new_bots.get(pk=bot.pk)
+        self.assertTrue(migrated.enabled)
+        self.assertTrue(migrated.reply_keyboard_visible)
+        self.assertTrue(migrated.inline_buttons_visible)
+        new_bots.filter(pk=bot.pk).update(reply_keyboard_visible=False, inline_buttons_visible=False)
+
+        MigrationExecutor(connection).migrate(previous)
+        self.assertTrue(old_bots.get(pk=bot.pk).enabled)
+        self.assertTrue(old_buttons.filter(pk=keyboard.pk, bot_id=bot.pk, placement="keyboard").exists())
+
     def test_profile_migration_preserves_legacy_bot_data_and_a_residual_column(self):
         current = [("botcore", "0014_telegram_update_receipt")]
         executor = MigrationExecutor(connection)

@@ -440,6 +440,45 @@ class ApiContractTests(TestCase):
         self.assertEqual(updated.name, "Renamed bot")
         self.assertTrue(updated.enabled)
 
+    def test_bot_button_visibility_defaults_and_updates_independently(self):
+        created = self.client.post("/api/bots/", {"name": "显示设置机器人"}, format="json")
+        self.assertEqual(created.status_code, 201)
+        self.assertIs(created.data["reply_keyboard_visible"], True)
+        self.assertIs(created.data["inline_buttons_visible"], True)
+        path = f"/api/bots/{created.data['id']}/"
+
+        keyboard_hidden = self.client.patch(path, {"reply_keyboard_visible": False}, format="json")
+        self.assertEqual(keyboard_hidden.status_code, 200)
+        self.assertIs(keyboard_hidden.data["reply_keyboard_visible"], False)
+        self.assertIs(keyboard_hidden.data["inline_buttons_visible"], True)
+
+        inline_hidden = self.client.patch(path, {"inline_buttons_visible": False}, format="json")
+        self.assertEqual(inline_hidden.status_code, 200)
+        self.assertIs(inline_hidden.data["reply_keyboard_visible"], False)
+        self.assertIs(inline_hidden.data["inline_buttons_visible"], False)
+
+        invalid = self.client.patch(
+            path, {"reply_keyboard_visible": True, "inline_buttons_visible": None}, format="json",
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("inline_buttons_visible", invalid.data)
+        saved = self.client.get(path)
+        self.assertEqual(saved.status_code, 200)
+        self.assertIs(saved.data["reply_keyboard_visible"], False)
+        self.assertIs(saved.data["inline_buttons_visible"], False)
+
+    def test_stale_visibility_update_preserves_other_switch(self):
+        bot = TelegramBot.objects.create(name="显示设置机器人")
+        edit = TelegramBotSerializer(bot, data={"inline_buttons_visible": False}, partial=True)
+        self.assertTrue(edit.is_valid(), edit.errors)
+
+        response = self.client.patch(f"/api/bots/{bot.pk}/", {"reply_keyboard_visible": False}, format="json")
+        self.assertEqual(response.status_code, 200)
+        updated = edit.save()
+
+        self.assertFalse(updated.inline_buttons_visible)
+        self.assertFalse(updated.reply_keyboard_visible)
+
     def test_bot_token_can_be_created_replaced_and_cleared_without_exposing_it(self):
         initial_token = "1:fake-initial-token-for-local-tests"
         replacement_token = "1:fake-replacement-token-for-tests"
@@ -538,6 +577,8 @@ class ApiContractTests(TestCase):
             enabled=True,
             welcome_enabled=False,
             welcome_message="Hello {first_name}",
+            reply_keyboard_visible=False,
+            inline_buttons_visible=False,
         )
         TelegramBot.objects.get(pk=source.pk).buttons.create(
             text="Help", url="https://example.com/help", row=1, position=1,
@@ -553,6 +594,10 @@ class ApiContractTests(TestCase):
         clone = TelegramBot.objects.get(pk=response.data["id"])
         self.assertEqual(clone.cloned_from_id, source.pk)
         self.assertEqual(clone.welcome_message, source.welcome_message)
+        self.assertFalse(clone.reply_keyboard_visible)
+        self.assertFalse(clone.inline_buttons_visible)
+        self.assertIs(response.data["reply_keyboard_visible"], False)
+        self.assertIs(response.data["inline_buttons_visible"], False)
         self.assertFalse(clone.enabled)
         self.assertIsNone(clone.telegram_id)
         self.assertNotEqual(clone.token_env_var, source.token_env_var)
