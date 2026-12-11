@@ -223,8 +223,11 @@ class TronNotificationDelivery:
             subscription__telegram_bot_id=identity.telegram_id,
         ).update(lease_until=now + LEASE_DURATION, attempts=F("attempts") + 1):
             return "skipped"
+        text = notification.text
+        if subscription.remark:
+            text = f"{text}\n地址备注：{subscription.remark}"
         try:
-            transport.send_message(subscription.user.telegram_id, notification.text)
+            transport.send_message(subscription.user.telegram_id, text)
         except REQUEST_ERRORS as error:
             return _handle_failure(error, owned, notification)
         return _finish(owned, TronNotification.Status.SENT)

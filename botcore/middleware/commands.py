@@ -102,6 +102,14 @@ def _monitor_command(context: MessageContext) -> None:
     context.replies.append({"chat_id": message.chat_id, "text": text, "reply_markup": None})
 
 
+@command_registry.register("/shop_recharge")
+def _shop_recharge_command(context: MessageContext) -> None:
+    """在已启用商城的私聊提交外部充值的交易凭证。"""
+    from botcore.bot.commerce_menu import recharge_command_reply
+
+    context.replies.append(recharge_command_reply(context.message, context.bot, context.telegram_bot_id))
+
+
 def dispatch_middleware(context: MessageContext, next_handler: Handler) -> None:
     """Route the incoming command to its registered handler, then continue."""
     handler = command_registry.get(context.message.command)

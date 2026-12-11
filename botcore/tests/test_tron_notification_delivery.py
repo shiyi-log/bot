@@ -67,6 +67,32 @@ class TronNotificationDeliveryTests(TestCase):
         self.assertEqual(first.finished_at, self.now)
         self.assertIsNone(first.lease_id)
 
+    def test_pending_notifications_use_the_latest_private_remark_without_changing_the_queue(self):
+        first = self.enqueue()
+        second = self.enqueue(kind=TronNotification.Kind.RESOURCE)
+        other_user = TelegramUser.objects.create(telegram_id=42)
+        other_subscription = TronSubscription.objects.create(
+            bot=self.bot, telegram_bot_id=101, user=other_user, address=self.address,
+            transfer_started_at=self.subscription.transfer_started_at,
+        )
+        other = self.enqueue(subscription=other_subscription)
+        old_remark = "旧备注"
+        current_remark = "新备注 _*<b>原样</b>*_"
+        TronSubscription.objects.filter(pk=self.subscription.pk).update(remark=old_remark)
+
+        def get_profile():
+            TronSubscription.objects.filter(pk=self.subscription.pk).update(remark=current_remark)
+            return TelegramBotIdentity(101, "Test bot", None)
+
+        self.transport.get_me.side_effect = get_profile
+        self.assertEqual(self.deliver()["sent"], 3)
+        sent_messages = [sent.args for sent in self.transport.send_message.call_args_list]
+        self.assertEqual(sent_messages.count((self.user.telegram_id, f"{first.text}\n地址备注：{current_remark}")), 2)
+        self.assertIn((other_user.telegram_id, other.text), sent_messages)
+        for pending in (first, second, other):
+            pending.refresh_from_db()
+            self.assertEqual(pending.text, "私聊监控提醒")
+
     def test_expired_claim_is_recoverable_and_nested_worker_cannot_send(self):
         notification = self.enqueue()
         old_lease = uuid4()
@@ -240,6 +266,8 @@ class TronNotificationDeliveryTests(TestCase):
 
     def test_once_runs_one_batch_and_logs_only_counts(self):
         notification = self.enqueue()
+        remark = "仅投递给订阅者的测试备注"
+        TronSubscription.objects.filter(pk=self.subscription.pk).update(remark=remark)
         output = StringIO()
         self.transport.send_message.side_effect = HTTPError(
             f"https://api.example.test/bot{self.token}", 502, "private response", None, None,
@@ -252,7 +280,7 @@ class TronNotificationDeliveryTests(TestCase):
         logged = output.getvalue()
         self.assertIn("信息 [Telegram] 本批 TRON 通知投递已结束。", logged)
         self.assertIn("已安排重试=1", logged)
-        for value in (self.token, str(self.user.telegram_id), "private response", notification.text):
+        for value in (self.token, str(self.user.telegram_id), "private response", notification.text, remark):
             self.assertNotIn(value, logged)
 
 

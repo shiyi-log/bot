@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from botcore.models import TronAlert, TronNotification, TronSubscription, TronTransferEvent
@@ -19,7 +20,7 @@ def enqueue_transfer_notifications(event: TronTransferEvent) -> int:
 
     threshold_field = "usdt_threshold_sun" if event.currency == "USDT" else "trx_threshold_sun"
     subscriptions = TronSubscription.objects.filter(
-        address__address__in=(event.from_address, event.to_address),
+        Q(address__address=event.to_address) | Q(address__address=event.from_address, incoming_only=False),
         address__enabled=True,
         transfer_started_at__lt=event.block_timestamp,
         **{f"{threshold_field}__lte": event.amount_sun},

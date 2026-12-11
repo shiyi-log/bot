@@ -3,6 +3,7 @@ from io import StringIO
 
 from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
+from django.db.migrations.exceptions import IrreversibleError
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
 from django.test import TransactionTestCase
@@ -116,6 +117,57 @@ class TelegramUpdateReceiptMigrationTests(TransactionTestCase):
 
 
 class TelegramBotSchemaCompatibilityTests(TransactionTestCase):
+    def test_shop_rollback_protects_inventory_and_disables_new_buttons(self):
+        previous = [("botcore", "0022_profile_and_subscription_preferences")]
+        latest = [("botcore", "0023_shop_accounts_orders_and_recharges")]
+        self.addCleanup(TelegramUpdateReceiptMigrationTests.restore_latest_schema)
+        before = MigrationExecutor(connection).migrate(previous).apps
+        bot = before.get_model("botcore", "TelegramBot").objects.create(name="商城机器人")
+        after = MigrationExecutor(connection).migrate(latest).apps
+        button = after.get_model("botcore", "TelegramBotButton").objects.create(
+            bot_id=bot.pk, text="商城", module="shop", placement="keyboard",
+        )
+        product = after.get_model("botcore", "ShopProduct").objects.create(
+            bot_id=bot.pk, name="商品", currency="TRX", price_sun=1_000_000, stock=4,
+        )
+        with self.assertRaisesRegex(IrreversibleError, "商城仍有数据"):
+            MigrationExecutor(connection).migrate(previous)
+        product.refresh_from_db()
+        self.assertEqual(product.stock, 4)
+        product.delete()
+
+        MigrationExecutor(connection).migrate(previous)
+        self.assertFalse(before.get_model("botcore", "TelegramBotButton").objects.get(pk=button.pk).enabled)
+
+    def test_subscription_preferences_upgrade_preserves_monitoring_and_disables_profile_on_rollback(self):
+        previous = [("botcore", "0021_telegrambot_button_visibility")]
+        target = [("botcore", "0022_profile_and_subscription_preferences")]
+        self.addCleanup(TelegramUpdateReceiptMigrationTests.restore_latest_schema)
+        old = MigrationExecutor(connection).migrate(previous).apps
+        bot = old.get_model("botcore", "TelegramBot").objects.create(name="监控机器人")
+        user = old.get_model("botcore", "TelegramUser").objects.create(telegram_id=87)
+        address = old.get_model("botcore", "TronAddress").objects.create(address="T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb")
+        started = timezone.now()
+        subscription = old.get_model("botcore", "TronSubscription").objects.create(
+            bot=bot, telegram_bot_id=17, user=user, address=address, transfer_started_at=started,
+            trx_threshold_sun=5_000_001,
+        )
+        cursor = old.get_model("botcore", "TronBlockCursor").objects.create(next_block=102, last_scanned_block=101)
+
+        new = MigrationExecutor(connection).migrate(target).apps
+        migrated = new.get_model("botcore", "TronSubscription").objects.get(pk=subscription.pk)
+        self.assertEqual(migrated.remark, "")
+        self.assertFalse(migrated.incoming_only)
+        self.assertEqual(migrated.trx_threshold_sun, 5_000_001)
+        self.assertEqual(migrated.transfer_started_at, started)
+        self.assertEqual(new.get_model("botcore", "TronBlockCursor").objects.get(pk=cursor.pk).next_block, 102)
+        profile = new.get_model("botcore", "TelegramBotButton").objects.create(
+            bot_id=bot.pk, text="个人中心", module="profile", placement="keyboard",
+        )
+
+        MigrationExecutor(connection).migrate(previous)
+        self.assertFalse(old.get_model("botcore", "TelegramBotButton").objects.get(pk=profile.pk).enabled)
+
     def test_button_visibility_upgrade_and_rollback_preserve_keyboard_rows(self):
         previous = [("botcore", "0020_telegrambot_button_placement")]
         target = [("botcore", "0021_telegrambot_button_visibility")]

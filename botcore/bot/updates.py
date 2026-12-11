@@ -159,8 +159,10 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
     raw_text = message.get("text") or ""
     text = raw_text.split("@", 1)[0].strip().lower()
     command = text if command_registry.get(text) is not None else None
-    if command is None and text.split(maxsplit=1)[:1] == ["/monitor"]:
-        command = "/monitor"
+    if command is None:
+        verb = text.split(maxsplit=1)
+        if verb and verb[0] in {"/monitor", "/shop_recharge"}:
+            command = verb[0]
     return MessageUpdate(message, sender, chat, int(chat["id"]), text, command)
 
 

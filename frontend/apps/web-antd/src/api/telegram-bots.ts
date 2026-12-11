@@ -54,7 +54,13 @@ export interface TelegramBotPayload {
   welcome_message: string;
 }
 
-export type TelegramBotButtonModule = '' | 'clone' | 'tron_monitor' | 'welcome';
+export type TelegramBotButtonModule =
+  | ''
+  | 'clone'
+  | 'profile'
+  | 'shop'
+  | 'tron_monitor'
+  | 'welcome';
 export type TelegramBotButtonPlacement = 'inline' | 'keyboard';
 
 export interface TelegramBotButton {

@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.db import connection, transaction
 
+from botcore.commerce.admin import ReadOnlyAdmin
 from botcore.tron.persistence import reserve_sqlite_write
 from botcore.tron.subscriptions import delete_managed_addresses
 
@@ -28,8 +29,13 @@ admin.site.register([
     BotSettings,
     TronAlert,
     TronBlockCursor,
-    TronTransferEvent,
 ])
+
+
+@admin.register(TronTransferEvent)
+class TronTransferEventAdmin(ReadOnlyAdmin):
+    search_fields = ("=tx_id", "=from_address", "=to_address")
+    list_display = ("tx_id", "event_index", "currency", "amount_sun", "block_number")
 
 
 @admin.register(TronAddress)

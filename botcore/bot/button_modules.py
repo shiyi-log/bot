@@ -13,6 +13,8 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from botcore.bot.admin_operations import clone_bot
+from botcore.bot.commerce_menu import ShopCallback, parse_shop_callback, shop_menu_reply
+from botcore.bot.profile import profile_text
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
 from botcore.bot.tron_subscription_menu import (
     SubscriptionCallback,
@@ -29,7 +31,7 @@ if TYPE_CHECKING:
 
 CLONE_SIGNATURE_LENGTH = 22
 MODULE_CALLBACK_PATTERN = re.compile(
-    r"module:([1-9][0-9]{0,18}):(tron_monitor|welcome|clone)"
+    r"module:([1-9][0-9]{0,18}):(tron_monitor|profile|shop|welcome|clone)"
     rf"(?::(?:confirm:([0-9a-f]{{{CLONE_SIGNATURE_LENGTH}}})|([a-z][a-z0-9_]{{0,15}})))?",
 )
 MONITOR_PROMPT = "发送 /monitor TRON地址，查询这个地址已保存的监控快照。"
@@ -56,6 +58,7 @@ class ButtonCallback:
     confirmation: str | None
     monitor_action: str | None
     subscription_action: SubscriptionCallback | None = None
+    shop_action: ShopCallback | None = None
 
     @property
     def chat_id(self) -> int:
@@ -87,12 +90,18 @@ def parse_button_callback(update: dict[str, Any]) -> ButtonCallback | None:
     match = MODULE_CALLBACK_PATTERN.fullmatch(data)
     if match is None:
         subscription = parse_subscription_callback(data)
-        if subscription is None:
-            return None
-        return ButtonCallback(
-            callback_id, sender, chat, subscription.button_id, TelegramBotButton.Module.TRON_MONITOR,
-            None, None, subscription,
-        )
+        if subscription is not None:
+            return ButtonCallback(
+                callback_id, sender, chat, subscription.button_id, TelegramBotButton.Module.TRON_MONITOR,
+                None, None, subscription_action=subscription,
+            )
+        shop_action = parse_shop_callback(data)
+        if shop_action is not None:
+            return ButtonCallback(
+                callback_id, sender, chat, shop_action.button_id, TelegramBotButton.Module.SHOP,
+                None, None, shop_action=shop_action,
+            )
+        return None
     identifier, module, confirmation, monitor_action = match.groups()
     button_id = int(identifier)
     if not is_valid_update_id(button_id) or (confirmation and module != TelegramBotButton.Module.CLONE):
@@ -162,7 +171,7 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
         pk=callback.button_id, bot_id=bot.pk, bot__enabled=True, module=callback.module, enabled=True,
     ).first()
     # 显示开关只影响菜单入口，已经开始的模块交互仍可继续。
-    menu_entry = not (callback.confirmation or callback.monitor_action or callback.subscription_action)
+    menu_entry = not (callback.confirmation or callback.monitor_action or callback.subscription_action or callback.shop_action)
     if button is None or (
         menu_entry and (button.placement != TelegramBotButton.Placement.INLINE or not button.bot.inline_buttons_visible)
     ):
@@ -195,17 +204,22 @@ def _module_action_replies(
 ) -> list[Reply]:
     source = button.bot
     chat_id = chat["id"]
+    private_chat = chat["type"] == "private" and chat_id == sender["id"]
     if button.module == TelegramBotButton.Module.WELCOME:
         if not source.welcome_enabled:
             return _reply(chat_id, "欢迎消息已停用。")
         welcome = render_welcome(source.welcome_message, sender, chat)
-        return _reply(chat_id, welcome, build_reply_markup(source))
+        return _reply(chat_id, welcome, build_reply_markup(source, private_chat=private_chat))
 
-    if chat["type"] != "private" or chat_id != sender["id"]:
+    if not private_chat:
         return _reply(chat_id, "请在机器人私聊中使用此功能。")
     if button.module == TelegramBotButton.Module.TRON_MONITOR:
         return _monitor_menu_replies(button, telegram_bot_id, chat_id, callback)
-    if not source.clone_enabled:
+    if button.module == TelegramBotButton.Module.PROFILE:
+        return _reply(chat_id, profile_text(source, telegram_bot_id, sender))
+    if button.module == TelegramBotButton.Module.SHOP:
+        return [shop_menu_reply(button, telegram_bot_id, chat_id, callback.shop_action if callback else None)]
+    if button.module != TelegramBotButton.Module.CLONE or not source.clone_enabled:
         return _reply(chat_id, "该机器人已停用克隆功能。")
     signature = _clone_signature(button, chat_id)
     confirmation = callback.confirmation if callback is not None else None

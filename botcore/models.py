@@ -6,6 +6,9 @@ from django.db import models
 from django.utils import timezone
 
 from botcore.crypto import decrypt_text, encrypt_text
+from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
+from botcore.commerce.quotes import ShopQuote
+from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 
 
 DEFAULT_WELCOME_MESSAGE = "欢迎 {first_name} 加入 {group_title}！"
@@ -375,6 +378,8 @@ class TelegramBotButton(models.Model):
 
     class Module(models.TextChoices):
         TRON_MONITOR = "tron_monitor", "TRON 地址监控"
+        PROFILE = "profile", "个人中心"
+        SHOP = "shop", "商城"
         WELCOME = "welcome", "欢迎消息"
         CLONE = "clone", "机器人克隆"
 
@@ -467,6 +472,8 @@ class TronSubscription(models.Model):
     telegram_bot_id = models.PositiveBigIntegerField()
     user = models.ForeignKey(TelegramUser, on_delete=models.CASCADE, related_name="tron_subscriptions")
     address = models.ForeignKey(TronAddress, on_delete=models.CASCADE, related_name="subscriptions")
+    remark = models.CharField(max_length=80, blank=True, default="")
+    incoming_only = models.BooleanField(default=False)
     transfer_started_at = models.DateTimeField(null=True, blank=True)
     resource_started_at = models.DateTimeField(null=True, blank=True)
     usdt_threshold_sun = models.PositiveBigIntegerField(default=1_000_000)

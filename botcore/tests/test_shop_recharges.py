@@ -1,0 +1,132 @@
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from botcore.commerce.models import ShopLedgerEntry
+from botcore.commerce.recharges import (
+    RechargeError,
+    ShopReceivingAddress,
+    ShopRechargeRequest,
+    confirm_recharge,
+    list_recharges,
+    reject_recharge,
+    submit_recharge,
+)
+from botcore.commerce.services import ShopOwner, shop_summary
+from botcore.models import TelegramBot, TelegramUser, TronAddress, TronTransferEvent
+from botcore.tests.test_tron_notification_events import (
+    RECIPIENT_HEX,
+    SENDER_HEX,
+    FakeTransferBlockProvider,
+    native_transfer,
+)
+from botcore.tron.addresses import hex_to_address
+from botcore.tron.scanner import scan_blocks
+
+
+class ShopRechargeTests(TestCase):
+    txid = "a0" * 32
+
+    def setUp(self):
+        self.bot = TelegramBot.objects.create(name="Shop", telegram_id=101)
+        self.user = TelegramUser.objects.create(telegram_id=201)
+        self.other = TelegramUser.objects.create(telegram_id=202)
+        self.owner = ShopOwner(self.bot.pk, 101, 201)
+        self.other_owner = ShopOwner(self.bot.pk, 101, 202)
+        self.address = TronAddress.objects.create(address=hex_to_address(RECIPIENT_HEX))
+        self.receiving = ShopReceivingAddress.objects.create(
+            bot=self.bot, telegram_bot_id=101, address=self.address.address,
+        )
+        self.admin = get_user_model().objects.create_superuser(username="shop-reviewer")
+
+    def observe_transfer(self):
+        transfer = native_transfer()
+        transfer["txID"] = self.txid.upper()
+        scan_blocks(FakeTransferBlockProvider(transfer, None), confirmations=20, batch_size=1)
+        return TronTransferEvent.objects.get()
+
+    def test_scanner_observation_requires_review_and_only_credits_one_claim(self):
+        first = submit_recharge(self.owner, tx_id=self.txid.upper())
+        duplicate = submit_recharge(self.owner, tx_id=self.txid)
+        other = submit_recharge(self.other_owner, tx_id=self.txid)
+        self.assertEqual(first.pk, duplicate.pk)
+        self.assertEqual(list(list_recharges(self.other_owner)), [other])
+        self.assertEqual(list(list_recharges(ShopOwner(self.bot.pk, 102, 201))), [])
+        with self.assertRaisesRegex(RechargeError, "扫块事件"):
+            confirm_recharge(first.pk, event_index=0, reviewed_by=self.admin, verified=True)
+
+        event = self.observe_transfer()
+        self.assertEqual(shop_summary(self.owner).trx_balance_sun, 0)
+        with self.assertRaisesRegex(RechargeError, "实际到账"):
+            confirm_recharge(first.pk, event_index=0, reviewed_by=self.admin, verified=False)
+
+        ordinary_staff = get_user_model().objects.create_user(username="staff", is_staff=True)
+        with self.assertRaisesRegex(RechargeError, "超级管理员"):
+            confirm_recharge(first.pk, event_index=0, reviewed_by=ordinary_staff, verified=True)
+
+        credit = confirm_recharge(first.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        replay = confirm_recharge(first.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        self.assertEqual(credit.reviewed_at, replay.reviewed_at)
+        self.assertEqual(credit.event_id, event.pk)
+        self.assertEqual(credit.reviewed_by_id, self.admin.pk)
+        self.assertEqual(credit.status, ShopRechargeRequest.Status.CREDITED)
+        with self.assertRaisesRegex(RechargeError, "已用于入账"):
+            confirm_recharge(other.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        self.assertEqual(shop_summary(self.owner).trx_balance_sun, 1_000_000)
+        self.assertEqual(shop_summary(self.other_owner).trx_balance_sun, 0)
+        self.assertEqual(ShopLedgerEntry.objects.count(), 1)
+
+    def test_wrong_receiving_address_or_nonstandard_usdt_has_no_effect(self):
+        request = submit_recharge(self.owner, tx_id=self.txid)
+        event = self.observe_transfer()
+        TronTransferEvent.objects.filter(pk=event.pk).update(to_address=hex_to_address(SENDER_HEX))
+        with self.assertRaisesRegex(RechargeError, "无法匹配"):
+            confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        TronTransferEvent.objects.filter(pk=event.pk).update(
+            to_address=self.address.address, currency="USDT", contract_address=hex_to_address(SENDER_HEX),
+        )
+        with self.assertRaisesRegex(RechargeError, "无法匹配"):
+            confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        self.assertFalse(ShopLedgerEntry.objects.exists())
+
+    def test_shop_history_protects_delete_and_confirm_write_rolls_back_balance(self):
+        request = submit_recharge(self.owner, tx_id=self.txid)
+        self.observe_transfer()
+        ShopReceivingAddress.objects.filter(pk=self.receiving.pk).update(enabled=False)
+        with patch.object(ShopRechargeRequest, "save", side_effect=RuntimeError("failed to save review")):
+            with self.assertRaisesRegex(RuntimeError, "failed to save review"):
+                confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        request.refresh_from_db()
+        self.assertEqual(request.status, ShopRechargeRequest.Status.PENDING)
+        self.assertEqual(shop_summary(self.owner).trx_balance_sun, 0)
+        self.assertFalse(ShopLedgerEntry.objects.exists())
+        with self.assertRaisesRegex(RechargeError, "尚未开放"):
+            submit_recharge(self.owner, tx_id="b1" * 32)
+        confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        response = APIClient().delete(f"/api/bots/{self.bot.pk}/")
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(TelegramBot.objects.filter(pk=self.bot.pk).exists())
+        self.assertEqual(shop_summary(self.owner).trx_balance_sun, 1_000_000)
+
+    def test_disabled_tron_monitor_closes_new_claims_without_losing_open_claim(self):
+        request = submit_recharge(self.owner, tx_id=self.txid)
+        event = self.observe_transfer()
+        TronAddress.objects.filter(pk=self.address.pk).update(enabled=False)
+        with self.assertRaisesRegex(RechargeError, "尚未开放"):
+            submit_recharge(self.owner, tx_id="b1" * 32)
+        self.assertEqual(submit_recharge(self.owner, tx_id=self.txid).pk, request.pk)
+        credited = confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        self.assertEqual(credited.event_id, event.pk)
+
+    def test_rejected_request_is_idempotent_and_cannot_be_credited(self):
+        request = submit_recharge(self.owner, tx_id=self.txid)
+        rejected = reject_recharge(request.pk, reviewed_by=self.admin)
+        replay = reject_recharge(request.pk, reviewed_by=self.admin)
+        self.assertEqual(rejected.status, ShopRechargeRequest.Status.REJECTED)
+        self.assertEqual(rejected.reviewed_at, replay.reviewed_at)
+        self.observe_transfer()
+        with self.assertRaisesRegex(RechargeError, "已结束审核"):
+            confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        self.assertFalse(ShopLedgerEntry.objects.exists())
