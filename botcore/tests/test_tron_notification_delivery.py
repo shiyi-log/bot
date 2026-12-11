@@ -310,11 +310,12 @@ class TronNotificationDeliveryTests(TransactionTestCase):
             call_command("deliver_tron_notifications", "--once", stdout=StringIO())
         delivery.assert_not_called()
 
-    def test_once_runs_one_batch_and_logs_only_counts(self):
+    def test_once_logs_batch_counts_and_sanitized_send_failure(self):
         notification = self.enqueue()
         remark = "仅投递给订阅者的测试备注"
         TronSubscription.objects.filter(pk=self.subscription.pk).update(remark=remark)
         output = StringIO()
+        errors = StringIO()
         self.transport.send_message.side_effect = HTTPError(
             f"https://api.example.test/bot{self.token}", 502, "private response", None, None,
         )
@@ -323,12 +324,39 @@ class TronNotificationDeliveryTests(TransactionTestCase):
             patch("botcore.bot.tron_notification_delivery.get_tron_store", return_value=self.store),
             patch("botcore.bot.tron_notification_delivery.TelegramBotAPITransport", return_value=self.transport),
         ):
-            call_command("deliver_tron_notifications", "--once", stdout=output)
-        logged = output.getvalue()
-        self.assertIn("信息 [Telegram] 本批 TRON 通知投递已结束。", logged)
-        self.assertIn("已安排重试=1", logged)
-        for value in (self.token, str(self.user.telegram_id), "private response", self.notice(notification)["text"], remark):
-            self.assertNotIn(value, logged)
+            call_command("deliver_tron_notifications", "--once", stdout=output, stderr=errors)
+        self.assertIn("信息 [Telegram] 本批 TRON 通知投递已结束。", output.getvalue())
+        self.assertIn("已安排重试=1", output.getvalue())
+        self.assertIn("警告 [Telegram] Telegram 通知发送失败。", errors.getvalue())
+        self.assertIn(f"通知编号={notification}", errors.getvalue())
+        self.assertIn("结果=安排重试", errors.getvalue())
+        self.assertIn("HTTP 状态码=502", errors.getvalue())
+        for value in (
+            self.token, str(self.user.telegram_id), "private response", "https://api.example.test/",
+            self.notice(notification)["text"], remark,
+        ):
+            self.assertNotIn(value, output.getvalue() + errors.getvalue())
+
+    def test_send_logs_throttle_retry_warnings_and_record_each_terminal_rejection(self):
+        self.enqueue()
+        self.enqueue(source_id=2)
+        emit = Mock()
+        self.delivery = TronNotificationDelivery(self.factory, store=self.store, emit=emit)
+        self.transport.send_message.side_effect = TimeoutError("private response")
+        self.assertEqual(self.deliver()["retried"], 2)
+        emit.assert_called_once()
+        self.assertEqual(emit.call_args.args[:2], ("WARNING", "tron.delivery_send_failed"))
+        self.assertEqual(emit.call_args.kwargs["error_type"], "TimeoutError")
+
+        emit.reset_mock()
+        self.now += timedelta(seconds=30)
+        self.transport.send_message.side_effect = TelegramReplyRejected(403)
+        self.assertEqual(self.deliver()["failed"], 2)
+        self.assertEqual(emit.call_count, 2)
+        for event in emit.call_args_list:
+            self.assertEqual(event.args[:2], ("ERROR", "tron.delivery_send_failed"))
+            self.assertEqual(event.kwargs["http_status"], 403)
+            self.assertEqual(event.kwargs["outcome"], "failed")
 
     def test_once_reports_unavailable_redis_without_revealing_connection_details(self):
         with (

@@ -33,7 +33,7 @@
 
 从 Fuwu 下载的发行归档可在解压目录运行 `uv sync --locked` 和 `uv run python manage.py check`。部署时由静态站点托管 `frontend-dist/`，并将同源 `/api` 转发到 Django。
 
-首次运行时按 [`.env.example`](.env.example) 配置 `.env`。新环境可运行两次 `openssl rand -hex 32`，将两个值分别填入 `SECRET_KEY` 和 `CONFIG_ENCRYPTION_KEY`。Django 默认关闭 `DEBUG`，生产环境使用 `DEBUG=0`。本机回环启动时，可用 `DEBUG=1` 由 Django 开发服务器提供管理后台静态文件，并启用客服设置和数据库连接设置的免登录调试模式。
+首次运行时按 [`.env.example`](.env.example) 配置 `.env`。新环境可运行两次 `openssl rand -hex 32`，将两个值分别填入 `SECRET_KEY` 和 `CONFIG_ENCRYPTION_KEY`。Django 默认关闭 `DEBUG`。独立生产部署设置 `DJANGO_ENV=production` 和 `DEBUG=0`，启动检查会拒绝生产环境启用调试。本机回环启动时，可用 `DEBUG=1` 由 Django 开发服务器提供管理后台静态文件，并启用客服设置和数据库连接设置的免登录调试模式。
 
 在 Git 检出的仓库根目录运行以下命令，或在 PyCharm 中以普通 Run 运行 `run.py`，脚本参数留空。启动器先完成数据库迁移，再启动 Django 和 Vite。两个服务均绑定回环地址时，Telegram 轮询监督进程也会在同一个控制台启动，并恢复已启用且有可用令牌的机器人轮询。
 
@@ -158,6 +158,8 @@ uv run python manage.py import_tron_redis
 ```
 
 持久记录无自动过期。部署使用带持久卷和备份的私有 Redis，凭据留在环境变量或配置文件中。数据恢复使用与 SQLite 配置相配的 Redis 备份。Redis 未初始化或不可用时，扫块器和通知进程等待或报错，游标不会推进。 [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+
+需要减少通知历史占用时，备份对应的 Redis 命名空间后，可手动运行 `uv run python manage.py prune_tron_notifications --days 30`。命令从已初始化的持久库清理超过保留期的已结束通知及过期机器人退避，保留待发通知、通知去重索引及链上历史。 [保留和恢复规则](docs/backend-api.md#tron-redis-storage)
 
 `REDIS_URL` 对应的仪表盘统计缓存 10 秒，监控地址缓存 60 秒。监控地址缓存可用 `uv run python manage.py warm_tron_address_cache` 手动重建。扫块时实时读取数据库中的有效地址及订阅设置，并将每块的游标、命中记录和待发通知一并提交到 Redis。
 

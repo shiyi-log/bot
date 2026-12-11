@@ -21,6 +21,8 @@ load_dotenv(BASE_DIR / ".env", override=False)
 _connection_dotenv = {name: os.environ.pop(name, "") for name, value in _connection_env.items() if value is None}
 
 DEBUG = os.getenv("DEBUG", "0") == "1"
+if DEBUG and os.getenv("DJANGO_ENV", "").strip().casefold() == "production":
+    raise ImproperlyConfigured("DJANGO_ENV=production 时必须关闭 DEBUG。")
 BOT_LOCAL_SUPPORT_SETTINGS = os.getenv("BOT_LOCAL_SUPPORT_SETTINGS") == "1"
 SECRET_KEY = os.getenv("SECRET_KEY", "")
 CONFIG_ENCRYPTION_KEY = os.getenv("CONFIG_ENCRYPTION_KEY", "")

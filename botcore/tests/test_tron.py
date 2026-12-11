@@ -329,9 +329,15 @@ class TronConfigurationTests(APITestCase):
 class TronProviderTests(SimpleTestCase):
     def test_parse_api_keys_accepts_common_separators_and_deduplicates(self):
         self.assertEqual(
-            parse_tron_api_keys(" alpha\nbeta,alpha； gamma; beta "),
-            ["alpha", "beta", "gamma"],
+            parse_tron_api_keys(" alpha\nbeta,alpha； gamma; beta，delta\talpha "),
+            ["alpha", "beta", "gamma", "delta"],
         )
+
+    def test_parse_api_keys_handles_single_key_and_blank_input(self):
+        self.assertEqual(parse_tron_api_keys("  alpha  "), ["alpha"])
+        for raw in (None, "", " \n\t ", " ,;，； "):
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_tron_api_keys(raw), [])
 
     def test_get_and_post_rotate_keys_and_retry_after_401(self):
         provider = TronGridProvider("https://api.trongrid.io", "first\nsecond")

@@ -8,7 +8,9 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections
 
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
-from botcore.runtime_logging import RuntimeWarningLimiter, elapsed_ms, format_runtime_event, write_runtime_event
+from botcore.runtime_logging import (
+    RuntimeLogValue, RuntimeWarningLimiter, elapsed_ms, format_runtime_event, write_runtime_event,
+)
 from botcore.tron.redis_store import TronRedisUnavailable
 
 LOG_COMPONENT = "botcore.telegram"
@@ -21,6 +23,9 @@ class Command(BaseCommand):
     def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument("--once", action="store_true", help="Process one due batch and exit.")
 
+    def _event(self, level: str, event: str, message: str, **fields: RuntimeLogValue) -> None:
+        write_runtime_event(self.stderr, LOG_COMPONENT, level, event, message, **fields)
+
     def handle(self, *args, once: bool, verbosity: int, **options) -> None:
         if os.getenv("ENABLE_TELEGRAM_NETWORK") != "1":
             raise CommandError(format_runtime_event(
@@ -28,7 +33,7 @@ class Command(BaseCommand):
                 "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
             ))
 
-        delivery = TronNotificationDelivery()
+        delivery = TronNotificationDelivery(emit=self._event)
         stop = threading.Event()
         warnings = RuntimeWarningLimiter()
         previous_handlers = {}

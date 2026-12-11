@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock, call, patch
 
 from django.test import SimpleTestCase, override_settings
-from redis.exceptions import ConnectionError, TimeoutError, WatchError
+from redis.exceptions import AuthenticationError, ConnectionError, NoPermissionError, ResponseError, TimeoutError, WatchError
 
 from botcore.tron.redis_store import TronRedisStore, TronRedisUnavailable, _open_store, get_tron_store
 
@@ -186,6 +186,36 @@ class TronRedisStoreTests(SimpleTestCase):
         with self.assertRaises(TronRedisUnavailable) as result:
             self.store.get("events", 1)
         self.assertNotIn("test-secret", str(result.exception))
+
+    @override_settings(TRON_REDIS_URL="", REDIS_URL="")
+    def test_missing_url_names_both_configuration_sources(self):
+        with self.assertRaisesMessage(TronRedisUnavailable, "TRON_REDIS_URL 或 REDIS_URL"):
+            get_tron_store()
+
+    @override_settings(
+        TRON_REDIS_URL="redis://example.test/0", TRON_REDIS_PREFIX="readiness-test",
+    )
+    @patch("botcore.tron.redis_store.Redis.from_url")
+    def test_lazy_initialization_probe_distinguishes_redacted_failures(self, from_url):
+        _open_store.cache_clear()
+        self.addCleanup(_open_store.cache_clear)
+        from_url.return_value = self.client
+        for failure, expected in (
+            (ConnectionError("synthetic-redis-secret"), "无法连接 TRON Redis"),
+            (TimeoutError("synthetic-redis-secret"), "无法连接 TRON Redis"),
+            (AuthenticationError("synthetic-redis-secret"), "TRON Redis 拒绝访问"),
+            (NoPermissionError("synthetic-redis-secret"), "TRON Redis 拒绝访问"),
+            (ResponseError("synthetic-redis-secret"), "无法读取 TRON Redis"),
+        ):
+            with self.subTest(error=type(failure).__name__):
+                self.client.hget.side_effect = failure
+                with self.assertRaisesMessage(TronRedisUnavailable, expected) as result:
+                    get_tron_store()
+                self.assertNotIn("synthetic-redis-secret", str(result.exception))
+                self.assertTrue(result.exception.__suppress_context__)
+        self.assertEqual(self.client.hget.call_args_list, [
+            call("readiness-test:tron:v1:records:meta", "initialized"),
+        ] * 5)
 
     @override_settings(TRON_REDIS_URL="redis://example.test/0", TRON_REDIS_PREFIX="isolated-test")
     @patch("botcore.tron.redis_store._open_store")
