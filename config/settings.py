@@ -10,6 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env", override=False)
 
 DEBUG = os.getenv("DEBUG", "1") == "1"
+BOT_LOCAL_SUPPORT_SETTINGS = os.getenv("BOT_LOCAL_SUPPORT_SETTINGS") == "1"
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-secret-key")
 CONFIG_ENCRYPTION_KEY = os.getenv("CONFIG_ENCRYPTION_KEY", "")
 if not DEBUG and SECRET_KEY == "dev-only-secret-key":

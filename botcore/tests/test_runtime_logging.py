@@ -96,6 +96,7 @@ case "$3" in
   migrate) echo 'native Django migration'; exit "${MIGRATION_STATUS:-0}" ;;
   runserver)
     printf 'native Django bind=%s\n' "$4"
+    printf 'native Django local_support=%s\n' "$BOT_LOCAL_SUPPORT_SETTINGS"
     trap 'echo django-stopped >> "$CLEANUP_TRACE"; exit' TERM
     touch "$CLEANUP_TRACE.ready"
     for i in {1..70}; do sleep 0.1; done
@@ -166,6 +167,7 @@ esac
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
         self.assertIn("launcher.migration_finished", result.stdout)
         self.assertLess(result.stdout.index("launcher.migration_finished"), result.stdout.index("launcher.bot_starting"))
+        self.assertIn("native Django local_support=1", result.stdout)
         self.assertIn(
             "native Telegram network=1 -u manage.py run_bot --local-launcher --verbosity 1",
             result.stdout.splitlines(),
@@ -179,6 +181,7 @@ esac
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
         self.assertIn("native Django bind=[::1]:2002", result.stdout)
+        self.assertIn("native Django local_support=1", result.stdout)
         self.assertIn("native Telegram network=1 -u manage.py run_bot --local-launcher --verbosity 1", result.stdout)
         self.assertIn("native Vite proxy=http://[::1]:2002", result.stdout)
         self.assertIn("--host ::1 --port 2000", result.stdout)
@@ -187,11 +190,12 @@ esac
         for backend_host, frontend_host in (("0.0.0.0", "127.0.0.1"), ("127.0.0.1", "0.0.0.0")):
             with self.subTest(backend_host=backend_host, frontend_host=frontend_host):
                 Path(f"{self.env['CLEANUP_TRACE']}.ready").unlink(missing_ok=True)
-                self.env.update(BACKEND_HOST=backend_host, FRONTEND_HOST=frontend_host)
+                self.env.update(BACKEND_HOST=backend_host, FRONTEND_HOST=frontend_host, BOT_LOCAL_SUPPORT_SETTINGS="1")
                 result = self._launch()
 
                 self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
                 self.assertIn("INFO launcher launcher.bot_disabled", result.stdout)
+                self.assertIn("native Django local_support=0", result.stdout)
                 self.assertNotIn("native Telegram", result.stdout)
 
 

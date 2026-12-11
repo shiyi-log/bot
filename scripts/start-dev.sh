@@ -130,7 +130,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-"${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" &
+LOOPBACK_WEB=0
+if is_loopback_host "${BACKEND_HOST}" && is_loopback_host "${FRONTEND_HOST}"; then
+  LOOPBACK_WEB=1
+fi
+BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" &
 pids+=("$!")
 services+=(Django)
 runtime_log INFO launcher.backend_starting 'Django 后端地址。' "port=${BACKEND_PORT}" \
@@ -157,7 +161,7 @@ runtime_log INFO launcher.frontend_starting 'Vite 前端地址。' "port=${FRONT
 debug_log launcher.child_started 'Vite 进程已创建。' 'service=Vite' "pid=${pids[1]}" \
   "$(printf 'api_proxy=%q' "http://${proxy_host}:${BACKEND_PORT}")"
 
-if ((WITH_BOT)) || { is_loopback_host "${BACKEND_HOST}" && is_loopback_host "${FRONTEND_HOST}"; }; then
+if ((WITH_BOT || LOOPBACK_WEB)); then
   verbosity=1
   if ((DEBUG_LOGS)); then verbosity=2; fi
   runtime_log INFO launcher.bot_starting '正在启动 Telegram 轮询，日志将显示在本终端。'
