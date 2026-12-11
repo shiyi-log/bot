@@ -109,7 +109,7 @@ class Command(BaseCommand):
                 previous_handlers[signum] = signal.signal(signum, lambda *_: stop_event.set())
         try:
             def report_lock_wait():
-                self._event("WARNING", "bot.supervisor_lock_waiting", "同一个 SQLite 库已有本地轮询进程，正在等待接管。")
+                self._event("WARNING", "bot.supervisor_lock_waiting", "同一个数据库已有本地轮询进程，正在等待接管。")
 
             lock = (
                 local_database_process_lock("polling", stop_event, report_lock_wait)

@@ -879,21 +879,27 @@ class TelegramAccountApiTests(TestCase):
             phone_code_hash="fake-phone-code-hash",
             session_string="fake-session-string",
         )
-        with patch(
-            "botcore.services.telegram_account_login.TelegramLoginAccount.objects.create",
-            side_effect=OperationalError("database is locked"),
-        ), patch(
-            "botcore.services.telegram_accounts.send_login_code",
-            return_value=result,
-        ) as send:
-            response = self.client.post("/api/telegram-accounts/login/start/", {
-                "phone": "+12025550100",
-            }, format="json")
+        errors = (
+            OperationalError("database is locked"),
+            OperationalError(1205, "Lock wait timeout exceeded"),
+            OperationalError(1213, "Deadlock found when trying to get lock"),
+        )
+        for error in errors:
+            with self.subTest(error=error), patch(
+                "botcore.services.telegram_account_login.TelegramLoginAccount.objects.create",
+                side_effect=error,
+            ), patch(
+                "botcore.services.telegram_accounts.send_login_code",
+                return_value=result,
+            ) as send:
+                response = self.client.post("/api/telegram-accounts/login/start/", {
+                    "phone": "+12025550100",
+                }, format="json")
 
-        self.assertEqual(response.status_code, 409)
-        send.assert_not_called()
-        self.assertNotIn("database is locked", str(response.data))
-        self.assert_response_has_no_secrets(response.data)
+                self.assertEqual(response.status_code, 409)
+                send.assert_not_called()
+                self.assertNotIn(error.args[-1], str(response.data))
+                self.assert_response_has_no_secrets(response.data)
 
     def test_start_non_lock_database_error_is_not_disguised_as_conflict(self):
         with patch(

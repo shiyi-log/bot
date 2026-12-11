@@ -31,6 +31,10 @@ def health() -> str | None:
 
 class Runtime:
     def __init__(self, database: Path):
+        if os.getenv("DATABASE_URL", "").strip() or os.getenv("BOT_EXTERNAL_DATABASE_CONFIGURED") == "1":
+            raise RuntimeFailure(
+                "托管在线升级使用 SQLite。请清空托管配置中的 DATABASE_URL，或直接运行 Django 使用 MySQL。"
+            )
         self.env = {
             **os.environ,
             "BOT_DEPLOY_ROOT": str(database.parent.parent),

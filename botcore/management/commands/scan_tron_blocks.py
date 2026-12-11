@@ -69,7 +69,7 @@ class Command(BaseCommand):
         def report_lock_wait():
             write_runtime_event(
                 self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_lock_waiting",
-                "同一个 SQLite 库已有本地扫块器，正在等待接管。",
+                "同一个数据库已有本地扫块器，正在等待接管。",
             )
 
         try:

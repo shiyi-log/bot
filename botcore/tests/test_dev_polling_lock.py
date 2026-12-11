@@ -39,7 +39,7 @@ with patch("botcore.bot.polling.BotPolling.supervise", new=fake_supervise):
 
 
 class LauncherPollingLockTests(TestCase):
-    lock_warning = "警告 [Telegram] 同一个 SQLite 库已有本地轮询进程，正在等待接管。"
+    lock_warning = "警告 [Telegram] 同一个数据库已有本地轮询进程，正在等待接管。"
 
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -54,6 +54,7 @@ class LauncherPollingLockTests(TestCase):
         env = {
             **os.environ,
             "DJANGO_SETTINGS_MODULE": "config.settings",
+            "DATABASE_URL": "",
             "SQLITE_NAME": str(database),
             "ENABLE_TELEGRAM_NETWORK": "1",
             "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0",

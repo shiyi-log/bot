@@ -20,7 +20,7 @@
 
 ## 技术栈
 
-- 后端：Python 3.11+、Django 5.2、Django REST Framework 3.18、django-filter、SQLite（默认数据库）
+- 后端：Python 3.11+、Django 5.2、Django REST Framework 3.18、django-filter、SQLite（默认）或 MySQL
 - Telegram：Telegram Bot API（自研只读 HTTP transport）、Telethon 1.43+（个人账号登录，独立开关控制）
 - TRON：TRONGrid HTTP API，只读查询账户余额、Energy/Bandwidth 资源、交易和区块事件；使用 Python 标准库 `urllib`，不执行签名、转账、授权或支付
 - 安全与配置：`cryptography`/Fernet 加密机器人令牌和 Telegram 账号敏感字段，`python-dotenv` 加载本地环境变量
@@ -47,7 +47,7 @@ python3 run.py
 python3 run.py --with-bot
 ```
 
-无参数启动和 `--with-bot` 共用按 SQLite 数据库绝对路径区分的进程锁。同一个库已有启动器负责轮询时，后启动的进程在控制台提示一次并等待。原持有进程退出后，等候进程可以接管。同一个库的轮询只选本地启动器或独立 `run_bot` 其中一种入口。独立命令在本地启动器的锁范围之外。
+无参数启动和 `--with-bot` 共用按数据库区分的本机进程锁。同一个库已有启动器负责轮询时，后启动的进程在控制台提示一次并等待。原持有进程退出后，等候进程可以接管。同一个库的轮询只选本地启动器或独立 `run_bot` 其中一种入口。独立命令在本地启动器的锁范围之外。
 
 ### 自动启动 TRON 扫块器
 
@@ -57,7 +57,7 @@ python3 run.py --with-bot
 ENABLE_TRON_NETWORK=1 python3 run.py
 ```
 
-扫块器使用「运行设置」中保存的 TRON API Key，或读取该设置指定的环境变量。缺少 Key 或扫块失败时，后台进程等待 15 秒后重新读取配置并重试。使用同一 SQLite 库的本地启动器之间只运行一份扫块任务。退出启动器时，正在处理的区块完成后会停止扫块，下次从保存的游标继续。对同一个库，选择自动启动或独立运行 `scan_tron_blocks` 其中一种方式。
+扫块器使用「运行设置」中保存的 TRON API Key，或读取该设置指定的环境变量。缺少 Key 或扫块失败时，后台进程等待 15 秒后重新读取配置并重试。使用同一数据库的本地启动器之间只运行一份扫块任务。退出启动器时，正在处理的区块完成后会停止扫块，下次从保存的游标继续。对同一个库，选择自动启动或独立运行 `scan_tron_blocks` 其中一种方式。
 
 扫块器从保存的游标按高度逐块提交。扫到本次读取的确认高度后，立即查询新的链头并继续追块。当前所有已确认区块都已处理时，等 3 秒再探测新区块。「运行设置」的地址轮询间隔用于 `monitor_tron`。
 
@@ -80,6 +80,46 @@ pnpm --filter @vben/web-antd dev --host 127.0.0.1
 ```
 
 手动启动时访问 `http://127.0.0.1:2000/`。如果手动更改了 Django 监听地址，启动 Vite 时设置 `BOT_DEV_BACKEND_URL` 为对应的后端 URL。
+
+### MySQL 配置
+
+本地启动器和独立 Django 部署支持 MySQL 8.4。准备使用 InnoDB、`utf8mb4` 字符集且启用严格 SQL 模式的数据库，将 `DATABASE_URL` 写入本地 `.env`。数据库账户需能在该库执行 Django 迁移。未配置 `DATABASE_URL` 时使用 SQLite。 [Django 数据库文档](https://docs.djangoproject.com/en/5.2/ref/databases/#mysql-notes)
+
+```dotenv
+DATABASE_URL=mysql://bot:replace-with-url-encoded-password@127.0.0.1:3306/bot
+```
+
+用户名或密码含 `@`、`#`、`/` 等 URL 保留字符时，先进行百分号编码。安装 `mysqlclient` 需要编译工具、MySQL 客户端开发库及 `pkg-config`。 [mysqlclient 安装说明](https://pypi.org/project/mysqlclient/)
+
+```bash
+uv sync --locked --extra mysql
+uv run --no-sync python manage.py migrate
+uv run --no-sync python run.py
+```
+
+全新 Redis 命名空间按下文运行 `import_tron_redis` 初始化。Fuwu 托管容器的在线升级与回退使用 [SQLite 快照流程](docs/managed-deployment.md)。
+
+#### 将已有 SQLite 实例迁到 MySQL
+
+停止服务并备份 SQLite。使用同一套凭据加密设置及原有 `TRON_REDIS_PREFIX`，使已保存的凭据可解密，扫块继续使用原 Redis 游标。SQLite 使用自动生成的前缀时，可先读取当前值，再把它显式写入 `.env`。
+
+```bash
+DATABASE_URL='' uv run --no-sync python manage.py shell -c 'from django.conf import settings; print(settings.TRON_REDIS_PREFIX)'
+```
+
+在 MySQL 配置生效且目标库为空的情况下，执行以下命令复制业务数据。导出文件包含业务配置，放在权限受限的目录中。`SQLITE_NAME` 可指定备份后的 SQLite 副本。
+
+```bash
+umask 077
+transfer_dir=$(mktemp -d)
+DATABASE_URL='' uv run --no-sync python manage.py migrate
+DATABASE_URL='' uv run --no-sync python manage.py dumpdata --all --natural-foreign \
+  --exclude contenttypes --exclude auth.permission --output "$transfer_dir/bot.json"
+uv run --no-sync python manage.py migrate
+uv run --no-sync python manage.py loaddata "$transfer_dir/bot.json"
+```
+
+核对机器人、地址、订阅和原 Redis 游标后启动服务。确认备份可恢复后，按本地凭据文件的保管方式处理导出文件。
 
 ### Redis 存储与缓存
 

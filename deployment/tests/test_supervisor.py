@@ -186,6 +186,18 @@ class SupervisorTests(unittest.TestCase):
 
 
 class RuntimeWorkerTests(unittest.TestCase):
+    def test_external_database_configuration_is_rejected_without_logging_the_url(self):
+        password = "synthetic-test-password"
+        for options in (
+            {"DATABASE_URL": f"mysql://bot:{password}@database.example.test/bot"},
+            {"BOT_EXTERNAL_DATABASE_CONFIGURED": "1"},
+        ):
+            with self.subTest(source=next(iter(options))), patch.dict("os.environ", options, clear=True):
+                with self.assertRaisesRegex(RuntimeFailure, "托管在线升级使用 SQLite") as result:
+                    Runtime(Path("/bot/data/db.sqlite3"))
+
+                self.assertNotIn(password, str(result.exception))
+
     def test_disabled_network_never_starts_background_commands(self):
         for network_settings in ({}, {"ENABLE_TRON_NETWORK": "0"}):
             with (

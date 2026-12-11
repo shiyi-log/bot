@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from django.core.management import CommandError, call_command
 from django.db import connection
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -25,7 +25,7 @@ from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.redis_store import TronRedisUnavailable
 
 
-class TronNotificationDeliveryTests(TestCase):
+class TronNotificationDeliveryTests(TransactionTestCase):
     def setUp(self):
         self.now = timezone.now()
         self.enterContext(patch("botcore.bot.tron_notification_delivery.timezone.now", side_effect=lambda: self.now))

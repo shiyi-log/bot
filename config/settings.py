@@ -6,6 +6,8 @@ from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from botcore.runtime_logging.django import LOGGING
+from config.database import database_settings
+from config.database_identity import database_identity
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env", override=False)
@@ -56,15 +58,15 @@ TEMPLATES = [{
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
-sqlite_name = os.getenv("SQLITE_NAME", "db.sqlite3")
-DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / sqlite_name}}
+DATABASES = {"default": database_settings(
+    BASE_DIR, os.getenv("SQLITE_NAME", "db.sqlite3"), os.getenv("DATABASE_URL", ""),
+)}
 
 redis_url = os.getenv("REDIS_URL", "").strip()
 TRON_REDIS_URL = os.getenv("TRON_REDIS_URL", "").strip() or redis_url
-_tron_database_identity = str(DATABASES["default"]["NAME"].resolve())
 TRON_REDIS_PREFIX = (
     os.getenv("TRON_REDIS_PREFIX", "").strip()
-    or f"telegram-tron-bot:{sha256(_tron_database_identity.encode()).hexdigest()[:16]}"
+    or f"telegram-tron-bot:{sha256(database_identity(DATABASES['default'])).hexdigest()[:16]}"
 )
 CACHES = {
     "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},

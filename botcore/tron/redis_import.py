@@ -24,7 +24,7 @@ def _json_record(record: dict) -> dict:
 
 
 def _read_legacy_records() -> dict[str, list[dict]]:
-    """读取同一数据库快照，保留历史编号、去重键和现有发送租约。"""
+    """从已停写的 SQL 库读取历史编号、去重键和现有发送租约。"""
     with transaction.atomic():
         return {
             "cursor": list(TronBlockCursor.objects.values("network", "next_block", "last_scanned_block", "updated_at")),

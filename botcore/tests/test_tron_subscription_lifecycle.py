@@ -117,8 +117,13 @@ class TronSubscriptionMigrationTests(TransactionTestCase):
         executor.migrate(targets)
         return MigrationExecutor(connection).loader.project_state(targets).apps
 
+    @staticmethod
+    def restore_latest_schema():
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
     def test_upgrade_preserves_existing_address_and_cursor(self):
-        self.addCleanup(self.migrate, "0019_private_support")
+        self.addCleanup(self.restore_latest_schema)
         before = self.migrate("0017_operation_logs")
         Address = before.get_model("botcore", "TronAddress")
         Cursor = before.get_model("botcore", "TronBlockCursor")
@@ -136,7 +141,7 @@ class TronSubscriptionMigrationTests(TransactionTestCase):
         self.assertFalse(after.get_model("botcore", "TronSubscription").objects.exists())
 
     def test_private_support_upgrade_preserves_existing_bot_and_user(self):
-        self.addCleanup(self.migrate, "0019_private_support")
+        self.addCleanup(self.restore_latest_schema)
         before = self.migrate("0018_tron_subscriptions")
         bot = before.get_model("botcore", "TelegramBot").objects.create(
             name="原有机器人", enabled=True, telegram_id=456,
@@ -209,11 +214,15 @@ class TronSubscriptionConcurrencyTests(TransactionTestCase):
         user = TelegramUser.objects.create(telegram_id=123)
         collect = Collector.collect
         preview = TronAddressAdmin.get_deleted_objects
+        mysql = connection.vendor == "mysql"
 
         def submit_subscription(address_id):
             try:
                 with connections["default"].cursor() as cursor:
-                    cursor.execute("PRAGMA busy_timeout = 100")
+                    if mysql:
+                        cursor.execute("SET SESSION innodb_lock_wait_timeout = 1")
+                    else:
+                        cursor.execute("PRAGMA busy_timeout = 100")
                 TronSubscription.objects.create(bot=bot, telegram_bot_id=456, user=user, address_id=address_id)
             finally:
                 connections.close_all()
@@ -221,8 +230,12 @@ class TronSubscriptionConcurrencyTests(TransactionTestCase):
         def try_concurrent_subscription(address_id):
             interleaved.append(address_id)
             future = executor.submit(submit_subscription, address_id)
-            with self.assertRaisesRegex(OperationalError, "locked"):
+            with self.assertRaises(OperationalError) as error:
                 future.result(timeout=5)
+            if mysql:
+                self.assertEqual(error.exception.args[0], 1205)
+            else:
+                self.assertIn("locked", str(error.exception))
 
         def collect_with_competing_writer(collector, objects, *args, **kwargs):
             collect(collector, objects, *args, **kwargs)

@@ -2,6 +2,8 @@
 
 Docker 托管进程从 Fuwu 安装 Bot 的 Python 发行包及随包的 Vben 静态站点。它使用 Docker 数据卷保存程序版本、SQLite、备份和最近一次切换任务。Docker 镜像同时构建并保留一份 Vben 版本管理模块，从而支持 `0.8.1` 等尚未内置该模块的发行版。
 
+MySQL 部署使用 Django 标准进程并单独管理数据库备份。使用 Docker 托管在线升级和回退时，应用数据库使用 SQLite，Compose 环境中的 `DATABASE_URL` 需留空。若独立启动用的 `.env` 配置了 MySQL，可通过 `docker compose --env-file` 为托管实例指定单独的环境文件。 [独立部署 MySQL 配置](../README.md#mysql-配置)
+
 ## 启动本地实例
 
 1. 在仓库根目录的 `.env` 设置并保留 `BOT_SECRET_KEY`。新实例可用 `openssl rand -hex 32` 生成。已有数据库使用原实例的 `SECRET_KEY` 和 `CONFIG_ENCRYPTION_KEY`，保证加密字段可解密。

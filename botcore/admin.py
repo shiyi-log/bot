@@ -61,6 +61,13 @@ class TronAddressAdmin(admin.ModelAdmin):
             reserve_sqlite_write(TronAddress.objects.filter(pk__isnull=True), "enabled")
             return super().delete_view(request, object_id, extra_context)
 
+    def get_deleted_objects(self, objs, request):
+        if connection.vendor == "mysql" and request.method == "POST" and connection.in_atomic_block:
+            # Django 在单条删除事务内先预览关联记录。先锁地址，防止新订阅逃过该预览。
+            addresses = self.get_queryset(request).filter(pk__in=[obj.pk for obj in objs])
+            list(addresses.order_by("pk").select_for_update().values_list("pk", flat=True))
+        return super().get_deleted_objects(objs, request)
+
     def delete_model(self, request, obj):
         delete_managed_addresses(self.get_queryset(request).filter(pk=obj.pk))
 
