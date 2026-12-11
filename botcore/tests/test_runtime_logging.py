@@ -260,11 +260,20 @@ class TronCommandLoggingTests(DjangoTestCase):
         )
         self.assertEqual(response.status_code, 200)
 
-    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "0"})
     @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
     @patch("botcore.management.commands.scan_tron_blocks.local_database_process_lock")
-    def test_local_scanner_skips_network_and_lock_when_disabled(self, lock, configure):
-        call_command("scan_tron_blocks", "--local-launcher", stdout=StringIO())
+    def test_local_scanner_reports_disabled_without_opening_network_or_lock(self, lock, configure):
+        self._set_scanner_output(False)
+        for env in ({}, {"ENABLE_TRON_NETWORK": "0"}):
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                stdout = StringIO()
+                call_command("scan_tron_blocks", "--local-launcher", stdout=stdout)
+
+                lines = stdout.getvalue().splitlines()
+                self.assertEqual(len(lines), 1)
+                self.assertIn("INFO botcore.tron tron.scan_disabled", lines[0])
+                self.assertIn("TRON 网络访问未开启", lines[0])
+                self.assertIn("ENABLE_TRON_NETWORK=1", lines[0])
         lock.assert_not_called()
         configure.assert_not_called()
 

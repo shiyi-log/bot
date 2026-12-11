@@ -124,6 +124,11 @@ class Runtime:
                 print("TRON 监控地址缓存预热失败，继续启动后台进程。", flush=True)
         self.worker_release = release
         self.worker_commands = self._worker_commands(release)
+        if "scan_tron_blocks" not in self.worker_commands:
+            print(
+                "tron.scan_disabled TRON 网络未启用，扫块器未启动。设置 ENABLE_TRON_NETWORK=1 后重新创建容器。",
+                flush=True,
+            )
         self.maintain_workers()
 
     def maintain_workers(self) -> None:
