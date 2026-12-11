@@ -1,4 +1,4 @@
-"""将确认的 TRON 区块结果和游标原子写入 Redis。"""
+"""将 TRON 区块结果和游标原子写入 Redis。"""
 
 from collections.abc import Callable
 from datetime import datetime
@@ -25,6 +25,9 @@ from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable, get_tron_store
 from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, load_scan_cursor
 from botcore.tron.subscriptions import eligible_addresses
+
+
+DEFAULT_CONFIRMATIONS = 0
 
 
 def _block_timestamp(block: dict[str, Any]) -> datetime | None:
@@ -114,14 +117,14 @@ def _permission_update_state(value: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def scan_blocks(
-    provider: TronBlockProvider, *, confirmations: int = 20, batch_size: int | None = None,
+    provider: TronBlockProvider, *, confirmations: int = DEFAULT_CONFIRMATIONS, batch_size: int | None = None,
     should_stop: Callable[[], bool] | None = None,
     store: TronRedisStore | None = None,
     on_block_committed: Callable[[int, int], None] | None = None,
 ) -> dict[str, int]:
     """使用 provider 读取链头和区块，扫到本次链头减去 confirmations 的高度（含）。
 
-    confirmations 最低为零。目标高度为负时返回链头及全零计数。
+    confirmations 默认和最小值均为零，直接扫到本次链头。目标高度为负时返回链头及全零计数。
     已有游标时从 next_block 续扫，首次扫描从目标高度开始。省略 store 时使用配置的 TRON Redis 持久存储。
     batch_size 限制本次成功提交的区块数，整数值最低为一，None 表示只受目标高度和停止信号约束。
     should_stop 返回真时停止取下一块。on_block_committed 在每块提交后接收该区块高度和本次目标高度。

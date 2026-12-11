@@ -9,7 +9,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from time import monotonic
+from datetime import UTC
+from email.utils import parsedate_to_datetime
+from math import ceil, isfinite
+from random import randint
+from time import monotonic, time
 from typing import Any, Protocol
 
 from botcore.models import BotSettings
@@ -18,6 +22,10 @@ from botcore.tron.normalization import normalize_account_permission_state, norma
 DEFAULT_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 ADDRESS_LOOKUP_TIMEOUT = 30
 ADDRESS_HISTORY_LIMIT = 20
+_KEY_REJECTION_SECONDS = 60
+_INITIAL_BACKOFF_SECONDS = 30
+_MAX_BACKOFF_SECONDS = 300
+_MAX_RETRY_SLEEP_SECONDS = 86400
 _BLOCK_ID = re.compile(r"[0-9a-fA-F]{64}")
 # 扫描后还要把 number + 1 保存到有符号 64 位的游标字段。
 _MAX_SCANNABLE_BLOCK = (1 << 63) - 2
@@ -61,6 +69,30 @@ class TronBlockProvider(Protocol):
 
 class TronConfigurationError(Exception):
     """The runtime settings prevent this TRON operation."""
+
+
+class TronRateLimited(urllib.error.HTTPError):
+    """携带下一次等待时间，省略上游地址及响应内容。"""
+
+    def __init__(self, retry_after: int, *, status: int = 429) -> None:
+        self.retry_after = retry_after
+        super().__init__("", status, "TRON API rate limited", None, None)
+
+
+def _retry_after_seconds(value: str | None) -> float | None:
+    if not value:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        seconds = float(value)
+        return max(1.0, seconds) if isfinite(seconds) else None
+    try:
+        retry_at = parsedate_to_datetime(value)
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=UTC)
+        return max(1.0, retry_at.timestamp() - time())
+    except (ValueError, OverflowError):
+        return None
 
 
 def parse_tron_api_keys(raw: str | None) -> list[str]:
@@ -156,6 +188,20 @@ class TronGridProvider:
         self.api_keys = parse_tron_api_keys(api_key)
         self.usdt_contract = usdt_contract.strip() or DEFAULT_USDT_CONTRACT
         self._key_index = 0
+        self._rejected_until: dict[str, float] = {}
+        self._rate_limited_until = 0.0
+        self._rate_limit_status = 429
+        self._backoff_ceiling = _INITIAL_BACKOFF_SECONDS
+
+    def _defer_requests(self, status: int, seconds: float | None) -> TronRateLimited:
+        if seconds is None:
+            ceiling = self._backoff_ceiling
+            seconds = randint(ceiling // 2, ceiling)
+            self._backoff_ceiling = min(ceiling * 2, _MAX_BACKOFF_SECONDS)
+        self._rate_limited_until = monotonic() + seconds
+        self._rate_limit_status = status
+        # 单次等待保留合理上限，较长的服务端冷却仍由已记录的截止时间约束。
+        return TronRateLimited(ceil(min(seconds, _MAX_RETRY_SLEEP_SECONDS)), status=status)
 
     def _get(
         self, path: str, params: dict[str, str] | None = None, *, deadline: float | None = None,
@@ -170,24 +216,42 @@ class TronGridProvider:
     ) -> dict[str, Any]:
         keys = self.api_keys or [""]
         start = self._key_index % len(keys)
-        self._key_index += 1
         for offset in range(len(keys)):
-            timeout = min(20, deadline - monotonic()) if deadline is not None else 20
+            now = monotonic()
+            timeout = min(20, deadline - now) if deadline is not None else 20
             if timeout <= 0:
                 raise TimeoutError("TRON address lookup timed out")
-            key = keys[(start + offset) % len(keys)]
-            headers = {"TRON-PRO-API-KEY": key} if key else {}
-            if data is not None:
-                headers["Content-Type"] = "application/json"
+            wait = self._rate_limited_until - now
+            if wait > 0:
+                raise TronRateLimited(ceil(min(wait, _MAX_RETRY_SLEEP_SECONDS)), status=self._rate_limit_status)
+            index = (start + offset) % len(keys)
+            key = keys[index]
+            if self._rejected_until.get(key, 0) > now:
+                continue
+            self._key_index = (index + 1) % len(keys)
+            headers = {"Content-Type": "application/json"} if data is not None else {}
             request = urllib.request.Request(url, data=data, headers=headers)
+            if key:
+                # 密钥只随初始请求发送，避免标准库复制到重定向请求。
+                request.add_unredirected_header("TRON-PRO-API-KEY", key)
             try:
                 with urllib.request.urlopen(request, timeout=timeout) as response:
-                    return json.load(response)
+                    result = json.load(response)
             except urllib.error.HTTPError as exc:
-                if exc.code == 401 and offset < len(keys) - 1:
+                if exc.code == 401:
+                    self._rejected_until[key] = monotonic() + _KEY_REJECTION_SECONDS
+                    exc.close()
                     continue
+                if exc.code in (403, 429):
+                    delay = _retry_after_seconds(exc.headers.get("Retry-After") if exc.headers is not None else None)
+                    if exc.code == 429 or delay is not None:
+                        # 限流可能由账号共享，在退避结束前停用当前客户端的全部密钥。
+                        exc.close()
+                        raise self._defer_requests(exc.code, delay) from None
                 raise
-        raise RuntimeError("TRON API request failed")
+            self._backoff_ceiling = _INITIAL_BACKOFF_SECONDS
+            return result
+        raise urllib.error.HTTPError("", 401, "TRON API credentials rejected", None, None)
 
     def get_snapshot(self, address: str) -> TronSnapshot:
         account = self._get(f"/v1/accounts/{address}")
