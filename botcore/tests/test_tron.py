@@ -28,6 +28,7 @@ from botcore.tron.providers import (
     parse_tron_api_keys,
 )
 from botcore.tron.redis_store import TronRedisUnavailable
+from botcore.tron.scan_cursor import load_scan_cursor
 from botcore.tron.scanner import parse_block_alerts, parse_block_transfers, scan_blocks
 from botcore.tron.subscriptions import update_managed_address
 
@@ -569,6 +570,7 @@ class TronBlockScannerTests(TransactionTestCase):
                     scan_blocks(provider, confirmations=2)
                 self.assertEqual(self.cursor()["next_block"], 103)
                 self.assertEqual(self.cursor()["last_scanned_block"], 0)
+                self.assertTrue(self.store.get("meta", "initialized")["mainnet_cursor_established"])
 
                 provider.latest = 107
                 result = scan_blocks(provider, confirmations=2)
@@ -615,6 +617,7 @@ class TronBlockScannerTests(TransactionTestCase):
         provider = FakeBlockProvider()
         with self.assertRaises(TimeoutError):
             scan_blocks(provider, confirmations=0)
+        self.assertTrue(self.store.get("meta", "initialized")["mainnet_cursor_established"])
 
         provider.latest = 2
         result = scan_blocks(provider, confirmations=0)
@@ -634,6 +637,31 @@ class TronBlockScannerTests(TransactionTestCase):
         provider.get_block.assert_not_called()
         self.assertIsNone(self.cursor())
         self.assertFalse(TronBlockCursor.objects.exists())
+
+    def test_upgraded_cursor_is_not_reseeded_when_lost_or_reset(self):
+        for reset in (False, True):
+            with self.subTest(reset=reset):
+                self.store = MemoryTronStore()
+                self.seed_cursor(100, 99)
+                original = self.cursor()
+                provider = Mock()
+                provider.get_latest_block_number.return_value = 101
+                self.assertEqual(scan_blocks(provider, confirmations=2)["scanned"], 0)
+                self.assertEqual(self.cursor(), original)
+                self.assertTrue(self.store.get("meta", "initialized")["mainnet_cursor_established"])
+
+                if reset:
+                    self.seed_cursor(0)
+                else:
+                    self.store.atomic(lambda txn: txn.rows.pop("cursor"))
+                remaining_cursor = self.cursor()
+                provider.get_latest_block_number.return_value = 105
+                with self.assertRaisesMessage(TronRedisUnavailable, "扫块游标丢失或重置"):
+                    scan_blocks(provider, confirmations=2)
+
+                provider.get_block.assert_not_called()
+                self.assertEqual(self.cursor(), remaining_cursor)
+                self.assertFalse(TronBlockCursor.objects.exists())
 
     def test_scan_blocks_advances_cursor_for_empty_blocks(self):
         TronAddress.objects.create(address=VALID_ADDRESS)
@@ -785,6 +813,7 @@ class TronBlockScannerTests(TransactionTestCase):
         previous = {"owner_permission": {"threshold": 1}}
         monitored = TronAddress.objects.create(address=VALID_ADDRESS, permission_snapshot=previous)
         self.seed_cursor(100, 99)
+        load_scan_cursor(self.store, 100)
         owner = "41" + "00" * 20
         block = {"transactions": [{
             "txID": "transfer-and-permissions",

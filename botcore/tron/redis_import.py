@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from botcore.models import TronAddress, TronAlert, TronBlockCursor, TronNotification, TronTransferEvent
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable
+from botcore.tron.scan_cursor import CURSOR_ESTABLISHED, is_scan_cursor_established, verify_established_scan_cursor
 
 
 _COLLECTIONS = (
@@ -45,13 +46,22 @@ def _read_legacy_records() -> dict[str, list[dict]]:
 def import_legacy_tron_records(store: TronRedisStore) -> dict[str, int] | None:
     """在一次 Redis 提交中导入历史并标记就绪。重复执行时复用现有状态。"""
     if store.get("meta", "initialized"):
+        def verify(txn: TronRedisTransaction) -> None:
+            initialized = txn.get("meta", "initialized")
+            if not initialized:
+                raise TronRedisUnavailable("TRON Redis 持久存储尚未初始化。")
+            verify_established_scan_cursor(txn, initialized)
+
+        store.atomic(verify)
         return None
 
     records = _read_legacy_records()
     counts = {name: len(rows) for name, rows in records.items()}
 
     def write(txn: TronRedisTransaction) -> dict[str, int] | None:
-        if txn.get("meta", "initialized"):
+        initialized = txn.get("meta", "initialized")
+        if initialized:
+            verify_established_scan_cursor(txn, initialized)
             return None
         if any(store.records(collection) for collection in _COLLECTIONS):
             raise TronRedisUnavailable("TRON Redis 已有数据但缺少初始化标记，请先检查备份和命名空间。")
@@ -87,7 +97,12 @@ def import_legacy_tron_records(store: TronRedisStore) -> dict[str, int] | None:
                 "generation": address["monitoring_generation"],
                 "snapshot": address["permission_snapshot"],
             })
-        txn.put("meta", "initialized", {"version": 1, "imported_at": timezone.now().isoformat()})
+        txn.put("meta", "initialized", {
+            "version": 1, "imported_at": timezone.now().isoformat(),
+            CURSOR_ESTABLISHED: any(
+                cursor["network"] == "mainnet" and is_scan_cursor_established(cursor) for cursor in records["cursor"]
+            ),
+        })
         return counts
 
     return store.atomic(write)

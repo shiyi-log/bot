@@ -52,6 +52,7 @@ class TronRedisImportTests(TestCase):
         self.assertIn("导入 1 个游标、1 条转账、1 条提醒、1 条通知和 1 条权限记录", output.getvalue())
 
         self.assertEqual(store.get("cursor", "mainnet")["next_block"], 51)
+        self.assertTrue(store.get("meta", "initialized")["mainnet_cursor_established"])
         self.assertEqual(store.get("event_index", "synthetic-transfer:0")["id"], event.id)
         self.assertEqual(store.get("alerts", alert.id)["address_label"], address.label)
         self.assertEqual(store.get("alert_index", f"{address.id}:permission_changed:synthetic-permission:0")["id"], alert.id)
@@ -76,3 +77,32 @@ class TronRedisImportTests(TestCase):
             import_legacy_tron_records(store)
         self.assertIsNone(store.get("meta", "initialized"))
         self.assertEqual(store.get("cursor", "mainnet")["next_block"], 40)
+
+    def test_import_distinguishes_uninitialized_cursor_from_pinned_genesis(self):
+        cursor = TronBlockCursor.objects.create()
+        TronBlockCursor.objects.create(network="other", next_block=41, last_scanned_block=40)
+        for last_scanned_block in (0, -1):
+            with self.subTest(last_scanned_block=last_scanned_block):
+                cursor.last_scanned_block = last_scanned_block
+                cursor.save(update_fields=["last_scanned_block"])
+                store = MemoryTronStore(initialized=False)
+
+                import_legacy_tron_records(store)
+
+                self.assertEqual(store.get("cursor", "mainnet")["next_block"], 0)
+                self.assertEqual(store.get("cursor", "mainnet")["last_scanned_block"], last_scanned_block)
+                self.assertEqual(store.get("meta", "initialized")["mainnet_cursor_established"], last_scanned_block == -1)
+
+    def test_reimport_upgrades_existing_cursor_without_reloading_sql_records(self):
+        store = MemoryTronStore()
+        cursor = {"next_block": 51, "last_scanned_block": 50}
+        store.atomic(lambda txn: txn.put("cursor", "mainnet", cursor))
+        with self.assertNumQueries(0):
+            self.assertIsNone(import_legacy_tron_records(store))
+        self.assertEqual(store.get("cursor", "mainnet"), cursor)
+        self.assertTrue(store.get("meta", "initialized")["mainnet_cursor_established"])
+
+        store.atomic(lambda txn: txn.rows.pop("cursor"))
+        with self.assertNumQueries(0), self.assertRaisesMessage(TronRedisUnavailable, "扫块游标丢失或重置"):
+            import_legacy_tron_records(store)
+        self.assertIsNone(store.get("cursor", "mainnet"))

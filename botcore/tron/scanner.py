@@ -12,10 +12,8 @@ from botcore.tron.normalization import normalize_permission_state
 from botcore.tron.notification_events import build_transfer_notifications, queue_notifications
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable, get_tron_store
+from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, load_scan_cursor
 from botcore.tron.subscriptions import eligible_addresses
-
-
-_BEFORE_GENESIS = -1
 
 
 def _transaction_succeeded(tx: dict[str, Any]) -> bool:
@@ -119,7 +117,7 @@ def scan_blocks(
     if target < 0:
         return result
 
-    cursor = _load_scan_cursor(store, target)
+    cursor = load_scan_cursor(store, target)
     limit = None if batch_size is None else max(batch_size, 1)
     while limit is None or result["scanned"] < limit:
         if should_stop is not None and should_stop():
@@ -133,8 +131,8 @@ def scan_blocks(
 
         def commit(txn: TronRedisTransaction):
             current = txn.get("cursor", "mainnet")
-            if current is None:
-                raise TronRedisUnavailable("TRON Redis 扫块游标不存在，请先恢复存储。")
+            if current is None or not is_scan_cursor_established(current):
+                raise TronRedisUnavailable(CURSOR_LOST)
             if number != current["next_block"]:
                 return current, None
             updated_at = timezone.now().isoformat()
@@ -155,34 +153,6 @@ def scan_blocks(
         if on_block_committed is not None:
             on_block_committed(number, target)
     return result
-
-
-def _cursor_initialized(cursor: dict[str, Any]) -> bool:
-    return cursor["next_block"] > 0 or cursor["last_scanned_block"] == _BEFORE_GENESIS
-
-
-def _load_scan_cursor(store: TronRedisStore, first_block: int) -> dict[str, Any]:
-    """先保存起扫高度，确保首次读块失败重试时沿用同一位置。"""
-    cursor = store.get("cursor", "mainnet")
-    if cursor is not None and _cursor_initialized(cursor):
-        return cursor
-
-    def initialize(txn: TronRedisTransaction) -> dict[str, Any]:
-        if not txn.get("meta", "initialized"):
-            raise TronRedisUnavailable("TRON Redis 持久存储尚未初始化。")
-        current = txn.get("cursor", "mainnet")
-        if current is not None and _cursor_initialized(current):
-            return current
-        # next_block 的旧默认值为 0，用前一高度区分已选定的创世块与未初始化游标。
-        initial = {
-            "next_block": first_block,
-            "last_scanned_block": _BEFORE_GENESIS if first_block == 0 else 0,
-            "updated_at": timezone.now().isoformat(),
-        }
-        txn.put("cursor", "mainnet", initial)
-        return initial
-
-    return store.atomic(initialize)
 
 
 def _write_scanned_block(

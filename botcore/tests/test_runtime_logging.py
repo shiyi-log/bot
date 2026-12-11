@@ -151,6 +151,7 @@ case "$3" in
   runserver)
     printf 'native Django bind=%s\n' "$4"
     printf 'native Django local_support=%s\n' "$BOT_LOCAL_SUPPORT_SETTINGS"
+    printf 'native Django launch option=%s\n' "$5"
     trap 'echo django-stopped >> "$CLEANUP_TRACE"; exit' TERM
     touch "$CLEANUP_TRACE.ready"
     for i in {1..70}; do sleep 0.1; done
@@ -238,6 +239,7 @@ esac
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
         self.assertLess(result.stdout.index("数据库迁移检查完成"), result.stdout.index("正在启动 Telegram 轮询"))
         self.assertIn("native Django local_support=1", result.stdout)
+        self.assertIn("native Django launch option=--noreload", result.stdout)
         self.assertIn("native TRON address cache warmup", result.stdout)
         self.assertNotIn("native TRON scanner", result.stdout)
         self.assertIn(

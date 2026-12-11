@@ -87,7 +87,7 @@ pnpm --filter @vben/web-antd dev --host 127.0.0.1
 
 连接写入仓库根目录的 `.runtime-connections.json`，文件权限为 `0600`。显式传入进程的 `DATABASE_URL` 和 `TRON_REDIS_URL` 优先，在页面上显示为部署管理。页面保存的设置优先于 `.env`。清除 MySQL 连接后使用 SQLite。清除 TRON Redis 连接后，按 `REDIS_URL` 的现有配置回退。
 
-页面保存时检查 URI 格式。停止旧服务并重新启动 Bot 的 Web 和后台进程后，统一使用保存的连接。切换已有数据库前，先按下文迁移数据并保留原 Redis 前缀。若连接填写有误导致应用无法启动，停止进程，将 `.runtime-connections.json` 移到权限受限的位置，再从 `.env` 或启动环境恢复连接。Fuwu 托管实例在托管配置中管理连接。
+页面保存时检查 URI 格式。停止旧服务并重新启动 Bot 的 Web 和后台进程后，统一使用保存的连接。用 `run.py` 启动时，开发期间修改 Python 代码也需要重新启动这组进程。单独运行 `manage.py runserver` 时可使用 Django 的代码自动重载。切换已有数据库前，先按下文迁移数据并保留原 Redis 前缀。若连接填写有误导致应用无法启动，停止进程，将 `.runtime-connections.json` 移到权限受限的位置，再从 `.env` 或启动环境恢复连接。Fuwu 托管实例在托管配置中管理连接。
 
 ### MySQL 配置
 

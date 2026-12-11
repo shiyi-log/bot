@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock, call, patch
 
 from django.test import SimpleTestCase, override_settings
-from redis.exceptions import ConnectionError, WatchError
+from redis.exceptions import ConnectionError, TimeoutError, WatchError
 
 from botcore.tron.redis_store import TronRedisStore, TronRedisUnavailable, get_tron_store
 
@@ -13,6 +13,7 @@ class TronRedisStoreTests(SimpleTestCase):
         self.client = MagicMock()
         self.pipeline = self.client.pipeline.return_value.__enter__.return_value
         self.pipeline.hget.return_value = None
+        self.pipeline.type.return_value = "none"
         self.store = TronRedisStore(self.client, "isolated-test")
         self.prefix = "isolated-test:tron:v1"
 
@@ -33,7 +34,16 @@ class TronRedisStoreTests(SimpleTestCase):
             return identifier
 
         self.assertEqual(self.store.atomic(commit), 10)
-        self.pipeline.watch.assert_called_once_with(f"{self.prefix}:revision")
+        keys = [
+            f"{self.prefix}:records:events", f"{self.prefix}:records:cursor",
+            f"{self.prefix}:records:notifications", f"{self.prefix}:sequences",
+            f"{self.prefix}:notifications:due",
+        ]
+        self.assertEqual(
+            [entry for entry in self.pipeline.method_calls if entry[0] in {"watch", "type", "multi"}],
+            [call.watch(f"{self.prefix}:revision"), call.watch(*keys),
+             *(call.type(key) for key in keys), call.multi()],
+        )
         self.pipeline.multi.assert_called_once_with()
         self.pipeline.execute.assert_called_once_with()
         self.pipeline.hset.assert_any_call(
@@ -64,6 +74,40 @@ class TronRedisStoreTests(SimpleTestCase):
             call(key, mapping={"mainnet": '{"next_block":12}'}),
         ])
 
+    def test_lost_exec_ack_returns_original_result_if_its_revision_is_visible(self):
+        def lose_ack():
+            _, revision = self.pipeline.set.call_args.args
+            self.client.get.return_value = revision
+            raise WatchError() from ConnectionError("模拟连接断开")
+
+        def advance(transaction):
+            transaction.put("cursor", "mainnet", {"next_block": 11})
+            return {"scanned": 1}
+
+        callback = MagicMock(side_effect=advance)
+        self.pipeline.execute.side_effect = lose_ack
+        self.assertEqual(self.store.atomic(callback), {"scanned": 1})
+        callback.assert_called_once()
+        self.pipeline.execute.assert_called_once_with()
+        self.client.get.assert_called_once_with(f"{self.prefix}:revision")
+
+    def test_lost_exec_ack_with_other_revision_does_not_rerun_the_callback(self):
+        def lose_ack():
+            try:
+                raise TimeoutError("模拟网络超时")
+            except TimeoutError:
+                raise WatchError()
+
+        self.client.get.return_value = "another-transaction"
+        self.pipeline.execute.side_effect = lose_ack
+        callback = MagicMock(side_effect=lambda txn: txn.put("cursor", "mainnet", {"next_block": 11}))
+
+        with self.assertRaisesMessage(TronRedisUnavailable, "无法确认 TRON Redis 事务的提交结果"):
+            self.store.atomic(callback)
+        callback.assert_called_once()
+        self.pipeline.execute.assert_called_once_with()
+        self.client.get.assert_called_once_with(f"{self.prefix}:revision")
+
     def test_callback_failure_leaves_event_and_cursor_unwritten(self):
         def fail(transaction):
             transaction.put("events", 1, {"id": 1})
@@ -74,6 +118,37 @@ class TronRedisStoreTests(SimpleTestCase):
             self.store.atomic(fail)
         self.pipeline.multi.assert_not_called()
         self.pipeline.hset.assert_not_called()
+        self.pipeline.execute.assert_not_called()
+
+    def test_wrong_type_event_hash_aborts_before_writing_progress(self):
+        event_key = f"{self.prefix}:records:events"
+        self.pipeline.type.side_effect = lambda key: "string" if key == event_key else "hash"
+
+        def commit(transaction):
+            transaction.put("cursor", "mainnet", {"next_block": 11})
+            transaction.put("events", 1, {"id": 1})
+
+        with self.assertRaisesMessage(TronRedisUnavailable, "存储键类型异常"):
+            self.store.atomic(commit)
+        self.pipeline.multi.assert_not_called()
+        self.pipeline.hset.assert_not_called()
+        self.pipeline.execute.assert_not_called()
+
+    def test_wrong_type_due_index_aborts_before_writing_notifications_and_progress(self):
+        due_key = f"{self.prefix}:notifications:due"
+        self.pipeline.type.side_effect = lambda key: "hash" if key == due_key else b"hash"
+        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+        def commit(transaction):
+            transaction.put("cursor", "mainnet", {"next_block": 11})
+            transaction.put("notifications", 1, {"status": "pending", "next_attempt_at": now.isoformat()})
+
+        with self.assertRaisesMessage(TronRedisUnavailable, "存储键类型异常"):
+            self.store.atomic(commit)
+        self.pipeline.type.assert_any_call(due_key)
+        self.pipeline.multi.assert_not_called()
+        self.pipeline.hset.assert_not_called()
+        self.pipeline.zadd.assert_not_called()
         self.pipeline.execute.assert_not_called()
 
     def test_runtime_transaction_rechecks_initialization_after_store_was_opened(self):

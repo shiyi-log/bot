@@ -17,6 +17,7 @@ from botcore.tron.addresses import hex_to_address
 from botcore.tron.monitoring import apply_snapshot, poll_enabled_addresses
 from botcore.tron.providers import TronSnapshot
 from botcore.tron.redis_store import TronRedisUnavailable
+from botcore.tron.scan_cursor import load_scan_cursor
 from botcore.tron.scanner import scan_blocks
 
 
@@ -136,6 +137,7 @@ class TronNotificationEventTests(TestCase):
             "next_block": 100, "last_scanned_block": 99,
         }))
         block = FakeTransferBlockProvider(native_transfer(SENDER_HEX), self.block_time)
+        load_scan_cursor(self.store, 100)
 
         with patch.object(self.store, "_commit", side_effect=RuntimeError("cursor write failed")):
             with self.assertRaisesRegex(RuntimeError, "cursor write failed"):
