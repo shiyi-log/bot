@@ -1,6 +1,9 @@
 import re
 
+from django.db import IntegrityError, transaction
+from django.utils import timezone
 from rest_framework import serializers
+from rest_framework.exceptions import APIException
 
 from botcore.crypto import encrypt_text
 from botcore.models import (
@@ -71,16 +74,24 @@ class TelegramBotSerializer(serializers.ModelSerializer):
         return value
 
 
+class TelegramBotButtonConflict(APIException):
+    status_code = 409
+    default_detail = "按钮配置已变更，请刷新后重试。"
+    default_code = "button_conflict"
+
+
 class TelegramBotButtonSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True)
+    placement_label = serializers.CharField(source="get_placement_display", read_only=True)
 
     class Meta:
         model = TelegramBotButton
         fields = [
-            "id", "bot", "bot_name", "text", "url", "module", "row", "position", "enabled",
-            "created_at", "updated_at",
+            "id", "bot", "bot_name", "text", "url", "module", "placement", "placement_label",
+            "row", "position", "enabled", "created_at", "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
+        validators = []
 
     def validate(self, attrs):
         """合并原值与更新值后校验按钮目标。"""
@@ -90,7 +101,43 @@ class TelegramBotButtonSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"url": "Clear the URL when choosing a module."})
         if not module and not url:
             raise serializers.ValidationError({"url": "Enter a URL or choose a module."})
+        self._validate_layout(attrs)
         return attrs
+
+    def _validate_layout(self, attrs):
+        button = self.instance or TelegramBotButton()
+        placement = attrs.get("placement", button.placement)
+        text = attrs.get("text", button.text)
+        is_keyboard = placement == TelegramBotButton.Placement.KEYBOARD
+        if is_keyboard and text.lstrip().startswith("/"):
+            raise serializers.ValidationError({"text": "底部键盘文字不能以 / 开头。"})
+
+        buttons = TelegramBotButton.objects.filter(
+            bot=attrs.get("bot", button.bot_id), placement=placement,
+        ).exclude(pk=button.pk)
+        if buttons.filter(row=attrs.get("row", button.row), position=attrs.get("position", button.position)).exists():
+            raise serializers.ValidationError({"position": "该显示位置的行列已被使用。"})
+        if is_keyboard and attrs.get("enabled", button.enabled) and buttons.filter(text=text, enabled=True).exists():
+            raise serializers.ValidationError({"text": "该机器人已启用相同文字的底部键盘按钮。"})
+
+    def save(self, **kwargs):
+        try:
+            with transaction.atomic():
+                return super().save(**kwargs)
+        except IntegrityError:
+            # 事务回滚后重新检查数据库，给并发占用返回对应的表单错误。
+            self._validate_layout({**self.validated_data, **kwargs})
+            raise
+
+    def update(self, instance, validated_data):
+        # 校验使用了旧值和提交值的组合，只有源记录未变更时才能写入。
+        updated = TelegramBotButton.objects.filter(
+            pk=instance.pk, updated_at=instance.updated_at,
+        ).update(**validated_data, updated_at=timezone.now())
+        if not updated:
+            raise TelegramBotButtonConflict()
+        instance.refresh_from_db()
+        return instance
 
     def validate_row(self, value):
         if not 1 <= value <= 20:

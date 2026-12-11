@@ -19,6 +19,33 @@ import {
 import { tokenStatus } from './credential-status';
 import { useBotEditor } from './use-bot-editor';
 
+const welcomeVariables = [
+  {
+    description: '用户的 Telegram 名。缺失时依次使用用户名、用户 ID。',
+    placeholder: '{first_name}',
+  },
+  {
+    description: '用户的 Telegram 姓。未设置时留空。',
+    placeholder: '{last_name}',
+  },
+  {
+    description: '用户的 Telegram 用户名（不带 @）。未设置时留空。',
+    placeholder: '{username}',
+  },
+  {
+    description: '用户的 Telegram 数字 ID。',
+    placeholder: '{user_id}',
+  },
+  {
+    description: '当前群组的名称。私聊时留空。',
+    placeholder: '{group_title}',
+  },
+  {
+    description: '当前聊天的 Telegram ID。群聊时是群组 ID，私聊时是私聊 ID。',
+    placeholder: '{group_id}',
+  },
+];
+
 const { onSaved } = defineProps<{ onSaved: () => Promise<void> }>();
 const {
   clearStoredToken,
@@ -185,12 +212,30 @@ defineExpose({ open });
             show-count
           />
         </FormItem>
-        <p :id="`${fieldId}-variables`" class="editor-hint editor-variables">
-          可用变量
-          <code>{first_name}</code> <code>{last_name}</code>
-          <code>{username}</code> <code>{user_id}</code>
-          <code>{group_title}</code> <code>{group_id}</code>
-        </p>
+        <div class="editor-variables">
+          <strong class="editor-variables-title">可用变量</strong>
+          <p :id="`${fieldId}-variables`" class="editor-hint">
+            在消息中填入带英文花括号的变量，机器人发送时会自动替换。
+          </p>
+          <dl class="editor-variables-list">
+            <div
+              v-for="variable in welcomeVariables"
+              :key="variable.placeholder"
+            >
+              <dt>
+                <code>{{ variable.placeholder }}</code>
+              </dt>
+              <dd class="editor-variable-description">
+                {{ variable.description }}
+              </dd>
+            </div>
+          </dl>
+          <p class="editor-hint">
+            群聊中填写
+            <code>欢迎{first_name}加入{group_title}！</code
+            >，可以显示为「欢迎小明加入读书群！」。
+          </p>
+        </div>
       </fieldset>
     </Form>
   </Modal>
@@ -259,20 +304,38 @@ defineExpose({ open });
   padding: 0;
 }
 
-.editor-token-state,
-.editor-variables {
+.editor-token-state {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
   align-items: center;
-}
-
-.editor-token-state,
-.editor-hint {
   margin-block-start: 0.45rem;
 }
 
 .editor-hint {
+  margin-block-start: 0.45rem;
+  font-size: 0.8125rem;
+  color: var(--bot-muted, var(--muted-foreground));
+}
+
+.editor-variables-title {
+  font-size: 0.8125rem;
+  color: var(--bot-ink, inherit);
+}
+
+.editor-variables .editor-hint {
+  margin: 0.3rem 0 0;
+}
+
+.editor-variables-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.65rem 1rem;
+  margin: 0.65rem 0;
+}
+
+.editor-variable-description {
+  margin: 0.25rem 0 0;
   font-size: 0.8125rem;
   color: var(--bot-muted, var(--muted-foreground));
 }

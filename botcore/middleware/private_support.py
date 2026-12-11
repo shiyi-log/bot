@@ -5,11 +5,10 @@ from botcore.middleware.base import Handler, MessageContext
 
 
 def private_support_middleware(context: MessageContext, next_handler: Handler) -> None:
-    """处理客服、监听输入或实时查询，并保留原有欢迎消息。"""
-    if context.receipt_id is not None and context.user is not None:
-        replies = private_message_replies(
-            context.message, context.bot, context.telegram_bot_id, context.receipt_id, context.user,
-        )
-        if replies is not None:
-            context.replies.extend(replies)
+    """处理私聊输入和底部键盘，并保留原有欢迎消息。"""
+    replies = private_message_replies(
+        context.message, context.bot, context.telegram_bot_id, context.receipt_id, context.user,
+    )
+    if replies is not None:
+        context.replies.extend(replies)
     next_handler(context)

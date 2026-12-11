@@ -367,6 +367,10 @@ class OperationLog(models.Model):
 
 
 class TelegramBotButton(models.Model):
+    class Placement(models.TextChoices):
+        INLINE = "inline", "消息按钮"
+        KEYBOARD = "keyboard", "底部键盘"
+
     class Module(models.TextChoices):
         TRON_MONITOR = "tron_monitor", "TRON 地址监控"
         WELCOME = "welcome", "欢迎消息"
@@ -376,6 +380,7 @@ class TelegramBotButton(models.Model):
     text = models.CharField(max_length=64)
     url = models.URLField(max_length=500, blank=True)
     module = models.CharField(max_length=16, choices=Module.choices, blank=True, default="")
+    placement = models.CharField(max_length=8, choices=Placement.choices, default=Placement.INLINE)
     row = models.PositiveSmallIntegerField(default=1)
     position = models.PositiveSmallIntegerField(default=1)
     enabled = models.BooleanField(default=True)
@@ -386,15 +391,26 @@ class TelegramBotButton(models.Model):
         ordering = ["row", "position", "id"]
         constraints = [
             models.UniqueConstraint(
-                fields=["bot", "row", "position"],
-                name="unique_telegram_bot_button_position",
+                fields=["bot", "placement", "row", "position"],
+                name="unique_telegram_bot_button_slot",
+            ),
+            models.UniqueConstraint(
+                fields=["bot", "text"],
+                condition=models.Q(placement="keyboard", enabled=True),
+                name="unique_enabled_telegram_bot_keyboard_text",
             ),
         ]
 
     def clean(self) -> None:
-        """校验自定义链接和已有模块只能选择一种。"""
+        """校验按钮目标及底部键盘文字。"""
         if bool(self.url) == bool(self.module):
             raise ValidationError({"url": "Choose exactly one button destination."})
+        if (
+            self.placement == self.Placement.KEYBOARD
+            and isinstance(self.text, str)
+            and self.text.lstrip().startswith("/")
+        ):
+            raise ValidationError({"text": "底部键盘文字不能以 / 开头。"})
 
     def __str__(self) -> str:
         return f"{self.bot}: {self.text}"
