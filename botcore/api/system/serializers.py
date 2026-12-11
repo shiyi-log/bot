@@ -4,6 +4,7 @@ import re
 from rest_framework import serializers
 
 from botcore.models import BotSettings, OperationLog
+from botcore.services.bot_settings import update_bot_settings
 from botcore.tron.providers import parse_tron_api_keys, resolve_tron_api_key
 
 
@@ -13,7 +14,10 @@ class BotSettingsSerializer(serializers.ModelSerializer):
     telegram_api_hash = serializers.CharField(write_only=True, required=False, allow_blank=True)
     tron_api_key_configured = serializers.SerializerMethodField()
     tron_api_key_preview = serializers.SerializerMethodField()
+    tron_api_key_previews = serializers.SerializerMethodField()
+    tron_api_key_source = serializers.SerializerMethodField()
     tron_api_key = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    tron_api_key_append = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
     class Meta:
         model = BotSettings
@@ -21,12 +25,14 @@ class BotSettingsSerializer(serializers.ModelSerializer):
             "telegram_api_id", "telegram_api_hash", "telegram_api_hash_configured",
             "telegram_api_hash_preview",
             "tron_monitor_enabled", "tron_api_url", "tron_api_key_env_var",
-            "tron_api_key", "tron_api_key_configured", "tron_api_key_preview",
+            "tron_api_key", "tron_api_key_append", "tron_api_key_configured",
+            "tron_api_key_preview", "tron_api_key_previews", "tron_api_key_source",
             "tron_poll_interval", "updated_at",
         ]
         read_only_fields = [
             "telegram_api_hash_configured", "telegram_api_hash_preview",
-            "tron_api_key_configured", "tron_api_key_preview", "updated_at",
+            "tron_api_key_configured", "tron_api_key_preview", "tron_api_key_previews",
+            "tron_api_key_source", "updated_at",
         ]
 
     def get_telegram_api_hash_configured(self, obj):
@@ -43,8 +49,16 @@ class BotSettingsSerializer(serializers.ModelSerializer):
         return bool(parse_tron_api_keys(resolve_tron_api_key(obj)))
 
     def get_tron_api_key_preview(self, obj):
-        value = resolve_tron_api_key(obj)
-        return self._masked_preview(value)
+        keys = parse_tron_api_keys(resolve_tron_api_key(obj))
+        return self._masked_preview(keys[0]) if keys else ""
+
+    def get_tron_api_key_previews(self, obj):
+        return [self._masked_preview(key) for key in parse_tron_api_keys(resolve_tron_api_key(obj))]
+
+    def get_tron_api_key_source(self, obj):
+        if not self.get_tron_api_key_configured(obj):
+            return None
+        return "stored" if obj.tron_api_key.strip() else "environment"
 
     @staticmethod
     def _masked_preview(value):
@@ -55,13 +69,13 @@ class BotSettingsSerializer(serializers.ModelSerializer):
         return f"{value[:3]}***{value[-3:]}"
 
     def update(self, instance, validated_data):
-        telegram_api_hash = validated_data.pop("telegram_api_hash", serializers.empty)
-        if telegram_api_hash is not serializers.empty:
-            instance.telegram_api_hash = telegram_api_hash.strip()
-        api_key = validated_data.pop("tron_api_key", serializers.empty)
-        if api_key is not serializers.empty:
-            instance.tron_api_key = api_key.strip()
-        return super().update(instance, validated_data)
+        append_keys = validated_data.pop("tron_api_key_append", "")
+        return update_bot_settings(instance.pk, validated_data, tron_api_key_append=append_keys)
+
+    def validate(self, attrs):
+        if "tron_api_key" in attrs and "tron_api_key_append" in attrs:
+            raise serializers.ValidationError({"tron_api_key_append": "请选择追加或替换密钥。"})
+        return attrs
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
