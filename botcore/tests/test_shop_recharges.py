@@ -71,8 +71,8 @@ class ShopRechargeTests(TestCase):
             patch(f"{command}.get_tron_store", return_value=store),
         ):
             call_command("scan_tron_blocks", "--once", stdout=StringIO())
-            self.assertEqual(store.get("cursor", "mainnet")["next_block"], 81)
-            store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 80, "last_scanned_block": 79}))
+            self.assertEqual(store.get("cursor", "mainnet")["next_block"], 101)
+            store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 100, "last_scanned_block": 99}))
             call_command("scan_tron_blocks", "--once", stdout=StringIO())
 
         self.assertFalse(TronAddress.objects.exists())

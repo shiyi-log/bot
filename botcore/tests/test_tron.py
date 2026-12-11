@@ -24,6 +24,7 @@ from botcore.tron.normalization import normalize_tron_resource_state
 from botcore.tron.providers import (
     TronConfigurationError,
     TronGridProvider,
+    TronRateLimited,
     TronSnapshot,
     configure_tron_provider,
     parse_tron_api_keys,
@@ -255,7 +256,8 @@ class TronConfigurationTests(APITestCase):
         settings.tron_api_key = "database1,database2"
         settings.save()
         with patch.dict(os.environ, {
-            "ENABLE_TRON_NETWORK": "1", "CUSTOM_TRON_KEY": "environment", "TRON_USDT_CONTRACT": VALID_ADDRESS,
+            "ENABLE_TRON_NETWORK": "1", "CUSTOM_TRON_KEY": "environment1；environment2,environment1",
+            "TRON_USDT_CONTRACT": VALID_ADDRESS,
         }):
             provider, _ = configure_tron_provider()
             self.assertEqual(provider.api_url, "https://example.test/tron")
@@ -264,7 +266,13 @@ class TronConfigurationTests(APITestCase):
             settings.tron_api_key = " "
             settings.save(update_fields=["tron_api_key"])
             provider, _ = configure_tron_provider()
-            self.assertEqual(provider.api_keys, ["environment"])
+            self.assertEqual(provider.api_keys, ["environment1", "environment2"])
+
+    def test_default_environment_key_setting_accepts_multiple_keys(self):
+        with patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "TRONGRID_API_KEY": "first\nsecond"}):
+            provider, _ = configure_tron_provider()
+
+        self.assertEqual(provider.api_keys, ["first", "second"])
 
     @override_settings(DEBUG=True, CONFIG_ENCRYPTION_KEY="")
     def test_debug_tron_provider_accepts_configured_key_without_telegram_encryption_key(self):
@@ -292,6 +300,7 @@ class TronConfigurationTests(APITestCase):
                 call_command("monitor_tron", "--once", stdout=StringIO())
             with (
                 patch.object(TronGridProvider, "get_latest_block_number", return_value=0),
+                patch.object(TronGridProvider, "get_block", return_value={}),
                 patch("botcore.management.commands.scan_tron_blocks.get_tron_store", return_value=MemoryTronStore()),
             ):
                 call_command("scan_tron_blocks", "--once", stdout=StringIO())
@@ -354,31 +363,120 @@ class TronProviderTests(SimpleTestCase):
                 self.assertEqual(parse_tron_api_keys(raw), [])
 
     def test_get_and_post_rotate_keys_and_retry_after_401(self):
-        provider = TronGridProvider("https://api.trongrid.io", "first\nsecond")
+        provider = TronGridProvider("https://api.trongrid.io", "first\nsecond\nthird")
 
-        class Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def read(self):
-                return b'{"ok": true}'
-
-        calls = []
+        opened = []
 
         def fake_urlopen(request, timeout):
-            calls.append((request.get_method(), request.get_header("Tron-pro-api-key")))
-            if len(calls) in (1, 3):
+            opened.append((request.get_method(), request.get_header("Tron-pro-api-key")))
+            if len(opened) == 1:
                 raise urllib.error.HTTPError(request.full_url, 401, "unauthorized", {}, None)
-            return Response()
+            return BytesIO(b'{"ok": true}')
 
         with patch("urllib.request.urlopen", side_effect=fake_urlopen):
             self.assertEqual(provider._get("/v1/accounts/T"), {"ok": True})
             self.assertEqual(provider._post("/wallet/getnowblock", {}), {"ok": True})
+            self.assertEqual(provider._get("/v1/accounts/T"), {"ok": True})
 
-        self.assertEqual(calls, [("GET", "first"), ("GET", "second"), ("POST", "second"), ("POST", "first")])
+        self.assertEqual(opened, [("GET", "first"), ("GET", "second"), ("POST", "third"), ("GET", "second")])
+
+    @patch("botcore.tron.providers.monotonic", return_value=100)
+    def test_all_rejected_keys_fail_cleanly_and_can_recover(self, clock):
+        provider = TronGridProvider("https://example.test", "synthetic-first,synthetic-second")
+        rejection = urllib.error.HTTPError(
+            "https://example.test/synthetic-private-url", 401, "synthetic private response", None, None,
+        )
+        with patch("urllib.request.urlopen", side_effect=[rejection, rejection, BytesIO(b"{}")]) as opened:
+            for _ in range(2):
+                with self.assertRaises(urllib.error.HTTPError) as rejected:
+                    provider._get("/status")
+                self.assertEqual(rejected.exception.code, 401)
+                self.assertEqual(rejected.exception.url, "")
+                self.assertNotIn("synthetic", str(rejected.exception))
+            self.assertEqual(opened.call_count, 2)
+            clock.return_value += 60
+            self.assertEqual(provider._get("/status"), {})
+
+        self.assertEqual([call.args[0].get_header("Tron-pro-api-key") for call in opened.call_args_list], [
+            "synthetic-first", "synthetic-second", "synthetic-first",
+        ])
+
+    @patch("botcore.tron.providers.monotonic", return_value=100)
+    def test_429_pauses_all_keys_and_keeps_rotation_after_retry_after(self, clock):
+        provider = TronGridProvider("https://example.test", "first,second")
+        throttled = urllib.error.HTTPError(
+            "https://example.test/synthetic-private-path", 429, "synthetic private response",
+            {"Retry-After": "40"}, None,
+        )
+        with patch("urllib.request.urlopen", side_effect=[throttled, BytesIO(b"{}")]) as opened:
+            with self.assertRaises(TronRateLimited) as limited:
+                provider._get("/status")
+            self.assertEqual(limited.exception.code, 429)
+            self.assertEqual(limited.exception.retry_after, 40)
+            self.assertEqual(limited.exception.url, "")
+            self.assertNotIn("synthetic", str(limited.exception))
+            opened.assert_called_once()
+
+            clock.return_value += 39.5
+            with self.assertRaises(TronRateLimited) as waiting:
+                provider._post("/wallet/getnowblock", {})
+            self.assertEqual(waiting.exception.retry_after, 1)
+            opened.assert_called_once()
+
+            clock.return_value += 0.5
+            self.assertEqual(provider._post("/wallet/getnowblock", {}), {})
+
+        self.assertEqual([call.args[0].get_header("Tron-pro-api-key") for call in opened.call_args_list], [
+            "first", "second",
+        ])
+
+    @patch("botcore.tron.providers.time", return_value=1_000)
+    def test_403_respects_retry_after_http_date_when_present(self, _clock):
+        provider = TronGridProvider("https://example.test", "first,second")
+        blocked = urllib.error.HTTPError(
+            "https://example.test", 403, "blocked", {"Retry-After": "Thu, 01 Jan 1970 00:17:35 GMT"}, None,
+        )
+        with patch("urllib.request.urlopen", side_effect=blocked) as opened:
+            with self.assertRaises(TronRateLimited) as limited:
+                provider._get("/status")
+
+        self.assertEqual(limited.exception.code, 403)
+        self.assertEqual(limited.exception.retry_after, 55)
+        opened.assert_called_once()
+
+    @patch("botcore.tron.providers.monotonic", return_value=100)
+    @patch("botcore.tron.providers.randint", return_value=20)
+    def test_429_with_oversized_numeric_retry_after_recovers_after_fallback(self, jitter, clock):
+        provider = TronGridProvider("https://example.test", "first,second")
+        throttled = urllib.error.HTTPError(
+            "https://example.test", 429, "limited", {"Retry-After": "9" * 400}, None,
+        )
+        with patch("urllib.request.urlopen", side_effect=[throttled, BytesIO(b"{}")]):
+            with self.assertRaises(TronRateLimited) as limited:
+                provider._get("/status")
+            self.assertEqual(limited.exception.retry_after, 20)
+            clock.return_value += 20
+            self.assertEqual(provider._get("/status"), {})
+
+        jitter.assert_called_once_with(15, 30)
+
+    @patch("botcore.tron.providers.monotonic", return_value=100)
+    @patch("botcore.tron.providers.randint", side_effect=lambda low, high: high)
+    def test_429_without_retry_after_backs_off_with_jitter_until_success(self, jitter, clock):
+        provider = TronGridProvider("https://example.test", "first,second")
+        throttled = urllib.error.HTTPError("https://example.test", 429, "limited", None, None)
+        with patch("urllib.request.urlopen", side_effect=[throttled, throttled, BytesIO(b"{}"), throttled]):
+            for delay in (30, 60):
+                with self.assertRaises(TronRateLimited) as limited:
+                    provider._get("/status")
+                self.assertEqual(limited.exception.retry_after, delay)
+                clock.return_value += delay
+            self.assertEqual(provider._get("/status"), {})
+            with self.assertRaises(TronRateLimited) as limited:
+                provider._get("/status")
+            self.assertEqual(limited.exception.retry_after, 30)
+
+        self.assertEqual([call.args for call in jitter.call_args_list], [(15, 30), (30, 60), (15, 30)])
 
     def test_api_key_is_sent_on_initial_request_and_omitted_on_redirects(self):
         provider = TronGridProvider("https://tron-origin.example.test", "synthetic-redirect-test-key")
@@ -558,6 +656,18 @@ class TronBlockScannerTests(TransactionTestCase):
 
     def cursor(self) -> dict:
         return self.store.get("cursor", "mainnet")
+
+    def test_default_scan_starts_at_sampled_latest_height(self):
+        provider = Mock()
+        provider.get_latest_block_number.return_value = 132
+        provider.get_block.return_value = {"transactions": []}
+
+        result = scan_blocks(provider)
+
+        provider.get_block.assert_called_once_with(132)
+        self.assertEqual(result["scanned"], 1)
+        self.assertEqual(self.cursor()["last_scanned_block"], 132)
+        self.assertEqual(self.cursor()["next_block"], 133)
 
     def test_scan_drains_confirmed_range_in_order_without_a_default_limit(self):
         requested_blocks = []

@@ -154,12 +154,18 @@ class TronAddressLookupTests(SimpleTestCase):
         self.assertEqual(text.count("个密钥未显示"), 2)
         self.assertIn("未查到确认转账。", text)
 
-    def test_timeout_budget_covers_retrying_api_keys(self):
+    @patch("botcore.tron.providers.monotonic", return_value=0)
+    def test_timeout_budget_covers_retrying_api_keys(self, clock):
         provider = TronGridProvider("https://example.test", "synthetic-key,synthetic-other-key")
-        unauthorized = HTTPError("https://example.test", 401, "unauthorized", {}, None)
-        with patch("botcore.tron.address_lookup.configure_tron_provider", return_value=(provider, None)), patch(
-            "botcore.tron.providers.monotonic", side_effect=[0, 0, 31],
-        ), patch("botcore.tron.providers.urllib.request.urlopen", side_effect=unauthorized) as urlopen:
+
+        def reject_key(request, timeout):
+            clock.return_value += 31
+            raise HTTPError(request.full_url, 401, "unauthorized", None, None)
+
+        with (
+            patch("botcore.tron.address_lookup.configure_tron_provider", return_value=(provider, None)),
+            patch("botcore.tron.providers.urllib.request.urlopen", side_effect=reject_key) as urlopen,
+        ):
             with self.assertRaises(TimeoutError):
                 build_address_lookup_reply(ADDRESS)
         urlopen.assert_called_once()
