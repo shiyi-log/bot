@@ -17,7 +17,7 @@ from botcore.bot.transport import TelegramBotIdentity
 from botcore.bot.updates import UpdateResult
 from botcore.crypto import encrypt_text
 from botcore.management.commands.run_bot import Command
-from botcore.models import TelegramBot, TelegramBotUser
+from botcore.models import TelegramBot, TelegramBotButton, TelegramBotUser
 
 
 class FailClosedCommandTests(TestCase):
@@ -135,11 +135,19 @@ class FailClosedCommandTests(TestCase):
         bot = TelegramBot.objects.create(
             name="private-bot-name", token_ciphertext=encrypt_text(token), enabled=True,
         )
-        sender = {"id": 353533505, "first_name": "private-sender-name"}
+        button = TelegramBotButton.objects.create(bot=bot, text="地址监听", module="tron_monitor")
+        callback_data = f"module:{button.pk}:tron_monitor:transfer"
+        sender = {"id": 9007199254740993, "first_name": "示例\n用户", "last_name": "测试", "username": "sample_user"}
+        private_chat = {"id": sender["id"], "type": "private"}
         chat = {"id": -353533506, "type": "supergroup", "title": "private-chat-title"}
         transport_class.return_value.get_updates.return_value = [
-            {"message": {"from": sender, "chat": chat, "text": "/START@private-bot-username"}},
+            {"message": {"from": sender, "chat": private_chat, "text": "/START@private-bot-username"}},
             {"message": {"from": sender, "chat": chat, "text": "/private-message-text"}},
+            {"message": {"from": sender, "chat": chat, "photo": [{"file_id": "private-photo"}], "caption": "private-caption"}},
+            {"update_id": 13, "callback_query": {
+                "id": "private-callback-id", "from": sender, "data": callback_data,
+                "message": {"chat": private_chat},
+            }},
             {"message": {"chat": chat}},
         ]
 
@@ -152,11 +160,21 @@ class FailClosedCommandTests(TestCase):
             rf"bot\.message_processed bot_id={bot.pk} command=/start replies_sent=1 duration_ms=\d+",
         )
         self.assertIn(f"bot.message_processed bot_id={bot.pk} command=null replies_sent=0", logs)
-        self.assertEqual(logs.count("bot.message_processed"), 2)
-        self.assertEqual(transport_class.return_value.send_message.call_count, 1)
+        events = [line for line in logs.splitlines() if "bot.message_processed" in line]
+        self.assertEqual(len(events), 4)
+        self.assertRegex(
+            events[0], r"私聊｜发送者 「示例 用户 测试」（@sample_user，用户 ID 9007199254740993）"
+            r"｜命令 /start（开始会话）｜已发送 1 条欢迎消息｜耗时 \d+ 毫秒。",
+        )
+        self.assertIn("超级群组｜发送者 「示例 用户 测试」", events[1])
+        self.assertIn("｜文字消息｜本次未发送回复", events[1])
+        self.assertIn("｜图片消息｜本次未发送回复", events[2])
+        self.assertIn("｜点击「转账监听」按钮｜已发送 1 条回复", events[3])
+        self.assertEqual(transport_class.return_value.send_message.call_count, 2)
         for private_value in (
             token, bot.name, "private-bot-username", "private-message-text",
-            str(sender["id"]), sender["first_name"], str(chat["id"]), chat["title"],
+            str(chat["id"]), chat["title"], "private-photo", "private-caption",
+            "private-callback-id", callback_data,
         ):
             self.assertNotIn(private_value, logs + stderr.getvalue())
         self.assertNotIn("DEBUG", logs)
