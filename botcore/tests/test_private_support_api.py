@@ -59,6 +59,55 @@ class PrivateSupportApiTests(TestCase):
         self.assertEqual(self.store([], session["csrf_token"]).status_code, 403)
         self.assertEqual(BotSupportSettings.objects.get().admin_chat_ids, self.CHAT_IDS)
 
+    @override_settings(DEBUG=True, BOT_LOCAL_SUPPORT_SETTINGS=True, ALLOWED_HOSTS=["127.0.0.1", "[::1]"])
+    def test_loopback_development_can_read_and_save_without_a_login(self):
+        headers = {"HTTP_HOST": "127.0.0.1:2000", "REMOTE_ADDR": "127.0.0.1"}
+        session = self.client.get(self.session_url, **headers).json()
+        self.assertFalse(session["authenticated"])
+        self.assertTrue(session["local_access"])
+        self.assertTrue(self.client.get(
+            self.session_url, HTTP_HOST="[::1]:2000", REMOTE_ADDR="::1",
+        ).json()["local_access"])
+        self.assertEqual(self.client.get(self.settings_url, **headers).json(), {
+            "admin_chat_ids": [], "telegram_bot_id": "123",
+        })
+
+        payload = {"admin_chat_ids": self.CHAT_IDS, "telegram_bot_id": "123"}
+        origin = "http://127.0.0.1:2000"
+        rejected = self.client.put(self.settings_url, payload, content_type="application/json", HTTP_ORIGIN=origin, **headers)
+        self.assertEqual(rejected.status_code, 403)
+        headers["HTTP_X_CSRFTOKEN"] = session["csrf_token"]
+        wrong_origin = self.client.put(
+            self.settings_url, payload, content_type="application/json", HTTP_ORIGIN="http://127.0.0.1:2001", **headers,
+        )
+        self.assertEqual(wrong_origin.status_code, 403)
+        self.assertFalse(BotSupportSettings.objects.exists())
+        saved = self.client.put(self.settings_url, payload, content_type="application/json", HTTP_ORIGIN=origin, **headers)
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(self.client.get(self.settings_url, **headers).json(), payload)
+        self.assertNotIn("sessionid", self.client.cookies)
+
+    @override_settings(DEBUG=True, BOT_LOCAL_SUPPORT_SETTINGS=True, ALLOWED_HOSTS=["127.0.0.1", "console.example.test"])
+    def test_loopback_access_rejects_external_hosts_peers_and_proxies(self):
+        local = {"HTTP_HOST": "127.0.0.1:2000", "REMOTE_ADDR": "127.0.0.1"}
+        for request_data in (
+            {"HTTP_HOST": "console.example.test"}, {"REMOTE_ADDR": "192.0.2.10"},
+            {"HTTP_FORWARDED": "for=192.0.2.10"}, {"HTTP_X_FORWARDED_FOR": "127.0.0.1"},
+            {"HTTP_X_FORWARDED_PORT": "443"}, {"HTTP_CF_CONNECTING_IP": "192.0.2.10"},
+            {"HTTP_TRUE_CLIENT_IP": "192.0.2.10"}, {"HTTP_X_REAL_IP": "192.0.2.10"},
+        ):
+            with self.subTest(request_data=request_data):
+                headers = {**local, **request_data}
+                self.assertFalse(self.client.get(self.session_url, **headers).json()["local_access"])
+                self.assertEqual(self.client.get(self.settings_url, **headers).status_code, 401)
+
+        with override_settings(DEBUG=False):
+            self.assertFalse(self.client.get(self.session_url, **local).json()["local_access"])
+            self.assertEqual(self.client.get(self.settings_url, **local).status_code, 401)
+        with override_settings(BOT_LOCAL_SUPPORT_SETTINGS=False):
+            self.assertFalse(self.client.get(self.session_url, **local).json()["local_access"])
+            self.assertEqual(self.client.get(self.settings_url, **local).status_code, 401)
+
     @override_settings(ALLOWED_HOSTS=["127.0.0.1"])
     def test_login_logout_and_settings_require_same_origin_csrf(self):
         host = {"HTTP_HOST": "127.0.0.1:2000"}

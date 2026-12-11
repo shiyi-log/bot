@@ -1,6 +1,7 @@
 export type PrivateSupportSession = {
   authenticated: boolean;
   csrf_token: string;
+  local_access: boolean;
 };
 
 export type PrivateSupportSettings = {
@@ -87,11 +88,16 @@ function readSession(data: unknown): PrivateSupportSession {
     !isObject(data) ||
     typeof data.authenticated !== 'boolean' ||
     typeof data.csrf_token !== 'string' ||
-    !data.csrf_token
+    !data.csrf_token ||
+    (data.local_access !== undefined && typeof data.local_access !== 'boolean')
   ) {
     throw new Error('客服设置会话响应无效。');
   }
-  return { authenticated: data.authenticated, csrf_token: data.csrf_token };
+  return {
+    authenticated: data.authenticated,
+    csrf_token: data.csrf_token,
+    local_access: data.local_access ?? false,
+  };
 }
 
 function readSettings(data: unknown): PrivateSupportSettings {
