@@ -1,4 +1,5 @@
 from functools import partial
+from io import StringIO
 from typing import Any
 from unittest.mock import Mock
 
@@ -8,9 +9,30 @@ from botcore.bot.transport import TelegramTransport
 from botcore.bot.updates import UpdateResult
 from botcore.middleware.update import TelegramUpdateHandler, build_update_pipeline, compose_update_handler
 from botcore.models import TelegramBot
+from botcore.runtime_logging import write_runtime_event
 
 
 class TelegramUpdateMiddlewareTests(SimpleTestCase):
+    def test_sender_chat_logs_public_name_without_the_anonymous_user_or_message_contents(self):
+        stdout = StringIO()
+        result = UpdateResult(user_id=7123)
+        handler = build_update_pipeline(Mock(return_value=result), emit=partial(write_runtime_event, stdout, "telegram"))
+        token_like = "123456:fake-bot-credential-for-logs"
+        address = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+        update = {"message": {
+            "from": {"id": 7123, "first_name": "匿名占位用户"},
+            "sender_chat": {"id": -889000, "title": f"示例\n频道 {token_like}"},
+            "chat": {"id": -100000, "type": "supergroup"},
+            "text": address,
+        }}
+
+        self.assertIs(handler(update, Mock(spec=TelegramTransport), bot=TelegramBot(id=3)), result)
+
+        line, = stdout.getvalue().splitlines()
+        self.assertIn("超级群组｜发送者 「示例 频道 [已隐藏]」｜TRON 地址消息｜本次未发送回复", line)
+        for value in (token_like, address, "7123", "-889000", "-100000", "匿名占位用户"):
+            self.assertNotIn(value, line)
+
     def test_middlewares_wrap_the_handler_in_registration_order(self):
         calls = []
         result = UpdateResult(replies_sent=2)
