@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## 0.9.5 - 2026-12-12
 
 - 「运行设置」可录入 MySQL 与 TRON Redis 连接。配置信息保存在启动配置文件中，重启进程后生效。
 - 本地和独立部署支持 MySQL 8.4，可通过 `DATABASE_URL` 选择后端。SQLite 仍是默认值，TRON 扫块数据继续由 Redis 持久保存。
