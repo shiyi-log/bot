@@ -93,7 +93,8 @@ class PrivateSupportApiTests(TestCase):
         for request_data in (
             {"HTTP_HOST": "console.example.test"}, {"REMOTE_ADDR": "192.0.2.10"},
             {"HTTP_FORWARDED": "for=192.0.2.10"}, {"HTTP_X_FORWARDED_FOR": "127.0.0.1"},
-            {"HTTP_X_REAL_IP": "192.0.2.10"},
+            {"HTTP_X_FORWARDED_PORT": "443"}, {"HTTP_CF_CONNECTING_IP": "192.0.2.10"},
+            {"HTTP_TRUE_CLIENT_IP": "192.0.2.10"}, {"HTTP_X_REAL_IP": "192.0.2.10"},
         ):
             with self.subTest(request_data=request_data):
                 headers = {**local, **request_data}

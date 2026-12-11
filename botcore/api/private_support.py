@@ -24,6 +24,11 @@ from botcore.models import BotSupportSettings, TelegramBot
 
 
 _TELEGRAM_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+_PROXY_HEADER_PREFIXES = ("HTTP_X_FORWARDED_", "HTTP_X_ORIGINAL_FORWARDED_", "HTTP_CF_")
+_PROXY_HEADERS = {
+    "HTTP_FORWARDED", "HTTP_VIA", "HTTP_X_REAL_IP", "HTTP_X_CLIENT_IP", "HTTP_TRUE_CLIENT_IP",
+    "HTTP_FASTLY_CLIENT_IP", "HTTP_X_CLUSTER_CLIENT_IP",
+}
 
 
 def _detail(message: str, status: int) -> JsonResponse:
@@ -45,9 +50,7 @@ def _local_access(request: HttpRequest) -> bool:
     """仅信任开发启动器开启的本机访问，公网代理请求仍需会话。"""
     if not settings.DEBUG or not settings.BOT_LOCAL_SUPPORT_SETTINGS:
         return False
-    if any(header in request.META for header in (
-        "HTTP_FORWARDED", "HTTP_X_FORWARDED_FOR", "HTTP_X_FORWARDED_HOST", "HTTP_X_FORWARDED_PROTO", "HTTP_X_REAL_IP",
-    )):
+    if any(name in _PROXY_HEADERS or name.startswith(_PROXY_HEADER_PREFIXES) for name in request.META):
         return False
     try:
         peer = ip_address(request.META.get("REMOTE_ADDR", ""))
