@@ -247,12 +247,17 @@ def _fallback_reply(
 
 
 def private_message_replies(
-    message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int, receipt_id: int, user: TelegramUser,
+    message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int,
+    receipt_id: int | None, user: TelegramUser | None,
 ) -> list[Reply] | None:
-    """在更新回执事务内判断私聊优先级并写入对应任务。"""
+    """按私聊输入的优先级分派，任务写入与更新回执同事务。"""
+    from botcore.bot.button_modules import keyboard_button_replies
+
     chat_id = message.private_user_id
-    if chat_id is None or not is_valid_update_id(telegram_bot_id):
-        return subscription_message_replies(message, bot, telegram_bot_id, user)
+    if chat_id is None:
+        return None
+    if receipt_id is None or user is None or not is_valid_update_id(telegram_bot_id):
+        return keyboard_button_replies(message, bot, telegram_bot_id)
 
     raw_text = message.message.get("text")
     text = raw_text.strip() if isinstance(raw_text, str) else ""
@@ -280,4 +285,6 @@ def private_message_replies(
     if replies is not None:
         return replies
     replies = subscription_message_replies(message, bot, telegram_bot_id, user)
+    if replies is None and support.content_type == "text":
+        replies = keyboard_button_replies(message, bot, telegram_bot_id)
     return replies if replies is not None else _fallback_reply(message, support, text, admins)
