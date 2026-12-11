@@ -10,7 +10,7 @@ Telegram 轮询的 `bot.message_processed` 在一行中文摘要中显示发送�
 
 ### TRON 扫块与地址缓存
 
-本地 `run.py` 在开启 `ENABLE_TRON_NETWORK=1` 后自动管理扫块器。同一 SQLite 库的本地自动扫块进程互斥，配置或临时网络故障会在后台重试。Docker 托管继续按原有网络开关启动扫块器。
+本地 `run.py` 在开启 `ENABLE_TRON_NETWORK=1` 后自动管理扫块器。同一 SQLite 库的本地自动扫块进程互斥，配置或临时网络故障会在后台重试。Docker 托管按同一网络开关启动扫块器。开关未启用时，两个入口均在控制台输出 `tron.scan_disabled`、跳过原因和开启方式。
 
 配置 `REDIS_URL` 后，本地和支持该命令的 Docker 托管发行版在启动时将有效监控地址写入 60 秒 Redis 缓存。常驻扫块在发现缓存缺失时重建，扫描仍根据数据库中的监控状态匹配事件，并在同一事务提交区块结果和游标。本变更无需新增数据库迁移。停用本地自动扫块可移除 `ENABLE_TRON_NETWORK=1`，已有 Redis 地址缓存可自行过期。
 

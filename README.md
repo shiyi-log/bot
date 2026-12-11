@@ -51,7 +51,7 @@ python3 run.py --with-bot
 
 ### 自动启动 TRON 扫块器
 
-在 `.env` 或 PyCharm Run 的环境变量中设置 `ENABLE_TRON_NETWORK=1`，运行 `run.py` 即可自动以常驻模式启动扫块器。也可以在命令行启动时设置。
+在 `.env` 或 PyCharm Run 的环境变量中设置 `ENABLE_TRON_NETWORK=1`，运行 `run.py` 即可自动以常驻模式启动扫块器。网络未开启时，控制台会输出 `tron.scan_disabled` 并提示如何开启。也可以在命令行启动时设置。
 
 ```bash
 ENABLE_TRON_NETWORK=1 python3 run.py
@@ -151,7 +151,7 @@ TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设�
 
 操作日志记录机器人和按钮管理、Telegram 账号登录与检查、TRON 地址管理与手动检查，以及运行设置修改的 HTTP 结果。每条记录包含操作时间、模块、动作、状态码和耗时，最多保留最近 1,000 条。接口和字段见[后端 API 契约](docs/backend-api.md#operation-logs)。
 
-「输出 TRON 扫块器日志」默认开启，控制 `scan_tron_blocks` 的启动、批次和停止输出。常驻扫块器会在下一条常规事件输出前读取设置，无需重启。配置错误和扫块失败会照常输出。
+「输出 TRON 扫块器日志」默认开启，控制 `scan_tron_blocks` 的常规启动、批次和停止输出。常驻扫块器会在下一条常规事件输出前读取设置，无需重启。跳过启动的原因、配置错误和扫块失败会照常输出。
 
 ## 开发与维护
 
