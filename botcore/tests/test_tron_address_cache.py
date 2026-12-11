@@ -81,6 +81,7 @@ class TronAddressCacheTests(TestCase):
             refresh_monitored_addresses()
         self.assertEqual(len(logs.output), 1)
         self.assertIn("error_type=ConnectionError", logs.output[0])
+        self.assertIn("扫块继续从数据库读取监控地址配置。", logs.output[0])
         self.assertNotIn("synthetic-secret", logs.output[0])
 
         refresh_monitored_addresses()

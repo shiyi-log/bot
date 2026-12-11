@@ -1,4 +1,5 @@
 import os
+from hashlib import sha256
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -59,6 +60,12 @@ sqlite_name = os.getenv("SQLITE_NAME", "db.sqlite3")
 DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / sqlite_name}}
 
 redis_url = os.getenv("REDIS_URL", "").strip()
+TRON_REDIS_URL = os.getenv("TRON_REDIS_URL", "").strip() or redis_url
+_tron_database_identity = str(DATABASES["default"]["NAME"].resolve())
+TRON_REDIS_PREFIX = (
+    os.getenv("TRON_REDIS_PREFIX", "").strip()
+    or f"telegram-tron-bot:{sha256(_tron_database_identity.encode()).hexdigest()[:16]}"
+)
 CACHES = {
     "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
     "dashboard": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"},

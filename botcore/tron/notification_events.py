@@ -1,21 +1,35 @@
-"""在链上事件落库时生成当前订阅的待发送提醒。"""
+"""根据链上事件生成当前订阅的 Redis 待发送提醒。"""
 
-import logging
 from datetime import datetime
 from decimal import Decimal
 
-from django.db import transaction
 from django.utils import timezone
 
 from botcore.models import TronAlert, TronNotification, TronSubscription, TronTransferEvent
 
-logger = logging.getLogger(__name__)
+
+def _notice(
+    subscription_id: int, kind: str, source_id: int, observed_at: datetime, text: str,
+) -> dict:
+    return {
+        "subscription_id": subscription_id,
+        "kind": kind,
+        "source_id": source_id,
+        "observed_at": observed_at.isoformat(),
+        "text": text,
+        "status": TronNotification.Status.PENDING,
+        "attempts": 0,
+        "next_attempt_at": timezone.now().isoformat(),
+        "lease_id": None,
+        "lease_until": None,
+        "finished_at": None,
+    }
 
 
-def enqueue_transfer_notifications(event: TronTransferEvent) -> int:
-    """调用方在区块事务中保存转账和对应提醒。"""
+def build_transfer_notifications(event: TronTransferEvent) -> list[dict]:
+    """构造将与转账事件一起提交的提醒。"""
     if event.block_timestamp is None:
-        return 0
+        return []
 
     threshold_field = "usdt_threshold_sun" if event.currency == "USDT" else "trx_threshold_sun"
     subscriptions = TronSubscription.objects.filter(
@@ -33,27 +47,22 @@ def enqueue_transfer_notifications(event: TronTransferEvent) -> int:
             direction = "自转账"
         else:
             direction = "收入" if address == event.to_address else "支出"
-        notifications.append(TronNotification(
-            subscription=subscription,
-            kind=TronNotification.Kind.TRANSFER,
-            source_id=event.pk,
-            observed_at=event.block_timestamp,
-            text=(
+        notifications.append(_notice(
+            subscription.pk, TronNotification.Kind.TRANSFER, event.pk, event.block_timestamp, (
                 f"TRON 转账提醒\n{direction} {amount:f} {event.currency}\n"
                 f"监听地址：{address}\n付款地址：{event.from_address}\n收款地址：{event.to_address}\n"
                 f"区块时间：{formatted_time}\n交易哈希：{event.tx_id}"
             ),
         ))
-    TronNotification.objects.bulk_create(notifications)
-    return len(notifications)
+    return notifications
 
 
-def enqueue_resource_notifications(
+def build_resource_notifications(
     alert: TronAlert, *, previous_sampled_at: datetime | None, sampled_at: datetime,
-) -> None:
+) -> list[dict]:
     """仅推送两次有效采样之间达到订阅阈值的可用资源变化。"""
     if previous_sampled_at is None:
-        return
+        return []
 
     changes = []
     for field, label, threshold_field in (
@@ -65,7 +74,7 @@ def enqueue_resource_notifications(
         if type(previous) is int and type(current) is int and previous != current:
             changes.append((label, threshold_field, previous, current, current - previous))
     if not changes:
-        return
+        return []
 
     subscriptions = TronSubscription.objects.filter(
         address=alert.address, resource_started_at__lte=previous_sampled_at,
@@ -83,16 +92,21 @@ def enqueue_resource_notifications(
             text = "\n".join([
                 "TRON 资源变动提醒", f"监听地址：{address}", *lines, f"检查时间：{formatted_time}",
             ])
-            notifications.append(TronNotification(
-                subscription=subscription,
-                kind=TronNotification.Kind.RESOURCE,
-                source_id=alert.pk,
-                observed_at=sampled_at,
-                text=text,
+            notifications.append(_notice(
+                subscription.pk, TronNotification.Kind.RESOURCE, alert.pk, sampled_at, text,
             ))
-    TronNotification.objects.bulk_create(notifications)
-    if notifications:
-        count = len(notifications)
-        transaction.on_commit(lambda: logger.info(
-            "tron.resource_notifications_enqueued notifications=%d 已将资源变动通知写入待发队列。", count,
-        ))
+    return notifications
+
+
+def queue_notifications(transaction, notices: list[dict]) -> int:
+    """在调用方持有的 Redis 事务内去重并加入待发队列。"""
+    count = 0
+    for notice in notices:
+        key = f"{notice['subscription_id']}:{notice['kind']}:{notice['source_id']}"
+        if transaction.get("notification_index", key) is not None:
+            continue
+        identifier = transaction.next_id("notifications")
+        transaction.put("notifications", identifier, {**notice, "id": identifier})
+        transaction.put("notification_index", key, {"id": identifier})
+        count += 1
+    return count

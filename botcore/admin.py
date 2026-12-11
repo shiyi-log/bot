@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.db import connection, transaction
 
 from botcore.tron.persistence import reserve_sqlite_write
-from botcore.tron.subscriptions import delete_managed_addresses
+from botcore.tron.subscriptions import delete_managed_addresses, update_managed_address
 
 from .models import (
     BotSettings,
@@ -26,14 +26,33 @@ admin.site.register([
     TelegramGroup,
     TelegramGroupMember,
     BotSettings,
-    TronAlert,
-    TronBlockCursor,
-    TronTransferEvent,
 ])
+
+
+@admin.register(TronAlert, TronBlockCursor, TronTransferEvent)
+class LegacyTronArchiveAdmin(admin.ModelAdmin):
+    """旧数据库行仅用于查阅和导入。"""
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(TronAddress)
 class TronAddressAdmin(admin.ModelAdmin):
+    def save_model(self, request, obj, form, change):
+        if change and "address" in form.changed_data:
+            values = {field: getattr(obj, field) for field in form.changed_data}
+            update_managed_address(obj, values)
+            obj.refresh_from_db()
+            return
+        super().save_model(request, obj, form, change)
+
     def delete_view(self, request, object_id, extra_context=None):
         if request.method != "POST" or connection.vendor != "sqlite":
             return super().delete_view(request, object_id, extra_context)

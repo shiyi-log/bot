@@ -18,6 +18,8 @@ LOGGING = {
 
 class ExceptionReporterFilter(SafeExceptionReporterFilter):
     def cleanse_setting(self, key, value):
+        if key == "TRON_REDIS_URL" and value:
+            return self.cleansed_substitute
         if key == "CACHES" and isinstance(value, dict):
             value = {
                 alias: {**config, "LOCATION": self.cleansed_substitute} if "LOCATION" in config else config

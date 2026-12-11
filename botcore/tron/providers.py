@@ -78,7 +78,7 @@ def configure_tron_provider(*, require_monitoring: bool = False) -> tuple[TronGr
     """Enforce the network gate and build a provider for the requested operation."""
     if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
         raise TronConfigurationError("TRON network is disabled; set ENABLE_TRON_NETWORK=1 explicitly.")
-    settings = BotSettings.load()
+    settings = BotSettings.objects.filter(singleton_key=1).first() or BotSettings()
     api_key = resolve_tron_api_key(settings)
     if not parse_tron_api_keys(api_key):
         raise TronConfigurationError(f"{settings.tron_api_key_env_var} is required.")

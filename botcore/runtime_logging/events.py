@@ -44,6 +44,8 @@ _FIELD_LABELS = {
     "confirmations": "确认区块数",
     "batch_size": "批次大小",
     "latest": "最新区块",
+    "confirmed_height": "已确认上限",
+    "last_scanned_block": "已扫高度",
     "scanned": "已扫描区块",
     "events": "转账事件",
     "matched": "匹配事件",

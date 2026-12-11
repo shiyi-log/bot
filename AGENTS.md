@@ -10,6 +10,6 @@
 - Telegram and TRON network commands must remain disabled by default. Tests use fake transports/providers.
 - TRON support is read-only monitoring. Do not implement signing, transfers, payment execution, or wallet authorization.
 - Update backend contract docs and frontend callers together.
-- Keep Redis usage scoped to the documented feature. Define its key, expiry, and failure behavior. Keep durable state and idempotency guarantees in the database.
+- Keep Redis usage scoped to the documented feature. Define its key, expiry, and failure behavior. TRON scan cursors, events, alerts, and notice delivery state use the documented persistent Redis repository, which owns their atomicity and idempotency. Keep configuration and other database-owned state in the database.
 - Record scope, compatibility, relevant tests, and any rollback steps in the PR. Run the applicable checks listed in the development standards before merging.
 - Record material changes in `CHANGELOG.md` and `docs/version-record.md`.

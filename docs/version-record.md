@@ -1,5 +1,13 @@
 # 版本记录
 
+## 未发布
+
+### TRON Redis 持久存储与扫块进度
+
+每个区块的命中记录、提醒、待发通知和游标在同一 Redis 事务提交。常驻扫块器按已提交的高度定期输出进度。资源监控提醒和通知投递队列也使用 Redis。SQLite 继续保存地址、订阅、机器人配置和余额快照。后台历史 API 保留原有字段、筛选和分页。
+
+停止旧版 TRON 进程后备份 SQLite。新版先应用 `0022_tronaddress_monitoring_generation`，为监控地址保存配置代次，避免地址换回原值时复用过时的资源或权限基线。再用 `import_tron_redis` 导入到由 `TRON_REDIS_URL` 与独立前缀指定的持久存储。回退到使用 SQLite 的旧版前应先停止新版写入，恢复升级前的兼容 SQLite 备份，并保留 Redis 备份中的新增记录。[导入与故障恢复契约](backend-api.md#tron-redis-storage)
+
 ## v0.9.4 - 2026-12-12
 
 ### TRON 按游标连续扫块

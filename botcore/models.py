@@ -443,6 +443,7 @@ class TronAddress(models.Model):
     label = models.CharField(max_length=128, blank=True)
     enabled = models.BooleanField(default=True)
     admin_managed = models.BooleanField(default=True, editable=False)
+    monitoring_generation = models.PositiveIntegerField(default=0, db_default=0, editable=False)
     balance_sun = models.BigIntegerField(default=0)
     usdt_balance_sun = models.BigIntegerField(default=0)
     resource_snapshot = models.JSONField(default=dict, blank=True)
