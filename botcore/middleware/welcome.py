@@ -43,12 +43,14 @@ def _available_buttons(bot: TelegramBot, placement: TelegramBotButton.Placement)
         yield button
 
 
-def build_reply_markup(bot: TelegramBot) -> dict[str, Any] | None:
+def build_reply_markup(bot: TelegramBot, *, private_chat: bool = False) -> dict[str, Any] | None:
     """按行构造消息下方的链接与模块按钮。"""
     if not bot.inline_buttons_visible:
         return None
     rows: dict[int, list[dict[str, str]]] = {}
     for button in _available_buttons(bot, TelegramBotButton.Placement.INLINE):
+        if not private_chat and button.module in {TelegramBotButton.Module.PROFILE, TelegramBotButton.Module.SHOP}:
+            continue
         if button.module:
             destination = {"callback_data": f"module:{button.pk}:{button.module}"}
         else:
@@ -74,8 +76,9 @@ def welcome_middleware(context: MessageContext, next_handler: Handler) -> None:
     """生成欢迎消息，并在私聊中按配置展示或收起底部键盘。"""
     if context.welcome_users:
         chat = context.message.chat
-        reply_markup = build_reply_markup(context.bot)
-        keyboard_markup = _build_keyboard_markup(context.bot) if context.message.private_user_id else None
+        private_chat = context.message.private_user_id is not None
+        reply_markup = build_reply_markup(context.bot, private_chat=private_chat)
+        keyboard_markup = _build_keyboard_markup(context.bot) if private_chat else None
         for user in context.welcome_users:
             context.replies.append({
                 "chat_id": context.message.chat_id,

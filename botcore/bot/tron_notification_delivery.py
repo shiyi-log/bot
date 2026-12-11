@@ -270,8 +270,11 @@ class TronNotificationDelivery:
         if reserved is None:
             return outcome
         record, subscription = reserved.record, reserved.subscription
+        text = record["text"]
+        if subscription.remark:
+            text = f"{text}\n地址备注：{subscription.remark}"
         try:
-            transport.send_message(subscription.user.telegram_id, record["text"])
+            transport.send_message(subscription.user.telegram_id, text)
         except REQUEST_ERRORS as error:
             return store.atomic(lambda txn: _handle_failure(
                 txn, lease, error, bot_id=subscription.bot_id, attempts=record["attempts"],

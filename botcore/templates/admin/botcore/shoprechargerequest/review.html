@@ -1,0 +1,37 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">首页</a> ›
+  <a href="{% url 'admin:botcore_shoprechargerequest_changelist' %}">到账申请</a> ›
+  <a href="{{ change_url }}">申请 {{ recharge.pk }}</a> › 审核
+</div>
+{% endblock %}
+
+{% block content %}
+<dl>
+  <dt>申请人 Telegram ID</dt>
+  <dd>{{ recharge.account.user.telegram_id }}</dd>
+  <dt>Telegram 机器人 ID</dt>
+  <dd>{{ recharge.account.telegram_bot_id }}</dd>
+  <dt>交易哈希</dt>
+  <dd>{{ recharge.tx_id }}</dd>
+  <dt>申请登记的收款地址</dt>
+  <dd>{{ recharge.receiving_address }}</dd>
+</dl>
+{% if form.storage_error %}
+  <p class="errornote">{{ form.storage_error }}</p>
+{% elif form.has_events %}
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" name="decision" value="confirm">确认到账并记账</button>
+  </form>
+{% else %}
+  <p>暂未扫到该交易向登记收款地址的转账记录。</p>
+{% endif %}
+<form method="post">
+  {% csrf_token %}
+  <button type="submit" name="decision" value="reject">驳回申请</button>
+</form>
+{% endblock %}

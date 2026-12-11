@@ -1,0 +1,122 @@
+from uuid import uuid4
+
+from django.db import models
+from django.db.models import Q
+
+from botcore.db_fields import ExactCharField
+
+
+class ShopCurrency(models.TextChoices):
+    TRX = "TRX", "TRX"
+    USDT = "USDT", "USDT"
+
+
+class ShopAccount(models.Model):
+    bot = models.ForeignKey("botcore.TelegramBot", on_delete=models.PROTECT, related_name="shop_accounts")
+    telegram_bot_id = models.PositiveBigIntegerField()
+    user = models.ForeignKey("botcore.TelegramUser", on_delete=models.PROTECT, related_name="shop_accounts")
+    trx_balance_sun = models.PositiveBigIntegerField(default=0)
+    usdt_balance_sun = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bot", "telegram_bot_id", "user"], name="unique_shop_account_owner",
+            ),
+            models.CheckConstraint(condition=Q(telegram_bot_id__gt=0), name="valid_shop_account_bot_identity"),
+        ]
+
+    def __str__(self) -> str:
+        return f"商城账户 #{self.pk}"
+
+
+class ShopProduct(models.Model):
+    bot = models.ForeignKey("botcore.TelegramBot", on_delete=models.PROTECT, related_name="shop_products")
+    name = models.CharField(max_length=128)
+    description = models.CharField(max_length=500, blank=True)
+    currency = models.CharField(max_length=4, choices=ShopCurrency.choices)
+    price_sun = models.PositiveBigIntegerField()
+    stock = models.PositiveIntegerField(null=True, blank=True)
+    enabled = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(currency__in=ShopCurrency.values, price_sun__gt=0), name="valid_shop_product_price",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class ShopOrder(models.Model):
+    class Status(models.TextChoices):
+        PAID = "paid", "待交付"
+        DELIVERED = "delivered", "已交付"
+
+    account = models.ForeignKey(ShopAccount, on_delete=models.PROTECT, related_name="orders")
+    public_id = models.UUIDField(default=uuid4, unique=True, editable=False)
+    request_id = models.UUIDField(editable=False)
+    product = models.ForeignKey(ShopProduct, on_delete=models.PROTECT, related_name="orders")
+    product_name = models.CharField(max_length=128)
+    quantity = models.PositiveIntegerField()
+    currency = models.CharField(max_length=4, choices=ShopCurrency.choices)
+    unit_price_sun = models.PositiveBigIntegerField()
+    total_sun = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=9, choices=Status.choices, default=Status.PAID)
+    created_at = models.DateTimeField(auto_now_add=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["account", "request_id"], name="unique_shop_order_request"),
+            models.CheckConstraint(
+                condition=Q(currency__in=ShopCurrency.values, quantity__gt=0, unit_price_sun__gt=0, total_sun__gt=0),
+                name="valid_shop_order_amounts",
+            ),
+            models.CheckConstraint(
+                condition=Q(status="paid", delivered_at__isnull=True)
+                | Q(status="delivered", delivered_at__isnull=False),
+                name="valid_shop_order_delivery",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return str(self.public_id)
+
+
+class ShopLedgerEntry(models.Model):
+    class Kind(models.TextChoices):
+        RECHARGE = "recharge", "充值入账"
+        ORDER = "order", "订单扣账"
+
+    account = models.ForeignKey(ShopAccount, on_delete=models.PROTECT, related_name="ledger_entries")
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    currency = models.CharField(max_length=4, choices=ShopCurrency.choices)
+    amount_sun = models.BigIntegerField()
+    reference = ExactCharField(max_length=160)
+    order = models.OneToOneField(
+        ShopOrder, on_delete=models.PROTECT, related_name="ledger_entry", null=True, blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["kind", "reference"], name="unique_shop_ledger_kind_reference",
+            ),
+            models.CheckConstraint(
+                condition=Q(currency__in=ShopCurrency.values) & (
+                    Q(kind="recharge", amount_sun__gt=0, order__isnull=True)
+                    | Q(kind="order", amount_sun__lt=0, order__isnull=False)
+                ),
+                name="valid_shop_ledger_entry",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_kind_display()} #{self.pk}"

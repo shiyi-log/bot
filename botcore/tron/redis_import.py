@@ -1,5 +1,6 @@
 """把旧版 TRON 记录复制到空的 Redis 持久命名空间。"""
 
+from collections import defaultdict
 from datetime import datetime
 from uuid import UUID
 
@@ -7,12 +8,13 @@ from django.db import transaction
 from django.utils import timezone
 
 from botcore.models import TronAddress, TronAlert, TronBlockCursor, TronNotification, TronTransferEvent
+from botcore.tron.block_transfers import TRON_TX_ID_PATTERN
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable
 from botcore.tron.scan_cursor import CURSOR_ESTABLISHED, is_scan_cursor_established, verify_established_scan_cursor
 
 
 _COLLECTIONS = (
-    "cursor", "events", "event_index", "alerts", "alert_index", "notifications",
+    "cursor", "events", "event_index", "events_by_tx", "alerts", "alert_index", "notifications",
     "notification_index", "notification_bot_retry", "permissions", "resource_baselines",
 )
 
@@ -68,11 +70,16 @@ def import_legacy_tron_records(store: TronRedisStore) -> dict[str, int] | None:
 
         for cursor in records["cursor"]:
             txn.put("cursor", cursor["network"], _json_record(cursor))
+        event_ids_by_tx = defaultdict(list)
         for event in records["events"]:
             identifier = event["id"]
             txn.put("events", identifier, _json_record(event))
             txn.put("event_index", f'{event["tx_id"]}:{event["event_index"]}', {"id": identifier})
+            if TRON_TX_ID_PATTERN.fullmatch(event["tx_id"]):
+                event_ids_by_tx[event["tx_id"].lower()].append(identifier)
             txn.reserve_id("events", identifier)
+        for tx_id, identifiers in event_ids_by_tx.items():
+            txn.put("events_by_tx", tx_id, {"event_ids": identifiers})
         for item in records["alerts"]:
             alert = item.copy()
             identifier = alert["id"]

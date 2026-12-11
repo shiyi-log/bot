@@ -85,9 +85,15 @@ class TronNotificationEventTests(TestCase):
     def test_confirmed_mainnet_usdt_fans_out_per_address_and_respects_time_and_threshold(self):
         second_bot = TelegramBot.objects.create(name="Bot B", telegram_id=102, enabled=True)
         sender = TronAddress.objects.create(address=hex_to_address(SENDER_HEX), admin_managed=False)
-        income = self.subscribe(transfer_started_at=self.started_at, usdt_threshold_sun=1_000_000)
+        income = self.subscribe(
+            transfer_started_at=self.started_at, usdt_threshold_sun=1_000_000, incoming_only=True,
+        )
         second_income = self.subscribe(bot=second_bot, transfer_started_at=self.started_at, usdt_threshold_sun=1_000_000)
         expense = self.subscribe(address=sender, transfer_started_at=self.started_at, usdt_threshold_sun=1_000_000)
+        self.subscribe(
+            bot=second_bot, address=sender, transfer_started_at=self.started_at,
+            usdt_threshold_sun=1_000_000, incoming_only=True,
+        )
         self.subscribe(
             user=TelegramUser.objects.create(telegram_id=202),
             transfer_started_at=self.block_time,
@@ -132,7 +138,9 @@ class TronNotificationEventTests(TestCase):
 
     def test_self_transfer_enqueues_once_and_rolls_back_with_cursor_on_failure(self):
         address = TronAddress.objects.create(address=hex_to_address(SENDER_HEX), admin_managed=False)
-        self.subscribe(address=address, transfer_started_at=self.started_at, trx_threshold_sun=1_000_000)
+        self.subscribe(
+            address=address, transfer_started_at=self.started_at, trx_threshold_sun=1_000_000, incoming_only=True,
+        )
         self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
             "next_block": 100, "last_scanned_block": 99,
         }))

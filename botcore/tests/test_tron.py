@@ -860,17 +860,14 @@ class TronBlockScannerTests(TransactionTestCase):
         self.assertEqual(result["alerts"], 1)
         self.assertEqual(self.store.get("permissions", monitored.pk)["snapshot"]["owner_permission"]["threshold"], 2)
 
-    def test_scan_block_rolls_back_events_and_cursor_on_parser_error(self):
+    def test_scan_block_keeps_valid_events_and_advances_cursor_after_malformed_contract(self):
         TronAddress.objects.create(address=VALID_ADDRESS)
         owner = "41" + "00" * 20
         recipient = "41" + "00" * 19 + "01"
         contract = "41" + "00" * 19 + "02"
+        tx_id = "AB" * 32
         block = {
             "transactions": [
-                {"txID": "transfer", "ret": [{"contractRet": "SUCCESS"}], "raw_data": {"contract": [{
-                    "type": "TransferContract",
-                    "parameter": {"value": {"owner_address": owner, "to_address": recipient, "amount": 1}},
-                }]}},
                 {"txID": "bad-approve", "ret": [{"contractRet": "SUCCESS"}], "raw_data": {"contract": [{
                     "type": "TriggerSmartContract",
                     "parameter": {"value": {
@@ -879,6 +876,16 @@ class TronBlockScannerTests(TransactionTestCase):
                         "data": "095ea7b3" + ("00" * 12) + recipient[2:] + ("zz" * 32),
                     }},
                 }]}},
+                {"txID": tx_id, "ret": [{"contractRet": "SUCCESS"}], "raw_data": {"contract": [
+                    {
+                        "type": "TransferContract",
+                        "parameter": {"value": {"owner_address": owner, "to_address": recipient, "amount": 1}},
+                    },
+                    {
+                        "type": "TransferContract",
+                        "parameter": {"value": {"owner_address": owner, "to_address": recipient, "amount": 2}},
+                    },
+                ]}},
             ],
         }
 
@@ -890,12 +897,15 @@ class TronBlockScannerTests(TransactionTestCase):
                 return block
 
         self.seed_cursor(100)
-        with self.assertRaises(ValueError):
-            scan_blocks(BrokenBlockProvider(), confirmations=0, batch_size=1)
+        result = scan_blocks(BrokenBlockProvider(), confirmations=0, batch_size=1)
 
-        self.assertEqual(self.cursor()["next_block"], 100)
-        self.assertEqual(self.cursor()["last_scanned_block"], 0)
-        self.assertFalse(self.store.records("events"))
+        self.assertEqual(result["matched"], 2)
+        self.assertEqual(self.cursor()["next_block"], 101)
+        self.assertEqual(self.cursor()["last_scanned_block"], 100)
+        events = self.store.records("events")
+        self.assertEqual([(event["tx_id"], event["event_index"]) for event in events], [(tx_id, 0), (tx_id, 1)])
+        self.assertEqual(self.store.get("events_by_tx", tx_id.lower()), {"event_ids": [event["id"] for event in events]})
+        self.assertEqual(self.store.get("event_index", f"{tx_id}:0"), {"id": events[0]["id"]})
         self.assertFalse(self.store.records("alerts"))
         self.assertFalse(TronTransferEvent.objects.exists())
         self.assertFalse(TronAlert.objects.exists())

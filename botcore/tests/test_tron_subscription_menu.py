@@ -15,6 +15,7 @@ from botcore.models import (
     TelegramUpdateReceipt,
     TelegramUser,
     TronAddress,
+    TronNotification,
     TronSubscription,
     TronSubscriptionDraft,
 )
@@ -289,6 +290,105 @@ class TronSubscriptionMenuTests(TestCase):
         subscription.refresh_from_db()
         self.assertEqual(subscription.energy_threshold, 0)
         self.assertEqual(subscription.usdt_threshold_sun, 1_250_001)
+
+    def test_remark_from_new_address_appears_in_own_list_and_can_be_cleared(self):
+        other = self.subscription(self.ADDRESS, user_id=99)
+        self.process(self.action("transfer"))
+        self.process(self.message(self.ADDRESS))
+        self.process(self.choose("管理这个地址"))
+        self.assertIn("备注：未设置", self.last_reply()["text"])
+
+        self.process(self.choose("编辑备注"))
+        self.process(self.message("  钱包 A_*  "))
+        subscription = TronSubscription.objects.get(user__telegram_id=self.USER_ID)
+        self.assertEqual(subscription.remark, "钱包 A_*")
+        self.assertIn("备注：钱包 A_*", self.last_reply()["text"])
+        self.assertNotIn("parse_mode", self.last_reply())
+        self.assertFalse(TronSubscriptionDraft.objects.exists())
+
+        self.process(self.action("addresses", user_id=99))
+        self.assertNotIn("钱包 A_*", str(self.last_reply()))
+        self.process(self.action("addresses"))
+        self.process(self.choose(f"钱包 A_* · {self.ADDRESS[:8]}…{self.ADDRESS[-6:]}"))
+        self.process(self.choose("编辑备注"))
+        self.process(self.message("-"))
+        self.assertIn("备注：未设置", self.last_reply()["text"])
+        subscription.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(subscription.remark, "")
+        self.assertEqual(other.remark, "")
+        self.assertEqual(subscription.address.label, "")
+
+    def test_remark_draft_validates_input_and_replays_only_the_reply(self):
+        subscription = self.subscription(self.ADDRESS)
+        self.process(self.action("addresses"))
+        self.process(self.choose(self.ADDRESS))
+        edit_remark = self.choose("编辑备注")
+        forged = self.callback(edit_remark["callback_query"]["data"], user_id=99)
+        self.process(forged)
+        self.assertIn("不在你的监听列表", self.last_reply()["text"])
+        self.assertFalse(TronSubscriptionDraft.objects.exists())
+
+        self.process(edit_remark)
+        draft = self.draft()
+        for invalid in ("测" * 81, "跨\n行", "空\x00字节", "分\u2028行"):
+            with self.subTest(invalid=invalid):
+                self.process(self.message(invalid))
+                self.assertIn("单行备注", self.last_reply()["text"])
+                subscription.refresh_from_db()
+                self.assertEqual(subscription.remark, "")
+                self.assertEqual(self.draft().nonce, draft.nonce)
+
+        remark = "测" * 80
+        incoming = self.message(remark)
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.process(incoming)
+        subscription.refresh_from_db()
+        self.assertEqual(subscription.remark, remark)
+        self.assertFalse(TronSubscriptionDraft.objects.exists())
+
+        self.transport.send_message.side_effect = None
+        self.assertEqual(self.process(incoming).replies_sent, 1)
+        self.assertIn(remark, self.last_reply()["text"])
+        self.process(self.choose("编辑备注"))
+        self.process(self.message("/cancel"))
+        self.assertIn("已取消", self.last_reply()["text"])
+        self.assertFalse(TronSubscriptionDraft.objects.exists())
+        subscription.refresh_from_db()
+        self.assertEqual(subscription.remark, remark)
+        self.assertEqual(self.process(incoming).replies_sent, 0)
+
+    def test_direction_controls_require_owner_and_keep_pending_notifications(self):
+        subscription = self.subscription(self.ADDRESS)
+        other = self.subscription(self.ADDRESS, user_id=99)
+        queued = TronNotification.objects.create(
+            subscription=subscription, kind=TronNotification.Kind.TRANSFER,
+            source_id=1, observed_at=timezone.now(), text="已排队的支出提醒",
+        )
+        self.process(self.action("addresses"))
+        self.process(self.choose(self.ADDRESS))
+        self.assertIn("转账方向：收入和支出", self.last_reply()["text"])
+        choose_incoming = self.choose("仅提醒入账")
+
+        self.process(self.callback(choose_incoming["callback_query"]["data"], user_id=99))
+        self.assertIn("不在你的监听列表", self.last_reply()["text"])
+        subscription.refresh_from_db()
+        self.assertFalse(subscription.incoming_only)
+
+        self.process(choose_incoming)
+        self.assertIn("转账方向：仅入账", self.last_reply()["text"])
+        subscription.refresh_from_db()
+        other.refresh_from_db()
+        self.assertTrue(subscription.incoming_only)
+        self.assertFalse(other.incoming_only)
+
+        self.process(self.choose("提醒收入和支出"))
+        self.assertEqual(self.process(choose_incoming).replies_sent, 0)
+        subscription.refresh_from_db()
+        queued.refresh_from_db()
+        self.assertFalse(subscription.incoming_only)
+        self.assertEqual(queued.status, TronNotification.Status.PENDING)
 
     def test_address_controls_pause_and_confirm_delete_only_for_the_owner(self):
         subscription = self.subscription(self.ADDRESS)

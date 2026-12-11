@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 CHAT_LABELS = {"private": "私聊", "group": "群组", "supergroup": "超级群组", "channel": "频道"}
 COMMAND_LABELS = {
     "/start": "开始会话", "/id": "查询用户 ID", "/chatid": "查询会话 ID", "/monitor": "查询监听快照",
+    "/shop_recharge": "提交商城充值凭证",
 }
 MESSAGE_LABELS = {
     "new_chat_members": "新成员加入", "left_chat_member": "成员离开", "photo": "图片消息", "video": "视频消息",
@@ -33,9 +34,12 @@ MESSAGE_LABELS = {
     "venue": "地点消息", "poll": "投票消息", "dice": "骰子消息", "game": "游戏消息", "story": "动态消息",
     "text": "文字消息",
 }
-MODULE_LABELS = {"tron_monitor": "地址监听", "welcome": "欢迎消息", "clone": "机器人克隆"}
+MODULE_LABELS = {
+    "tron_monitor": "地址监听", "profile": "个人中心", "shop": "商城", "welcome": "欢迎消息", "clone": "机器人克隆",
+}
 SUBSCRIPTION_LABELS = {
     "manage": "管理地址", "metrics": "设置监听阈值", "delete": "删除监听", "confirm": "确认删除", "cancel": "取消删除",
+    "remark": "编辑监听备注", "incoming": "仅提醒入账", "both": "提醒收入和支出",
 }
 PUBLIC_USERNAME = re.compile(r"[A-Za-z0-9_]{1,64}")
 TOKEN_LIKE = re.compile(r"[0-9]{5,19}\s*:\s*[A-Za-z0-9_-]{20,}")

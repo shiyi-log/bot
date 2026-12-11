@@ -72,6 +72,14 @@ const buttonModules: Record<
     hint: '引导用户在 Telegram 私聊查询已监控的地址。',
     label: '地址监控',
   },
+  profile: {
+    hint: '在 Telegram 私聊显示用户身份、当前机器人、本人监听地址数、商城余额和订单数。',
+    label: '个人中心',
+  },
+  shop: {
+    hint: '在 Telegram 私聊浏览商品、查看储值、下单与查询订单。',
+    label: '商城',
+  },
   welcome: {
     hint: '在 Telegram 发送此机器人配置的欢迎消息。',
     label: '欢迎消息',

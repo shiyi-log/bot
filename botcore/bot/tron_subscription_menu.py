@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
+from unicodedata import category
 from uuid import UUID, uuid4
 
 from django.db.models import QuerySet
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
 
 MAX_SUBSCRIPTIONS = 10
 MAX_THRESHOLD = 2**63 - 1
+MAX_REMARK_LENGTH = 80
 DRAFT_DURATION = timedelta(minutes=10)
 LISTEN_FIELDS = {"transfer": "transfer_started_at", "resource": "resource_started_at"}
 KIND_LABELS = {"transfer": "转账监听", "resource": "资源监听"}
@@ -45,7 +47,7 @@ STATUS_ACTIONS = {
     "pause_r": ("resource", False),
     "resume_r": ("resource", True),
 }
-SUBSCRIPTION_ACTIONS = {"manage", "metrics", "delete", *METRICS, *STATUS_ACTIONS}
+SUBSCRIPTION_ACTIONS = {"manage", "metrics", "remark", "incoming", "both", "delete", *METRICS, *STATUS_ACTIONS}
 SUBSCRIPTION_CALLBACK_PATTERN = re.compile(r"mon:([1-9][0-9]{0,18}):([a-z_]{1,9}):([0-9a-f]{1,32})")
 SUBSCRIPTION_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 AMOUNT_PATTERN = re.compile(r"(?:[0-9]{1,19}(?:\.[0-9]{0,6})?|\.[0-9]{1,6})")
@@ -148,7 +150,11 @@ def _list_addresses(owner: SubscriptionOwner, button: TelegramBotButton, action:
 
     _draft(owner, button, action)
     next_action = "manage" if action == "addresses" else "metrics"
-    rows = [[_button(button, entry.address.address, next_action, entry.pk)] for entry in subscriptions]
+    rows = []
+    for entry in subscriptions:
+        address = entry.address.address
+        label = f"{entry.remark[:24]} · {address[:8]}…{address[-6:]}" if entry.remark else address
+        rows.append([_button(button, label, next_action, entry.pk)])
     prompt = "请输入要管理的地址。" if action == "addresses" else "请选择要设置阈值的地址。"
     return _reply(owner.chat_id, f"{prompt}\n可以点击下方地址，也可以直接输入 TRON 地址。", rows)
 
@@ -158,7 +164,9 @@ def _management_reply(owner: SubscriptionOwner, button: TelegramBotButton, entry
     resource_enabled = entry.resource_started_at is not None
     text = (
         f"地址管理\n{entry.address.address}\n"
+        f"备注：{entry.remark or '未设置'}\n"
         f"转账监听：{'开启' if transfer_enabled else '暂停'}\n"
+        f"转账方向：{'仅入账' if entry.incoming_only else '收入和支出'}\n"
         f"资源监听：{'开启' if resource_enabled else '暂停'}"
     )
     if not entry.address.enabled:
@@ -169,7 +177,15 @@ def _management_reply(owner: SubscriptionOwner, button: TelegramBotButton, entry
     resource = _button(button, "暂停资源监听", "pause_r", entry.pk) if resource_enabled else _button(
         button, "恢复资源监听", "resume_r", entry.pk,
     )
-    return _reply(owner.chat_id, text, [[transfer, resource], [_button(button, "删除监听地址", "delete", entry.pk)]])
+    direction = _button(button, "提醒收入和支出", "both", entry.pk) if entry.incoming_only else _button(
+        button, "仅提醒入账", "incoming", entry.pk,
+    )
+    return _reply(owner.chat_id, text, [
+        [transfer, resource],
+        [_button(button, "编辑备注", "remark", entry.pk), _button(button, "设置阈值", "metrics", entry.pk)],
+        [direction],
+        [_button(button, "删除监听地址", "delete", entry.pk)],
+    ])
 
 
 def _metrics_reply(owner: SubscriptionOwner, button: TelegramBotButton, entry: TronSubscription) -> list[Reply]:
@@ -253,12 +269,21 @@ def _submenu_replies(
         return _reply(owner.chat_id, f"{entry.address.address}\n请输入{label}阈值。\n{limits}")
     if action == "delete":
         return _delete_prompt(owner, button, entry)
+    if action == "remark":
+        _draft(owner, button, "set_remark", entry)
+        return _reply(owner.chat_id, f"请输入备注，最多 {MAX_REMARK_LENGTH} 个字符。发送 - 清空，发送 /cancel 取消。")
 
     owner.drafts().delete()
     if action == "manage":
         return _management_reply(owner, button, entry)
     if action == "metrics":
         return _metrics_reply(owner, button, entry)
+    if action in {"incoming", "both"}:
+        incoming_only = action == "incoming"
+        if entry.incoming_only != incoming_only:
+            entry.incoming_only = incoming_only
+            entry.save(update_fields=["incoming_only"])
+        return _management_reply(owner, button, entry)
     return _change_status(owner, button, entry, action)
 
 
@@ -296,7 +321,9 @@ def subscription_callback_replies(
     return None
 
 
-def _begin_listening(owner: SubscriptionOwner, draft: TronSubscriptionDraft, value: str) -> list[Reply]:
+def _begin_listening(
+    owner: SubscriptionOwner, button: TelegramBotButton, draft: TronSubscriptionDraft, value: str,
+) -> list[Reply]:
     kind = draft.action
     field = LISTEN_FIELDS[kind]
     entries = owner.subscriptions()
@@ -312,15 +339,16 @@ def _begin_listening(owner: SubscriptionOwner, draft: TronSubscriptionDraft, val
         return _reply(owner.chat_id, "该地址已由管理员停用，请输入其他 TRON 地址。")
 
     if entry is None:
-        TronSubscription.objects.create(
+        entry = TronSubscription.objects.create(
             bot_id=owner.bot_id, telegram_bot_id=owner.telegram_bot_id, user=owner.user, address=address,
             **{field: timezone.now()},
         )
     elif getattr(entry, field) is None:
         setattr(entry, field, timezone.now())
         entry.save(update_fields=[field])
+    manage = _button(button, "管理这个地址", "manage", entry.pk)
     draft.delete()
-    return _reply(owner.chat_id, f"已开启{KIND_LABELS[kind]}。\n{value}")
+    return _reply(owner.chat_id, f"已开启{KIND_LABELS[kind]}。\n{value}", [[manage]])
 
 
 def _save_threshold(owner: SubscriptionOwner, draft: TronSubscriptionDraft, value: str) -> list[Reply]:
@@ -347,16 +375,35 @@ def _save_threshold(owner: SubscriptionOwner, draft: TronSubscriptionDraft, valu
     return _reply(owner.chat_id, f"已更新{label}阈值。\n{entry.address.address}")
 
 
+def _save_remark(
+    owner: SubscriptionOwner, button: TelegramBotButton, draft: TronSubscriptionDraft, raw_value: str,
+) -> list[Reply]:
+    value = raw_value.strip()
+    if len(value) > MAX_REMARK_LENGTH or any(category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in raw_value):
+        return _reply(owner.chat_id, f"请输入不超过 {MAX_REMARK_LENGTH} 个字符的单行备注。")
+
+    entry = _lock_subscription(owner, draft.subscription_id)
+    draft.delete()
+    if entry is None:
+        return _reply(owner.chat_id, UNKNOWN_ADDRESS)
+
+    remark = "" if value == "-" else value
+    if entry.remark != remark:
+        entry.remark = remark
+        entry.save(update_fields=["remark"])
+    return _management_reply(owner, button, entry)
+
+
 def subscription_message_replies(
     message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int, user: TelegramUser,
 ) -> list[Reply] | None:
     """消费已持久化的私聊更新，地址或阈值变更与回执同事务提交。"""
     if not is_valid_update_id(telegram_bot_id) or message.private_user_id is None:
         return None
-    value = message.message.get("text")
-    if not isinstance(value, str) or not value.strip():
+    raw_value = message.message.get("text")
+    if not isinstance(raw_value, str) or not raw_value.strip():
         return None
-    value = value.strip()
+    value = raw_value.strip()
     owner = SubscriptionOwner(bot.pk, telegram_bot_id, user)
     is_cancel = message.text == "/cancel"
     if message.command == "/start" or is_cancel:
@@ -381,10 +428,12 @@ def subscription_message_replies(
         return _reply(owner.chat_id, "请使用确认消息的按钮完成或取消删除。")
     if draft.action == "set_threshold":
         return _save_threshold(owner, draft, value)
+    if draft.action == "set_remark":
+        return _save_remark(owner, button, draft, raw_value)
     if not is_valid_tron_address(value):
         return _reply(owner.chat_id, "请输入有效的 TRON 地址。")
     if draft.action in LISTEN_FIELDS:
-        return _begin_listening(owner, draft, value)
+        return _begin_listening(owner, button, draft, value)
 
     entry = owner.subscriptions().select_related("address").filter(address__address=value).first()
     if entry is None:

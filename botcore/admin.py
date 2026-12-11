@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.db import connection, transaction
 
+from botcore.commerce.admin import ReadOnlyAdmin
 from botcore.tron.persistence import reserve_sqlite_write
 from botcore.tron.subscriptions import delete_managed_addresses, update_managed_address
 
@@ -22,25 +23,28 @@ admin.site.register([
     TelegramBot,
     TelegramBotButton,
     TelegramBotUser,
-    TelegramUser,
     TelegramGroup,
     TelegramGroupMember,
     BotSettings,
 ])
 
 
-@admin.register(TronAlert, TronBlockCursor, TronTransferEvent)
-class LegacyTronArchiveAdmin(admin.ModelAdmin):
+@admin.register(TelegramUser)
+class TelegramUserAdmin(admin.ModelAdmin):
+    def get_readonly_fields(self, request, obj=None):
+        # 已采集的 Telegram ID 同时标识商城账户归属，后台只允许编辑公开资料。
+        return ("telegram_id",) if obj is not None else ()
+
+
+@admin.register(TronAlert, TronBlockCursor)
+class LegacyTronArchiveAdmin(ReadOnlyAdmin):
     """旧数据库行仅用于查阅和导入。"""
 
-    def has_add_permission(self, request):
-        return False
 
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
+@admin.register(TronTransferEvent)
+class TronTransferEventAdmin(ReadOnlyAdmin):
+    search_fields = ("=tx_id", "=from_address", "=to_address")
+    list_display = ("tx_id", "event_index", "currency", "amount_sun", "block_number")
 
 
 @admin.register(TronAddress)

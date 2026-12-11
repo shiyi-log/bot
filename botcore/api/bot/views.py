@@ -3,6 +3,7 @@ import re
 
 from django.db import transaction
 from django.db.models import Count
+from django.db.models.deletion import ProtectedError
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import JSONParser
@@ -51,6 +52,15 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
             "bot.enabled_saved bot_id=%s enabled=%s 已保存机器人%s配置。",
             bot_id, state, action_label,
         ))
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {"detail": "该机器人关联商城记录，无法删除。可以停用该机器人。"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
     @action(detail=True, methods=["post"], url_path="clone")
     def clone(self, request, *args, **kwargs):

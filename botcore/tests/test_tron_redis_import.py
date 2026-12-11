@@ -17,6 +17,20 @@ from botcore.tron.redis_store import TronRedisUnavailable
 
 
 class TronRedisImportTests(TestCase):
+    def test_import_indexes_all_contracts_by_normalized_transaction_hash(self):
+        store = MemoryTronStore(initialized=False)
+        tx_id = "b7" * 32
+        fields = {
+            "block_number": 50, "currency": "TRX", "from_address": "from-address",
+            "to_address": "to-address", "amount_sun": 100,
+        }
+        first = TronTransferEvent.objects.create(**fields, tx_id=tx_id, event_index=0)
+        second = TronTransferEvent.objects.create(**fields, tx_id=tx_id.upper(), event_index=1)
+
+        import_legacy_tron_records(store)
+
+        self.assertCountEqual(store.get("events_by_tx", tx_id)["event_ids"], [first.pk, second.pk])
+
     def test_import_preserves_cursor_records_dedup_and_leases_without_sql_writes(self):
         store = MemoryTronStore(initialized=False)
         now = timezone.now()
