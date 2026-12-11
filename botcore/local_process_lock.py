@@ -8,25 +8,27 @@ from django.conf import settings
 
 try:
     import fcntl
-except ImportError:  # pragma: no cover - Unix launcher only
+except ImportError:  # pragma: no cover - 仅 Unix 启动器使用
     fcntl = None
 
 
-# Use the same directory even when IDEs use different TMPDIR values.
+# 不同 IDE 使用不同 TMPDIR 时仍共享锁。
 _LOCK_DIRECTORY = Path("/tmp")
 
 
 @contextmanager
-def polling_process_lock(stop_event: Event, on_wait: Callable[[], None]) -> Iterator[bool]:
-    """Hold the local launcher lock until supervision and worker teardown finish."""
+def local_database_process_lock(
+    worker: str, stop_event: Event, on_wait: Callable[[], None],
+) -> Iterator[bool]:
+    """按任务和数据库路径持有本地进程锁，直到任务退出。"""
     if fcntl is None:
-        raise RuntimeError("Local polling requires Unix file locking support.")
+        raise RuntimeError("Local background workers require Unix file locking support.")
 
     database_path = Path(settings.DATABASES["default"]["NAME"]).resolve()
     identity = hashlib.sha256(bytes(database_path)).hexdigest()
-    lock_path = _LOCK_DIRECTORY / f"telegram-tron-bot-polling-{identity}.lock"
+    lock_path = _LOCK_DIRECTORY / f"telegram-tron-bot-{worker}-{identity}.lock"
 
-    # Leave the inode in place so a waiting opener and a new process share it.
+    # 保留锁文件的 inode，让等待进程和新进程始终使用同一把锁。
     with lock_path.open("a+") as lock_file:
         reported_wait = False
         while not stop_event.is_set():

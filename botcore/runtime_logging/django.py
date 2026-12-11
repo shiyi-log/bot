@@ -19,7 +19,8 @@ LOGGING = {
 class ExceptionReporterFilter(SafeExceptionReporterFilter):
     def cleanse_setting(self, key, value):
         if key == "CACHES" and isinstance(value, dict):
-            dashboard = value.get("dashboard", {})
-            if "LOCATION" in dashboard:
-                value = {**value, "dashboard": {**dashboard, "LOCATION": self.cleansed_substitute}}
+            value = {
+                alias: {**config, "LOCATION": self.cleansed_substitute} if "LOCATION" in config else config
+                for alias, config in value.items()
+            }
         return super().cleanse_setting(key, value)

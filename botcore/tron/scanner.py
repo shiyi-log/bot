@@ -1,5 +1,6 @@
 """Scan confirmed TRON blocks and persist observed events and cursor progress."""
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -101,13 +102,18 @@ def parse_block_alerts(block: dict[str, Any], block_number: int) -> list[dict[st
     return alerts
 
 
-def scan_blocks(provider: TronBlockProvider, *, confirmations: int = 20, batch_size: int = 20) -> dict[str, int]:
-    """Fetch without a write lock and commit only the block still due at the cursor."""
+def scan_blocks(
+    provider: TronBlockProvider, *, confirmations: int = 20, batch_size: int = 20,
+    should_stop: Callable[[], bool] | None = None,
+) -> dict[str, int]:
+    """在写事务外取块，按游标提交结果，并在区块之间响应停止请求。"""
     latest = provider.get_latest_block_number()
     target = latest - max(confirmations, 0)
     cursor, _ = TronBlockCursor.objects.get_or_create(network="mainnet")
     result = {"latest": latest, "scanned": 0, "events": 0, "matched": 0, "alerts": 0, "notifications": 0}
     while result["scanned"] < max(batch_size, 1):
+        if should_stop is not None and should_stop():
+            break
         number = _next_scan_block(cursor, target)
         if number > target:
             break

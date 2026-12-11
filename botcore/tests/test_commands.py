@@ -51,12 +51,13 @@ class FailClosedCommandTests(TestCase):
     def test_cli_uses_process_lock_only_for_local_launcher(self):
         command = Command(stdout=StringIO(), stderr=StringIO())
         with patch.object(command.polling, "supervise") as supervise, patch(
-            "botcore.management.commands.run_bot.polling_process_lock",
+            "botcore.management.commands.run_bot.local_database_process_lock",
         ) as lock:
             call_command(command, "--local-launcher")
             self.assertIsNone(supervise.call_args.args[0])
             self.assertTrue(supervise.call_args.kwargs["local_launcher"])
             lock.assert_called_once()
+            self.assertEqual(lock.call_args.args[0], "polling")
 
             lock.reset_mock()
             with patch("botcore.management.commands.run_bot.signal.signal", wraps=signal.signal) as set_signal:
@@ -425,7 +426,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             )
 
         with TemporaryDirectory() as lock_directory, patch(
-            "botcore.bot.dev_polling._LOCK_DIRECTORY", Path(lock_directory),
+            "botcore.local_process_lock._LOCK_DIRECTORY", Path(lock_directory),
         ):
             run_supervisor(first, first_token)
             set_enabled(first, False)

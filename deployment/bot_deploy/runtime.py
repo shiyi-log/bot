@@ -114,6 +114,14 @@ class Runtime:
         raise RuntimeFailure("目标版本启动失败或未通过 HTTP 健康检查。")
 
     def start_workers(self, release: Path) -> None:
+        warmup = "warm_tron_address_cache"
+        if self.env.get("REDIS_URL", "").strip() and (release / f"botcore/management/commands/{warmup}.py").is_file():
+            try:
+                status = self.manage(release, warmup)
+            except RuntimeFailure:
+                status = 1
+            if status:
+                print("TRON 监控地址缓存预热失败，继续启动后台进程。", flush=True)
         self.worker_release = release
         self.worker_commands = self._worker_commands(release)
         self.maintain_workers()
