@@ -1,6 +1,6 @@
 # 版本记录
 
-## 未发布 — 启动配置与任务可靠性
+## v0.9.7 - 2026-12-12
 
 Django 默认关闭 `DEBUG`。启动时要求有效的 `SECRET_KEY`，生产模式另外要求 `CONFIG_ENCRYPTION_KEY`。Compose 配置、离线 CI 和启动验收已同步。升级使用旧签名密钥派生的数据库时，先把原值配置为 `CONFIG_ENCRYPTION_KEY`，验证旧凭据后再轮换签名密钥。[部署和密钥兼容说明](managed-deployment.md#启动本地实例)
 
