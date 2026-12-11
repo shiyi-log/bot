@@ -11,9 +11,10 @@ from botcore.tron.persistence import reserve_sqlite_write
 
 
 def eligible_addresses(queryset: QuerySet[TronAddress] | None = None) -> QuerySet[TronAddress]:
-    """筛选已启用且由后台管理或有订阅的地址。
+    """返回可继续筛选的地址查询集。省略 queryset 时从全部地址筛选。
 
-    订阅须设置转账或资源监控的开始时间。未传入查询集时，从全部地址中筛选。
+    地址须启用，且由后台管理或有至少一条已设置转账或资源开始时间的订阅。
+    使用 Exists 检查订阅，避免因多条订阅增加同一地址的结果行。
     """
     if queryset is None:
         queryset = TronAddress.objects.all()

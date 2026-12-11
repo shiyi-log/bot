@@ -29,7 +29,11 @@ def _notice(
 
 
 def load_transfer_subscriptions(address_ids: list[int]) -> dict[str, list[TronSubscription]]:
-    """在 Redis 事务前按地址读取当前转账订阅。"""
+    """在 Redis 事务前分批按地址主键读取当前转账订阅。
+
+    结果以链上地址字符串分组，只包括已启用地址且设置转账开始时间的订阅。
+    空输入或无匹配时返回空字典。SQL 查询失败会向上传播，阻止本区块提交。
+    """
     subscriptions_by_address: dict[str, list[TronSubscription]] = {}
     batch_size = connection.features.max_query_params or 1000
     for offset in range(0, len(address_ids), batch_size):

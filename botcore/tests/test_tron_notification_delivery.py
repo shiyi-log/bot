@@ -22,7 +22,7 @@ from botcore.bot.tron_notification_delivery import BATCH_SIZE, TronNotificationD
 from botcore.crypto import encrypt_text
 from botcore.models import TelegramBot, TelegramUser, TronAddress, TronNotification, TronSubscription
 from botcore.tests.tron_store_fake import MemoryTronStore
-from botcore.tron.redis_store import TronRedisUnavailable
+from botcore.tron.redis_store import TronRedisDiagnostic, TronRedisUnavailable
 
 
 class TronNotificationDeliveryTests(TransactionTestCase):
@@ -247,6 +247,34 @@ class TronNotificationDeliveryTests(TransactionTestCase):
         self.assertEqual(self.deliver()["sent"], 2)
         self.assertEqual(self.notice(second)["attempts"], 1)
 
+    def test_identity_failure_from_replaced_token_leaves_queue_pending_without_reporting(self):
+        notification = self.enqueue()
+        emit = Mock()
+        self.delivery = TronNotificationDelivery(self.factory, store=self.store, emit=emit)
+
+        def get_profile():
+            TelegramBot.objects.filter(pk=self.bot.pk).update(token_ciphertext=encrypt_text("101:synthetic-rotated-token"))
+            raise TelegramCredentialsRejected()
+
+        self.transport.get_me.side_effect = get_profile
+        self.assertEqual(self.deliver()["deferred"], 1)
+        self.assertEqual(self.notice(notification)["attempts"], 0)
+        self.assertIsNone(self.store.get("notification_bot_retry", self.bot.pk))
+        self.transport.send_message.assert_not_called()
+        emit.assert_not_called()
+
+    def test_repeated_terminal_identity_failures_have_one_diagnostic_per_bot(self):
+        self.enqueue()
+        self.enqueue(source_id=2)
+        emit = Mock()
+        self.delivery = TronNotificationDelivery(self.factory, store=self.store, emit=emit)
+        self.transport.get_me.side_effect = HTTPError("https://api.example.test/", 403, "private detail", None, None)
+
+        self.assertEqual(self.deliver()["failed"], 2)
+        emit.assert_called_once()
+        self.assertEqual(emit.call_args.args[:2], ("ERROR", "tron.delivery_identity_failed"))
+        self.assertEqual(emit.call_args.kwargs["http_status"], 403)
+
     def test_rejected_credentials_keep_queue_pending_until_rechecked(self):
         first = self.enqueue()
         second = self.enqueue(source_id=2)
@@ -310,6 +338,32 @@ class TronNotificationDeliveryTests(TransactionTestCase):
             call_command("deliver_tron_notifications", "--once", stdout=StringIO())
         delivery.assert_not_called()
 
+    def test_once_logs_sanitized_identity_failure_and_persists_deferral(self):
+        notification = self.enqueue()
+        output = StringIO()
+        errors = StringIO()
+        self.transport.get_me.side_effect = HTTPError(
+            f"https://api.example.test/bot{self.token}/getMe", 401, "private response", None, None,
+        )
+        with (
+            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"}),
+            patch("botcore.bot.tron_notification_delivery.get_tron_store", return_value=self.store),
+            patch("botcore.bot.tron_notification_delivery.TelegramBotAPITransport", return_value=self.transport),
+        ):
+            call_command("deliver_tron_notifications", "--once", stdout=output, stderr=errors)
+
+        self.assertIn("tron.delivery_identity_failed", errors.getvalue())
+        self.assertIn("http_status=401", errors.getvalue())
+        self.assertIn("outcome=deferred", errors.getvalue())
+        self.assertIn(f"notification_id={notification}", errors.getvalue())
+        record = self.notice(notification)
+        self.assertEqual(record["status"], TronNotification.Status.PENDING)
+        self.assertEqual(record["attempts"], 0)
+        self.assertEqual(record["next_attempt_at"], self.now + timedelta(seconds=300))
+        self.transport.send_message.assert_not_called()
+        for value in (self.token, "https://api.example.test/", "private response", str(self.user.telegram_id), record["text"]):
+            self.assertNotIn(value, output.getvalue() + errors.getvalue())
+
     def test_once_logs_batch_counts_and_sanitized_send_failure(self):
         notification = self.enqueue()
         remark = "仅投递给订阅者的测试备注"
@@ -368,6 +422,33 @@ class TronNotificationDeliveryTests(TransactionTestCase):
             call_command("deliver_tron_notifications", "--once", stdout=StringIO())
 
         self.assertNotIn("synthetic connection details", str(error.exception))
+
+    def test_once_preserves_fixed_redis_diagnostics(self):
+        for diagnostic in (
+            TronRedisDiagnostic.CONNECTION_UNAVAILABLE, TronRedisDiagnostic.ACCESS_DENIED,
+            TronRedisDiagnostic.UNINITIALIZED,
+        ):
+            with (
+                self.subTest(diagnostic=diagnostic),
+                patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}),
+                patch("botcore.bot.tron_notification_delivery.get_tron_store",
+                      side_effect=TronRedisUnavailable(diagnostic)),
+                self.assertRaisesMessage(CommandError, diagnostic.value),
+            ):
+                call_command("deliver_tron_notifications", "--once", stdout=StringIO())
+
+    def test_release_during_redis_outage_preserves_unconfirmed_commit(self):
+        self.enqueue()
+        unconfirmed = TronRedisUnavailable(TronRedisDiagnostic.UNCONFIRMED)
+        offline = TronRedisUnavailable(TronRedisDiagnostic.CONNECTION_UNAVAILABLE)
+        with (
+            patch.object(self.store, "atomic", side_effect=[True, offline]) as atomic,
+            patch.object(self.delivery, "_deliver", side_effect=unconfirmed),
+            self.assertRaises(TronRedisUnavailable) as raised,
+        ):
+            self.deliver()
+        self.assertIs(raised.exception, unconfirmed)
+        self.assertEqual(atomic.call_count, 2)
 
 
 class TelegramDeliveryTransportTests(TestCase):

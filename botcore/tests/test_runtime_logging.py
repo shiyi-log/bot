@@ -20,7 +20,7 @@ from botcore.models import BotSettings
 from botcore.runtime_logging import RuntimeWarningLimiter, format_runtime_event, runtime_error_fields
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.providers import TronBlockProvider
-from botcore.tron.redis_store import TronRedisUnavailable
+from botcore.tron.redis_store import TronRedisDiagnostic, TronRedisUnavailable
 
 
 class RuntimeEventTests(TestCase):
@@ -438,6 +438,13 @@ class TronCommandLoggingTests(DjangoTestCase):
         logs = stdout.getvalue() + stderr.getvalue() + "".join(traceback.format_exception(raised.exception))
         for private_value in ("synthetic-tron-key", "private detail", "https://example.test"):
             self.assertNotIn(private_value, logs)
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
+    def test_scanner_reports_unconfirmed_redis_commit_during_scan(self, scan):
+        scan.side_effect = TronRedisUnavailable(TronRedisDiagnostic.UNCONFIRMED)
+        with self.assertRaisesMessage(CommandError, TronRedisDiagnostic.UNCONFIRMED.value):
+            call_command("scan_tron_blocks", "--once", stdout=StringIO(), stderr=StringIO())
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.scan_tron_blocks.scan_blocks", return_value={"scanned": 2})

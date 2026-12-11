@@ -72,19 +72,24 @@ class Command(BaseCommand):
     def _handle_storage_error(
         self, error: DatabaseError | TronRedisUnavailable, once: bool, warnings: RuntimeWarningLimiter,
     ) -> None:
+        detail = ""
         if isinstance(error, TronRedisUnavailable):
             event = "tron.delivery_redis_failed"
-            message = "TRON 通知队列暂不可用，请检查持久 Redis 配置"
+            message = "TRON 通知队列暂不可用"
+            if error.diagnostic:
+                detail = error.diagnostic.value
+            else:
+                message += "，请检查持久 Redis 配置"
         else:
             event = "tron.delivery_database_failed"
             message = "TRON 通知投递暂时无法读取机器人或订阅配置"
         error_type = type(error).__name__
         if once:
             raise CommandError(format_runtime_event(
-                LOG_COMPONENT, "ERROR", event, f"{message}。", error_type=error_type,
+                LOG_COMPONENT, "ERROR", event, f"{message}。{detail}", error_type=error_type,
             )) from None
-        if warnings.permits(event, error_type):
+        if warnings.permits(event, error_type, detail):
             write_runtime_event(
-                self.stderr, LOG_COMPONENT, "WARNING", event, f"{message}，将重试。",
+                self.stderr, LOG_COMPONENT, "WARNING", event, f"{message}，将重试。{detail}",
                 error_type=error_type, retry_in_s=POLL_INTERVAL,
             )

@@ -139,14 +139,16 @@ class Command(BaseCommand):
                     )
                 except Exception as error:
                     fields = {"duration_ms": elapsed_ms(started), **runtime_error_fields(error)}
+                    diagnostic = error.diagnostic if isinstance(error, TronRedisUnavailable) else None
+                    detail = diagnostic.value if diagnostic else ""
                     if stop_event is None:
                         raise CommandError(format_runtime_event(
-                            LOG_COMPONENT, "ERROR", "tron.scan_failed", "TRON 扫块失败。", **fields,
+                            LOG_COMPONENT, "ERROR", "tron.scan_failed", f"TRON 扫块失败。{detail}", **fields,
                         )) from None
-                    if warnings.permits("scan"):
+                    if warnings.permits("scan", detail):
                         write_runtime_event(
                             self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_retry_scheduled",
-                            "TRON 扫块失败，将重试。", retry_in_s=RETRY_SECONDS, **fields,
+                            f"TRON 扫块失败，将重试。{detail}", retry_in_s=RETRY_SECONDS, **fields,
                         )
                     provider = None
                     stop_event.wait(RETRY_SECONDS)

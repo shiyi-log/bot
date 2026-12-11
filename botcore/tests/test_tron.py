@@ -265,6 +265,19 @@ class TronConfigurationTests(APITestCase):
             provider, _ = configure_tron_provider()
             self.assertEqual(provider.api_keys, ["environment"])
 
+    @override_settings(DEBUG=True, CONFIG_ENCRYPTION_KEY="")
+    def test_debug_tron_provider_accepts_configured_key_without_telegram_encryption_key(self):
+        BotSettings.objects.create(tron_api_key="offline-tron-key-fixture")
+
+        with (
+            patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"}, clear=True),
+            patch("urllib.request.urlopen") as urlopen,
+        ):
+            provider, _ = configure_tron_provider()
+
+        self.assertEqual(provider.api_keys, ["offline-tron-key-fixture"])
+        urlopen.assert_not_called()
+
     def test_monitor_requires_monitoring_enabled_but_scanner_and_manual_check_do_not(self):
         settings = BotSettings.load()
         settings.tron_api_key = "configured"
