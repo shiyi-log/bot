@@ -80,7 +80,20 @@ Bot routes accept and return JSON. Writable bot fields are `name`, `username`, `
 
 `token_env_var` is an optional uppercase environment variable name for legacy configurations. New bots can leave it `null`. The stored token takes precedence. The environment variable supplies a fallback when there is no stored token, including after clearing it. An encrypted token that cannot be decrypted prevents use of that credential and its fallback.
 
-Responses include a boolean `credential_configured` indicating whether a token is available for polling, and `credential_source` with `stored`, `environment`, or `null`. A stored token that cannot be decrypted reports `stored` with `credential_configured=false`. Responses also include read-only `button_count`, `clone_count`, and `cloned_from`. Supported welcome placeholders are `{first_name}`, `{last_name}`, `{username}`, `{user_id}`, `{group_title}`, and `{group_id}`.
+Responses include a boolean `credential_configured` indicating whether a token is available for polling, and `credential_source` with `stored`, `environment`, or `null`. A stored token that cannot be decrypted reports `stored` with `credential_configured=false`. Responses also include read-only `button_count`, `clone_count`, and `cloned_from`.
+
+The bot replaces these placeholders when it renders `welcome_message`.
+
+| Placeholder | Value |
+| --- | --- |
+| `{first_name}` | The user's Telegram first name, falling back to their username and then their user ID. |
+| `{last_name}` | The user's Telegram last name. Empty when unset. |
+| `{username}` | The user's Telegram username without `@`. Empty when unset. |
+| `{user_id}` | The user's numeric Telegram ID. |
+| `{group_title}` | The current group's name. Empty in private chats. |
+| `{group_id}` | The current Telegram chat ID, including the private chat ID when used in a private chat. |
+
+For example, `欢迎{first_name}加入{group_title}！` can render as `欢迎小明加入读书群！`. An unknown placeholder or invalid brace syntax causes the whole template to be sent as written.
 
 The clone endpoint requires `clone_enabled=true` and copies the welcome configuration and buttons into a new disabled bot. The clone starts with no Telegram ID, username, or stored token. A unique legacy token environment variable name is generated unless one is supplied. Use the bot edit endpoint to save a separate token. The optional `billing_plan` field is reserved for future paid cloning. The response includes `billing.status=reserved` and `billing.provider=billing-not-configured`.
 
