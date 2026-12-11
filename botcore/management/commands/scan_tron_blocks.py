@@ -19,16 +19,18 @@ from botcore.runtime_logging import (
 from botcore.services.operation_logs import get_tron_scan_log_enabled
 from botcore.tron.address_cache import refresh_monitored_addresses
 from botcore.tron.providers import TronConfigurationError, configure_tron_provider
+from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
 from botcore.tron.scanner import scan_blocks
 
 
 LOG_COMPONENT = "botcore.tron"
 RETRY_SECONDS = 15
 IDLE_POLL_SECONDS = 3
+PROGRESS_INTERVAL_SECONDS = 10
 
 
 class Command(BaseCommand):
-    help = "Scan confirmed TRON blocks and store read-only transfer events."
+    help = "Scan confirmed TRON blocks and store matching events in Redis."
 
     def add_arguments(self, parser):
         parser.add_argument("--once", action="store_true")
@@ -67,7 +69,7 @@ class Command(BaseCommand):
         def report_lock_wait():
             write_runtime_event(
                 self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_lock_waiting",
-                "同一个 SQLite 库已有本地扫块器，正在等待接管。",
+                "同一个数据库已有本地扫块器，正在等待接管。",
             )
 
         try:
@@ -83,13 +85,28 @@ class Command(BaseCommand):
         provider = None
         announced = False
         warnings = RuntimeWarningLimiter()
+        next_progress_at = float("-inf")
+
+        def log_progress(last_scanned_block: int, confirmed_height: int) -> None:
+            nonlocal next_progress_at
+            now = time.monotonic()
+            if now < next_progress_at:
+                return
+            next_progress_at = now + PROGRESS_INTERVAL_SECONDS
+            self._event(
+                "INFO", "tron.scan_progress", "TRON 扫块进行中。",
+                last_scanned_block=last_scanned_block, confirmed_height=confirmed_height,
+            )
+
         try:
             while stop_event is None or not stop_event.is_set():
                 if provider is None:
                     try:
-                        provider, _ = configure_tron_provider()
-                    except (TronConfigurationError, DatabaseError) as error:
-                        message = str(error) if isinstance(error, TronConfigurationError) else "无法读取 TRON 配置。"
+                        configured_provider, _ = configure_tron_provider()
+                        store = get_tron_store()
+                        provider = configured_provider
+                    except (TronConfigurationError, TronRedisUnavailable, DatabaseError) as error:
+                        message = "无法读取 TRON 配置。" if isinstance(error, DatabaseError) else str(error)
                         if stop_event is None:
                             raise CommandError(format_runtime_event(
                                 LOG_COMPONENT, "ERROR", "tron.scan_configuration_failed", message,
@@ -118,6 +135,7 @@ class Command(BaseCommand):
                         provider, confirmations=options["confirmations"],
                         batch_size=options["batch_size"] if once else None,
                         should_stop=stop_event.is_set if stop_event is not None else None,
+                        store=store, on_block_committed=None if once else log_progress,
                     )
                 except Exception as error:
                     fields = {"duration_ms": elapsed_ms(started), **runtime_error_fields(error)}

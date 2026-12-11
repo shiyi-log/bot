@@ -18,6 +18,7 @@ from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.bot.updates import handle_update
 from botcore.models import TelegramBot, TelegramBotButton, TelegramUser, TronAddress, TronNotification, TronSubscription
 from botcore.tests.test_tron_notification_events import FakeTransferBlockProvider, RECIPIENT_HEX, native_transfer
+from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.monitoring import apply_snapshot
 from botcore.tron.providers import TronSnapshot
@@ -62,7 +63,7 @@ class TronSubscriptionLifecycleTests(TestCase):
         self.assertCountEqual(eligible_addresses(), [managed])
         self.assertTrue(TronAddress.objects.get(pk=self_service.pk).enabled)
 
-    def test_admin_disable_cancels_pending_and_resume_starts_from_new_time(self):
+    def test_admin_disable_preserves_archive_and_resume_starts_from_new_time(self):
         address = TronAddress.objects.create(address=FIRST_ADDRESS)
         subscription = self.subscribe(address)
         pending = self.make_pending(subscription)
@@ -75,7 +76,7 @@ class TronSubscriptionLifecycleTests(TestCase):
         self.assertFalse(eligible_addresses().filter(pk=address.pk).exists())
         pending.refresh_from_db()
         subscription.refresh_from_db()
-        self.assertEqual(pending.status, TronNotification.Status.CANCELLED)
+        self.assertEqual(pending.status, TronNotification.Status.PENDING)
         self.assertLess(subscription.transfer_started_at, self.observed_at)
 
         response = self.client.patch(endpoint, {"enabled": True}, format="json")
@@ -85,7 +86,7 @@ class TronSubscriptionLifecycleTests(TestCase):
         self.assertIsNone(subscription.resource_started_at)
         self.assertEqual(subscription.usdt_threshold_sun, 1_000_000)
         pending.refresh_from_db()
-        self.assertEqual(pending.status, TronNotification.Status.CANCELLED)
+        self.assertEqual(pending.status, TronNotification.Status.PENDING)
 
     def test_admin_address_change_does_not_retarget_existing_subscription(self):
         address = TronAddress.objects.create(
@@ -116,8 +117,13 @@ class TronSubscriptionMigrationTests(TransactionTestCase):
         executor.migrate(targets)
         return MigrationExecutor(connection).loader.project_state(targets).apps
 
+    @staticmethod
+    def restore_latest_schema():
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
     def test_upgrade_preserves_existing_address_and_cursor(self):
-        self.addCleanup(self.migrate, "0019_private_support")
+        self.addCleanup(self.restore_latest_schema)
         before = self.migrate("0017_operation_logs")
         Address = before.get_model("botcore", "TronAddress")
         Cursor = before.get_model("botcore", "TronBlockCursor")
@@ -135,7 +141,7 @@ class TronSubscriptionMigrationTests(TransactionTestCase):
         self.assertFalse(after.get_model("botcore", "TronSubscription").objects.exists())
 
     def test_private_support_upgrade_preserves_existing_bot_and_user(self):
-        self.addCleanup(self.migrate, "0019_private_support")
+        self.addCleanup(self.restore_latest_schema)
         before = self.migrate("0018_tron_subscriptions")
         bot = before.get_model("botcore", "TelegramBot").objects.create(
             name="原有机器人", enabled=True, telegram_id=456,
@@ -179,17 +185,19 @@ class TronSubscriptionDeliveryWorkflowTests(TestCase):
         subscription = TronSubscription.objects.select_related("address").get()
         observed_at = timezone.now() + timedelta(seconds=1)
         block = FakeTransferBlockProvider(native_transfer(), observed_at)
-        self.assertEqual(scan_blocks(block, confirmations=0, batch_size=1)["notifications"], 1)
+        store = MemoryTronStore()
+        self.assertEqual(scan_blocks(block, confirmations=0, batch_size=1, store=store)["notifications"], 1)
         apply_snapshot(subscription.address, TronSnapshot(
             balance_sun=0, resource_state={"energy_available": 20, "bandwidth_available": 100},
-        ), checked_at=observed_at)
+        ), checked_at=observed_at, store=store)
         apply_snapshot(subscription.address, TronSnapshot(
             balance_sun=0, resource_state={"energy_available": 18, "bandwidth_available": 100},
-        ), checked_at=observed_at + timedelta(seconds=1))
+        ), checked_at=observed_at + timedelta(seconds=1), store=store)
 
-        self.assertEqual(TronNotification.objects.filter(status=TronNotification.Status.PENDING).count(), 2)
+        self.assertEqual(len(store.records("notifications")), 2)
+        self.assertFalse(TronNotification.objects.exists())
         transport.send_message.reset_mock()
-        delivery = TronNotificationDelivery(transport_factory=lambda token: transport)
+        delivery = TronNotificationDelivery(transport_factory=lambda token: transport, store=store)
         with patch.dict("os.environ", {"TRON_WORKFLOW_TEST_TOKEN": "456:synthetic-workflow-token"}):
             self.assertEqual(delivery.deliver_batch(stopping=lambda: False)["sent"], 2)
             self.assertEqual(delivery.deliver_batch(stopping=lambda: False)["sent"], 0)
@@ -206,11 +214,15 @@ class TronSubscriptionConcurrencyTests(TransactionTestCase):
         user = TelegramUser.objects.create(telegram_id=123)
         collect = Collector.collect
         preview = TronAddressAdmin.get_deleted_objects
+        mysql = connection.vendor == "mysql"
 
         def submit_subscription(address_id):
             try:
                 with connections["default"].cursor() as cursor:
-                    cursor.execute("PRAGMA busy_timeout = 100")
+                    if mysql:
+                        cursor.execute("SET SESSION innodb_lock_wait_timeout = 1")
+                    else:
+                        cursor.execute("PRAGMA busy_timeout = 100")
                 TronSubscription.objects.create(bot=bot, telegram_bot_id=456, user=user, address_id=address_id)
             finally:
                 connections.close_all()
@@ -218,8 +230,12 @@ class TronSubscriptionConcurrencyTests(TransactionTestCase):
         def try_concurrent_subscription(address_id):
             interleaved.append(address_id)
             future = executor.submit(submit_subscription, address_id)
-            with self.assertRaisesRegex(OperationalError, "locked"):
+            with self.assertRaises(OperationalError) as error:
                 future.result(timeout=5)
+            if mysql:
+                self.assertEqual(error.exception.args[0], 1205)
+            else:
+                self.assertIn("locked", str(error.exception))
 
         def collect_with_competing_writer(collector, objects, *args, **kwargs):
             collect(collector, objects, *args, **kwargs)

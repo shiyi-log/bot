@@ -20,11 +20,11 @@
 
 ## 技术栈
 
-- 后端：Python 3.11+、Django 5.2、Django REST Framework 3.18、django-filter、SQLite（默认数据库）
+- 后端：Python 3.11+、Django 5.2、Django REST Framework 3.18、django-filter、SQLite（默认）或 MySQL
 - Telegram：Telegram Bot API（自研只读 HTTP transport）、Telethon 1.43+（个人账号登录，独立开关控制）
 - TRON：TRONGrid HTTP API，只读查询账户余额、Energy/Bandwidth 资源、交易和区块事件；使用 Python 标准库 `urllib`，不执行签名、转账、授权或支付
 - 安全与配置：`cryptography`/Fernet 加密机器人令牌和 Telegram 账号敏感字段，`python-dotenv` 加载本地环境变量
-- 缓存：Django Cache 与 redis-py，可选 Redis 仪表盘统计和 TRON 监控地址缓存
+- Redis：Django 短期缓存和 TRON 扫块、提醒及待发通知的持久存储
 - 前端：Vue 3、Vben Admin 5.7.0、Ant Design Vue、Pinia、Vue Router、Vite、TypeScript
 - 前端工程化：pnpm 10.33.0 workspace、Node.js 22.22.0、vue-tsc、Turbo 任务编排
 - 质量保障：Django 测试、系统检查、迁移漂移检查、Vben typecheck 与生产构建；普通 CI 使用 GitHub 托管 `ubuntu-latest`，可信 `main` 可用一次性 macOS ARM64 自托管 Runner 做完整验收
@@ -47,7 +47,7 @@ python3 run.py
 python3 run.py --with-bot
 ```
 
-无参数启动和 `--with-bot` 共用按 SQLite 数据库绝对路径区分的进程锁。同一个库已有启动器负责轮询时，后启动的进程在控制台提示一次并等待。原持有进程退出后，等候进程可以接管。同一个库的轮询只选本地启动器或独立 `run_bot` 其中一种入口。独立命令在本地启动器的锁范围之外。
+无参数启动和 `--with-bot` 共用按数据库区分的本机进程锁。同一个库已有启动器负责轮询时，后启动的进程在控制台提示一次并等待。原持有进程退出后，等候进程可以接管。同一个库的轮询只选本地启动器或独立 `run_bot` 其中一种入口。独立命令在本地启动器的锁范围之外。
 
 ### 自动启动 TRON 扫块器
 
@@ -57,7 +57,7 @@ python3 run.py --with-bot
 ENABLE_TRON_NETWORK=1 python3 run.py
 ```
 
-扫块器使用「运行设置」中保存的 TRON API Key，或读取该设置指定的环境变量。缺少 Key 或扫块失败时，后台进程等待 15 秒后重新读取配置并重试。使用同一 SQLite 库的本地启动器之间只运行一份扫块任务。退出启动器时，正在处理的区块完成后会停止扫块，下次从保存的游标继续。对同一个库，选择自动启动或独立运行 `scan_tron_blocks` 其中一种方式。
+扫块器使用「运行设置」中保存的 TRON API Key，或读取该设置指定的环境变量。缺少 Key 或扫块失败时，后台进程等待 15 秒后重新读取配置并重试。使用同一数据库的本地启动器之间只运行一份扫块任务。退出启动器时，正在处理的区块完成后会停止扫块，下次从保存的游标继续。对同一个库，选择自动启动或独立运行 `scan_tron_blocks` 其中一种方式。
 
 扫块器从保存的游标按高度逐块提交。扫到本次读取的确认高度后，立即查询新的链头并继续追块。当前所有已确认区块都已处理时，等 3 秒再探测新区块。「运行设置」的地址轮询间隔用于 `monitor_tron`。
 
@@ -81,24 +81,83 @@ pnpm --filter @vben/web-antd dev --host 127.0.0.1
 
 手动启动时访问 `http://127.0.0.1:2000/`。如果手动更改了 Django 监听地址，启动 Vite 时设置 `BOT_DEV_BACKEND_URL` 为对应的后端 URL。
 
-### 可选 Redis 缓存
+### 在运行设置录入数据库连接
 
-在 PyCharm 使用的项目目录运行 `uv sync --locked` 安装依赖。保持 `REDIS_URL` 为空时，`run.py` 直接查数据库。要启用缓存，可在确认 `2020` 已登记给本项目且空闲后，用 Docker 在独立终端启动 Redis。
+打开「运行设置 → 数据库与 Redis 连接」，可录入 MySQL 连接 URI 和 TRON Redis 连接 URI。本机回环启动器可直接录入，独立部署使用 Django 超级管理员会话。保存后的页面仅显示配置状态。要更新连接，重新填写完整 URI。
 
-```bash
-docker run --rm --publish 127.0.0.1:2020:6379 redis:7.4-alpine redis-server --save "" --appendonly no
+连接写入仓库根目录的 `.runtime-connections.json`，文件权限为 `0600`。显式传入进程的 `DATABASE_URL` 和 `TRON_REDIS_URL` 优先，在页面上显示为部署管理。页面保存的设置优先于 `.env`。清除 MySQL 连接后使用 SQLite。清除 TRON Redis 连接后，按 `REDIS_URL` 的现有配置回退。
+
+页面保存时检查 URI 格式。停止旧服务并重新启动 Bot 的 Web 和后台进程后，统一使用保存的连接。用 `run.py` 启动时，开发期间修改 Python 代码也需要重新启动这组进程。单独运行 `manage.py runserver` 时可使用 Django 的代码自动重载。切换已有数据库前，先按下文迁移数据并保留原 Redis 前缀。若连接填写有误导致应用无法启动，停止进程，将 `.runtime-connections.json` 移到权限受限的位置，再从 `.env` 或启动环境恢复连接。Fuwu 托管实例在托管配置中管理连接。
+
+### MySQL 配置
+
+本地启动器和独立 Django 部署支持 MySQL 8.4。准备使用 InnoDB、`utf8mb4` 字符集且启用严格 SQL 模式的数据库，将 `DATABASE_URL` 写入本地 `.env`。数据库账户需能在该库执行 Django 迁移。未配置 `DATABASE_URL` 时使用 SQLite。 [Django 数据库文档](https://docs.djangoproject.com/en/5.2/ref/databases/#mysql-notes)
+
+```dotenv
+DATABASE_URL=mysql://bot:replace-with-url-encoded-password@127.0.0.1:3306/bot
 ```
 
-再在 `.env` 或 PyCharm Run 的环境变量里配置地址和环境专用前缀，重启进程。
+用户名或密码含 `@`、`#`、`/` 等 URL 保留字符时，先进行百分号编码。安装 `mysqlclient` 需要编译工具、MySQL 客户端开发库及 `pkg-config`。 [mysqlclient 安装说明](https://pypi.org/project/mysqlclient/)
+
+```bash
+uv sync --locked --extra mysql
+uv run --no-sync python manage.py migrate
+uv run --no-sync python run.py
+```
+
+全新 Redis 命名空间按下文运行 `import_tron_redis` 初始化。Fuwu 托管容器的在线升级与回退使用 [SQLite 快照流程](docs/managed-deployment.md)。
+
+#### 将已有 SQLite 实例迁到 MySQL
+
+停止服务并备份 SQLite。使用同一套凭据加密设置及原有 `TRON_REDIS_PREFIX`，使已保存的凭据可解密，扫块继续使用原 Redis 游标。SQLite 使用自动生成的前缀时，可先读取当前值，再把它显式写入 `.env`。
+
+```bash
+DATABASE_URL='' uv run --no-sync python manage.py shell -c 'from django.conf import settings; print(settings.TRON_REDIS_PREFIX)'
+```
+
+在 MySQL 配置生效且目标库为空的情况下，执行以下命令复制业务数据。导出文件包含业务配置，放在权限受限的目录中。`SQLITE_NAME` 可指定备份后的 SQLite 副本。
+
+```bash
+umask 077
+transfer_dir=$(mktemp -d)
+DATABASE_URL='' uv run --no-sync python manage.py migrate
+DATABASE_URL='' uv run --no-sync python manage.py dumpdata --all --natural-foreign \
+  --exclude contenttypes --exclude auth.permission --output "$transfer_dir/bot.json"
+uv run --no-sync python manage.py migrate
+uv run --no-sync python manage.py loaddata "$transfer_dir/bot.json"
+```
+
+核对机器人、地址、订阅和原 Redis 游标后启动服务。确认备份可恢复后，按本地凭据文件的保管方式处理导出文件。
+
+### Redis 存储与缓存
+
+TRON 常驻扫块和通知投递使用支持持久化的 Redis。在本机开发时，可在确认 `2020` 已登记给本项目且空闲后启动 Redis。
+
+```bash
+docker run --name bot-redis --publish 127.0.0.1:2020:6379 \
+  --volume bot-redis-data:/data redis:7.4-alpine redis-server \
+  --appendonly yes --appendfsync always --maxmemory-policy noeviction
+```
+
+在 `.env` 中配置持久库地址和独立前缀。按需配置 `REDIS_URL` 以启用仪表盘与监控地址缓存。
 
 ```dotenv
 REDIS_URL=redis://127.0.0.1:2020/0
 REDIS_CACHE_KEY_PREFIX=telegram-tron-bot:local
+TRON_REDIS_URL=redis://127.0.0.1:2020/1
+TRON_REDIS_PREFIX=telegram-tron-bot:local
 ```
 
-部署时使用私有、受信任的 Redis，每个数据库使用独立前缀，凭据留在环境变量或配置文件中。启用后仪表盘统计缓存 10 秒，机器人启停和监控开关实时查库。
+升级时先停止旧版扫块、地址监控和通知进程，再备份 SQLite 库。用新版本执行数据库迁移和 Redis 导入后启动服务。导入命令一并保存旧游标、转账、提醒和待发通知。新库也执行这两个命令以初始化存储。
 
-启动器完成数据库迁移后，将已启用的后台管理地址和已有生效转账或资源订阅的启用地址写入 Redis，保存 60 秒。常驻扫块器会在缓存过期后的下一轮重建，也可用 `uv run python manage.py warm_tron_address_cache` 手动重建。缓存预热独立于 TRON 网络开关。Redis 未配置或不可用时，Web 和扫块器可继续启动。扫块时按数据库中的有效地址匹配并保存游标。
+```bash
+uv run python manage.py migrate
+uv run python manage.py import_tron_redis
+```
+
+持久记录无自动过期。部署使用带持久卷和备份的私有 Redis，凭据留在环境变量或配置文件中。数据恢复使用与 SQLite 配置相配的 Redis 备份。Redis 未初始化或不可用时，扫块器和通知进程等待或报错，游标不会推进。 [Redis 持久化](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+
+`REDIS_URL` 对应的仪表盘统计缓存 10 秒，监控地址缓存 60 秒。监控地址缓存可用 `uv run python manage.py warm_tron_address_cache` 手动重建。扫块时实时读取数据库中的有效地址及订阅设置，并将每块的游标、命中记录和待发通知一并提交到 Redis。
 
 ## 机器人与监控
 
@@ -129,7 +188,7 @@ ENABLE_TELEGRAM_NETWORK=1 ENABLE_TRON_NETWORK=1 uv run python manage.py process_
 
 独立 `run_bot` 默认并发运行全部已启用且有可用令牌的机器人。`--bot-id` 可重复指定范围，`--once` 只读取当前配置并获取一批更新。两个选项均要求 `ENABLE_TELEGRAM_NETWORK=1`。
 
-TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设置”配置。Key 支持换行、逗号或分号分隔并在 401 时轮换，数据库值优先于环境变量。`monitor_tron` 首次保存资源基线，后续 Energy/Bandwidth 快照变化会写入提醒流。`scan_tron_blocks --confirmations` 设置确认深度，默认 20。`--once` 扫到命令开始时读取的确认高度后退出，显式传入 `--batch-size` 可限制这次诊断处理的数量。常驻模式连续追块，游标保存在数据库中，转账与链上提醒按交易 ID、合约索引和类型幂等。满足订阅阈值的转账和资源变动会写入数据库待发队列，由 `deliver_tron_notifications` 发到订阅者在对应机器人的私聊。TRON 功能仅进行只读查询，不包含私钥、签名、转账、链上授权或支付执行。
+TRON API 地址、明文 API Key 和 API Key 环境变量名可在“运行设置”配置。Key 支持换行、逗号或分号分隔并在 401 时轮换，数据库值优先于环境变量。`monitor_tron` 首次保存资源基线，后续 Energy/Bandwidth 快照变化会写入 Redis 提醒流。`scan_tron_blocks --confirmations` 设置确认深度，默认 20。`--once` 扫到命令开始时读取的确认高度后退出，显式传入 `--batch-size` 可限制这次诊断处理的数量。常驻模式连续追块，按交易 ID、合约索引和类型去重，约每 10 秒打印一次已提交的扫块高度。满足订阅阈值的转账和资源变动会加入 Redis 待发队列，由 `deliver_tron_notifications` 发到订阅者在对应机器人的私聊。TRON 功能仅进行只读查询，不包含私钥、签名、转账、链上授权或支付执行。
 
 在「按钮设置 → 新增按钮」可选自定义链接、地址监控、欢迎消息或机器人克隆，再用「显示位置」选择「消息按钮」或「底部键盘」。消息按钮随 `/start`、首次私聊欢迎和新成员欢迎发送。底部键盘只在私聊中随 `/start` 或首次欢迎显示。按下底部按键会发送按键文字，机器人随后执行对应功能或回复配置的链接。
 

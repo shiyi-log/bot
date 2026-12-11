@@ -22,7 +22,6 @@ from botcore.models import (
     TronSubscriptionDraft,
 )
 from botcore.tron.addresses import is_valid_tron_address
-from botcore.tron.subscriptions import cancel_notifications
 
 if TYPE_CHECKING:
     from botcore.bot.updates import MessageUpdate, Reply
@@ -183,7 +182,7 @@ def _lock_subscription(owner: SubscriptionOwner, entry_id: int | None) -> TronSu
     address_id = entries.values_list("address_id", flat=True).first()
     if address_id is None:
         return None
-    # 与后台启停及监控扫描保持同一顺序，先锁地址再写订阅。
+    # 与后台启停及地址监控保持同一顺序，先锁地址再写订阅。
     address = TronAddress.objects.select_for_update().filter(pk=address_id).first()
     if address is None:
         return None
@@ -203,8 +202,6 @@ def _change_status(
     if active != (getattr(entry, field) is not None):
         setattr(entry, field, timezone.now() if active else None)
         entry.save(update_fields=[field])
-        if not active:
-            cancel_notifications(owner.subscriptions().filter(pk=entry.pk), kind=kind)
     return _management_reply(owner, button, entry)
 
 

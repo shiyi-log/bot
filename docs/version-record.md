@@ -1,5 +1,31 @@
 # 版本记录
 
+## v0.9.5 - 2026-12-12
+
+运行中的 TRON 实例升级时，先停旧版扫块、地址监控和通知进程，备份 SQLite 并初始化持久 Redis，再启用新版扫块。已使用 Redis 的实例沿用原 Redis 命名空间。托管实例按 [首次切换步骤](managed-deployment.md#首次切换-tron-持久存储) 操作。
+
+### 运行设置中的 MySQL 和 Redis 连接
+
+本机回环启动器和具备 Django 超级管理员会话的独立部署可在「运行设置」保存 MySQL 和 TRON Redis 连接。配置通过独立启动文件保存，页面只返回配置状态，重启后加载。含环境变量覆盖的连接在页面只读。Fuwu 托管连接由启动环境管理。
+
+更换 SQL 数据库前先迁移数据。已有 TRON 实例保留原 Redis 前缀。若新连接启动失败，停止进程后备份并移走 `.runtime-connections.json`，从 `.env` 或进程环境恢复。 [连接配置说明](../README.md#在运行设置录入数据库连接)
+
+412 项 Django 测试和 71 项前端测试通过，Vben 类型检查及生产构建通过。启动回归覆盖 `.env` 的编辑优先级和 Django 自动重载子进程，权限回归覆盖回环请求、Django 管理员会话及同源写入。
+
+### MySQL 配置库
+
+本地启动器和独立 Django 部署可通过 `DATABASE_URL` 连接 MySQL 8.4，`mysql` 依赖组提供驱动。默认使用 SQLite。迁移 `0023_mysql_text_constraints` 保留启用键盘按钮和链上记录的唯一性约束，对精确匹配的 TRON 地址、交易号及按钮文字保留大小写区分。两种数据库的本机进程互斥按数据库标识区分。Fuwu 托管在线切换继续使用 SQLite 快照。 [MySQL 配置](../README.md#mysql-配置)
+
+启用 MySQL 前迁移目标库并验证业务数据。迁移现有实例时，保留原凭据加密密钥及 Redis 前缀。切换前的 SQLite 备份可用于回退，切换后在 MySQL 产生的配置变更需要单独备份。回退旧版时按照对应发行版的数据库兼容要求恢复。
+
+本地 SQLite 全部 395 项 Django 测试通过。MySQL 8.4.13 通过 394 项并跳过 1 项 SQLite 专用测试。隔离验收确认 SQLite 业务数据可迁入 MySQL，保留记录编号、权限、加密凭据及 JSON 快照。模拟确认区块使用真实 Redis 提交，监控配置在 MySQL 中只读。
+
+### TRON Redis 持久存储与扫块进度
+
+每个区块的命中记录、提醒、待发通知和游标在同一 Redis 事务提交。常驻扫块器按已提交的高度定期输出进度。资源监控提醒和通知投递队列也使用 Redis。SQLite 继续保存地址、订阅、机器人配置和余额快照。后台历史 API 保留原有字段、筛选和分页。
+
+停止旧版 TRON 进程后备份 SQLite。新版先应用 `0022_tronaddress_monitoring_generation`，为监控地址保存配置代次，避免地址换回原值时复用过时的资源或权限基线。再用 `import_tron_redis` 导入到由 `TRON_REDIS_URL` 与独立前缀指定的持久存储。回退到使用 SQLite 的旧版前应先停止新版写入，恢复升级前的兼容 SQLite 备份，并保留 Redis 备份中的新增记录。[导入与故障恢复契约](backend-api.md#tron-redis-storage)
+
 ## v0.9.4 - 2026-12-12
 
 ### TRON 按游标连续扫块

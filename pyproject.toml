@@ -1,6 +1,6 @@
 [project]
 name = "telegram-tron-bot-template"
-version = "0.9.4"
+version = "0.9.5"
 description = "Django API template for a Telegram bot and TRON address monitoring"
 requires-python = ">=3.11"
 dependencies = [
@@ -11,6 +11,11 @@ dependencies = [
     "python-dotenv>=1.1,<2",
     "telethon>=1.43,<2",
     "redis>=7,<8",
+]
+
+[project.optional-dependencies]
+mysql = [
+    "mysqlclient>=2.2.1,<3",
 ]
 
 [tool.uv]

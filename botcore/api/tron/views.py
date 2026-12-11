@@ -1,11 +1,19 @@
+from django.conf import settings
+from django.utils.dateparse import parse_datetime
+from django_filters.constants import EMPTY_VALUES
+from django_filters.rest_framework import DjangoFilterBackend
+from django_filters.utils import translate_validation
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import APIException, NotFound
+from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.response import Response
 
 from botcore.api.tron.serializers import TronAddressSerializer, TronAlertSerializer, TronTransferEventSerializer
 from botcore.models import TronAddress, TronAlert, TronTransferEvent
 from botcore.tron.monitoring import TronAddressChanged, TronSnapshotFetchError, check_address
 from botcore.tron.providers import TronConfigurationError, configure_tron_provider
+from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
 from botcore.tron.subscriptions import delete_managed_addresses
 
 
@@ -31,20 +39,138 @@ class TronAddressViewSet(viewsets.ModelViewSet):
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
         except TronSnapshotFetchError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        except TronRedisUnavailable:
+            raise _TronStorageUnavailable() from None
         return Response(self.get_serializer(address).data)
 
 
-class TronTransferEventViewSet(viewsets.ReadOnlyModelViewSet):
+class _TronStorageUnavailable(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = "TRON 数据存储暂时不可用。"
+    default_code = "tron_storage_unavailable"
+
+
+def _search_value(instance, field: str) -> str:
+    for name in field.split("__"):
+        instance = getattr(instance, name)
+    return str(instance).casefold()
+
+
+def _ordering_key(instance, field: str):
+    value = getattr(instance, field)
+    return value is not None, value
+
+
+class _TronHistoryViewSet(viewsets.ReadOnlyModelViewSet):
+    """使用原有筛选器、分页器和序列化器呈现 Redis 历史记录。"""
+
+    @property
+    def uses_redis(self) -> bool:
+        return bool(settings.TRON_REDIS_URL)
+
+    def _read_redis(self, pk: int | None = None):
+        try:
+            store = get_tron_store()
+            if pk is None:
+                records = store.records(self.collection)
+            else:
+                record = store.get(self.collection, pk)
+                records = [record] if record is not None else []
+            return self._as_models(records)
+        except (TronRedisUnavailable, TypeError, ValueError, KeyError):
+            raise _TronStorageUnavailable() from None
+
+    def _model_attributes(self, record):
+        attrs = {field: record[field] for field in self.record_fields}
+        for field in ("block_timestamp", "created_at"):
+            if isinstance(attrs[field], str):
+                attrs[field] = parse_datetime(attrs[field])
+        return attrs
+
+    def _as_models(self, records):
+        model = self.queryset.model
+        return [model(**self._model_attributes(record)) for record in records]
+
+    def _filter_redis(self, rows):
+        queryset = self.get_queryset()
+        filterset = DjangoFilterBackend().get_filterset(self.request, queryset, self)
+        if not filterset.is_valid():
+            raise translate_validation(filterset.errors)
+        for field, value in filterset.form.cleaned_data.items():
+            if value not in EMPTY_VALUES:
+                rows = [row for row in rows if getattr(row, field) == value]
+
+        terms = [term.casefold() for term in SearchFilter().get_search_terms(self.request)]
+        if terms:
+            matched = []
+            for row in rows:
+                values = [_search_value(row, field) for field in self.search_fields]
+                if all(any(term in value for value in values) for term in terms):
+                    matched.append(row)
+            rows = matched
+
+        ordering = OrderingFilter().get_ordering(self.request, queryset, self) or queryset.model._meta.ordering
+        # 先以编号打破并列，避免 Redis 哈希的遍历顺序影响翻页。
+        rows.sort(key=lambda row: row.pk)
+        for term in reversed(ordering):
+            field = term.removeprefix("-")
+            rows.sort(key=lambda row: _ordering_key(row, field), reverse=term.startswith("-"))
+        return rows
+
+    def list(self, request, *args, **kwargs):
+        if not self.uses_redis:
+            return super().list(request, *args, **kwargs)
+        rows = self._filter_redis(self._read_redis())
+        page = self.paginate_queryset(rows)
+        if page is not None:
+            return self.get_paginated_response(self.get_serializer(page, many=True).data)
+        return Response(self.get_serializer(rows, many=True).data)
+
+    def get_object(self):
+        if not self.uses_redis:
+            return super().get_object()
+        try:
+            pk = int(self.kwargs[self.lookup_url_kwarg or self.lookup_field])
+        except (TypeError, ValueError):
+            raise NotFound() from None
+        rows = self._filter_redis(self._read_redis(pk))
+        if not rows:
+            raise NotFound()
+        self.check_object_permissions(self.request, rows[0])
+        return rows[0]
+
+
+class TronTransferEventViewSet(_TronHistoryViewSet):
     queryset = TronTransferEvent.objects.all()
+    collection = "events"
     serializer_class = TronTransferEventSerializer
+    record_fields = TronTransferEventSerializer.Meta.fields
     filterset_fields = ["currency", "block_number", "from_address", "to_address"]
     search_fields = ["tx_id", "from_address", "to_address", "contract_address"]
     ordering_fields = ["block_number", "block_timestamp", "created_at"]
 
 
-class TronAlertViewSet(viewsets.ReadOnlyModelViewSet):
+class TronAlertViewSet(_TronHistoryViewSet):
     queryset = TronAlert.objects.select_related("address")
+    collection = "alerts"
     serializer_class = TronAlertSerializer
+    record_fields = (
+        "id", "alert_type", "block_number", "block_timestamp", "tx_id",
+        "event_index", "previous_value", "current_value", "created_at",
+    )
     filterset_fields = ["alert_type", "address", "block_number"]
     search_fields = ["tx_id", "address__address", "address__label"]
     ordering_fields = ["created_at", "block_number"]
+
+    def _as_models(self, records):
+        addresses = TronAddress.objects.only("address", "label").in_bulk({record["address"] for record in records})
+        rows = []
+        for record in records:
+            address = addresses.get(record["address"])
+            if address is None:
+                continue
+            if address.address != record["address_value"]:
+                # 同一个地址编号可能已换成另一地址，保留旧告警的地址和标签。
+                address = TronAddress(pk=address.pk, address=record["address_value"], label=record["address_label"])
+            rows.append(TronAlert(address=address, **self._model_attributes(record)))
+        return rows

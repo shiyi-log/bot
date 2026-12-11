@@ -1,22 +1,19 @@
-"""Scan confirmed TRON blocks and persist observed events and cursor progress."""
+"""将确认的 TRON 区块结果和游标原子写入 Redis。"""
 
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from django.db import transaction
 from django.utils import timezone
 
-from botcore.models import TronAddress, TronAlert, TronBlockCursor, TronTransferEvent
+from botcore.models import TronAddress, TronAlert, TronTransferEvent
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.normalization import normalize_permission_state
-from botcore.tron.notification_events import enqueue_transfer_notifications
-from botcore.tron.persistence import reserve_sqlite_write, scanner_process_lock
+from botcore.tron.notification_events import build_transfer_notifications, queue_notifications
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
+from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable, get_tron_store
+from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, load_scan_cursor
 from botcore.tron.subscriptions import eligible_addresses
-
-
-_BEFORE_GENESIS = -1
 
 
 def _transaction_succeeded(tx: dict[str, Any]) -> bool:
@@ -108,65 +105,64 @@ def parse_block_alerts(block: dict[str, Any], block_number: int) -> list[dict[st
 def scan_blocks(
     provider: TronBlockProvider, *, confirmations: int = 20, batch_size: int | None = None,
     should_stop: Callable[[], bool] | None = None,
+    store: TronRedisStore | None = None,
+    on_block_committed: Callable[[int, int], None] | None = None,
 ) -> dict[str, int]:
-    """顺序扫到本次读取的已确认高度，并逐块提交结果和游标。"""
+    """顺序扫到本次读取的已确认高度，逐块提交 Redis 结果和游标。"""
+    if store is None:
+        store = get_tron_store()
     latest = provider.get_latest_block_number()
     target = latest - max(confirmations, 0)
     result = {"latest": latest, "scanned": 0, "events": 0, "matched": 0, "alerts": 0, "notifications": 0}
     if target < 0:
         return result
 
-    cursor = _load_scan_cursor(target)
+    cursor = load_scan_cursor(store, target)
     limit = None if batch_size is None else max(batch_size, 1)
     while limit is None or result["scanned"] < limit:
         if should_stop is not None and should_stop():
             break
-        number = cursor.next_block
+        number = cursor["next_block"]
         if number > target:
             break
         block = provider.get_block(number)
         events = parse_block_transfers(block, number, getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT))
         alerts = parse_block_alerts(block, number)
 
-        with scanner_process_lock(), transaction.atomic():
-            reserve_sqlite_write(TronBlockCursor.objects.filter(pk=cursor.pk), "next_block")
-            cursor = TronBlockCursor.objects.select_for_update().get(pk=cursor.pk)
-            if number != cursor.next_block:
-                continue
-            matched, created_alerts, notifications = _write_scanned_block(events, alerts)
-            cursor.last_scanned_block = number
-            cursor.next_block = number + 1
-            cursor.save(update_fields=["last_scanned_block", "next_block", "updated_at"])
+        def commit(txn: TronRedisTransaction):
+            current = txn.get("cursor", "mainnet")
+            if current is None or not is_scan_cursor_established(current):
+                raise TronRedisUnavailable(CURSOR_LOST)
+            if number != current["next_block"]:
+                return current, None
+            updated_at = timezone.now().isoformat()
+            counts = _write_scanned_block(txn, events, alerts, updated_at)
+            updated = {"next_block": number + 1, "last_scanned_block": number, "updated_at": updated_at}
+            txn.put("cursor", "mainnet", updated)
+            return updated, counts
+
+        cursor, counts = store.atomic(commit)
+        if counts is None:
+            continue
+        matched, created_alerts, notifications = counts
         result["scanned"] += 1
         result["events"] += len(events)
         result["matched"] += matched
         result["alerts"] += created_alerts
         result["notifications"] += notifications
+        if on_block_committed is not None:
+            on_block_committed(number, target)
     return result
 
 
-def _load_scan_cursor(first_block: int) -> TronBlockCursor:
-    """先保存起扫高度，确保首次读块失败重试时沿用同一位置。"""
-    initial = {"next_block": first_block}
-    if first_block == 0:
-        # next_block 的默认值也是 0，用前一高度区分已选定的创世块与未初始化游标。
-        initial["last_scanned_block"] = _BEFORE_GENESIS
-    with scanner_process_lock():
-        cursor, created = TronBlockCursor.objects.get_or_create(network="mainnet", defaults=initial)
-        if not created and cursor.next_block <= 0 and cursor.last_scanned_block != _BEFORE_GENESIS:
-            # 在更新条件里重新检查游标，保留其他进程已经记录的进度。
-            TronBlockCursor.objects.filter(pk=cursor.pk, next_block__lte=0).exclude(
-                last_scanned_block=_BEFORE_GENESIS,
-            ).update(**initial, updated_at=timezone.now())
-            cursor.refresh_from_db()
-        return cursor
-
-
-def _write_scanned_block(events: list[dict[str, Any]], alerts: list[dict[str, Any]]) -> tuple[int, int, int]:
+def _write_scanned_block(
+    txn: TronRedisTransaction, events: list[dict[str, Any]], alerts: list[dict[str, Any]], created_at: str,
+) -> tuple[int, int, int]:
     relevant_addresses = {alert["address_value"] for alert in alerts}
     for event in events:
         relevant_addresses.update((event["from_address"], event["to_address"]))
-    monitored = eligible_addresses(TronAddress.objects.select_for_update().order_by("pk")).in_bulk(
+    # 监控地址和订阅仍由 SQL 管理。扫块只读取配置，区块结果一起提交到 Redis。
+    monitored = eligible_addresses(TronAddress.objects.all()).in_bulk(
         sorted(relevant_addresses), field_name="address",
     )
     matched = 0
@@ -174,32 +170,52 @@ def _write_scanned_block(events: list[dict[str, Any]], alerts: list[dict[str, An
     for event in events:
         if event["from_address"] not in monitored and event["to_address"] not in monitored:
             continue
-        stored, created = TronTransferEvent.objects.get_or_create(
-            tx_id=event["tx_id"],
-            event_index=event["event_index"],
-            defaults=event,
-        )
-        if created:
-            notifications += enqueue_transfer_notifications(stored)
         matched += 1
+        event_key = f"{event['tx_id']}:{event['event_index']}"
+        if txn.get("event_index", event_key) is not None:
+            continue
+        event_id = txn.next_id("events")
+        txn.put("events", event_id, {
+            **event, "id": event_id, "created_at": created_at,
+            "block_timestamp": _serialize_timestamp(event["block_timestamp"]),
+        })
+        txn.put("event_index", event_key, {"id": event_id})
+        notices = build_transfer_notifications(TronTransferEvent(id=event_id, **event))
+        notifications += queue_notifications(txn, notices)
 
     created_alerts = 0
-    for parsed_alert in alerts:
-        alert = dict(parsed_alert)
-        address = monitored.get(alert.pop("address_value"))
+    for alert in alerts:
+        address = monitored.get(alert["address_value"])
         if address is None:
             continue
+        alert_key = f"{address.pk}:{alert['alert_type']}:{alert['tx_id']}:{alert['event_index']}"
+        if txn.get("alert_index", alert_key) is not None:
+            continue
         permission_changed = alert["alert_type"] == TronAlert.Type.PERMISSION_CHANGED
-        _, created = TronAlert.objects.get_or_create(
-            address=address,
-            alert_type=alert["alert_type"],
-            tx_id=alert["tx_id"],
-            event_index=alert["event_index"],
-            defaults={**alert, "previous_value": address.permission_snapshot if permission_changed else {}},
-        )
-        if created:
-            created_alerts += 1
-            if permission_changed and address.permission_snapshot != alert["current_value"]:
-                address.permission_snapshot = alert["current_value"]
-                address.save(update_fields=["permission_snapshot", "updated_at"])
+        previous = {}
+        if permission_changed:
+            saved = txn.get("permissions", address.pk)
+            previous = address.permission_snapshot
+            if (
+                saved is not None
+                and saved["address_value"] == address.address
+                and saved.get("generation", 0) == address.monitoring_generation
+            ):
+                previous = saved["snapshot"]
+            txn.put("permissions", address.pk, {
+                "address_value": address.address,
+                "generation": address.monitoring_generation,
+                "snapshot": alert["current_value"],
+            })
+        alert_id = txn.next_id("alerts")
+        txn.put("alerts", alert_id, {
+            **alert, "id": alert_id, "created_at": created_at, "address": address.pk, "address_label": address.label,
+            "block_timestamp": _serialize_timestamp(alert["block_timestamp"]), "previous_value": previous,
+        })
+        txn.put("alert_index", alert_key, {"id": alert_id})
+        created_alerts += 1
     return matched, created_alerts, notifications
+
+
+def _serialize_timestamp(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None

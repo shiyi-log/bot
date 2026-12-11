@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.core.management import CommandError, call_command
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from botcore.bot import private_support_delivery
@@ -271,7 +271,7 @@ class PrivateSupportDeliveryTests(TestCase):
             self.assertEqual(cleanup_expired_support_tasks(), 1)
 
 
-class PrivateSupportCommandTests(TestCase):
+class PrivateSupportCommandTests(TransactionTestCase):
     def test_network_gate_checks_before_worker_creation(self):
         with (
             patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}),

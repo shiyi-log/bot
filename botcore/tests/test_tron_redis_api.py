@@ -1,0 +1,123 @@
+from unittest.mock import Mock, patch
+
+from django.test import override_settings
+from rest_framework.test import APITestCase
+
+from botcore.models import TronAddress, TronTransferEvent
+from botcore.tron.redis_store import TronRedisUnavailable
+
+
+EVENTS = "/api/tron/events/"
+ALERTS = "/api/tron/alerts/"
+STAMP = "2026-12-12T03:00:00+00:00"
+ADDRESS = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+OTHER_ADDRESS = "TXLAQ63Xg1NAzckPwKHvzw7CSEmLMEqcdj"
+
+
+def _event(record_id: int, height: int, currency: str = "USDT") -> dict:
+    return {
+        "id": record_id,
+        "block_number": height,
+        "block_timestamp": STAMP,
+        "tx_id": f"synthetic-{record_id}",
+        "event_index": 0,
+        "currency": currency,
+        "contract_address": "",
+        "from_address": ADDRESS,
+        "to_address": OTHER_ADDRESS,
+        "amount_sun": 10_123_456,
+        "created_at": STAMP,
+    }
+
+
+@override_settings(TRON_REDIS_URL="redis://example.test/0")
+class TronRedisHistoryApiTests(APITestCase):
+    def setUp(self):
+        self.data = {"events": [], "alerts": []}
+        self.store = Mock()
+        self.store.records.side_effect = lambda collection: self.data[collection]
+        self.store.get.side_effect = lambda collection, pk: next(
+            (row for row in self.data[collection] if row["id"] == pk), None,
+        )
+        self.get_store = self.enterContext(
+            patch("botcore.api.tron.views.get_tron_store", return_value=self.store),
+        )
+
+    def test_event_query_keeps_filters_search_order_paging_types_and_detail(self):
+        self.data["events"] = [_event(1, 130), _event(2, 122), _event(3, 110, "TRX")]
+        TronTransferEvent.objects.create(
+            block_number=200, tx_id="legacy-only", currency="USDT",
+            from_address=ADDRESS, to_address=OTHER_ADDRESS, amount_sun=100,
+        )
+
+        page = self.client.get(EVENTS, {
+            "currency": "USDT", "search": f"synthetic {OTHER_ADDRESS}",
+            "ordering": "block_number", "page_size": 1,
+        })
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.data["count"], 2)
+        self.assertIsNotNone(page.data["next"])
+        self.assertEqual(page.data["results"][0]["id"], 2)
+        self.assertEqual(page.data["results"][0]["amount_sun"], 10_123_456)
+        self.assertEqual(page.data["results"][0]["block_timestamp"], "2026-12-12T11:00:00+08:00")
+
+        match = self.client.get(EVENTS, {"block_number": 130})
+        self.assertEqual([row["id"] for row in match.data["results"]], [1])
+        self.assertEqual(self.client.get(f"{EVENTS}3/").data["currency"], "TRX")
+        self.assertEqual(self.client.get(f"{EVENTS}3/?currency=USDT").status_code, 404)
+        self.assertEqual(self.client.get(f"{EVENTS}987654/").status_code, 404)
+        self.assertEqual(self.client.get(EVENTS, {"block_number": "invalid"}).status_code, 400)
+
+    def test_alert_query_uses_current_label_and_keeps_old_address_after_replacement(self):
+        address = TronAddress.objects.create(address=ADDRESS, label="当前监控标签")
+        self.data["alerts"] = [{
+            "id": 9,
+            "address": address.pk,
+            "address_value": ADDRESS,
+            "address_label": "创建时标签",
+            "alert_type": "resource_changed",
+            "block_number": None,
+            "block_timestamp": None,
+            "tx_id": "",
+            "event_index": 0,
+            "previous_value": {"energy_available": 2},
+            "current_value": {"energy_available": 4},
+            "created_at": STAMP,
+        }]
+
+        response = self.client.get(ALERTS, {
+            "address": address.pk, "alert_type": "resource_changed", "search": "当前监控",
+        })
+        self.assertEqual(response.status_code, 200)
+        row, = response.data["results"]
+        self.assertEqual(row["address"], address.pk)
+        self.assertEqual(row["address_value"], ADDRESS)
+        self.assertEqual(row["address_label"], "当前监控标签")
+        self.assertIsNone(row["block_number"])
+        self.assertEqual(row["current_value"], {"energy_available": 4})
+
+        TronAddress.objects.filter(pk=address.pk).update(address=OTHER_ADDRESS, label="替换后")
+        detail = self.client.get(f"{ALERTS}9/")
+        self.assertEqual(detail.data["address_value"], ADDRESS)
+        self.assertEqual(detail.data["address_label"], "创建时标签")
+        self.assertEqual(self.client.get(ALERTS, {"search": "替换后"}).data["count"], 0)
+        address.delete()
+        self.assertEqual(self.client.get(f"{ALERTS}9/").status_code, 404)
+
+    def test_failed_redis_history_never_returns_sql_or_exposes_connection_value(self):
+        self.get_store.side_effect = TronRedisUnavailable("redis://private-token@example.test")
+        for path in (EVENTS, ALERTS, f"{ALERTS}9/"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 503)
+                self.assertNotIn(b"private-token", response.content)
+
+    @patch("botcore.api.tron.views.check_address", side_effect=TronRedisUnavailable("private-token"))
+    @patch("botcore.api.tron.views.configure_tron_provider", return_value=(None, None))
+    def test_manual_address_check_returns_503_when_redis_commit_fails(self, configure_provider, check_address):
+        address = TronAddress.objects.create(address=ADDRESS)
+
+        response = self.client.post(f"/api/tron/addresses/{address.pk}/check/")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn(b"private-token", response.content)

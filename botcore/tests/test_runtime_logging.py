@@ -16,9 +16,11 @@ from django.core.management.base import CommandError
 from django.db import OperationalError
 from django.test import TestCase as DjangoTestCase
 
-from botcore.models import BotSettings, TronBlockCursor
+from botcore.models import BotSettings
 from botcore.runtime_logging import RuntimeWarningLimiter, format_runtime_event, runtime_error_fields
+from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.providers import TronBlockProvider
+from botcore.tron.redis_store import TronRedisUnavailable
 
 
 class RuntimeEventTests(TestCase):
@@ -149,6 +151,7 @@ case "$3" in
   runserver)
     printf 'native Django bind=%s\n' "$4"
     printf 'native Django local_support=%s\n' "$BOT_LOCAL_SUPPORT_SETTINGS"
+    printf 'native Django launch option=%s\n' "$5"
     trap 'echo django-stopped >> "$CLEANUP_TRACE"; exit' TERM
     touch "$CLEANUP_TRACE.ready"
     for i in {1..70}; do sleep 0.1; done
@@ -236,6 +239,7 @@ esac
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
         self.assertLess(result.stdout.index("数据库迁移检查完成"), result.stdout.index("正在启动 Telegram 轮询"))
         self.assertIn("native Django local_support=1", result.stdout)
+        self.assertIn("native Django launch option=--noreload", result.stdout)
         self.assertIn("native TRON address cache warmup", result.stdout)
         self.assertNotIn("native TRON scanner", result.stdout)
         self.assertIn(
@@ -305,6 +309,10 @@ class TronCommandLoggingTests(DjangoTestCase):
         settings.tron_monitor_enabled = True
         settings.tron_api_key = "synthetic-tron-key-for-command-tests"
         settings.save()
+        self.store = MemoryTronStore()
+        self.open_store = self.enterContext(patch(
+            "botcore.management.commands.scan_tron_blocks.get_tron_store", return_value=self.store,
+        ))
 
     def _set_scanner_output(self, enabled):
         response = self.client.patch(
@@ -328,6 +336,19 @@ class TronCommandLoggingTests(DjangoTestCase):
                 self.assertIn("ENABLE_TRON_NETWORK=1", lines[0])
         lock.assert_not_called()
         configure.assert_not_called()
+        self.open_store.assert_not_called()
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
+    def test_unavailable_redis_prevents_scanning_and_start_announcement(self, scan):
+        self.open_store.side_effect = TronRedisUnavailable("TRON Redis 持久存储尚未初始化。")
+        stdout = StringIO()
+
+        with self.assertRaisesMessage(CommandError, "TRON Redis 持久存储尚未初始化。"):
+            call_command("scan_tron_blocks", "--once", stdout=stdout)
+
+        scan.assert_not_called()
+        self.assertEqual(stdout.getvalue(), "")
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "TRONGRID_API_KEY": ""})
     @patch("botcore.management.commands.scan_tron_blocks.refresh_monitored_addresses")
@@ -464,12 +485,14 @@ class TronCommandLoggingTests(DjangoTestCase):
         provider.get_latest_block_number.side_effect = [150, 155, 155, 157, 157]
         provider.get_block.return_value = {}
         configure.return_value = provider, settings
-        TronBlockCursor.objects.create(next_block=101, last_scanned_block=100)
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+            "next_block": 101, "last_scanned_block": 100,
+        }))
         idle_cursors = []
 
         def wait(seconds):
             self.assertEqual(seconds, 3)
-            idle_cursors.append(TronBlockCursor.objects.get().last_scanned_block)
+            idle_cursors.append(self.store.get("cursor", "mainnet")["last_scanned_block"])
             if len(idle_cursors) == 2:
                 raise KeyboardInterrupt
 
@@ -481,9 +504,35 @@ class TronCommandLoggingTests(DjangoTestCase):
         self.assertEqual(provider.get_block.call_args_list, [call(number) for number in range(101, 138)])
         self.assertEqual(provider.get_latest_block_number.call_count, 5)
         self.assertEqual(idle_cursors, [135, 137])
-        self.assertEqual(TronBlockCursor.objects.get().next_block, 138)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 138)
         self.assertIn("最新区块=150 已扫描区块=30", stdout.getvalue())
         self.assertIn("最新区块=155 已扫描区块=5", stdout.getvalue())
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
+    def test_continuous_scanner_reports_committed_progress_before_reaching_confirmed_tip(self, scan):
+        stdout = StringIO()
+        now = [100.0]
+
+        def drain(*args, on_block_committed, **kwargs):
+            on_block_committed(101, 500)
+            self.assertIn("TRON 扫块进行中。 已扫高度=101 已确认上限=500", stdout.getvalue())
+            now[0] = 109.0
+            on_block_committed(102, 500)
+            self.assertEqual(stdout.getvalue().count("TRON 扫块进行中。"), 1)
+            now[0] = 110.0
+            on_block_committed(103, 500)
+            self.assertEqual(stdout.getvalue().count("TRON 扫块进行中。"), 2)
+            self._set_scanner_output(False)
+            now[0] = 120.0
+            on_block_committed(104, 500)
+            self.assertEqual(stdout.getvalue().count("TRON 扫块进行中。"), 2)
+            raise KeyboardInterrupt
+
+        scan.side_effect = drain
+        with patch("botcore.management.commands.scan_tron_blocks.time.monotonic", side_effect=lambda: now[0]):
+            with self.assertRaises(KeyboardInterrupt):
+                call_command("scan_tron_blocks", stdout=stdout)
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.scan_tron_blocks.scan_blocks", return_value={"scanned": 1})

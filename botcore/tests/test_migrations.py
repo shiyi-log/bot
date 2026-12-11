@@ -5,11 +5,38 @@ from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
-from django.test import TransactionTestCase
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from botcore.models import TelegramBot
+from botcore.models import TelegramBot, TronAddress, TronAlert
+
+
+class DatabaseTextComparisonTests(TestCase):
+    def test_address_identity_and_keyboard_labels_preserve_case(self):
+        first = TronAddress.objects.create(address="SyntheticAddress")
+        second = TronAddress.objects.create(address="syntheticaddress")
+        self.assertEqual(TronAddress.objects.get(address=first.address), first)
+        self.assertEqual(TronAddress.objects.get(address=second.address), second)
+        self.assertCountEqual(TronAddress.objects.filter(address__icontains="ADDRESS"), [first, second])
+
+        bot = TelegramBot.objects.create(name="测试机器人")
+        bot.buttons.create(placement="keyboard", text="Help", position=1)
+        bot.buttons.create(placement="keyboard", text="help", position=2)
+        bot.buttons.create(placement="keyboard", text="Help", position=3, enabled=False)
+        bot.buttons.create(placement="inline", text="Help", position=1)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            bot.buttons.create(placement="keyboard", text="Help", position=4)
+
+    def test_chain_alert_identity_allows_multiple_resource_snapshots(self):
+        address = TronAddress.objects.create(address="SyntheticAddress")
+        for _ in range(2):
+            TronAlert.objects.create(address=address, alert_type=TronAlert.Type.RESOURCE_CHANGED)
+        chain_alert = {"address": address, "alert_type": TronAlert.Type.PERMISSION_CHANGED, "tx_id": "testTx"}
+        TronAlert.objects.create(**chain_alert)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            TronAlert.objects.create(**chain_alert)
+        TronAlert.objects.create(**chain_alert, event_index=1)
 
 
 class TelegramLoginAccountPhoneMigrationTests(TransactionTestCase):
@@ -156,26 +183,23 @@ class TelegramBotSchemaCompatibilityTests(TransactionTestCase):
         self.assertNotIn(residual_migration, executor.loader.graph.nodes)
         self.assertNotIn(residual_migration, recorder.applied_migrations())
 
+        table = connection.ops.quote_name("botcore_telegrambot")
+        column = connection.ops.quote_name("dev_polling_enabled")
+        identifier = connection.ops.quote_name("id")
         with connection.cursor() as cursor:
-            cursor.execute(
-                'ALTER TABLE "botcore_telegrambot" ADD COLUMN "dev_polling_enabled" bool DEFAULT 0 NOT NULL',
-            )
+            cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} bool DEFAULT 0 NOT NULL")
         self.addCleanup(self.remove_residual_column)
         recorder.record_applied(*residual_migration)
         self.addCleanup(recorder.record_unapplied, *residual_migration)
         with connection.cursor() as cursor:
-            cursor.execute(
-                'UPDATE "botcore_telegrambot" SET "dev_polling_enabled" = 1 WHERE "id" = %s', [disabled.pk],
-            )
+            cursor.execute(f"UPDATE {table} SET {column} = 1 WHERE {identifier} = %s", [disabled.pk])
 
         output = StringIO()
         call_command("migrate", interactive=False, stdout=output)
         self.assertIn("Applying botcore.0015_telegrambot_telegram_name... OK", output.getvalue())
         self.assertIn(residual_migration, recorder.applied_migrations())
         with connection.cursor() as cursor:
-            cursor.execute(
-                'SELECT "dev_polling_enabled" FROM "botcore_telegrambot" WHERE "id" = %s', [disabled.pk],
-            )
+            cursor.execute(f"SELECT {column} FROM {table} WHERE {identifier} = %s", [disabled.pk])
             self.assertTrue(cursor.fetchone()[0])
         migrated_bot = TelegramBot.objects.get(pk=enabled.pk)
         self.assertTrue(migrated_bot.enabled)
@@ -196,5 +220,7 @@ class TelegramBotSchemaCompatibilityTests(TransactionTestCase):
 
     @staticmethod
     def remove_residual_column():
+        table = connection.ops.quote_name("botcore_telegrambot")
+        column = connection.ops.quote_name("dev_polling_enabled")
         with connection.cursor() as cursor:
-            cursor.execute('ALTER TABLE "botcore_telegrambot" DROP COLUMN "dev_polling_enabled"')
+            cursor.execute(f"ALTER TABLE {table} DROP COLUMN {column}")

@@ -8,14 +8,16 @@ from botcore.models import (
     TelegramUser,
     TronAddress,
     TronAlert,
-    TronBlockCursor,
     TronNotification,
     TronSubscription,
     TronTransferEvent,
 )
+from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.monitoring import apply_snapshot, poll_enabled_addresses
 from botcore.tron.providers import TronSnapshot
+from botcore.tron.redis_store import TronRedisUnavailable
+from botcore.tron.scan_cursor import load_scan_cursor
 from botcore.tron.scanner import scan_blocks
 
 
@@ -63,6 +65,7 @@ def usdt_transfer() -> dict:
 
 class TronNotificationEventTests(TestCase):
     def setUp(self):
+        self.store = MemoryTronStore()
         self.block_time = datetime(2026, 12, 11, 1, tzinfo=UTC)
         self.started_at = self.block_time - timedelta(minutes=1)
         self.bot = TelegramBot.objects.create(name="Bot A", telegram_id=101, enabled=True)
@@ -97,47 +100,63 @@ class TronNotificationEventTests(TestCase):
         )
         block = FakeTransferBlockProvider(usdt_transfer(), self.block_time)
 
-        scan_blocks(block, confirmations=0, batch_size=1)
-        TronBlockCursor.objects.update(next_block=100)
-        scan_blocks(block, confirmations=0, batch_size=1)
+        scan_blocks(block, confirmations=0, batch_size=1, store=self.store)
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+            "next_block": 100, "last_scanned_block": 99,
+        }))
+        scan_blocks(block, confirmations=0, batch_size=1, store=self.store)
 
-        event = TronTransferEvent.objects.get()
-        self.assertEqual(event.currency, "USDT")
-        rows = {row.subscription_id: row for row in TronNotification.objects.all()}
+        event, = self.store.records("events")
+        self.assertEqual(event["currency"], "USDT")
+        rows = {row["subscription_id"]: row for row in self.store.records("notifications")}
         self.assertEqual(rows.keys(), {income.pk, second_income.pk, expense.pk})
         for notification in rows.values():
-            self.assertEqual(notification.source_id, event.pk)
-            self.assertEqual(notification.kind, TronNotification.Kind.TRANSFER)
-            self.assertEqual(notification.observed_at, self.block_time)
-        self.assertIn("收入 1 USDT", rows[income.pk].text)
-        self.assertIn("支出 1 USDT", rows[expense.pk].text)
+            self.assertEqual(notification["source_id"], event["id"])
+            self.assertEqual(notification["kind"], TronNotification.Kind.TRANSFER)
+            self.assertEqual(datetime.fromisoformat(notification["observed_at"]), self.block_time)
+        self.assertIn("收入 1 USDT", rows[income.pk]["text"])
+        self.assertIn("支出 1 USDT", rows[expense.pk]["text"])
+        self.assertFalse(TronTransferEvent.objects.exists())
+        self.assertFalse(TronNotification.objects.exists())
 
     def test_transfer_with_missing_block_time_does_not_notify(self):
         self.subscribe(transfer_started_at=self.started_at, trx_threshold_sun=1)
 
-        scan_blocks(FakeTransferBlockProvider(native_transfer(), None), confirmations=0, batch_size=1)
+        scan_blocks(FakeTransferBlockProvider(native_transfer(), None), confirmations=0, batch_size=1, store=self.store)
 
-        self.assertIsNone(TronTransferEvent.objects.get().block_timestamp)
+        event, = self.store.records("events")
+        self.assertIsNone(event["block_timestamp"])
+        self.assertFalse(self.store.records("notifications"))
+        self.assertFalse(TronTransferEvent.objects.exists())
         self.assertFalse(TronNotification.objects.exists())
 
     def test_self_transfer_enqueues_once_and_rolls_back_with_cursor_on_failure(self):
         address = TronAddress.objects.create(address=hex_to_address(SENDER_HEX), admin_managed=False)
         self.subscribe(address=address, transfer_started_at=self.started_at, trx_threshold_sun=1_000_000)
-        cursor = TronBlockCursor.objects.create(next_block=100, last_scanned_block=99)
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+            "next_block": 100, "last_scanned_block": 99,
+        }))
         block = FakeTransferBlockProvider(native_transfer(SENDER_HEX), self.block_time)
+        load_scan_cursor(self.store, 100)
 
-        with patch.object(TronBlockCursor, "save", side_effect=RuntimeError("cursor write failed")):
+        with patch.object(self.store, "_commit", side_effect=RuntimeError("cursor write failed")):
             with self.assertRaisesRegex(RuntimeError, "cursor write failed"):
-                scan_blocks(block, confirmations=0, batch_size=1)
+                scan_blocks(block, confirmations=0, batch_size=1, store=self.store)
 
-        cursor.refresh_from_db()
-        self.assertEqual(cursor.next_block, 100)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+        self.assertFalse(self.store.records("events"))
+        self.assertFalse(self.store.records("notifications"))
         self.assertFalse(TronTransferEvent.objects.exists())
         self.assertFalse(TronNotification.objects.exists())
 
-        scan_blocks(block, confirmations=0, batch_size=1)
+        scan_blocks(block, confirmations=0, batch_size=1, store=self.store)
 
-        self.assertIn("自转账 1 TRX", TronNotification.objects.get().text)
+        notice, = self.store.records("notifications")
+        self.assertIn("自转账 1 TRX", notice["text"])
+
+    def apply_resource_snapshot(self, snapshot, *, checked_at):
+        with patch("botcore.tron.monitoring.get_tron_store", return_value=self.store):
+            return apply_snapshot(self.address, snapshot, checked_at=checked_at)
 
     def test_resources_use_post_subscription_baseline_then_absolute_deltas(self):
         self.subscribe(resource_started_at=self.started_at, energy_threshold=5, bandwidth_threshold=7)
@@ -151,51 +170,76 @@ class TronNotificationEventTests(TestCase):
         baseline = TronSnapshot(balance_sun=0, resource_state={"energy_available": 15, "bandwidth_available": 27})
         changed = TronSnapshot(balance_sun=0, resource_state={"energy_available": 10, "bandwidth_available": 34})
 
-        apply_snapshot(self.address, old, checked_at=self.started_at - timedelta(seconds=1))
-        apply_snapshot(self.address, baseline, checked_at=self.block_time)
+        self.apply_resource_snapshot(old, checked_at=self.started_at - timedelta(seconds=1))
+        self.apply_resource_snapshot(baseline, checked_at=self.block_time)
 
-        self.assertEqual(TronAlert.objects.count(), 1)
-        self.assertFalse(TronNotification.objects.exists())
+        self.assertEqual(len(self.store.records("alerts")), 1)
+        self.assertEqual(self.store.records("notifications"), [])
 
         sampled_at = self.block_time + timedelta(minutes=1)
-        apply_snapshot(self.address, changed, checked_at=sampled_at)
-        apply_snapshot(self.address, changed, checked_at=sampled_at + timedelta(minutes=1))
+        self.apply_resource_snapshot(changed, checked_at=sampled_at)
+        self.apply_resource_snapshot(changed, checked_at=sampled_at + timedelta(minutes=1))
 
-        notification = TronNotification.objects.get()
-        self.assertEqual(notification.kind, TronNotification.Kind.RESOURCE)
-        self.assertEqual(notification.observed_at, sampled_at)
-        self.assertIn("可用能量：15 → 10（-5）", notification.text)
-        self.assertIn("可用带宽：27 → 34（+7）", notification.text)
+        notification, = self.store.records("notifications")
+        self.assertEqual(notification["kind"], TronNotification.Kind.RESOURCE)
+        self.assertEqual(notification["observed_at"], sampled_at.isoformat())
+        self.assertIn("可用能量：15 → 10（-5）", notification["text"])
+        self.assertIn("可用带宽：27 → 34（+7）", notification["text"])
+        self.assertFalse(TronAlert.objects.exists())
+        self.assertFalse(TronNotification.objects.exists())
 
-    def test_resource_notification_rolls_back_with_snapshot_and_alert(self):
+    def test_resource_notification_survives_sql_snapshot_retry_without_duplication(self):
         self.subscribe(resource_started_at=self.started_at, energy_threshold=1)
         initial = TronSnapshot(balance_sun=0, resource_state={"energy_available": 10})
         changed = TronSnapshot(balance_sun=0, resource_state={"energy_available": 8})
-        apply_snapshot(self.address, initial, checked_at=self.started_at)
+        self.apply_resource_snapshot(initial, checked_at=self.started_at)
 
         with patch.object(TronAddress, "save", side_effect=RuntimeError("snapshot write failed")):
             with self.assertRaisesRegex(RuntimeError, "snapshot write failed"):
-                apply_snapshot(self.address, changed, checked_at=self.block_time)
+                self.apply_resource_snapshot(changed, checked_at=self.block_time)
 
         self.address.refresh_from_db()
         self.assertEqual(self.address.resource_sampled_at, self.started_at)
         self.assertEqual(self.address.resource_snapshot, initial.resource_state)
+        self.assertEqual(len(self.store.records("alerts")), 1)
+        self.assertEqual(len(self.store.records("notifications")), 1)
+
+        self.apply_resource_snapshot(changed, checked_at=self.block_time)
+
+        self.address.refresh_from_db()
+        self.assertEqual(self.address.resource_sampled_at, self.block_time)
+        self.assertEqual(len(self.store.records("alerts")), 1)
+        self.assertEqual(len(self.store.records("notifications")), 1)
         self.assertFalse(TronAlert.objects.exists())
         self.assertFalse(TronNotification.objects.exists())
+
+    def test_redis_failure_leaves_sql_snapshot_at_the_previous_sample(self):
+        initial = TronSnapshot(balance_sun=10, resource_state={"energy_available": 10})
+        changed = TronSnapshot(balance_sun=20, resource_state={"energy_available": 8})
+        self.apply_resource_snapshot(initial, checked_at=self.started_at)
+
+        with patch.object(self.store, "atomic", side_effect=TronRedisUnavailable):
+            with self.assertRaises(TronRedisUnavailable):
+                self.apply_resource_snapshot(changed, checked_at=self.block_time)
+
+        self.address.refresh_from_db()
+        self.assertEqual(self.address.balance_sun, 10)
+        self.assertEqual(self.address.resource_sampled_at, self.started_at)
+        self.assertEqual(self.store.records("alerts"), [])
 
     def test_manual_check_on_a_disabled_address_updates_snapshot_without_notification(self):
         self.subscribe(resource_started_at=self.started_at, energy_threshold=1)
         initial = TronSnapshot(balance_sun=0, resource_state={"energy_available": 10})
         changed = TronSnapshot(balance_sun=0, resource_state={"energy_available": 8})
-        apply_snapshot(self.address, initial, checked_at=self.started_at)
+        self.apply_resource_snapshot(initial, checked_at=self.started_at)
         TronAddress.objects.filter(pk=self.address.pk).update(enabled=False)
 
-        apply_snapshot(self.address, changed, checked_at=self.block_time)
+        self.apply_resource_snapshot(changed, checked_at=self.block_time)
 
         self.address.refresh_from_db()
         self.assertEqual(self.address.resource_snapshot, changed.resource_state)
-        self.assertEqual(TronAlert.objects.count(), 1)
-        self.assertFalse(TronNotification.objects.exists())
+        self.assertEqual(len(self.store.records("alerts")), 1)
+        self.assertEqual(self.store.records("notifications"), [])
 
     def test_scheduled_snapshot_rechecks_after_last_subscription_is_disabled(self):
         subscription = self.subscribe(resource_started_at=self.started_at)

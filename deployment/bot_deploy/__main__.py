@@ -26,9 +26,9 @@ def main() -> int:
         if args.command == "health":
             version = state.current_version()
             return int(version is None or state.journal() is not None or health() != version)
+        runtime = Runtime(state.database)
         state.initialize()
         os.umask(0o077)
-        runtime = Runtime(state.database)
         if args.command == "manage":
             with deployment_lock(state.root / ".maintenance.lock", fcntl.LOCK_SH | fcntl.LOCK_NB):
                 version = state.current_version()

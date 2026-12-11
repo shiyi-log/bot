@@ -6,6 +6,8 @@ from threading import Event
 
 from django.conf import settings
 
+from config.database_identity import database_identity
+
 try:
     import fcntl
 except ImportError:  # pragma: no cover - 仅 Unix 启动器使用
@@ -20,12 +22,11 @@ _LOCK_DIRECTORY = Path("/tmp")
 def local_database_process_lock(
     worker: str, stop_event: Event, on_wait: Callable[[], None],
 ) -> Iterator[bool]:
-    """按任务和数据库路径持有本地进程锁，直到任务退出。"""
+    """按任务和数据库持有本地进程锁，直到任务退出。"""
     if fcntl is None:
         raise RuntimeError("Local background workers require Unix file locking support.")
 
-    database_path = Path(settings.DATABASES["default"]["NAME"]).resolve()
-    identity = hashlib.sha256(bytes(database_path)).hexdigest()
+    identity = hashlib.sha256(database_identity(settings.DATABASES["default"])).hexdigest()
     lock_path = _LOCK_DIRECTORY / f"telegram-tron-bot-{worker}-{identity}.lock"
 
     # 保留锁文件的 inode，让等待进程和新进程始终使用同一把锁。

@@ -1,13 +1,24 @@
 import os
+from hashlib import sha256
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from botcore.runtime_logging.django import LOGGING
+from config.database import database_settings
+from config.database_identity import database_identity
+from config.runtime_connections import (
+    RuntimeConnections,
+    RuntimeConnectionStorageError,
+    runtime_connections_path,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+_connection_env = {name: os.environ.get(name) for name in ("DATABASE_URL", "TRON_REDIS_URL", "REDIS_URL")}
 load_dotenv(BASE_DIR / ".env", override=False)
+# Django 自动重载子进程会继承环境。只留调用方传入的连接值，子进程自行读取 .env。
+_connection_dotenv = {name: os.environ.pop(name, "") for name, value in _connection_env.items() if value is None}
 
 DEBUG = os.getenv("DEBUG", "1") == "1"
 BOT_LOCAL_SUPPORT_SETTINGS = os.getenv("BOT_LOCAL_SUPPORT_SETTINGS") == "1"
@@ -55,10 +66,31 @@ TEMPLATES = [{
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
-sqlite_name = os.getenv("SQLITE_NAME", "db.sqlite3")
-DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / sqlite_name}}
+redis_url = (_connection_env["REDIS_URL"] or _connection_dotenv.get("REDIS_URL", "")).strip()
+_connections_path = runtime_connections_path(BASE_DIR, os.environ)
+try:
+    RUNTIME_CONNECTIONS = RuntimeConnections(
+        _connections_path,
+        database_env=_connection_env["DATABASE_URL"],
+        tron_redis_env=_connection_env["TRON_REDIS_URL"],
+        database_dotenv=_connection_dotenv.get("DATABASE_URL", ""),
+        tron_redis_dotenv=_connection_dotenv.get("TRON_REDIS_URL", ""),
+        redis_fallback=redis_url,
+        redis_fallback_is_environment=_connection_env["REDIS_URL"] is not None,
+    )
+except RuntimeConnectionStorageError:
+    raise ImproperlyConfigured(
+        f"无法读取连接设置文件 {_connections_path}。请检查格式和文件权限，或移走该文件后重启。"
+    ) from None
+DATABASES = {"default": database_settings(
+    BASE_DIR, os.getenv("SQLITE_NAME", "db.sqlite3"), RUNTIME_CONNECTIONS.database_url,
+)}
 
-redis_url = os.getenv("REDIS_URL", "").strip()
+TRON_REDIS_URL = RUNTIME_CONNECTIONS.tron_redis_url
+TRON_REDIS_PREFIX = (
+    os.getenv("TRON_REDIS_PREFIX", "").strip()
+    or f"telegram-tron-bot:{sha256(database_identity(DATABASES['default'])).hexdigest()[:16]}"
+)
 CACHES = {
     "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
     "dashboard": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"},

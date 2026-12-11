@@ -5,7 +5,7 @@ from django.db import connection, models
 from django.db.migrations.exceptions import IrreversibleError
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
@@ -164,9 +164,13 @@ class ButtonPlacementMigrationTests(TransactionTestCase):
             [(link.pk, link.url, "", False), (module.pk, "", "welcome", True)],
         )
 
+    @skipUnlessDBFeature("supports_partial_indexes")
     def test_adopts_already_applied_keyboard_branch_without_changing_button_placement(self):
         self.addCleanup(self.restore_latest_schema)
-        bot = TelegramBot.objects.create(name="已启用旧版键盘的机器人")
+        apps = MigrationExecutor(connection).migrate(self.target).apps
+        bot_model = apps.get_model("botcore", "TelegramBot")
+        button_model = apps.get_model("botcore", "TelegramBotButton")
+        bot = bot_model.objects.create(name="已启用旧版键盘的机器人")
         inline = bot.buttons.create(text="文档", url="https://example.com/docs")
         keyboard = bot.buttons.create(placement="keyboard", text="地址监听", module="tron_monitor")
         recorder = MigrationRecorder(connection)
@@ -180,11 +184,11 @@ class ButtonPlacementMigrationTests(TransactionTestCase):
         )
         with connection.schema_editor() as schema_editor:
             current_text_index = next(
-                constraint for constraint in TelegramBotButton._meta.constraints
+                constraint for constraint in button_model._meta.constraints
                 if constraint.name == "unique_enabled_telegram_bot_keyboard_text"
             )
-            schema_editor.remove_constraint(TelegramBotButton, current_text_index)
-            schema_editor.add_constraint(TelegramBotButton, previous_text_index)
+            schema_editor.remove_constraint(button_model, current_text_index)
+            schema_editor.add_constraint(button_model, previous_text_index)
             recorder.record_unapplied(*self.target[0])
             recorder.record_applied(*legacy)
 

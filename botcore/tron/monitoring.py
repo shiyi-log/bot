@@ -1,16 +1,22 @@
 """Read account snapshots and persist monitoring results and resource changes."""
 
+import logging
 import urllib.error
 from datetime import datetime
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
 from botcore.models import TronAddress, TronAlert
-from botcore.tron.notification_events import enqueue_resource_notifications
+from botcore.tron.notification_events import build_resource_notifications, queue_notifications
 from botcore.tron.persistence import reserve_sqlite_write
 from botcore.tron.providers import TronProvider, TronSnapshot
+from botcore.tron.redis_store import TronRedisStore, TronRedisUnavailable, get_tron_store
 from botcore.tron.subscriptions import eligible_addresses
+
+
+logger = logging.getLogger(__name__)
 
 
 class TronAddressChanged(Exception):
@@ -22,7 +28,9 @@ class TronSnapshotFetchError(Exception):
 
 
 def _current_address(monitored: TronAddress, *, require_enabled: bool) -> TronAddress:
-    selected = TronAddress.objects.filter(pk=monitored.pk, address=monitored.address)
+    selected = TronAddress.objects.filter(
+        pk=monitored.pk, address=monitored.address, monitoring_generation=monitored.monitoring_generation,
+    )
     if require_enabled:
         selected = eligible_addresses(selected)
     reserve_sqlite_write(selected, "last_checked_at")
@@ -47,33 +55,105 @@ def _record_snapshot_error(
 
 
 def check_address(
-    monitored: TronAddress, provider: TronProvider, *, require_enabled: bool = False
+    monitored: TronAddress, provider: TronProvider, *, require_enabled: bool = False,
+    store: TronRedisStore | None = None,
 ) -> TronAddress:
     """Fetch an address once and record its result using the shared snapshot writer."""
+    if store is None and settings.TRON_REDIS_URL:
+        store = get_tron_store()
     checked_at = timezone.now()
     try:
         snapshot = provider.get_snapshot(monitored.address)
     except Exception as exc:  # provider failures are isolated per address
         _record_snapshot_error(monitored, checked_at, exc, require_enabled=require_enabled)
         raise TronSnapshotFetchError("TRON address check failed.") from None
-    return apply_snapshot(monitored, snapshot, checked_at=checked_at, require_enabled=require_enabled)
+    return apply_snapshot(monitored, snapshot, checked_at=checked_at, require_enabled=require_enabled, store=store)
 
 
 def poll_enabled_addresses(provider: TronProvider) -> dict[str, int]:
     """Refresh enabled addresses and report independently handled outcomes."""
-    result = {"checked": 0, "updated": 0, "errors": 0}
     # Finish the database read before calling the provider or acquiring write locks.
-    for monitored in eligible_addresses().only("address"):
-        result["checked"] += 1
+    monitored_addresses = list(eligible_addresses().only("address", "monitoring_generation"))
+    result = {"checked": len(monitored_addresses), "updated": 0, "errors": 0}
+    store = None
+    if monitored_addresses and settings.TRON_REDIS_URL:
         try:
-            check_address(monitored, provider, require_enabled=True)
+            store = get_tron_store()
+        except TronRedisUnavailable:
+            result["errors"] = result["checked"]
+            return result
+    for monitored in monitored_addresses:
+        try:
+            check_address(monitored, provider, require_enabled=True, store=store)
         except TronAddressChanged:
             continue
-        except TronSnapshotFetchError:
+        except (TronSnapshotFetchError, TronRedisUnavailable):
             result["errors"] += 1
         else:
             result["updated"] += 1
     return result
+
+
+def _record_resources(
+    store: TronRedisStore, current: TronAddress, resources: dict, sampled_at: datetime,
+) -> bool:
+    """先原子保存资源采样、变化及通知，保证 SQL 保存失败时也能安全重试。"""
+    def record(redis_transaction) -> tuple[bool, int]:
+        baseline = redis_transaction.get("resource_baselines", current.pk)
+        if (
+            baseline
+            and baseline["address_value"] == current.address
+            and baseline.get("generation", 0) == current.monitoring_generation
+        ):
+            previous = baseline["value"]
+            previous_at = datetime.fromisoformat(baseline["sampled_at"])
+            if previous_at >= sampled_at:
+                return previous_at == sampled_at and previous == resources, 0
+        else:
+            previous = current.resource_snapshot
+            previous_at = current.resource_sampled_at
+            if previous_at and previous_at > sampled_at:
+                return False, 0
+
+        redis_transaction.put("resource_baselines", current.pk, {
+            "address_value": current.address,
+            "generation": current.monitoring_generation,
+            "value": resources,
+            "sampled_at": sampled_at.isoformat(),
+        })
+        if not previous or previous == resources:
+            return True, 0
+
+        identifier = redis_transaction.next_id("alerts")
+        alert = TronAlert(
+            id=identifier, address=current, alert_type=TronAlert.Type.RESOURCE_CHANGED,
+            previous_value=previous, current_value=resources,
+        )
+        redis_transaction.put("alerts", identifier, {
+            "id": identifier,
+            "address": current.pk,
+            "address_value": current.address,
+            "address_label": current.label,
+            "alert_type": alert.alert_type,
+            "block_number": None,
+            "block_timestamp": None,
+            "tx_id": "",
+            "event_index": 0,
+            "previous_value": previous,
+            "current_value": resources,
+            "created_at": timezone.now().isoformat(),
+        })
+        if not current.enabled:
+            return True, 0
+        notices = build_resource_notifications(
+            alert, previous_sampled_at=previous_at, sampled_at=sampled_at,
+        )
+        return True, queue_notifications(redis_transaction, notices)
+
+    accepted, count = store.atomic(record)
+    if count:
+        logger.info("tron.resource_notifications_enqueued notifications=%d 已将资源变动通知写入待发队列。", count)
+    return accepted
 
 
 def apply_snapshot(
@@ -82,6 +162,7 @@ def apply_snapshot(
     *,
     checked_at: datetime | None = None,
     require_enabled: bool = False,
+    store: TronRedisStore | None = None,
 ) -> TronAddress:
     """Persist a snapshot and its resource transition against the current address row."""
     checked_at = checked_at or timezone.now()
@@ -94,18 +175,9 @@ def apply_snapshot(
             "last_error", "last_checked_at", "updated_at",
         ]
         if snapshot.resource_state:
-            previous_resources = current.resource_snapshot
-            if previous_resources and previous_resources != snapshot.resource_state:
-                alert = TronAlert.objects.create(
-                    address=current,
-                    alert_type=TronAlert.Type.RESOURCE_CHANGED,
-                    previous_value=previous_resources,
-                    current_value=snapshot.resource_state,
-                )
-                if current.enabled:
-                    enqueue_resource_notifications(
-                        alert, previous_sampled_at=current.resource_sampled_at, sampled_at=checked_at,
-                    )
+            resource_store = store if store is not None else get_tron_store()
+            if not _record_resources(resource_store, current, snapshot.resource_state, checked_at):
+                return current
             current.resource_snapshot = snapshot.resource_state
             current.resource_sampled_at = checked_at
             fields.extend(["resource_snapshot", "resource_sampled_at"])
