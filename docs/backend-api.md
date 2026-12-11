@@ -26,7 +26,11 @@ With `REDIS_URL` configured, the Telegram user and group counts and TRON statist
 - `GET /api/settings/`
 - `PATCH /api/settings/`
 
-Writable fields: `telegram_api_id`, `telegram_api_hash`, `tron_monitor_enabled`, `tron_api_url`, `tron_api_key_env_var`, `tron_api_key`, and `tron_poll_interval`. Telegram API Hash and TRON API Key are write-only; responses return only configured flags and masked previews. Telegram API ID and Hash use database values first and `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` as fallbacks. Telegram Hash is encrypted with the project Fernet helper; the TRON key remains plain text by explicit project policy. Telegram account login also requires `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`.
+Writable fields include `telegram_api_id`, `telegram_api_hash`, `tron_monitor_enabled`, `tron_api_url`, `tron_api_key_env_var`, `tron_api_key`, `tron_api_key_append`, and `tron_poll_interval`. Telegram API ID and Hash use database values first and `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` as fallbacks. Telegram Hash is write-only and is encrypted with the project Fernet helper. Telegram account login also requires `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`.
+
+Both TRON credential fields are write-only. `tron_api_key` replaces the stored value and an empty string clears it. `tron_api_key_append` adds keys to the current database list. Separate entries by whitespace, commas, or semicolons, including Chinese commas and semicolons. Appending preserves the existing order and skips duplicates, including on retry. Omit both fields to keep the stored value. Sending both returns `400` and saves no changes. Concurrent settings writes apply in database write order, and each append uses the latest committed list. The TRON keys remain plain text in the database by explicit project policy.
+
+The response returns `tron_api_key_configured` and `tron_api_key_previews`, an ordered array with one masked value per effective key. The legacy `tron_api_key_preview` returns the first masked value or an empty string. `tron_api_key_source` is `stored`, `environment`, or `null` when no effective key is configured. The environment variable is a fallback until a database value takes precedence. Appending the first database key does not copy any environment keys to the database.
 
 ## Operation Logs
 

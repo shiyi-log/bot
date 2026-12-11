@@ -23,6 +23,7 @@ import ManagementPage from '../components/management-page.vue';
 
 interface BotSettingsForm extends BotSettings {
   telegram_api_hash: string;
+  tron_api_key_append: string;
 }
 
 const loading = ref(false);
@@ -30,7 +31,6 @@ const saving = ref(false);
 const loaded = ref(false);
 const loadError = ref(false);
 const saveStatus = ref<'error' | 'saved'>();
-const apiKeyDirty = ref(false);
 const apiIdDirty = ref(false);
 const telegramApiHashDirty = ref(false);
 const form = reactive<BotSettingsForm>({
@@ -38,21 +38,25 @@ const form = reactive<BotSettingsForm>({
   telegram_api_hash_preview: '',
   telegram_api_hash: '',
   telegram_api_id: '',
+  tron_api_key_append: '',
   tron_api_key_configured: false,
   tron_api_key_env_var: 'TRONGRID_API_KEY',
   tron_api_key_preview: '',
-  tron_api_key: '',
+  tron_api_key_previews: [],
+  tron_api_key_source: null,
   tron_api_url: 'https://api.trongrid.io',
   tron_monitor_enabled: false,
   tron_poll_interval: 30,
   updated_at: null,
 });
-const apiKeyInput = computed({
-  get: () => form.tron_api_key ?? '',
-  set: (value: string) => {
-    form.tron_api_key = value;
-    apiKeyDirty.value = true;
-  },
+const apiKeyStatus = computed(() => {
+  if (form.tron_api_key_source === 'environment') {
+    return '来自环境变量的 TRON API Key';
+  }
+  if (form.tron_api_key_source === 'stored') {
+    return '已保存的 TRON API Key';
+  }
+  return '未配置 TRON API Key';
 });
 const telegramApiIdInput = computed({
   get: () => form.telegram_api_id,
@@ -77,10 +81,9 @@ async function loadSettings() {
   try {
     Object.assign(form, await getBotSettingsApi());
     form.telegram_api_hash = '';
-    form.tron_api_key = '';
+    form.tron_api_key_append = '';
     apiIdDirty.value = false;
     telegramApiHashDirty.value = false;
-    apiKeyDirty.value = false;
     loaded.value = true;
   } catch {
     loadError.value = true;
@@ -100,8 +103,9 @@ async function saveSettings() {
       tron_monitor_enabled: form.tron_monitor_enabled,
       tron_poll_interval: form.tron_poll_interval,
     };
-    if (apiKeyDirty.value) {
-      payload.tron_api_key = form.tron_api_key;
+    const newApiKeys = form.tron_api_key_append.trim();
+    if (newApiKeys) {
+      payload.tron_api_key_append = newApiKeys;
     }
     if (telegramApiHashDirty.value) {
       payload.telegram_api_hash = form.telegram_api_hash;
@@ -111,10 +115,9 @@ async function saveSettings() {
     }
     Object.assign(form, await updateBotSettingsApi(payload));
     form.telegram_api_hash = '';
-    form.tron_api_key = '';
+    form.tron_api_key_append = '';
     apiIdDirty.value = false;
     telegramApiHashDirty.value = false;
-    apiKeyDirty.value = false;
     saveStatus.value = 'saved';
   } catch {
     saveStatus.value = 'error';
@@ -257,16 +260,33 @@ onMounted(loadSettings);
               placeholder="TRONGRID_API_KEY"
             />
           </FormItem>
-          <FormItem label="TRON API Key" name="tron_api_key">
-            <template #extra>
-              {{
-                form.tron_api_key_preview || '未配置 API Key'
-              }}。数据库以明文保存，请保护数据库和备份。
-            </template>
+          <div v-if="loaded" class="settings-key-previews">
+            <p class="settings-key-caption">{{ apiKeyStatus }}</p>
+            <ul
+              v-if="form.tron_api_key_previews.length"
+              class="settings-key-list"
+            >
+              <li
+                v-for="(preview, index) in form.tron_api_key_previews"
+                :key="`${preview}-${index}`"
+              >
+                <code>{{ preview }}</code>
+              </li>
+            </ul>
+            <p
+              v-if="form.tron_api_key_source === 'environment'"
+              class="settings-key-caption"
+            >
+              首次保存新密钥后，监控将使用页面保存的密钥。
+            </p>
+          </div>
+          <FormItem label="新增 TRON API Key" name="tron_api_key_append">
+            <template #extra> 数据库以明文保存，请保护数据库和备份。 </template>
             <Input.TextArea
-              v-model:value="apiKeyInput"
+              v-model:value="form.tron_api_key_append"
               :auto-size="{ minRows: 3, maxRows: 6 }"
               placeholder="可选；多个 Key 请每行一个，或用逗号/分号分隔"
+              spellcheck="false"
             />
           </FormItem>
         </Card>
@@ -345,6 +365,27 @@ onMounted(loadSettings);
   margin-block-start: 0.36rem;
   color: var(--bot-muted, var(--management-secondary));
   overflow-wrap: anywhere;
+}
+
+.settings-key-previews {
+  display: grid;
+  gap: 0.36rem;
+  margin-block-end: 0.8rem;
+}
+
+.settings-key-caption {
+  margin: 0;
+  color: var(--bot-muted, var(--management-secondary));
+}
+
+.settings-key-list {
+  padding: 0.45rem 0.75rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+  list-style: disc inside;
+  background: var(--bot-canvas, var(--management-canvas));
+  border: 1px solid var(--bot-border, var(--management-divider));
+  border-radius: 0.45rem;
 }
 
 .settings-note {
