@@ -51,6 +51,10 @@ class Command(BaseCommand):
         if options["once"]:
             raise CommandError("本地启动器只支持常驻扫块。")
         if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
+            write_runtime_event(
+                self.stdout, LOG_COMPONENT, "INFO", "tron.scan_disabled",
+                "TRON 扫块器未启动，TRON 网络访问未开启。设置 ENABLE_TRON_NETWORK=1 后重启程序。",
+            )
             return
 
         stop_event = threading.Event()

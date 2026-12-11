@@ -187,18 +187,24 @@ class SupervisorTests(unittest.TestCase):
 
 class RuntimeWorkerTests(unittest.TestCase):
     def test_disabled_network_never_starts_background_commands(self):
-        with (
-            patch.dict("os.environ", {
-                "ENABLE_TELEGRAM_NETWORK": "0", "ENABLE_TRON_NETWORK": "0", "REDIS_URL": "redis://cache/0",
-            }),
-            patch.object(Runtime, "manage") as manage,
-            patch.object(Runtime, "spawn") as spawn,
-        ):
-            runtime = Runtime(Path("/bot/data/db.sqlite3"))
-            runtime.start_workers(Path("/bot/releases/0.8.1"))
-            runtime.maintain_workers()
-        manage.assert_not_called()
-        spawn.assert_not_called()
+        for network_settings in ({}, {"ENABLE_TRON_NETWORK": "0"}):
+            with (
+                self.subTest(network_settings=network_settings),
+                patch.dict("os.environ", {**network_settings, "REDIS_URL": "redis://cache/0"}, clear=True),
+                patch.object(Runtime, "manage") as manage,
+                patch.object(Runtime, "spawn") as spawn,
+                redirect_stdout(StringIO()) as output,
+            ):
+                runtime = Runtime(Path("/bot/data/db.sqlite3"))
+                runtime.start_workers(Path("/bot/releases/0.8.1"))
+                runtime.maintain_workers()
+
+                manage.assert_not_called()
+                spawn.assert_not_called()
+                self.assertEqual(output.getvalue().count("tron.scan_disabled"), 1)
+                self.assertIn("TRON 网络未启用", output.getvalue())
+                self.assertIn("ENABLE_TRON_NETWORK=1", output.getvalue())
+                self.assertIn("重新创建容器", output.getvalue())
 
     def test_warm_tron_addresses_before_starting_workers_even_with_network_disabled(self):
         with TemporaryDirectory() as working:
@@ -220,6 +226,7 @@ class RuntimeWorkerTests(unittest.TestCase):
                     with (
                         patch.object(runtime, "manage", execution.manage),
                         patch.object(runtime, "spawn", execution.spawn),
+                        redirect_stdout(StringIO()) as output,
                     ):
                         runtime.start_workers(release)
                     expected = [call.manage(release, "warm_tron_address_cache")] if redis_url else []
@@ -228,6 +235,7 @@ class RuntimeWorkerTests(unittest.TestCase):
                             call.spawn(release, "manage.py", "monitor_tron"),
                             call.spawn(release, "manage.py", "scan_tron_blocks"),
                         ])
+                        self.assertNotIn("tron.scan_disabled", output.getvalue())
                     self.assertEqual(execution.mock_calls, expected)
 
     def test_warm_tron_addresses_failure_still_starts_scanner(self):
