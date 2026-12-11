@@ -51,6 +51,7 @@ export interface TelegramBotPayload {
 }
 
 export type TelegramBotButtonModule = '' | 'clone' | 'tron_monitor' | 'welcome';
+export type TelegramBotButtonPlacement = 'inline' | 'keyboard';
 
 export interface TelegramBotButton {
   bot: number;
@@ -59,6 +60,7 @@ export interface TelegramBotButton {
   enabled: boolean;
   id: number;
   module?: TelegramBotButtonModule;
+  placement?: TelegramBotButtonPlacement;
   position: number;
   row: number;
   text: string;
@@ -70,6 +72,7 @@ export interface TelegramBotButtonPayload {
   bot: number;
   enabled: boolean;
   module?: TelegramBotButtonModule;
+  placement: TelegramBotButtonPlacement;
   position: number;
   row: number;
   text: string;
@@ -135,8 +138,17 @@ export function getTelegramBotButtonsApi(params: TelegramButtonListQuery = {}) {
   );
 }
 
+const buttonFormRequestOptions = {
+  pageHandlesError: true,
+  responseReturn: 'data',
+} as const;
+
 export function createTelegramBotButtonApi(payload: TelegramBotButtonPayload) {
-  return requestClient.post<TelegramBotButton>('/bot-buttons/', payload);
+  return requestClient.post<TelegramBotButton>(
+    '/bot-buttons/',
+    payload,
+    buttonFormRequestOptions,
+  );
 }
 
 export function updateTelegramBotButtonApi(
@@ -144,6 +156,7 @@ export function updateTelegramBotButtonApi(
   payload: TelegramBotButtonPayload,
 ) {
   return requestClient.request<TelegramBotButton>(`/bot-buttons/${id}/`, {
+    ...buttonFormRequestOptions,
     data: payload,
     method: 'PATCH',
   });

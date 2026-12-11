@@ -1,0 +1,163 @@
+import type {
+  TelegramBotButton,
+  TelegramBotButtonPayload,
+} from '#/api/telegram-bots';
+
+import { createApp, nextTick } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import ButtonSettings from './index.vue';
+
+const api = vi.hoisted(() => ({
+  createTelegramBotButtonApi: vi.fn(),
+  deleteTelegramBotButtonApi: vi.fn(),
+  getTelegramBotApi: vi.fn(),
+  getTelegramBotButtonsApi: vi.fn(),
+  getTelegramBotsApi: vi.fn(),
+  updateTelegramBotButtonApi: vi.fn(),
+}));
+vi.mock('#/api/telegram-bots', () => api);
+
+let unmount: (() => void) | undefined;
+
+afterEach(() => {
+  unmount?.();
+  unmount = undefined;
+  document.body.replaceChildren();
+  vi.resetAllMocks();
+});
+
+function page<T>(results: T[]) {
+  return { count: results.length, next: null, previous: null, results };
+}
+
+async function mountSettings() {
+  const path = '/admin/telegram-buttons';
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ component: ButtonSettings, name: 'TelegramBotButtons', path }],
+  });
+  await router.push(path);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const app = createApp(ButtonSettings).use(router);
+  app.mount(host);
+  unmount = () => app.unmount();
+}
+
+function button(name: string) {
+  const result = [...document.querySelectorAll('button')].find(
+    (item) => item.textContent?.replace(/\s+/gu, '') === name,
+  );
+  if (!result) throw new Error(`找不到按钮 ${name}`);
+  return result;
+}
+
+function field(labelText: string) {
+  const label = [...document.querySelectorAll('label')].find(
+    (item) => item.textContent?.trim() === labelText,
+  );
+  const result = label?.closest('.ant-form-item');
+  if (!result) throw new Error(`找不到表单项 ${labelText}`);
+  return result;
+}
+
+async function choosePlacement(name: string) {
+  const trigger = field('显示位置').querySelector('.ant-select-selector');
+  if (!trigger) throw new Error('找不到显示位置选择器');
+  trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  const option = await vi.waitFor(() => {
+    const result = [
+      ...document.querySelectorAll<HTMLElement>('.ant-select-item-option'),
+    ].find((item) => item.textContent?.trim() === name);
+    if (!result) throw new Error(`找不到显示位置选项 ${name}`);
+    return result;
+  });
+  option.click();
+  await nextTick();
+}
+
+async function enterText(labelText: string, value: string) {
+  const input = field(labelText).querySelector('input');
+  if (!input) throw new Error(`找不到输入框 ${labelText}`);
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await nextTick();
+}
+
+describe('Telegram 按钮显示位置', () => {
+  it(
+    '新增底部键盘项并显示保存错误，重新编辑时读取已存位置',
+    { timeout: 15_000 },
+    async () => {
+      const duplicateError = '该机器人已启用相同文字的底部键盘按钮。';
+      let saved: TelegramBotButton | undefined;
+      api.getTelegramBotsApi.mockResolvedValue(
+        page([{ id: 19, name: '测试机器人' }]),
+      );
+      api.getTelegramBotButtonsApi.mockImplementation(() =>
+        Promise.resolve(page(saved ? [saved] : [])),
+      );
+      api.createTelegramBotButtonApi.mockRejectedValueOnce({
+        text: [duplicateError],
+      });
+      api.createTelegramBotButtonApi.mockImplementation(
+        (payload: TelegramBotButtonPayload) => {
+          saved = {
+            ...payload,
+            bot_name: '测试机器人',
+            created_at: '',
+            id: 1,
+            updated_at: '',
+          };
+          return Promise.resolve(saved);
+        },
+      );
+      api.updateTelegramBotButtonApi.mockResolvedValue({});
+      await mountSettings();
+
+      await vi.waitFor(() => expect(button('新增按钮').disabled).toBe(false));
+      button('新增按钮').click();
+      await vi.waitFor(() =>
+        expect(field('显示位置').textContent).toContain('消息按钮'),
+      );
+      await choosePlacement('底部键盘');
+      expect(field('链接').textContent).toContain('机器人会回复此链接');
+
+      await enterText('按钮文字', '帮助');
+      await enterText('链接', 'https://example.com/help');
+      button('保存').click();
+      await vi.waitFor(() =>
+        expect(document.body.textContent).toContain(duplicateError),
+      );
+      expect(api.createTelegramBotButtonApi).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bot: 19,
+          placement: 'keyboard',
+          text: '帮助',
+        }),
+      );
+
+      await enterText('按钮文字', '帮助中心');
+      button('保存').click();
+      await vi.waitFor(() =>
+        expect(document.querySelector('tbody')?.textContent).toContain(
+          '底部键盘',
+        ),
+      );
+      button('编辑').click();
+      await vi.waitFor(() =>
+        expect(field('显示位置').textContent).toContain('底部键盘'),
+      );
+      await choosePlacement('消息按钮');
+      button('保存').click();
+      await vi.waitFor(() =>
+        expect(api.updateTelegramBotButtonApi).toHaveBeenCalledWith(
+          1,
+          expect.objectContaining({ placement: 'inline', text: '帮助中心' }),
+        ),
+      );
+    },
+  );
+});

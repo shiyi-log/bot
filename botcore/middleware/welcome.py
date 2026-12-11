@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from botcore.middleware.base import Handler, MessageContext
@@ -32,16 +33,21 @@ def render_welcome(template: str, user: dict[str, Any], chat: dict[str, Any]) ->
         return template
 
 
-def build_reply_markup(bot: TelegramBot) -> dict[str, Any] | None:
-    """按行构造链接与模块按钮，跳过已停用的功能。"""
-    rows: dict[int, list[dict[str, str]]] = {}
-    buttons = bot.buttons.filter(enabled=True).order_by("row", "position", "id")
+def _available_buttons(bot: TelegramBot, placement: TelegramBotButton.Placement) -> Iterator[TelegramBotButton]:
+    buttons = bot.buttons.filter(enabled=True, placement=placement).order_by("row", "position", "id")
     for button in buttons:
+        if button.module == TelegramBotButton.Module.CLONE and not bot.clone_enabled:
+            continue
+        if button.module == TelegramBotButton.Module.WELCOME and not bot.welcome_enabled:
+            continue
+        yield button
+
+
+def build_reply_markup(bot: TelegramBot) -> dict[str, Any] | None:
+    """按行构造消息下方的链接与模块按钮。"""
+    rows: dict[int, list[dict[str, str]]] = {}
+    for button in _available_buttons(bot, TelegramBotButton.Placement.INLINE):
         if button.module:
-            if button.module == TelegramBotButton.Module.CLONE and not bot.clone_enabled:
-                continue
-            if button.module == TelegramBotButton.Module.WELCOME and not bot.welcome_enabled:
-                continue
             destination = {"callback_data": f"module:{button.pk}:{button.module}"}
         else:
             destination = {"url": button.url}
@@ -51,14 +57,32 @@ def build_reply_markup(bot: TelegramBot) -> dict[str, Any] | None:
     return {"inline_keyboard": [rows[row] for row in sorted(rows)]}
 
 
+def _build_keyboard_markup(bot: TelegramBot) -> dict[str, Any] | None:
+    rows: dict[int, list[dict[str, str]]] = {}
+    for button in _available_buttons(bot, TelegramBotButton.Placement.KEYBOARD):
+        rows.setdefault(button.row, []).append({"text": button.text})
+    if not rows:
+        return None
+    return {"keyboard": list(rows.values()), "resize_keyboard": True}
+
+
 def welcome_middleware(context: MessageContext, next_handler: Handler) -> None:
-    """Append a welcome reply for every user in ``context.welcome_users``."""
+    """生成欢迎消息，在私聊中同时展示已配置的底部键盘。"""
     if context.welcome_users:
+        chat = context.message.chat
         reply_markup = build_reply_markup(context.bot)
+        keyboard_markup = _build_keyboard_markup(context.bot) if context.message.private_user_id else None
         for user in context.welcome_users:
             context.replies.append({
                 "chat_id": context.message.chat_id,
-                "text": render_welcome(context.bot.welcome_message, user, context.message.chat),
-                "reply_markup": reply_markup,
+                "text": render_welcome(context.bot.welcome_message, user, chat),
+                "reply_markup": reply_markup or keyboard_markup,
+            })
+        if reply_markup is not None and keyboard_markup is not None:
+            # Telegram 每条消息只能携带一种键盘。
+            context.replies.append({
+                "chat_id": context.message.chat_id,
+                "text": "请选择下方菜单。",
+                "reply_markup": keyboard_markup,
             })
     next_handler(context)
