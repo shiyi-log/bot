@@ -13,7 +13,9 @@ export interface TelegramBot {
   credential_source: 'environment' | 'stored' | null;
   enabled: boolean;
   id: number;
+  inline_buttons_visible: boolean;
   name: string;
+  reply_keyboard_visible: boolean;
   telegram_id: null | number | string;
   telegram_name?: null | string;
   token_env_var: null | string;
@@ -41,7 +43,9 @@ export interface TelegramBotCloneResult extends TelegramBot {
 export interface TelegramBotPayload {
   clone_enabled: boolean;
   enabled: boolean;
+  inline_buttons_visible?: boolean;
   name: string;
+  reply_keyboard_visible?: boolean;
   telegram_id: null | number | string;
   token?: string;
   token_env_var?: null | string;
