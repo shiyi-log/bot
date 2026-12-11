@@ -8,6 +8,7 @@ from django.urls import reverse
 
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
+from botcore.commerce.services import ShopOwner, shop_summary
 from botcore.models import TelegramBot, TelegramUser, TronTransferEvent
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
@@ -60,6 +61,27 @@ class CommerceAdminTests(TestCase):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 403)
         self.assertEqual(self.client.post(self.review_url, {"decision": "reject"}).status_code, 403)
+
+    def test_staff_cannot_reassign_shop_account_by_editing_user_telegram_id(self):
+        agent = get_user_model().objects.create_user(username="user-editor", is_staff=True)
+        agent.user_permissions.add(Permission.objects.get(
+            content_type__app_label="botcore", codename="change_telegramuser",
+        ))
+        self.account.trx_balance_sun = 1_000_000
+        self.account.save(update_fields=["trx_balance_sun"])
+        self.client.force_login(agent)
+        endpoint = reverse("admin:botcore_telegramuser_change", args=[self.account.user_id])
+
+        response = self.client.post(endpoint, {
+            "telegram_id": "90003", "first_name": "资料更新", "message_count": "0", "is_active": "on",
+        })
+
+        self.assertEqual(response.status_code, 302)
+        self.account.user.refresh_from_db()
+        self.assertEqual(self.account.user.telegram_id, 20002)
+        self.assertEqual(self.account.user.first_name, "资料更新")
+        self.assertEqual(shop_summary(ShopOwner(self.bot.pk, 10001, 20002)).trx_balance_sun, 1_000_000)
+        self.assertEqual(shop_summary(ShopOwner(self.bot.pk, 10001, 90003)).trx_balance_sun, 0)
 
     def test_operator_must_post_verified_scanner_event_with_csrf(self):
         client = Client(enforce_csrf_checks=True)

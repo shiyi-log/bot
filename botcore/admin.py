@@ -23,11 +23,17 @@ admin.site.register([
     TelegramBot,
     TelegramBotButton,
     TelegramBotUser,
-    TelegramUser,
     TelegramGroup,
     TelegramGroupMember,
     BotSettings,
 ])
+
+
+@admin.register(TelegramUser)
+class TelegramUserAdmin(admin.ModelAdmin):
+    def get_readonly_fields(self, request, obj=None):
+        # 已采集的 Telegram ID 同时标识商城账户归属，后台只允许编辑公开资料。
+        return ("telegram_id",) if obj is not None else ()
 
 
 @admin.register(TronAlert, TronBlockCursor)
