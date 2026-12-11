@@ -1,5 +1,13 @@
 # 版本记录
 
+## v0.9.8 - 2026-12-12
+
+Compose 明确设置 `DJANGO_ENV=production`，独立生产部署也可使用该标记。生产标记与 `DEBUG=1` 同时出现时启动失败。TRON API Key 仍按 v0.3.2 的既有存储约定读取，凭据加密配置用于 Telegram 令牌和账号数据。现有 API 字段和数据库迁移保持兼容。
+
+通知发送失败时输出脱敏的原因和结果。每次发送前预留一次尝试，收到机器人级退避后归还计数。Redis 连接错误提示检查服务、网络和配置。新增 `prune_tron_notifications` 手动维护命令，可移除过期的已结束通知及机器人退避，保留去重索引和商城交易凭证。升级无需导入或迁移。回退代码可沿用 Redis 命名空间，已清理的历史使用对应 Redis 备份恢复。 [维护契约](backend-api.md#tron-redis-storage)
+
+SQLite 通过 481 项 Django 离线测试。MySQL 8.4 通过 480 项并跳过 1 项 SQLite 专属用例。隔离 Redis 7.4 验证了扫块在真实 WATCH 冲突下重试且回调内无 SQL，以及通知清理后的重复执行、去重和断线恢复。36 项托管测试、18 项发行工具测试、75 项 Vben 测试、Vben 类型检查和生产构建均通过。Django 系统检查、迁移漂移检查和 Compose 配置校验通过。
+
 ## v0.9.7 - 2026-12-12
 
 Django 默认关闭 `DEBUG`。启动时要求有效的 `SECRET_KEY`，生产模式另外要求 `CONFIG_ENCRYPTION_KEY`。Compose 配置、离线 CI 和启动验收已同步。升级使用旧签名密钥派生的数据库时，先把原值配置为 `CONFIG_ENCRYPTION_KEY`，验证旧凭据后再轮换签名密钥。[部署和密钥兼容说明](managed-deployment.md#启动本地实例)

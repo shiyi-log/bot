@@ -19,6 +19,7 @@ from botcore.bot.transport import (
     TelegramReplyRejected,
 )
 from botcore.models import TelegramBot, TronNotification, TronSubscription
+from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, runtime_error_fields
 from botcore.tron.redis_store import get_tron_store
 
 if TYPE_CHECKING:
@@ -124,8 +125,9 @@ def _ready(
 
 
 def _handle_failure(
-    txn: TronRedisTransaction, lease: _Lease, error: Exception, *, bot_id: int, attempts: int,
+    txn: TronRedisTransaction, lease: _Lease, error: Exception, *, bot_id: int, previous_attempts: int,
 ) -> str:
+    """基于本次请求前的次数处理失败，并在机器人级退避时归还发送预留。"""
     current = lease.read(txn)
     if current is None:
         return "skipped"
@@ -144,9 +146,9 @@ def _handle_failure(
         if previous is not None:
             retry_at = max(retry_at, datetime.fromisoformat(previous["retry_at"]))
         txn.put("notification_bot_retry", bot_id, {"retry_at": retry_at.isoformat()})
-        lease.save(txn, current, attempts=attempts, next_attempt_at=retry_at.isoformat())
+        lease.save(txn, current, attempts=previous_attempts, next_attempt_at=retry_at.isoformat())
         return "deferred"
-    attempts += 1
+    attempts = previous_attempts + 1
     terminal = isinstance(error, TelegramReplyRejected) or (
         status is not None and 400 <= status < 500 and status != 408
     )
@@ -161,10 +163,32 @@ def _handle_failure(
 class TronNotificationDelivery:
     def __init__(
         self, transport_factory: Callable[[str], NotificationTransport] = _telegram_transport,
-        *, store: TronRedisStore | None = None,
+        *, store: TronRedisStore | None = None, emit: RuntimeEventSink | None = None,
     ) -> None:
         self.transport_factory = transport_factory
         self._store = store
+        self._emit = emit
+        self._warnings = RuntimeWarningLimiter()
+
+    def _report_send_failure(
+        self, lease: _Lease, error: Exception, *, bot_id: int, outcome: str,
+    ) -> None:
+        if self._emit is None or outcome not in {"failed", "retried", "deferred"}:
+            return
+        fields = runtime_error_fields(error)
+        if isinstance(error, TelegramReplyRejected):
+            fields["http_status"] = error.status_code
+        elif isinstance(error, TelegramCredentialsRejected):
+            fields["http_status"] = 401
+        if outcome != "failed" and not self._warnings.permits(
+            bot_id, outcome, fields["error_type"], fields.get("http_status"),
+        ):
+            return
+        self._emit(
+            "ERROR" if outcome == "failed" else "WARNING",
+            "tron.delivery_send_failed", "Telegram 通知发送失败。",
+            bot_id=bot_id, notification_id=lease.notification_id, outcome=outcome, **fields,
+        )
 
     def deliver_batch(self, *, stopping: Callable[[], bool]) -> dict[str, int]:
         """领取 Redis 待发通知，并在 Telegram 请求前复核数据库中的配置。"""
@@ -245,7 +269,9 @@ class TronNotificationDelivery:
                 cfg = renewed.subscription
                 if cfg.bot.resolve_token() != token:
                     return "deferred"
-                return _handle_failure(txn, lease, error, bot_id=cfg.bot_id, attempts=renewed.record["attempts"])
+                return _handle_failure(
+                    txn, lease, error, bot_id=cfg.bot_id, previous_attempts=renewed.record["attempts"],
+                )
 
             return store.atomic(handle_profile_failure)
 
@@ -276,9 +302,11 @@ class TronNotificationDelivery:
         try:
             transport.send_message(subscription.user.telegram_id, text)
         except REQUEST_ERRORS as error:
-            return store.atomic(lambda txn: _handle_failure(
-                txn, lease, error, bot_id=subscription.bot_id, attempts=record["attempts"],
+            outcome = store.atomic(lambda txn: _handle_failure(
+                txn, lease, error, bot_id=subscription.bot_id, previous_attempts=record["attempts"],
             ))
+            self._report_send_failure(lease, error, bot_id=subscription.bot_id, outcome=outcome)
+            return outcome
 
         def sent(txn):
             current = lease.read(txn)

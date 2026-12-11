@@ -63,14 +63,14 @@ class TronConfigurationError(Exception):
     """The runtime settings prevent this TRON operation."""
 
 
-def parse_tron_api_keys(raw: str) -> list[str]:
-    """Split and deduplicate configured keys while preserving order."""
+def parse_tron_api_keys(raw: str | None) -> list[str]:
+    """按空白、中英文逗号或分号拆分密钥，保留首次出现的顺序。"""
     parts = re.split(r"[\s,;，；]+", str(raw or "").strip())
     return list(dict.fromkeys(part for part in (item.strip() for item in parts) if part))
 
 
 def resolve_tron_api_key(settings: BotSettings) -> str:
-    """Read stored configuration with an environment fallback."""
+    """优先读取数据库配置，再读指定环境变量，去除首尾空白。两处均为空时返回空字符串。"""
     return settings.tron_api_key.strip() or os.getenv(settings.tron_api_key_env_var, "").strip()
 
 

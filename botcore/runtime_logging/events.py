@@ -25,6 +25,8 @@ _COMPONENT_LABELS = {
 }
 _FIELD_LABELS = {
     "bot_id": "机器人编号",
+    "notification_id": "通知编号",
+    "outcome": "结果",
     "bot_ids": "机器人编号列表",
     "bots": "机器人数量",
     "telegram_bot_id": "Telegram 机器人 ID",
@@ -76,6 +78,7 @@ _FIELD_VALUE_LABELS = {
     "bot_ids": {"all": "全部"},
     "phase": {"identity": "查询机器人身份", "poll": "轮询", "process_update": "处理更新"},
     "lane": {"relay": "客服转发", "lookup": "地址查询"},
+    "outcome": {"failed": "终止投递", "retried": "安排重试", "deferred": "推迟投递"},
     "error_type": {
         "TimeoutError": "超时",
         "URLError": "网络请求失败",

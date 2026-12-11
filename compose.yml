@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 45s
     environment:
+      DJANGO_ENV: production
       DEBUG: '0'
       SECRET_KEY: ${BOT_SECRET_KEY:?Set BOT_SECRET_KEY to a persistent secret}
       CONFIG_ENCRYPTION_KEY: ${CONFIG_ENCRYPTION_KEY:?Set CONFIG_ENCRYPTION_KEY to a persistent secret}

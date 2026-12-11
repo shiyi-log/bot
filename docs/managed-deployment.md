@@ -6,7 +6,7 @@ MySQL 部署使用 Django 标准进程并单独管理数据库备份。使用 Do
 
 ## 启动本地实例
 
-1. 在部署的 `.env` 中设置并保留 `BOT_SECRET_KEY` 和 `CONFIG_ENCRYPTION_KEY`。新实例可运行两次 `openssl rand -hex 32`，分别生成签名密钥和加密密钥。Compose 将 `BOT_SECRET_KEY` 交给 Django 作为 `SECRET_KEY`。升级已有实例时沿用原 `CONFIG_ENCRYPTION_KEY`。原配置若使用 `SECRET_KEY` 派生凭据密钥，先将原值原样填入 `CONFIG_ENCRYPTION_KEY`，验证旧凭据可读后再轮换 `BOT_SECRET_KEY`。
+1. 在部署的 `.env` 中设置并保留 `BOT_SECRET_KEY` 和 `CONFIG_ENCRYPTION_KEY`。新实例可运行两次 `openssl rand -hex 32`，分别生成签名密钥和加密密钥。Compose 将 `BOT_SECRET_KEY` 交给 Django 作为 `SECRET_KEY`，并设置 `DJANGO_ENV=production` 和 `DEBUG=0`。升级已有实例时沿用原 `CONFIG_ENCRYPTION_KEY`。原配置若使用 `SECRET_KEY` 派生凭据密钥，先将原值原样填入 `CONFIG_ENCRYPTION_KEY`，验证旧凭据可读后再轮换 `BOT_SECRET_KEY`。
 2. 默认端口为 `2000`。本地已有服务使用该端口时，把 `BOT_HTTP_PORT` 设为 `2000–2020` 内已为 Bot 登记且空闲的端口。Compose 只发布到 `127.0.0.1`。
 3. 构建并启动托管容器。首次启动安装 Fuwu `stable` 的版本。需要从某个历史版本起步时，可在首次启动前设置 `BOT_INITIAL_VERSION`，已有卷启动时继续使用已选中的版本。
 

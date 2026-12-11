@@ -1,7 +1,7 @@
 """持久保存 TRON 游标、事件、提醒和待发通知。"""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from functools import lru_cache
 from typing import Any, TypeVar
@@ -10,6 +10,7 @@ from uuid import uuid4
 from django.conf import settings
 from redis import Redis
 from redis.client import Pipeline
+from redis.exceptions import AuthenticationError, AuthorizationError, NoPermissionError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError, WatchError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -20,6 +21,9 @@ _Record = dict[str, Any]
 _TRANSACTION_RETRIES = 8
 _UNINITIALIZED = "TRON Redis 持久存储尚未初始化。"
 _UNCONFIRMED = "无法确认 TRON Redis 事务的提交结果。"
+_ACCESS_DENIED = "TRON Redis 拒绝访问。请检查连接凭据和用户权限。"
+_CONNECTION_UNAVAILABLE = "无法连接 TRON Redis。请检查 Redis 服务、网络和连接配置。"
+_ACCESS_ERRORS = (AuthenticationError, AuthorizationError, NoPermissionError)
 _TRANSPORT_ERRORS = (RedisConnectionError, RedisTimeoutError)
 
 
@@ -50,15 +54,14 @@ class TronRedisTransaction:
     def __init__(self, pipeline: Pipeline, prefix: str) -> None:
         self._pipeline = pipeline
         self._prefix = prefix
-        self._records: dict[str, dict[str, str]] = {}
+        self._records: dict[str, dict[str, str | None]] = {}
         self._ids: dict[str, int] = {}
         self._due: dict[str, float | None] = {}
 
     def get(self, collection: str, key: int | str) -> _Record | None:
         field = str(key)
-        raw = self._records.get(collection, {}).get(field)
-        if raw is None:
-            raw = self._pipeline.hget(f"{self._prefix}:records:{collection}", field)
+        pending = self._records.get(collection, {})
+        raw = pending[field] if field in pending else self._pipeline.hget(f"{self._prefix}:records:{collection}", field)
         return _decode(raw) if raw is not None else None
 
     def put(self, collection: str, key: int | str, record: _Record) -> None:
@@ -73,6 +76,12 @@ class TronRedisTransaction:
                     score = max(score, _score(record["lease_until"]))
             self._due[member] = score
         self._records.setdefault(collection, {})[str(key)] = value
+
+    def delete(self, collection: str, key: int | str) -> None:
+        """删除记录及可能残留的通知到期索引，保留来源去重索引。"""
+        if collection == "notifications":
+            self._due[f"{int(key):020d}"] = None
+        self._records.setdefault(collection, {})[str(key)] = None
 
     def _last_id(self, collection: str) -> int:
         if collection in self._ids:
@@ -96,7 +105,7 @@ class TronRedisTransaction:
         self._ids[collection] = max(self._last_id(collection), identifier)
 
     def _queue_writes(self, revision_key: str) -> str | None:
-        hashes: dict[str, dict[str, str] | dict[str, int]] = {
+        hashes: dict[str, dict[str, str | None] | dict[str, int]] = {
             f"{self._prefix}:records:{collection}": values for collection, values in self._records.items()
         }
         if self._ids:
@@ -115,7 +124,12 @@ class TronRedisTransaction:
 
         self._pipeline.multi()
         for key, values in hashes.items():
-            self._pipeline.hset(key, mapping=values)
+            writes = {field: value for field, value in values.items() if value is not None}
+            deleted = [field for field, value in values.items() if value is None]
+            if writes:
+                self._pipeline.hset(key, mapping=writes)
+            if deleted:
+                self._pipeline.hdel(key, *deleted)
         due = {member: score for member, score in self._due.items() if score is not None}
         finished = [member for member, score in self._due.items() if score is None]
         if due:
@@ -141,6 +155,10 @@ class TronRedisStore:
         try:
             raw = self._client.hget(f"{self._prefix}:records:{collection}", str(key))
             return _decode(raw) if raw is not None else None
+        except _ACCESS_ERRORS:
+            raise TronRedisUnavailable(_ACCESS_DENIED) from None
+        except _TRANSPORT_ERRORS:
+            raise TronRedisUnavailable(_CONNECTION_UNAVAILABLE) from None
         except (RedisError, UnicodeError):
             raise TronRedisUnavailable("无法读取 TRON Redis。") from None
 
@@ -149,6 +167,18 @@ class TronRedisStore:
             return [_decode(raw) for raw in self._client.hvals(f"{self._prefix}:records:{collection}")]
         except (RedisError, UnicodeError):
             raise TronRedisUnavailable("无法读取 TRON Redis。") from None
+
+    def scan_records(self, collection: str, *, count: int) -> Iterator[tuple[str, _Record]]:
+        """逐页读取一个记录集合，调用方应在提交前重新读取待修改记录。"""
+        try:
+            for field, raw in self._client.hscan_iter(f"{self._prefix}:records:{collection}", count=count):
+                yield field, _decode(raw)
+        except _ACCESS_ERRORS:
+            raise TronRedisUnavailable(_ACCESS_DENIED) from None
+        except _TRANSPORT_ERRORS:
+            raise TronRedisUnavailable(_CONNECTION_UNAVAILABLE) from None
+        except (RedisError, UnicodeError):
+            raise TronRedisUnavailable("无法扫描 TRON Redis 记录。") from None
 
     def due_notifications(self, now: datetime, limit: int) -> list[int]:
         if limit <= 0:
@@ -209,7 +239,7 @@ def _open_store(url: str, prefix: str, require_initialized: bool) -> TronRedisSt
 def get_tron_store(*, require_initialized: bool = True) -> TronRedisStore:
     url = getattr(settings, "TRON_REDIS_URL", "") or getattr(settings, "REDIS_URL", "")
     if not url:
-        raise TronRedisUnavailable("请配置 TRON_REDIS_URL 后启动 TRON 持久存储。")
+        raise TronRedisUnavailable("请配置 TRON_REDIS_URL 或 REDIS_URL 后启动 TRON 持久存储。")
     prefix = getattr(settings, "TRON_REDIS_PREFIX", "") or "telegram-tron-bot:local"
     store = _open_store(url, prefix, require_initialized)
     if require_initialized and not store.get("meta", "initialized"):

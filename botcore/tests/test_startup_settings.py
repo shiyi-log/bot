@@ -50,9 +50,33 @@ class StartupSettingsTests(SimpleTestCase):
         for value in (None, "", " \t "):
             with self.subTest(value=value):
                 encryption = {} if value is None else {"CONFIG_ENCRYPTION_KEY": value}
-                result = self.run_settings_probe(SECRET_KEY="offline-settings-signing-fixture", **encryption)
+                result = self.run_settings_probe(
+                    DJANGO_ENV="production", DEBUG="0", SECRET_KEY="offline-settings-signing-fixture", **encryption,
+                )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("必须设置 CONFIG_ENCRYPTION_KEY", result.stderr)
+
+    def test_explicit_production_accepts_disabled_debug(self):
+        result = self.run_settings_probe(
+            DJANGO_ENV="production",
+            DEBUG="0",
+            SECRET_KEY="offline-settings-signing-fixture",
+            CONFIG_ENCRYPTION_KEY="offline-settings-encryption-fixture",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "0")
+
+    def test_explicit_production_rejects_enabled_debug(self):
+        result = self.run_settings_probe(
+            DJANGO_ENV="production",
+            DEBUG="1",
+            SECRET_KEY="offline-settings-signing-fixture",
+            CONFIG_ENCRYPTION_KEY="offline-settings-encryption-fixture",
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DJANGO_ENV=production 时必须关闭 DEBUG", result.stderr)
 
     def test_explicit_debug_accepts_a_signing_key_without_config_encryption_key(self):
         result = self.run_settings_probe(DEBUG="1", SECRET_KEY="offline-settings-signing-fixture")
