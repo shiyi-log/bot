@@ -2,14 +2,10 @@
 
 import json
 import re
-from ipaddress import ip_address
 from typing import TypeGuard
-from urllib.parse import urlsplit
 
-from django.conf import settings
 from django.contrib.auth import get_user_model, login, logout
 from django.contrib.auth.forms import AuthenticationForm
-from django.core.exceptions import DisallowedHost
 from django.db import connection, transaction
 from django.db.models import F
 from django.http import HttpRequest, JsonResponse
@@ -19,16 +15,12 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_http_methods
 
+from botcore.api.operator_access import has_superuser_session, is_local_launcher_request
 from botcore.bot.transport import TelegramBotAPITransport, is_valid_update_id
 from botcore.models import BotSupportSettings, TelegramBot
 
 
 _TELEGRAM_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
-_PROXY_HEADER_PREFIXES = ("HTTP_X_FORWARDED_", "HTTP_X_ORIGINAL_FORWARDED_", "HTTP_CF_")
-_PROXY_HEADERS = {
-    "HTTP_FORWARDED", "HTTP_VIA", "HTTP_X_REAL_IP", "HTTP_X_CLIENT_IP", "HTTP_TRUE_CLIENT_IP",
-    "HTTP_FASTLY_CLIENT_IP", "HTTP_X_CLUSTER_CLIENT_IP",
-}
 
 
 def _detail(message: str, status: int) -> JsonResponse:
@@ -46,26 +38,11 @@ def _json_object(request: HttpRequest) -> dict[str, object] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def _local_access(request: HttpRequest) -> bool:
-    """仅信任开发启动器开启的本机访问，公网代理请求仍需会话。"""
-    if not settings.DEBUG or not settings.BOT_LOCAL_SUPPORT_SETTINGS:
-        return False
-    if any(name in _PROXY_HEADERS or name.startswith(_PROXY_HEADER_PREFIXES) for name in request.META):
-        return False
-    try:
-        peer = ip_address(request.META.get("REMOTE_ADDR", ""))
-        host = urlsplit(f"//{request.get_host()}").hostname
-        return peer.is_loopback and (host in {"localhost", "localhost."} or ip_address(host).is_loopback)
-    except (DisallowedHost, ValueError):
-        return False
-
-
 def _session_status(request: HttpRequest) -> JsonResponse:
-    user = request.user
     return JsonResponse({
-        "authenticated": user.is_authenticated and user.is_active and user.is_superuser,
+        "authenticated": has_superuser_session(request),
         "csrf_token": get_token(request),
-        "local_access": _local_access(request),
+        "local_access": is_local_launcher_request(request),
     })
 
 
@@ -164,8 +141,8 @@ def _save_admin_chat_ids(
 @require_http_methods(["GET", "PUT"])
 def support_settings(request: HttpRequest, bot_id: int) -> JsonResponse:
     user = request.user
-    local_access = _local_access(request)
-    if not local_access and not (user.is_authenticated and user.is_active and user.is_superuser):
+    local_access = is_local_launcher_request(request)
+    if not local_access and not has_superuser_session(request):
         return _detail("请使用 Django 超级管理员账号登录客服管理。", 403 if user.is_authenticated else 401)
 
     if request.method == "GET":

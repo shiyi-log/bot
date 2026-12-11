@@ -12,17 +12,17 @@ from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.html import format_html
 
-from botcore.commerce.chain_receipts import is_shop_receipt
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.recharges import (
+    MAX_EVENT_INDEX,
     RechargeError,
     ShopReceivingAddress,
     ShopRechargeRequest,
     confirm_recharge,
+    recharge_receipt_options,
     reject_recharge,
 )
 from botcore.commerce.services import ShopError, format_sun, mark_order_delivered
-from botcore.models import TronTransferEvent
 from botcore.tron.persistence import reserve_sqlite_write
 
 
@@ -183,9 +183,20 @@ class RechargeApprovalForm(forms.Form):
 
     def __init__(self, *args, recharge, **kwargs):
         super().__init__(*args, **kwargs)
-        events = TronTransferEvent.objects.filter(
-            tx_id__iexact=recharge.tx_id, to_address=recharge.receiving_address,
-        ).order_by("event_index")
+        try:
+            events, historical_lookup = recharge_receipt_options(recharge)
+        except RechargeError as error:
+            self.storage_error = str(error)
+            self.has_events = False
+            self.historical_lookup = False
+            return
+        self.storage_error = None
+        self.historical_lookup = historical_lookup
+        if historical_lookup:
+            self.fields["event_index"] = forms.IntegerField(
+                label="历史合约索引", min_value=0, max_value=MAX_EVENT_INDEX,
+                help_text="旧扫块记录按原合约索引查询，请填写已核验的交易合约索引。",
+            )
         choices = [
             (
                 event.event_index,
@@ -193,12 +204,11 @@ class RechargeApprovalForm(forms.Form):
                 f"{format_sun(event.amount_sun)} {event.currency}，"
                 f"{event.from_address} → {event.to_address}",
             )
-            for event in events if is_shop_receipt(
-                event.currency, event.contract_address, event.amount_sun, event.from_address, event.to_address,
-            )
+            for event in events
         ]
-        self.fields["event_index"].choices = [("", "请选择已核验的事件"), *choices]
-        self.has_events = bool(choices)
+        if not historical_lookup:
+            self.fields["event_index"].choices = [("", "请选择已核验的事件"), *choices]
+        self.has_events = historical_lookup or bool(choices)
 
 
 @admin.register(ShopRechargeRequest)
@@ -248,7 +258,7 @@ class ShopRechargeRequestAdmin(ShopReadOnlyAdmin):
             return redirect(change_url)
 
         form = RechargeApprovalForm(request.POST if request.method == "POST" else None, recharge=recharge)
-        if request.method == "POST" and form.is_valid():
+        if request.method == "POST" and not form.storage_error and form.is_valid():
             try:
                 confirm_recharge(recharge.pk, reviewed_by=request.user, **form.cleaned_data)
             except RechargeError as exc:

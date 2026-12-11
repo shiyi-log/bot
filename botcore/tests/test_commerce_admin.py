@@ -1,14 +1,17 @@
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.models import TelegramBot, TelegramUser, TronTransferEvent
+from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
+from botcore.tron.redis_store import TronRedisUnavailable
 
 
 SENDER = hex_to_address("41" + "00" * 20)
@@ -17,6 +20,7 @@ OTHER_RECIPIENT = hex_to_address("41" + "00" * 19 + "02")
 TX_ID = "ab" * 32
 
 
+@override_settings(TRON_REDIS_URL="")
 class CommerceAdminTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -96,6 +100,52 @@ class CommerceAdminTests(TestCase):
         self.recharge.refresh_from_db()
         self.assertEqual(self.recharge.status, ShopRechargeRequest.Status.REJECTED)
         self.assertEqual(self.recharge.reviewed_by_id, self.operator.pk)
+        self.assertFalse(ShopLedgerEntry.objects.exists())
+
+    @override_settings(TRON_REDIS_URL="redis://example.test/0")
+    def test_historical_redis_review_reads_requested_contract_index_directly(self):
+        self.client.force_login(self.operator)
+        store = MemoryTronStore()
+
+        def observe(txn):
+            txn.put("events", 17, {
+                "tx_id": TX_ID.upper(), "event_index": 4, "block_number": 100,
+                "currency": "TRX", "contract_address": "", "from_address": SENDER,
+                "to_address": RECIPIENT, "amount_sun": 1_500_000,
+            })
+            txn.put("event_index", f"{TX_ID.upper()}:4", {"id": 17})
+
+        store.atomic(observe)
+        payload = {"decision": "confirm", "event_index": "4", "verified": "on"}
+        with (
+            patch("botcore.commerce.recharges.get_tron_store", return_value=store),
+            patch.object(store, "records", side_effect=AssertionError("cannot scan the legacy archive")),
+        ):
+            response = self.client.get(self.review_url)
+            self.assertContains(response, "历史合约索引")
+            response = self.client.post(self.review_url, {**payload, "event_index": "8"})
+            self.assertContains(response, "未找到唯一的扫块事件")
+            self.assertRedirects(self.client.post(self.review_url, payload), self.detail_url)
+            self.assertRedirects(self.client.post(self.review_url, payload), self.detail_url)
+
+        self.recharge.refresh_from_db()
+        self.account.refresh_from_db()
+        self.assertEqual(self.recharge.status, ShopRechargeRequest.Status.CREDITED)
+        self.assertEqual(self.recharge.redis_event_index, 4)
+        self.assertIsNone(self.recharge.event_id)
+        self.assertEqual(self.account.trx_balance_sun, 1_500_000)
+        self.assertEqual(ShopLedgerEntry.objects.count(), 1)
+
+    @override_settings(TRON_REDIS_URL="redis://example.test/0")
+    def test_redis_unavailable_disables_confirmation_without_using_sql_copy(self):
+        self.client.force_login(self.operator)
+        with patch("botcore.commerce.recharges.get_tron_store", side_effect=TronRedisUnavailable("unavailable")):
+            response = self.client.get(self.review_url)
+            self.assertContains(response, "TRON 事件存储暂时不可用")
+            response = self.client.post(self.review_url, {"decision": "confirm", "event_index": "4", "verified": "on"})
+            self.assertContains(response, "TRON 事件存储暂时不可用")
+        self.recharge.refresh_from_db()
+        self.assertEqual(self.recharge.status, ShopRechargeRequest.Status.PENDING)
         self.assertFalse(ShopLedgerEntry.objects.exists())
 
     def test_shop_and_chain_records_do_not_allow_direct_admin_writes(self):

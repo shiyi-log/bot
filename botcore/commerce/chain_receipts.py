@@ -18,7 +18,7 @@ def is_shop_receipt(currency: str, contract_address: str, amount_sun: int, sende
 
 
 def match_shop_receipts(events: Iterable[dict[str, Any]]) -> set[tuple[str, int]]:
-    """在区块提交事务内读取收款配置和待审核的地址快照。"""
+    """读取收款配置与待审核地址，并筛选即将提交的区块事件。"""
     candidates = [event for event in events if TX_ID_PATTERN.fullmatch(event["tx_id"]) and is_shop_receipt(
         event["currency"], event["contract_address"], event["amount_sun"], event["from_address"], event["to_address"],
     )]
@@ -26,7 +26,7 @@ def match_shop_receipts(events: Iterable[dict[str, Any]]) -> set[tuple[str, int]
         return set()
 
     recipients = sorted({event["to_address"] for event in candidates})
-    enabled = ShopReceivingAddress.objects.filter(enabled=True).select_for_update().order_by("pk").in_bulk(
+    enabled = ShopReceivingAddress.objects.filter(enabled=True).order_by("pk").in_bulk(
         recipients, field_name="address",
     )
     hashes = sorted({event["tx_id"].lower() for event in candidates if event["to_address"] not in enabled})

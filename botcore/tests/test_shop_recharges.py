@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from botcore.commerce.models import ShopLedgerEntry
@@ -17,7 +17,7 @@ from botcore.commerce.recharges import (
     submit_recharge,
 )
 from botcore.commerce.services import ShopOwner, shop_summary
-from botcore.models import TelegramBot, TelegramUser, TronAddress, TronBlockCursor, TronNotification, TronTransferEvent
+from botcore.models import TelegramBot, TelegramUser, TronAddress, TronTransferEvent
 from botcore.tests.test_tron_notification_events import (
     RECIPIENT_HEX,
     SENDER_HEX,
@@ -25,10 +25,13 @@ from botcore.tests.test_tron_notification_events import (
     native_transfer,
     usdt_transfer,
 )
+from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
+from botcore.tron.scan_cursor import load_scan_cursor
 from botcore.tron.scanner import scan_blocks
 
 
+@override_settings(TRON_REDIS_URL="")
 class ShopRechargeTests(TestCase):
     txid = "a0" * 32
 
@@ -45,11 +48,12 @@ class ShopRechargeTests(TestCase):
         self.admin = get_user_model().objects.create_superuser(username="shop-reviewer")
 
     def observe_transfer(self):
-        transfer = native_transfer()
-        transfer["txID"] = self.txid.upper()
-        scan_blocks(FakeTransferBlockProvider(transfer, None), confirmations=20, batch_size=1)
-        return TronTransferEvent.objects.get()
+        return TronTransferEvent.objects.create(
+            tx_id=self.txid.upper(), event_index=0, block_number=80, currency="TRX",
+            from_address=hex_to_address(SENDER_HEX), to_address=self.address, amount_sun=1_000_000,
+        )
 
+    @override_settings(TRON_REDIS_URL="redis://example.test/0")
     def test_scan_command_keeps_typed_incoming_receipts_without_address_subscription(self):
         trx = {**native_transfer(), "txID": self.txid.upper()}
         usdt = {**usdt_transfer(), "txID": "b1" * 32}
@@ -60,21 +64,33 @@ class ShopRechargeTests(TestCase):
         provider = FakeTransferBlockProvider(trx, None)
         provider.block["transactions"] = [trx, usdt, outgoing, self_transfer]
 
-        with patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider", return_value=(provider, None)):
+        store = MemoryTronStore()
+        command = "botcore.management.commands.scan_tron_blocks"
+        with (
+            patch(f"{command}.configure_tron_provider", return_value=(provider, None)),
+            patch(f"{command}.get_tron_store", return_value=store),
+        ):
             call_command("scan_tron_blocks", "--once", stdout=StringIO())
-            self.assertEqual(TronBlockCursor.objects.get().next_block, 81)
-            TronBlockCursor.objects.update(next_block=80)
+            self.assertEqual(store.get("cursor", "mainnet")["next_block"], 81)
+            store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 80, "last_scanned_block": 79}))
             call_command("scan_tron_blocks", "--once", stdout=StringIO())
 
         self.assertFalse(TronAddress.objects.exists())
-        self.assertFalse(TronNotification.objects.exists())
-        self.assertCountEqual(TronTransferEvent.objects.values_list("currency", "to_address", "amount_sun"), [
+        self.assertFalse(TronTransferEvent.objects.exists())
+        self.assertEqual(store.records("notifications"), [])
+        self.assertCountEqual([
+            (row["currency"], row["to_address"], row["amount_sun"]) for row in store.records("events")
+        ], [
             ("TRX", self.address, 1_000_000), ("USDT", self.address, 1_000_000),
         ])
         request = submit_recharge(self.owner, tx_id=usdt["txID"])
         self.assertEqual(shop_summary(self.owner).usdt_balance_sun, 0)
-        approved = confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        with patch("botcore.commerce.recharges.get_tron_store", return_value=store):
+            approved = confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
         self.assertEqual(approved.currency, "USDT")
+        self.assertEqual(approved.redis_event_index, 0)
+        self.assertIsNone(approved.event_id)
+        self.assertEqual(shop_summary(self.owner).usdt_balance_sun, 1_000_000)
 
     def test_scanner_observation_requires_review_and_only_credits_one_claim(self):
         first = submit_recharge(self.owner, tx_id=self.txid.upper())
@@ -139,6 +155,7 @@ class ShopRechargeTests(TestCase):
         self.assertTrue(TelegramBot.objects.filter(pk=self.bot.pk).exists())
         self.assertEqual(shop_summary(self.owner).trx_balance_sun, 1_000_000)
 
+    @override_settings(TRON_REDIS_URL="redis://example.test/0")
     def test_disabled_shop_address_keeps_only_its_pending_exact_receipt(self):
         request = submit_recharge(self.owner, tx_id=self.txid)
         ShopReceivingAddress.objects.filter(pk=self.receiving.pk).update(enabled=False)
@@ -152,18 +169,44 @@ class ShopRechargeTests(TestCase):
         transfer["raw_data"]["contract"] += wrong_address["raw_data"]["contract"]
         provider = FakeTransferBlockProvider(transfer, None)
         provider.block["transactions"].append(wrong_id)
-        TronBlockCursor.objects.create(next_block=80, last_scanned_block=79)
-        with patch.object(TronBlockCursor, "save", side_effect=RuntimeError("cursor save failed")):
-            with self.assertRaisesRegex(RuntimeError, "cursor save failed"):
-                scan_blocks(provider, confirmations=20, batch_size=1)
-        self.assertFalse(TronTransferEvent.objects.exists())
-        self.assertEqual(TronBlockCursor.objects.get().next_block, 80)
-        scan_blocks(provider, confirmations=20, batch_size=1)
-        event = TronTransferEvent.objects.get()
-        self.assertEqual(event.event_index, 0)
-        self.assertEqual(event.to_address, self.address)
-        credited = confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
-        self.assertEqual(credited.event_id, event.pk)
+        store = MemoryTronStore()
+        load_scan_cursor(store, 80)
+        with patch.object(store, "_commit", side_effect=RuntimeError("block save failed")):
+            with self.assertRaisesRegex(RuntimeError, "block save failed"):
+                scan_blocks(provider, confirmations=20, batch_size=1, store=store)
+        self.assertEqual(store.records("events"), [])
+        self.assertEqual(store.get("cursor", "mainnet")["next_block"], 80)
+        scan_blocks(provider, confirmations=20, batch_size=1, store=store)
+        event, = store.records("events")
+        self.assertEqual(event["event_index"], 0)
+        self.assertEqual(event["to_address"], self.address)
+        with patch("botcore.commerce.recharges.get_tron_store", return_value=store):
+            credited = confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        self.assertEqual(credited.redis_event_index, 0)
+
+    def test_legacy_credit_cannot_be_replayed_from_redis(self):
+        first = submit_recharge(self.owner, tx_id=self.txid)
+        other = submit_recharge(self.other_owner, tx_id=self.txid)
+        event = self.observe_transfer()
+        confirm_recharge(first.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        store = MemoryTronStore()
+
+        def observe(txn):
+            txn.put("events", 19, {
+                "tx_id": event.tx_id, "event_index": 0, "block_number": 80,
+                "currency": "TRX", "contract_address": "", "from_address": event.from_address,
+                "to_address": event.to_address, "amount_sun": 1_000_000,
+            })
+            txn.put("events_by_tx", self.txid, {"event_ids": [19]})
+
+        store.atomic(observe)
+        with (
+            override_settings(TRON_REDIS_URL="redis://example.test/0"),
+            patch("botcore.commerce.recharges.get_tron_store", return_value=store),
+        ):
+            with self.assertRaisesRegex(RechargeError, "已用于入账"):
+                confirm_recharge(other.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        self.assertEqual(ShopLedgerEntry.objects.count(), 1)
 
     def test_rejected_request_is_idempotent_and_cannot_be_credited(self):
         request = submit_recharge(self.owner, tx_id=self.txid)

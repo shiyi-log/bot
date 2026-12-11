@@ -19,7 +19,9 @@
   <dt>申请登记的收款地址</dt>
   <dd>{{ recharge.receiving_address }}</dd>
 </dl>
-{% if form.has_events %}
+{% if form.storage_error %}
+  <p class="errornote">{{ form.storage_error }}</p>
+{% elif form.has_events %}
   <form method="post">
     {% csrf_token %}
     {{ form.as_p }}

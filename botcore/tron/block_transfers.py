@@ -9,6 +9,7 @@ from botcore.tron.addresses import hex_to_address
 
 TRANSFER_METHOD_ID = "a9059cbb"
 APPROVE_METHOD_ID = "095ea7b3"
+TRON_TX_ID_PATTERN = re.compile(r"[0-9A-Fa-f]{64}", re.ASCII)
 _ADDRESS_PADDING = {"0" * 24, "0" * 22 + "41"}
 _HEX = re.compile(r"[0-9a-fA-F]+")
 _DECIMAL_AMOUNT = re.compile(r"[0-9]{1,19}")

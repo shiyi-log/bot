@@ -5,10 +5,11 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
-from botcore.crypto import decrypt_text, encrypt_text
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.quotes import ShopQuote
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
+from botcore.crypto import decrypt_text, encrypt_text
+from botcore.db_fields import ExactCharField
 
 
 DEFAULT_WELCOME_MESSAGE = "欢迎 {first_name} 加入 {group_title}！"
@@ -384,7 +385,7 @@ class TelegramBotButton(models.Model):
         CLONE = "clone", "机器人克隆"
 
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="buttons")
-    text = models.CharField(max_length=64)
+    text = ExactCharField(max_length=64)
     url = models.URLField(max_length=500, blank=True)
     module = models.CharField(max_length=16, choices=Module.choices, blank=True, default="")
     placement = models.CharField(max_length=8, choices=Placement.choices, default=Placement.INLINE)
@@ -402,8 +403,8 @@ class TelegramBotButton(models.Model):
                 name="unique_telegram_bot_button_slot",
             ),
             models.UniqueConstraint(
-                fields=["bot", "text"],
-                condition=models.Q(placement="keyboard", enabled=True),
+                "bot",
+                models.Case(models.When(enabled=True, placement="keyboard", then=models.F("text"))),
                 name="unique_enabled_telegram_bot_keyboard_text",
             ),
         ]
@@ -444,10 +445,11 @@ class TronAddress(models.Model):
         OK = "ok", "OK"
         ERROR = "error", "Error"
 
-    address = models.CharField(max_length=34, unique=True, db_index=True)
+    address = ExactCharField(max_length=34, unique=True, db_index=True)
     label = models.CharField(max_length=128, blank=True)
     enabled = models.BooleanField(default=True)
     admin_managed = models.BooleanField(default=True, editable=False)
+    monitoring_generation = models.PositiveIntegerField(default=0, db_default=0, editable=False)
     balance_sun = models.BigIntegerField(default=0)
     usdt_balance_sun = models.BigIntegerField(default=0)
     resource_snapshot = models.JSONField(default=dict, blank=True)
@@ -559,12 +561,12 @@ class TronBlockCursor(models.Model):
 class TronTransferEvent(models.Model):
     block_number = models.BigIntegerField(db_index=True)
     block_timestamp = models.DateTimeField(null=True, blank=True)
-    tx_id = models.CharField(max_length=128)
+    tx_id = ExactCharField(max_length=128)
     event_index = models.PositiveIntegerField(default=0)
     currency = models.CharField(max_length=16)
-    contract_address = models.CharField(max_length=34, blank=True)
-    from_address = models.CharField(max_length=34)
-    to_address = models.CharField(max_length=34)
+    contract_address = ExactCharField(max_length=34, blank=True)
+    from_address = ExactCharField(max_length=34)
+    to_address = ExactCharField(max_length=34)
     amount_sun = models.BigIntegerField()
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -588,7 +590,7 @@ class TronAlert(models.Model):
     alert_type = models.CharField(max_length=32, choices=Type.choices, db_index=True)
     block_number = models.BigIntegerField(null=True, blank=True, db_index=True)
     block_timestamp = models.DateTimeField(null=True, blank=True)
-    tx_id = models.CharField(max_length=128, blank=True, db_index=True)
+    tx_id = ExactCharField(max_length=128, blank=True, db_index=True)
     event_index = models.PositiveIntegerField(default=0)
     previous_value = models.JSONField(default=dict, blank=True)
     current_value = models.JSONField(default=dict, blank=True)
@@ -598,8 +600,8 @@ class TronAlert(models.Model):
         ordering = ["-created_at", "-id"]
         constraints = [
             models.UniqueConstraint(
-                fields=["address", "alert_type", "tx_id", "event_index"],
-                condition=~models.Q(tx_id=""),
+                "address", "alert_type", "event_index",
+                models.Case(models.When(~models.Q(tx_id=""), then=models.F("tx_id"))),
                 name="unique_tron_chain_alert",
             ),
         ]

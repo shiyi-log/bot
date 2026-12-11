@@ -3,7 +3,7 @@ from django.db import connection, transaction
 
 from botcore.commerce.admin import ReadOnlyAdmin
 from botcore.tron.persistence import reserve_sqlite_write
-from botcore.tron.subscriptions import delete_managed_addresses
+from botcore.tron.subscriptions import delete_managed_addresses, update_managed_address
 
 from .models import (
     BotSettings,
@@ -27,9 +27,12 @@ admin.site.register([
     TelegramGroup,
     TelegramGroupMember,
     BotSettings,
-    TronAlert,
-    TronBlockCursor,
 ])
+
+
+@admin.register(TronAlert, TronBlockCursor)
+class LegacyTronArchiveAdmin(ReadOnlyAdmin):
+    """旧数据库行仅用于查阅和导入。"""
 
 
 @admin.register(TronTransferEvent)
@@ -40,6 +43,14 @@ class TronTransferEventAdmin(ReadOnlyAdmin):
 
 @admin.register(TronAddress)
 class TronAddressAdmin(admin.ModelAdmin):
+    def save_model(self, request, obj, form, change):
+        if change and "address" in form.changed_data:
+            values = {field: getattr(obj, field) for field in form.changed_data}
+            update_managed_address(obj, values)
+            obj.refresh_from_db()
+            return
+        super().save_model(request, obj, form, change)
+
     def delete_view(self, request, object_id, extra_context=None):
         if request.method != "POST" or connection.vendor != "sqlite":
             return super().delete_view(request, object_id, extra_context)
@@ -47,6 +58,13 @@ class TronAddressAdmin(admin.ModelAdmin):
             # SQLite 的写锁作用于整个库。先取得写锁，再让后台读取级联关系和写日志。
             reserve_sqlite_write(TronAddress.objects.filter(pk__isnull=True), "enabled")
             return super().delete_view(request, object_id, extra_context)
+
+    def get_deleted_objects(self, objs, request):
+        if connection.vendor == "mysql" and request.method == "POST" and connection.in_atomic_block:
+            # Django 在单条删除事务内先预览关联记录。先锁地址，防止新订阅逃过该预览。
+            addresses = self.get_queryset(request).filter(pk__in=[obj.pk for obj in objs])
+            list(addresses.order_by("pk").select_for_update().values_list("pk", flat=True))
+        return super().get_deleted_objects(objs, request)
 
     def delete_model(self, request, obj):
         delete_managed_addresses(self.get_queryset(request).filter(pk=obj.pk))

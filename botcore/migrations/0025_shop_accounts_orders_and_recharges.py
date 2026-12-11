@@ -1,6 +1,6 @@
-import uuid
-
+import botcore.db_fields
 import django.db.models.deletion
+import uuid
 from django.conf import settings
 from django.db import migrations, models
 from django.db.migrations.exceptions import IrreversibleError
@@ -18,7 +18,7 @@ def protect_shop_data(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('botcore', '0022_profile_and_subscription_preferences'),
+        ('botcore', '0024_profile_and_subscription_preferences'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
@@ -66,7 +66,7 @@ class Migration(migrations.Migration):
                 ('kind', models.CharField(choices=[('recharge', '充值入账'), ('order', '订单扣账')], max_length=8)),
                 ('currency', models.CharField(choices=[('TRX', 'TRX'), ('USDT', 'USDT')], max_length=4)),
                 ('amount_sun', models.BigIntegerField()),
-                ('reference', models.CharField(max_length=160)),
+                ('reference', botcore.db_fields.ExactCharField(max_length=160)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='ledger_entries', to='botcore.shopaccount')),
                 ('order', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='ledger_entry', to='botcore.shoporder')),
@@ -116,7 +116,7 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('telegram_bot_id', models.PositiveBigIntegerField()),
-                ('address', models.CharField(max_length=34, unique=True)),
+                ('address', botcore.db_fields.ExactCharField(max_length=34, unique=True)),
                 ('enabled', models.BooleanField(default=True)),
                 ('bot', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='botcore.telegrambot')),
             ],
@@ -126,7 +126,8 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('tx_id', models.CharField(db_index=True, max_length=64)),
-                ('receiving_address', models.CharField(max_length=34)),
+                ('receiving_address', botcore.db_fields.ExactCharField(max_length=34)),
+                ('redis_event_index', models.PositiveIntegerField(blank=True, null=True)),
                 ('status', models.CharField(choices=[('pending', '待审核'), ('credited', '已入账'), ('rejected', '已拒绝')], default='pending', max_length=8)),
                 ('currency', models.CharField(blank=True, max_length=4)),
                 ('amount_sun', models.PositiveBigIntegerField(blank=True, null=True)),
@@ -150,7 +151,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='shopledgerentry',
-            constraint=models.UniqueConstraint(condition=models.Q(('kind', 'recharge')), fields=('reference',), name='unique_shop_recharge_reference'),
+            constraint=models.UniqueConstraint(fields=('kind', 'reference'), name='unique_shop_ledger_kind_reference'),
         ),
         migrations.AddConstraint(
             model_name='shopledgerentry',
@@ -173,6 +174,10 @@ class Migration(migrations.Migration):
             constraint=models.CheckConstraint(condition=models.Q(models.Q(('delivered_at__isnull', True), ('status', 'paid')), models.Q(('delivered_at__isnull', False), ('status', 'delivered')), _connector='OR'), name='valid_shop_order_delivery'),
         ),
         migrations.AddConstraint(
+            model_name='shopquote',
+            constraint=models.CheckConstraint(condition=models.Q(('currency__in', ('TRX', 'USDT')), ('price_sun__gt', 0), ('quantity__gt', 0), ('telegram_bot_id__gt', 0)), name='valid_shop_quote_terms'),
+        ),
+        migrations.AddConstraint(
             model_name='shopreceivingaddress',
             constraint=models.UniqueConstraint(fields=('bot', 'telegram_bot_id'), name='unique_shop_receiving_identity'),
         ),
@@ -186,14 +191,11 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='shoprechargerequest',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('amount_sun__gt', 0), ('amount_sun__isnull', False), ('currency__in', ['TRX', 'USDT']), ('event__isnull', False), ('reviewed_at__isnull', False), ('reviewed_by__isnull', False), ('status', 'credited')), models.Q(('amount_sun__isnull', True), ('currency', ''), ('event__isnull', True), ('reviewed_at__isnull', True), ('reviewed_by__isnull', True), ('status', 'pending')), models.Q(('amount_sun__isnull', True), ('currency', ''), ('event__isnull', True), ('reviewed_at__isnull', False), ('reviewed_by__isnull', False), ('status', 'rejected')), _connector='OR'), name='valid_shop_recharge_review'),
+            constraint=models.UniqueConstraint(fields=('tx_id', 'redis_event_index'), name='unique_shop_recharge_redis_event'),
         ),
         migrations.AddConstraint(
-            model_name="shopquote",
-            constraint=models.CheckConstraint(
-                condition=models.Q(currency__in=("TRX", "USDT"), price_sun__gt=0, quantity__gt=0, telegram_bot_id__gt=0),
-                name="valid_shop_quote_terms",
-            ),
+            model_name='shoprechargerequest',
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('amount_sun__gt', 0), ('amount_sun__isnull', False), ('currency__in', ['TRX', 'USDT']), ('reviewed_at__isnull', False), ('reviewed_by__isnull', False), ('status', 'credited'), models.Q(models.Q(('event__isnull', False), ('redis_event_index__isnull', True)), models.Q(('event__isnull', True), ('redis_event_index__isnull', False)), _connector='OR')), models.Q(('amount_sun__isnull', True), ('currency', ''), ('event__isnull', True), ('redis_event_index__isnull', True), ('reviewed_at__isnull', True), ('reviewed_by__isnull', True), ('status', 'pending')), models.Q(('amount_sun__isnull', True), ('currency', ''), ('event__isnull', True), ('redis_event_index__isnull', True), ('reviewed_at__isnull', False), ('reviewed_by__isnull', False), ('status', 'rejected')), _connector='OR'), name='valid_shop_recharge_review'),
         ),
         migrations.RunPython(migrations.RunPython.noop, protect_shop_data),
     ]

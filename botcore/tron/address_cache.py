@@ -50,5 +50,6 @@ def refresh_monitored_addresses() -> None:
     except ADDRESS_CACHE_ERRORS as error:
         if _warnings.permits("tron_address_cache_refresh"):
             logger.warning(
-                "cache.tron_addresses_unavailable error_type=%s 扫块继续使用数据库。", type(error).__name__,
+                "cache.tron_addresses_unavailable error_type=%s 扫块继续从数据库读取监控地址配置。",
+                type(error).__name__,
             )

@@ -9,6 +9,7 @@ from django.db import DatabaseError, close_old_connections
 
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.runtime_logging import RuntimeWarningLimiter, elapsed_ms, format_runtime_event, write_runtime_event
+from botcore.tron.redis_store import TronRedisUnavailable
 
 LOG_COMPONENT = "botcore.telegram"
 POLL_INTERVAL = 2
@@ -43,8 +44,8 @@ class Command(BaseCommand):
                 try:
                     close_old_connections()
                     counts = delivery.deliver_batch(stopping=stop.is_set)
-                except DatabaseError as error:
-                    self._handle_database_error(error, once, warnings)
+                except (DatabaseError, TronRedisUnavailable) as error:
+                    self._handle_storage_error(error, once, warnings)
                 else:
                     has_results = any(counts.values())
                     if once or verbosity >= 2 or has_results:
@@ -63,18 +64,22 @@ class Command(BaseCommand):
                 self.stdout, LOG_COMPONENT, "INFO", "tron.delivery_stopped", "TRON 通知投递已停止。",
             )
 
-    def _handle_database_error(
-        self, error: DatabaseError, once: bool, warnings: RuntimeWarningLimiter,
+    def _handle_storage_error(
+        self, error: DatabaseError | TronRedisUnavailable, once: bool, warnings: RuntimeWarningLimiter,
     ) -> None:
-        event = "tron.delivery_database_failed"
+        if isinstance(error, TronRedisUnavailable):
+            event = "tron.delivery_redis_failed"
+            message = "TRON 通知队列暂不可用，请检查持久 Redis 配置"
+        else:
+            event = "tron.delivery_database_failed"
+            message = "TRON 通知投递暂时无法读取机器人或订阅配置"
         error_type = type(error).__name__
         if once:
             raise CommandError(format_runtime_event(
-                LOG_COMPONENT, "ERROR", event, "TRON 通知投递暂时无法写入数据库。",
-                error_type=error_type,
+                LOG_COMPONENT, "ERROR", event, f"{message}。", error_type=error_type,
             )) from None
         if warnings.permits(event, error_type):
             write_runtime_event(
-                self.stderr, LOG_COMPONENT, "WARNING", event, "TRON 通知投递暂时无法写入数据库，将重试。",
+                self.stderr, LOG_COMPONENT, "WARNING", event, f"{message}，将重试。",
                 error_type=error_type, retry_in_s=POLL_INTERVAL,
             )

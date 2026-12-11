@@ -58,6 +58,57 @@ jobs:
       - name: Check for missing migrations
         run: uv run --no-sync python manage.py makemigrations --check --dry-run
 
+  mysql:
+    name: Django MySQL 8.4 checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: mysql://bot:ci-bot-password@127.0.0.1:3306/bot
+      PYTHON_DOTENV_DISABLED: "1"
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_DATABASE: bot
+          MYSQL_USER: bot
+          MYSQL_PASSWORD: ci-bot-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --host=127.0.0.1 --protocol=tcp --silent"
+          --health-interval=5s --health-timeout=3s --health-retries=20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install MySQL client headers and locked Python dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y default-libmysqlclient-dev pkg-config
+          uv sync --locked --extra mysql
+
+      - name: Grant access to the temporary Django test database
+        env:
+          MYSQL_SERVICE_ID: ${{ job.services.mysql.id }}
+        run: >-
+          docker exec "$MYSQL_SERVICE_ID" sh -c
+          'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "GRANT ALL ON test_bot.* TO bot;"'
+
+      - name: Check schema and run Django tests on MySQL
+        run: |
+          uv run --no-sync python manage.py migrate --noinput
+          uv run --no-sync python manage.py check --database default
+          uv run --no-sync python manage.py test botcore.tests --noinput
+
   frontend:
     name: Vben typecheck and build
     runs-on: ubuntu-latest

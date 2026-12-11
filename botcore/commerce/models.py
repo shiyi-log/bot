@@ -3,6 +3,8 @@ from uuid import uuid4
 from django.db import models
 from django.db.models import Q
 
+from botcore.db_fields import ExactCharField
+
 
 class ShopCurrency(models.TextChoices):
     TRX = "TRX", "TRX"
@@ -95,7 +97,7 @@ class ShopLedgerEntry(models.Model):
     kind = models.CharField(max_length=8, choices=Kind.choices)
     currency = models.CharField(max_length=4, choices=ShopCurrency.choices)
     amount_sun = models.BigIntegerField()
-    reference = models.CharField(max_length=160)
+    reference = ExactCharField(max_length=160)
     order = models.OneToOneField(
         ShopOrder, on_delete=models.PROTECT, related_name="ledger_entry", null=True, blank=True,
     )
@@ -105,7 +107,7 @@ class ShopLedgerEntry(models.Model):
         ordering = ["-id"]
         constraints = [
             models.UniqueConstraint(
-                fields=["reference"], condition=Q(kind="recharge"), name="unique_shop_recharge_reference",
+                fields=["kind", "reference"], name="unique_shop_ledger_kind_reference",
             ),
             models.CheckConstraint(
                 condition=Q(currency__in=ShopCurrency.values) & (

@@ -2,6 +2,8 @@
 
 Docker 托管进程从 Fuwu 安装 Bot 的 Python 发行包及随包的 Vben 静态站点。它使用 Docker 数据卷保存程序版本、SQLite、备份和最近一次切换任务。Docker 镜像同时构建并保留一份 Vben 版本管理模块，从而支持 `0.8.1` 等尚未内置该模块的发行版。
 
+MySQL 部署使用 Django 标准进程并单独管理数据库备份。使用 Docker 托管在线升级和回退时，应用数据库使用 SQLite，Compose 环境中的 `DATABASE_URL` 需留空。若独立启动用的 `.env` 配置了 MySQL，可通过 `docker compose --env-file` 为托管实例指定单独的环境文件。 [独立部署 MySQL 配置](../README.md#mysql-配置)
+
 ## 启动本地实例
 
 1. 在仓库根目录的 `.env` 设置并保留 `BOT_SECRET_KEY`。新实例可用 `openssl rand -hex 32` 生成。已有数据库使用原实例的 `SECRET_KEY` 和 `CONFIG_ENCRYPTION_KEY`，保证加密字段可解密。
@@ -17,13 +19,27 @@ Docker 托管进程从 Fuwu 安装 Bot 的 Python 发行包及随包的 Vben 静
 
 Telegram Bot、Telegram 个人账号和 TRON 网络开关默认关闭。需要运行受托管的 `run_bot` 或 TRON 监控时，再显式设置对应开关。在线切换期间，由容器在切换前停止并在切换成功后重启这些进程。同一卷由一个托管容器管理。维护命令使用 `docker compose exec bot python -m bot_deploy manage …`，使数据库操作与版本切换互斥。
 
-设置 `ENABLE_TRON_NETWORK=1` 后，托管容器自动启动 `scan_tron_blocks`，扫描需要在运行设置中配置可用的 TRON API Key。网络未开启时，托管进程会输出 `tron.scan_disabled` 并提示如何开启。资源巡检还需在运行设置中开启。
+设置 `ENABLE_TRON_NETWORK=1` 后，托管容器自动启动 `scan_tron_blocks`。启用扫描需在运行设置中配置可用的 TRON API Key，并完成下方的 Redis 初始化。网络未开启时，托管进程会输出 `tron.scan_disabled` 并提示如何开启。资源巡检还需在运行设置中开启。
 
 如需缓存，在 Compose 的 `.env` 中设置容器可访问的 `REDIS_URL` 和该数据库专用的 `REDIS_CACHE_KEY_PREFIX`。新版监督进程在启动后台任务前预热 TRON 地址缓存。所选发行版提供 `warm_tron_address_cache` 时便可预热，TRON 网络开关可保持关闭。Redis 故障会记录警告，服务继续启动。使用旧镜像的实例需要保留数据卷并重建镜像，才能启用该启动步骤。
 
 TRON 私聊通知由 `deliver_tron_notifications` 发送。使用包含新版监督进程的镜像时，已启用 Telegram 网络且运行版本包含该命令，托管进程会自动启动发送器。已有旧镜像只切换应用版本时，需要保留数据卷并重建镜像，才能接管发送器。
 
 私聊客服和地址实时查询由 `process_private_messages` 处理。包含该进程接线的镜像会在启用 Telegram 网络且发行版提供命令时启动它。地址实时查询同时使用 TRON 网络开关。客服管理员在 Vben 的机器人管理中配置，使用 Django 超级管理员会话。
+
+## 首次切换 TRON 持久存储
+
+1. 在 Compose 的 `.env` 中设置容器可访问的 `TRON_REDIS_URL` 和该实例专用的 `TRON_REDIS_PREFIX`。使用有备份和持久卷的 Redis，启用磁盘持久化并配置 `noeviction`。同一 Redis 服务上的各托管实例需要不同的前缀。省略 `TRON_REDIS_URL` 会使用 `REDIS_URL`，该服务也需满足持久化要求。 [Redis 存储契约](backend-api.md#tron-redis-storage)
+2. 将 `ENABLE_TRON_NETWORK` 和 `ENABLE_TELEGRAM_NETWORK` 设为 `0`，以停止旧版扫块、资源巡检和通知进程。运行 `docker compose up -d --build --wait` 应用新的 Compose 配置。已有实例通过「版本管理」切换到提供 `import_tron_redis` 的发行版，切换时托管进程会备份 SQLite。首次安装时直接选择提供该命令的发行版。
+3. 在新版本执行导入。它会保留 SQLite 历史并复制游标、事件、提醒和通知状态，空库也需运行此命令完成初始化。
+
+   ```bash
+   docker compose exec -T bot python -m bot_deploy manage import_tron_redis
+   ```
+
+4. 导入成功后按需恢复网络开关，运行 `docker compose up -d --wait` 应用配置。用 `docker compose logs bot` 查看扫块进度和通知任务的运行状态。导入可重复运行，已有 Redis 状态会保留。
+
+版本切换的 SQLite 备份仅覆盖切换时已有的数据。Redis 启用后，备份和恢复时需一并考虑 Redis。若回退到使用 SQLite 的版本，先停用 TRON 扫块和通知进程并保留 Redis 数据，避免旧游标重新投递已在 Redis 完成的通知。
 
 ## 执行升级或回退
 

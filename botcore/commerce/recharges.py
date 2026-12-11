@@ -1,21 +1,27 @@
 """复用扫块观测，人工核对到账后为商城账户记账。"""
 
-import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
+from django.db.models.functions import Lower
 from django.utils import timezone
 
+from botcore.db_fields import ExactCharField
 from botcore.tron.addresses import is_valid_tron_address
+from botcore.tron.block_transfers import TRON_TX_ID_PATTERN
 from botcore.tron.persistence import reserve_sqlite_write
+from botcore.tron.redis_store import TronRedisStore, TronRedisUnavailable, get_tron_store
 
 if TYPE_CHECKING:
     from botcore.commerce.services import ShopOwner
+    from botcore.models import TronTransferEvent
 
 
-TX_ID_PATTERN = re.compile(r"[0-9A-Fa-f]{64}", re.ASCII)
+# 商城入口复用链上交易哈希格式。
+TX_ID_PATTERN = TRON_TX_ID_PATTERN
 MAX_EVENT_INDEX = 2**31 - 1
 MAX_PENDING_RECHARGES = 10
 
@@ -24,10 +30,51 @@ class RechargeError(ValueError):
     """可向用户或审核人员显示的充值错误。"""
 
 
+@dataclass(frozen=True)
+class ObservedRechargeReceipt:
+    """用于审核的只读事件，由交易哈希和合约索引确定。"""
+
+    event_index: int
+    block_number: int
+    currency: str
+    contract_address: str
+    from_address: str
+    to_address: str
+    amount_sun: int
+    sql_event_id: int | None = None
+
+    @classmethod
+    def from_sql(cls, event: "TronTransferEvent") -> "ObservedRechargeReceipt":
+        return cls(
+            event.event_index, event.block_number, event.currency, event.contract_address,
+            event.from_address, event.to_address, event.amount_sun, event.pk,
+        )
+
+    @classmethod
+    def from_redis(cls, row: dict, tx_id: str) -> "ObservedRechargeReceipt":
+        try:
+            if (
+                row["tx_id"].lower() != tx_id
+                or type(row["event_index"]) is not int or not 0 <= row["event_index"] <= MAX_EVENT_INDEX
+                or type(row["block_number"]) is not int or row["block_number"] < 0
+                or type(row["amount_sun"]) is not int or not 0 <= row["amount_sun"] <= 2**63 - 1
+                or not all(isinstance(row[key], str) for key in (
+                    "currency", "contract_address", "from_address", "to_address",
+                ))
+            ):
+                raise ValueError
+            return cls(
+                row["event_index"], row["block_number"], row["currency"], row["contract_address"],
+                row["from_address"], row["to_address"], row["amount_sun"],
+            )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise RechargeError("扫块记录格式无效，暂时无法审核该事件。") from None
+
+
 class ShopReceivingAddress(models.Model):
     bot = models.ForeignKey("botcore.TelegramBot", on_delete=models.PROTECT)
     telegram_bot_id = models.PositiveBigIntegerField()
-    address = models.CharField(max_length=34, unique=True)
+    address = ExactCharField(max_length=34, unique=True)
     enabled = models.BooleanField(default=True)
 
     class Meta:
@@ -49,8 +96,9 @@ class ShopRechargeRequest(models.Model):
 
     account = models.ForeignKey("botcore.ShopAccount", on_delete=models.PROTECT, related_name="recharges")
     tx_id = models.CharField(max_length=64, db_index=True)
-    receiving_address = models.CharField(max_length=34)
+    receiving_address = ExactCharField(max_length=34)
     event = models.OneToOneField("botcore.TronTransferEvent", null=True, blank=True, on_delete=models.PROTECT)
+    redis_event_index = models.PositiveIntegerField(null=True, blank=True)
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
     currency = models.CharField(max_length=4, blank=True)
     amount_sun = models.PositiveBigIntegerField(null=True, blank=True)
@@ -62,15 +110,19 @@ class ShopRechargeRequest(models.Model):
         ordering = ["-pk"]
         constraints = [
             models.UniqueConstraint(fields=["account", "tx_id"], name="unique_shop_recharge_account_tx"),
+            models.UniqueConstraint(fields=["tx_id", "redis_event_index"], name="unique_shop_recharge_redis_event"),
             models.CheckConstraint(
                 condition=(
-                    models.Q(status="credited", event__isnull=False, currency__in=["TRX", "USDT"],
-                             amount_sun__isnull=False, amount_sun__gt=0,
-                             reviewed_by__isnull=False, reviewed_at__isnull=False)
-                    | models.Q(status="pending", event__isnull=True, currency="", amount_sun__isnull=True,
-                               reviewed_by__isnull=True, reviewed_at__isnull=True)
-                    | models.Q(status="rejected", event__isnull=True, currency="", amount_sun__isnull=True,
-                               reviewed_by__isnull=False, reviewed_at__isnull=False)
+                    (
+                        models.Q(status="credited", currency__in=["TRX", "USDT"], amount_sun__isnull=False,
+                                 amount_sun__gt=0, reviewed_by__isnull=False, reviewed_at__isnull=False)
+                        & (models.Q(event__isnull=False, redis_event_index__isnull=True)
+                           | models.Q(event__isnull=True, redis_event_index__isnull=False))
+                    )
+                    | models.Q(status="pending", event__isnull=True, redis_event_index__isnull=True,
+                               currency="", amount_sun__isnull=True, reviewed_by__isnull=True, reviewed_at__isnull=True)
+                    | models.Q(status="rejected", event__isnull=True, redis_event_index__isnull=True,
+                               currency="", amount_sun__isnull=True, reviewed_by__isnull=False, reviewed_at__isnull=False)
                 ),
                 name="valid_shop_recharge_review",
             ),
@@ -123,11 +175,97 @@ def _review_target(recharge_id: int, reviewed_by) -> ShopRechargeRequest:
     return recharge
 
 
+def _receiving_event(recharge: ShopRechargeRequest, event: ObservedRechargeReceipt) -> bool:
+    from botcore.commerce.chain_receipts import is_shop_receipt
+
+    return event.to_address == recharge.receiving_address and is_shop_receipt(
+        event.currency, event.contract_address, event.amount_sun, event.from_address, event.to_address,
+    )
+
+
+def _redis_receipt(store: TronRedisStore, identifier: int, tx_id: str) -> ObservedRechargeReceipt:
+    if type(identifier) is not int or identifier <= 0:
+        raise RechargeError("扫块事件索引格式无效，暂时无法审核该事件。")
+    row = store.get("events", identifier)
+    if row is None:
+        raise RechargeError("扫块事件索引缺少对应记录，暂时无法审核该事件。")
+    return ObservedRechargeReceipt.from_redis(row, tx_id)
+
+
+def _redis_receipts_for_tx(store: TronRedisStore, tx_id: str) -> list[ObservedRechargeReceipt] | None:
+    indexed = store.get("events_by_tx", tx_id)
+    if indexed is None:
+        return None
+    identifiers = indexed.get("event_ids")
+    if not isinstance(identifiers, list) or not identifiers:
+        raise RechargeError("扫块事件索引格式无效，暂时无法审核该交易。")
+    return [_redis_receipt(store, identifier, tx_id) for identifier in identifiers]
+
+
+def recharge_receipt_options(recharge: ShopRechargeRequest) -> tuple[list[ObservedRechargeReceipt], bool]:
+    """列出指定交易的可审核事件；缺少新索引时允许按历史合约索引查找。"""
+    from botcore.models import TronTransferEvent
+
+    if settings.TRON_REDIS_URL:
+        try:
+            store = get_tron_store()
+            candidates = _redis_receipts_for_tx(store, recharge.tx_id)
+            if candidates is None:
+                return [], True
+        except TronRedisUnavailable:
+            raise RechargeError("TRON 事件存储暂时不可用，请稍后审核。") from None
+    else:
+        candidates = [
+            ObservedRechargeReceipt.from_sql(event)
+            for event in TronTransferEvent.objects.alias(normalized_tx_id=Lower("tx_id")).filter(
+                normalized_tx_id=recharge.tx_id, to_address=recharge.receiving_address,
+            )
+        ]
+    return sorted(
+        (event for event in candidates if _receiving_event(recharge, event)),
+        key=lambda event: event.event_index,
+    ), False
+
+
+def _resolve_receipt(recharge: ShopRechargeRequest, event_index: int) -> ObservedRechargeReceipt:
+    from botcore.models import TronTransferEvent
+
+    if settings.TRON_REDIS_URL:
+        try:
+            store = get_tron_store()
+            events = _redis_receipts_for_tx(store, recharge.tx_id)
+            if events is not None:
+                candidates = [event for event in events if event.event_index == event_index]
+            else:
+                # 旧版 Redis 尚无交易索引，可以通过原去重键定点读取。
+                identifiers = set()
+                for tx_id in (recharge.tx_id, recharge.tx_id.upper()):
+                    matching = store.get("event_index", f"{tx_id}:{event_index}")
+                    if matching is not None:
+                        identifier = matching.get("id")
+                        if type(identifier) is not int:
+                            raise RechargeError("扫块事件索引格式无效，暂时无法审核该事件。")
+                        identifiers.add(identifier)
+                candidates = [_redis_receipt(store, identifier, recharge.tx_id) for identifier in identifiers]
+                if any(event.event_index != event_index for event in candidates):
+                    raise RechargeError("扫块事件索引格式无效，暂时无法审核该事件。")
+        except TronRedisUnavailable:
+            raise RechargeError("TRON 事件存储暂时不可用，请稍后审核。") from None
+    else:
+        candidates = [
+            ObservedRechargeReceipt.from_sql(event)
+            for event in TronTransferEvent.objects.select_for_update().alias(normalized_tx_id=Lower("tx_id")).filter(
+                normalized_tx_id=recharge.tx_id, event_index=event_index,
+            ).order_by("pk")[:2]
+        ]
+    if len(candidates) != 1:
+        raise RechargeError("未找到唯一的扫块事件，请核对哈希和事件索引。")
+    return candidates[0]
+
+
 @transaction.atomic
 def confirm_recharge(recharge_id: int, *, event_index: int, reviewed_by, verified: bool) -> ShopRechargeRequest:
-    from botcore.commerce.chain_receipts import is_shop_receipt
     from botcore.commerce.services import ShopError, ShopOwner, credit_balance
-    from botcore.models import TronTransferEvent
 
     if verified is not True:
         raise RechargeError("请先核验链上实际到账及申请人归属。")
@@ -135,24 +273,20 @@ def confirm_recharge(recharge_id: int, *, event_index: int, reviewed_by, verifie
         raise RechargeError("转账事件索引无效。")
     recharge = _review_target(recharge_id, reviewed_by)
     if recharge.status == ShopRechargeRequest.Status.CREDITED:
-        if recharge.event.event_index == event_index:
+        credited_index = recharge.redis_event_index if recharge.event_id is None else recharge.event.event_index
+        if credited_index == event_index:
             return recharge
         raise RechargeError("该申请已使用其他转账事件入账。")
     if recharge.status != ShopRechargeRequest.Status.PENDING:
         raise RechargeError("该申请已结束审核。")
 
-    candidates = list(TronTransferEvent.objects.select_for_update().filter(
-        tx_id__iexact=recharge.tx_id, event_index=event_index,
-    ).order_by("pk")[:2])
-    if len(candidates) != 1:
-        raise RechargeError("未找到唯一的扫块事件，请核对哈希和事件索引。")
-    event = candidates[0]
-    valid_receipt = is_shop_receipt(
-        event.currency, event.contract_address, event.amount_sun, event.from_address, event.to_address,
-    )
-    if event.to_address != recharge.receiving_address or not valid_receipt:
+    event = _resolve_receipt(recharge, event_index)
+    if not _receiving_event(recharge, event):
         raise RechargeError("扫块事件的收款地址、来源、币种或金额无法匹配。")
-    if ShopRechargeRequest.objects.filter(event=event).exists():
+    if ShopRechargeRequest.objects.alias(prior_tx_id=Lower("event__tx_id")).filter(
+        models.Q(tx_id=recharge.tx_id, redis_event_index=event_index)
+        | models.Q(prior_tx_id=recharge.tx_id, event__event_index=event_index),
+    ).exists():
         raise RechargeError("该转账事件已用于入账。")
 
     account = recharge.account
@@ -164,13 +298,16 @@ def confirm_recharge(recharge_id: int, *, event_index: int, reviewed_by, verifie
         )
     except ShopError as error:
         raise RechargeError(str(error)) from error
-    recharge.event = event
+    recharge.event_id = event.sql_event_id
+    recharge.redis_event_index = event_index if event.sql_event_id is None else None
     recharge.currency = event.currency
     recharge.amount_sun = event.amount_sun
     recharge.status = ShopRechargeRequest.Status.CREDITED
     recharge.reviewed_by = reviewed_by
     recharge.reviewed_at = timezone.now()
-    recharge.save(update_fields=["event", "currency", "amount_sun", "status", "reviewed_by", "reviewed_at"])
+    recharge.save(update_fields=[
+        "event", "redis_event_index", "currency", "amount_sun", "status", "reviewed_by", "reviewed_at",
+    ])
     return recharge
 
 

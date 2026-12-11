@@ -1,12 +1,14 @@
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from io import BytesIO, StringIO
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from uuid import uuid4
 
 from django.core.management import CommandError, call_command
-from django.test import TestCase
+from django.db import connection
+from django.test import TestCase, TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from botcore.bot.transport import (
@@ -16,12 +18,14 @@ from botcore.bot.transport import (
     TelegramRateLimited,
     TelegramReplyRejected,
 )
-from botcore.bot.tron_notification_delivery import TronNotificationDelivery
+from botcore.bot.tron_notification_delivery import BATCH_SIZE, TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import TelegramBot, TelegramUser, TronAddress, TronNotification, TronSubscription
+from botcore.tests.tron_store_fake import MemoryTronStore
+from botcore.tron.redis_store import TronRedisUnavailable
 
 
-class TronNotificationDeliveryTests(TestCase):
+class TronNotificationDeliveryTests(TransactionTestCase):
     def setUp(self):
         self.now = timezone.now()
         self.enterContext(patch("botcore.bot.tron_notification_delivery.timezone.now", side_effect=lambda: self.now))
@@ -39,14 +43,37 @@ class TronNotificationDeliveryTests(TestCase):
         self.transport = Mock()
         self.transport.get_me.return_value = TelegramBotIdentity(101, "Test bot", None)
         self.factory = Mock(return_value=self.transport)
-        self.delivery = TronNotificationDelivery(self.factory)
+        self.store = MemoryTronStore()
+        self.delivery = TronNotificationDelivery(self.factory, store=self.store)
 
     def enqueue(self, source_id=1, kind=TronNotification.Kind.TRANSFER, subscription=None, observed_at=None):
-        return TronNotification.objects.create(
-            subscription=subscription or self.subscription, kind=kind, source_id=source_id,
-            observed_at=observed_at or self.now - timedelta(minutes=1), text="私聊监控提醒",
-            next_attempt_at=self.now,
-        )
+        def save(txn):
+            key = txn.next_id("notifications")
+            txn.put("notifications", key, {
+                "id": key, "subscription_id": (subscription or self.subscription).pk, "kind": kind,
+                "source_id": source_id, "observed_at": (observed_at or self.now - timedelta(minutes=1)).isoformat(),
+                "text": "私聊监控提醒", "status": TronNotification.Status.PENDING, "attempts": 0,
+                "next_attempt_at": self.now.isoformat(), "created_at": self.now.isoformat(), "finished_at": None,
+                "lease_id": None, "lease_until": None,
+            })
+            return key
+
+        return self.store.atomic(save)
+
+    def notice(self, key):
+        record = self.store.get("notifications", key)
+        for field in ("observed_at", "next_attempt_at", "lease_until", "finished_at"):
+            if record[field] is not None:
+                record[field] = datetime.fromisoformat(record[field])
+        return record
+
+    def claim(self, key, lease_id, lease_until):
+        def update(txn):
+            record = txn.get("notifications", key)
+            record.update(lease_id=str(lease_id), lease_until=lease_until.isoformat())
+            txn.put("notifications", key, record)
+
+        self.store.atomic(update)
 
     def deliver(self):
         return self.delivery.deliver_batch(stopping=lambda: False)
@@ -55,17 +82,20 @@ class TronNotificationDeliveryTests(TestCase):
         first = self.enqueue()
         self.enqueue(kind=TronNotification.Kind.RESOURCE)
 
-        self.assertEqual(self.deliver()["sent"], 2)
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(self.deliver()["sent"], 2)
+        self.assertTrue(queries.captured_queries)
+        self.assertTrue(all(query["sql"].startswith("SELECT") for query in queries.captured_queries))
         self.assertEqual(self.deliver()["sent"], 0)
         self.factory.assert_called_once_with(self.token)
         self.transport.get_me.assert_called_once_with()
         self.assertEqual(self.transport.send_message.call_count, 2)
-        self.transport.send_message.assert_called_with(self.user.telegram_id, first.text)
-        first.refresh_from_db()
-        self.assertEqual(first.status, TronNotification.Status.SENT)
-        self.assertEqual(first.attempts, 1)
-        self.assertEqual(first.finished_at, self.now)
-        self.assertIsNone(first.lease_id)
+        first_record = self.notice(first)
+        self.transport.send_message.assert_called_with(self.user.telegram_id, first_record["text"])
+        self.assertEqual(first_record["status"], TronNotification.Status.SENT)
+        self.assertEqual(first_record["attempts"], 1)
+        self.assertEqual(first_record["finished_at"], self.now)
+        self.assertIsNone(first_record["lease_id"])
 
     def test_pending_notifications_use_the_latest_private_remark_without_changing_the_queue(self):
         first = self.enqueue()
@@ -87,18 +117,15 @@ class TronNotificationDeliveryTests(TestCase):
         self.transport.get_me.side_effect = get_profile
         self.assertEqual(self.deliver()["sent"], 3)
         sent_messages = [sent.args for sent in self.transport.send_message.call_args_list]
-        self.assertEqual(sent_messages.count((self.user.telegram_id, f"{first.text}\n地址备注：{current_remark}")), 2)
-        self.assertIn((other_user.telegram_id, other.text), sent_messages)
+        self.assertEqual(sent_messages.count((self.user.telegram_id, f"私聊监控提醒\n地址备注：{current_remark}")), 2)
+        self.assertIn((other_user.telegram_id, "私聊监控提醒"), sent_messages)
         for pending in (first, second, other):
-            pending.refresh_from_db()
-            self.assertEqual(pending.text, "私聊监控提醒")
+            self.assertEqual(self.notice(pending)["text"], "私聊监控提醒")
 
     def test_expired_claim_is_recoverable_and_nested_worker_cannot_send(self):
         notification = self.enqueue()
         old_lease = uuid4()
-        TronNotification.objects.filter(pk=notification.pk).update(
-            lease_id=old_lease, lease_until=self.now + timedelta(seconds=1),
-        )
+        self.claim(notification, old_lease, self.now + timedelta(seconds=1))
         self.assertEqual(self.deliver()["sent"], 0)
         self.transport.get_me.assert_not_called()
 
@@ -117,30 +144,54 @@ class TronNotificationDeliveryTests(TestCase):
         other_lease = uuid4()
 
         def get_profile():
-            TronNotification.objects.filter(pk=notification.pk).update(
-                lease_id=other_lease, lease_until=self.now + timedelta(minutes=5),
-            )
+            self.claim(notification, other_lease, self.now + timedelta(minutes=5))
             return TelegramBotIdentity(101, "Test bot", None)
 
         self.transport.get_me.side_effect = get_profile
         self.assertEqual(self.deliver()["skipped"], 1)
         self.transport.send_message.assert_not_called()
-        notification.refresh_from_db()
-        self.assertEqual(notification.lease_id, other_lease)
+        self.assertEqual(self.notice(notification)["lease_id"], str(other_lease))
 
     def test_pause_keeps_pending_and_disabled_mode_is_cancelled(self):
         notification = self.enqueue()
         TelegramBot.objects.filter(pk=self.bot.pk).update(enabled=False)
         self.assertEqual(self.deliver()["sent"], 0)
         self.transport.get_me.assert_not_called()
-        notification.refresh_from_db()
-        self.assertEqual(notification.status, TronNotification.Status.PENDING)
+        self.assertEqual(self.notice(notification)["status"], TronNotification.Status.PENDING)
 
         TronSubscription.objects.filter(pk=self.subscription.pk).update(transfer_started_at=None)
+        self.now += timedelta(seconds=2)
         self.assertEqual(self.deliver()["cancelled"], 1)
         self.transport.get_me.assert_not_called()
-        notification.refresh_from_db()
-        self.assertEqual(notification.status, TronNotification.Status.CANCELLED)
+        self.assertEqual(self.notice(notification)["status"], TronNotification.Status.CANCELLED)
+
+    def test_pending_records_for_stopped_bot_do_not_block_active_bot(self):
+        TelegramBot.objects.filter(pk=self.bot.pk).update(enabled=False)
+        paused = [self.enqueue(source_id=number) for number in range(1, BATCH_SIZE + 1)]
+        other = TelegramBot.objects.create(
+            name="Alternate bot", enabled=True, telegram_id=202,
+            token_ciphertext=encrypt_text("202:synthetic-active-token"),
+        )
+        active = TronSubscription.objects.create(
+            bot=other, telegram_bot_id=202, user=self.user, address=self.address,
+            transfer_started_at=self.now - timedelta(minutes=2),
+        )
+        due = self.enqueue(subscription=active)
+        self.transport.get_me.return_value = TelegramBotIdentity(202, "Alternate bot", None)
+
+        self.assertEqual(self.deliver()["deferred"], BATCH_SIZE)
+        self.transport.send_message.assert_not_called()
+        self.assertEqual(self.deliver()["sent"], 1)
+        self.assertEqual(self.notice(due)["status"], TronNotification.Status.SENT)
+        self.assertEqual(self.notice(paused[0])["status"], TronNotification.Status.PENDING)
+
+    def test_deleted_subscription_is_cancelled_from_redis_without_sending(self):
+        notification = self.enqueue()
+        self.subscription.delete()
+
+        self.assertEqual(self.deliver()["cancelled"], 1)
+        self.assertEqual(self.notice(notification)["status"], TronNotification.Status.CANCELLED)
+        self.transport.get_me.assert_not_called()
 
     def test_address_and_mode_start_cutoff_are_checked_again_after_profile_lookup(self):
         old_event = self.enqueue(observed_at=self.subscription.transfer_started_at)
@@ -154,9 +205,8 @@ class TronNotificationDeliveryTests(TestCase):
         self.assertEqual(self.deliver()["cancelled"], 2)
         self.transport.get_me.assert_called_once()
         self.transport.send_message.assert_not_called()
-        self.assertEqual(
-            TronNotification.objects.filter(pk__in=[old_event.pk, new_event.pk], status="cancelled").count(), 2,
-        )
+        for key in (old_event, new_event):
+            self.assertEqual(self.notice(key)["status"], TronNotification.Status.CANCELLED)
 
     def test_current_token_is_rechecked_before_sending_and_new_identity_cancels(self):
         notification = self.enqueue()
@@ -168,8 +218,7 @@ class TronNotificationDeliveryTests(TestCase):
 
         self.transport.get_me.side_effect = get_profile
         self.assertEqual(self.deliver()["deferred"], 1)
-        notification.refresh_from_db()
-        self.assertEqual(notification.attempts, 0)
+        self.assertEqual(self.notice(notification)["attempts"], 0)
         self.transport.get_me.side_effect = None
         self.transport.get_me.return_value = TelegramBotIdentity(202, "Other test bot", None)
         self.assertEqual(self.deliver()["cancelled"], 1)
@@ -184,20 +233,19 @@ class TronNotificationDeliveryTests(TestCase):
         self.transport.send_message.assert_called_once()
         retry_at = self.now + timedelta(seconds=75)
         self.bot.refresh_from_db()
-        first.refresh_from_db()
-        self.assertEqual(self.bot.tron_notification_retry_at, retry_at)
-        self.assertEqual(first.next_attempt_at, retry_at)
-        self.assertEqual(first.attempts, 0)
+        self.assertIsNone(self.bot.tron_notification_retry_at)
+        self.assertEqual(self.store.get("notification_bot_retry", self.bot.pk)["retry_at"], retry_at.isoformat())
+        self.assertEqual(self.notice(first)["next_attempt_at"], retry_at)
+        self.assertEqual(self.notice(first)["attempts"], 0)
 
         self.transport.send_message.reset_mock(side_effect=True)
-        self.delivery = TronNotificationDelivery(self.factory)
+        self.delivery = TronNotificationDelivery(self.factory, store=self.store)
         self.now += timedelta(seconds=74)
         self.assertEqual(self.deliver()["sent"], 0)
         self.transport.send_message.assert_not_called()
         self.now = retry_at
         self.assertEqual(self.deliver()["sent"], 2)
-        second.refresh_from_db()
-        self.assertEqual(second.attempts, 1)
+        self.assertEqual(self.notice(second)["attempts"], 1)
 
     def test_rejected_credentials_keep_queue_pending_until_rechecked(self):
         first = self.enqueue()
@@ -208,10 +256,10 @@ class TronNotificationDeliveryTests(TestCase):
         self.assertEqual(self.deliver()["deferred"], 2)
         self.transport.get_me.assert_called_once()
         self.transport.send_message.assert_not_called()
-        first.refresh_from_db()
-        self.assertEqual(first.status, TronNotification.Status.PENDING)
-        self.assertEqual(first.attempts, 0)
-        self.assertEqual(first.next_attempt_at, self.now + timedelta(seconds=300))
+        first_record = self.notice(first)
+        self.assertEqual(first_record["status"], TronNotification.Status.PENDING)
+        self.assertEqual(first_record["attempts"], 0)
+        self.assertEqual(first_record["next_attempt_at"], self.now + timedelta(seconds=300))
 
         renewed_token = "101:synthetic-renewed-token"
         TelegramBot.objects.filter(pk=self.bot.pk).update(token_ciphertext=encrypt_text(renewed_token))
@@ -220,14 +268,12 @@ class TronNotificationDeliveryTests(TestCase):
         self.transport.send_message.side_effect = TelegramCredentialsRejected()
         self.assertEqual(self.deliver()["deferred"], 2)
         self.factory.assert_called_with(renewed_token)
-        first.refresh_from_db()
-        self.assertEqual(first.attempts, 0)
+        self.assertEqual(self.notice(first)["attempts"], 0)
 
         self.now += timedelta(seconds=300)
         self.transport.send_message.side_effect = None
         self.assertEqual(self.deliver()["sent"], 2)
-        second.refresh_from_db()
-        self.assertEqual(second.attempts, 1)
+        self.assertEqual(self.notice(second)["attempts"], 1)
 
     def test_unknown_outcomes_retry_four_times_and_terminal_rejections_do_not_retry(self):
         notification = self.enqueue()
@@ -235,25 +281,25 @@ class TronNotificationDeliveryTests(TestCase):
         for attempt, delay in enumerate((30, 60, 120, 240), start=1):
             with self.subTest(attempt=attempt):
                 self.assertEqual(self.deliver()["retried"], 1)
-                notification.refresh_from_db()
-                self.assertEqual(notification.attempts, attempt)
-                self.assertEqual(notification.next_attempt_at, self.now + timedelta(seconds=delay))
+                record = self.notice(notification)
+                self.assertEqual(record["attempts"], attempt)
+                self.assertEqual(record["next_attempt_at"], self.now + timedelta(seconds=delay))
                 self.assertEqual(self.deliver()["retried"], 0)
-                self.now = notification.next_attempt_at
+                self.now = record["next_attempt_at"]
 
         self.assertEqual(self.deliver()["failed"], 1)
-        notification.refresh_from_db()
-        self.assertEqual(notification.attempts, 5)
-        self.assertEqual(notification.status, TronNotification.Status.FAILED)
+        record = self.notice(notification)
+        self.assertEqual(record["attempts"], 5)
+        self.assertEqual(record["status"], TronNotification.Status.FAILED)
 
         for code in (400, 403):
             with self.subTest(code=code):
                 rejection = self.enqueue(source_id=code)
                 self.transport.send_message.side_effect = TelegramReplyRejected(code)
                 self.assertEqual(self.deliver()["failed"], 1)
-                rejection.refresh_from_db()
-                self.assertEqual(rejection.attempts, 1)
-                self.assertEqual(rejection.status, TronNotification.Status.FAILED)
+                record = self.notice(rejection)
+                self.assertEqual(record["attempts"], 1)
+                self.assertEqual(record["status"], TronNotification.Status.FAILED)
 
     def test_command_network_gate_closes_before_constructing_worker(self):
         with (
@@ -274,14 +320,26 @@ class TronNotificationDeliveryTests(TestCase):
         )
         with (
             patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}),
+            patch("botcore.bot.tron_notification_delivery.get_tron_store", return_value=self.store),
             patch("botcore.bot.tron_notification_delivery.TelegramBotAPITransport", return_value=self.transport),
         ):
             call_command("deliver_tron_notifications", "--once", stdout=output)
         logged = output.getvalue()
         self.assertIn("信息 [Telegram] 本批 TRON 通知投递已结束。", logged)
         self.assertIn("已安排重试=1", logged)
-        for value in (self.token, str(self.user.telegram_id), "private response", notification.text, remark):
+        for value in (self.token, str(self.user.telegram_id), "private response", self.notice(notification)["text"], remark):
             self.assertNotIn(value, logged)
+
+    def test_once_reports_unavailable_redis_without_revealing_connection_details(self):
+        with (
+            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}),
+            patch("botcore.bot.tron_notification_delivery.get_tron_store",
+                  side_effect=TronRedisUnavailable("synthetic connection details")),
+            self.assertRaisesMessage(CommandError, "TRON 通知队列暂不可用") as error,
+        ):
+            call_command("deliver_tron_notifications", "--once", stdout=StringIO())
+
+        self.assertNotIn("synthetic connection details", str(error.exception))
 
 
 class TelegramDeliveryTransportTests(TestCase):

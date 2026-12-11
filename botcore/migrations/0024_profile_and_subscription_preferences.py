@@ -9,7 +9,7 @@ def disable_profile_buttons(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("botcore", "0021_telegrambot_button_visibility"),
+        ("botcore", "0023_mysql_text_constraints"),
     ]
 
     operations = [

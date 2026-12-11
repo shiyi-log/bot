@@ -5,6 +5,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, TestCase
 
 from botcore.models import TronBlockCursor
+from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.providers import TronGridProvider
 from botcore.tron.scanner import scan_blocks
 
@@ -76,6 +77,10 @@ class TronGridBlockProviderTests(SimpleTestCase):
 
 
 class TronGridBlockCursorTests(TestCase):
+    def setUp(self):
+        self.store = MemoryTronStore()
+        self.enterContext(patch("botcore.tron.scanner.get_tron_store", return_value=self.store))
+
     @patch("botcore.tron.providers.urllib.request.urlopen")
     def test_out_of_range_tip_is_rejected_before_initializing_cursor(self, request):
         request.side_effect = [
@@ -86,15 +91,19 @@ class TronGridBlockCursorTests(TestCase):
 
         with self.assertRaises(ValueError):
             scan_blocks(provider, confirmations=0)
+        self.assertIsNone(self.store.get("cursor", "mainnet"))
         self.assertFalse(TronBlockCursor.objects.exists())
 
         result = scan_blocks(provider, confirmations=0)
         self.assertEqual(result["scanned"], 1)
-        self.assertEqual(TronBlockCursor.objects.get().next_block, 44)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 44)
+        self.assertFalse(TronBlockCursor.objects.exists())
 
     @patch("botcore.tron.providers.urllib.request.urlopen")
     def test_wrong_block_does_not_advance_cursor_and_is_retried_in_order(self, request):
-        cursor = TronBlockCursor.objects.create(network="mainnet", last_scanned_block=42, next_block=43)
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+            "next_block": 43, "last_scanned_block": 42,
+        }))
         request.side_effect = [
             _response(_block(43)), _response(_block(44)),
             _response(_block(44)), _response(_block(43)), _response(_block(44)),
@@ -104,13 +113,13 @@ class TronGridBlockCursorTests(TestCase):
         with self.assertRaises(ValueError):
             scan_blocks(provider, confirmations=0)
 
-        cursor.refresh_from_db()
-        self.assertEqual((cursor.last_scanned_block, cursor.next_block), (42, 43))
+        cursor = self.store.get("cursor", "mainnet")
+        self.assertEqual((cursor["last_scanned_block"], cursor["next_block"]), (42, 43))
 
         result = scan_blocks(provider, confirmations=0)
         self.assertEqual(result["scanned"], 2)
-        cursor.refresh_from_db()
-        self.assertEqual((cursor.last_scanned_block, cursor.next_block), (44, 45))
+        cursor = self.store.get("cursor", "mainnet")
+        self.assertEqual((cursor["last_scanned_block"], cursor["next_block"]), (44, 45))
         self.assertEqual([
             json.loads(call.args[0].data)["num"]
             for call in request.call_args_list

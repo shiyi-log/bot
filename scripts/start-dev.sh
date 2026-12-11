@@ -109,7 +109,7 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM
   runtime_log INFO launcher.stopping '正在停止本次启动的服务。'
-  # 先记录子进程，避免 Django 重载器或 pnpm 退出后留下仍在监听的进程。
+  # 先记录服务进程树，退出时一并清理派生进程。
   local descendants pid
   if ((${#services[@]})); then
     descendants=$(ps -axo pid=,ppid= | awk -v roots="${pids[*]}" '
@@ -139,7 +139,8 @@ LOOPBACK_WEB=0
 if is_loopback_host "${BACKEND_HOST}" && is_loopback_host "${FRONTEND_HOST}"; then
   LOOPBACK_WEB=1
 fi
-BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" &
+# 已保存的连接由下次整组启动读取，避免 Django 单独重载后与后台任务使用不同的连接。
+BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" --noreload &
 pids+=("$!")
 services+=(Django)
 runtime_log INFO launcher.backend_starting 'Django 后端地址。' "port=${BACKEND_PORT}" \

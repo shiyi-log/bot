@@ -160,7 +160,9 @@ def _account_write() -> Iterator[None]:
             yield
     except OperationalError as exc:
         message = str(exc).lower()
-        if "locked" in message or "busy" in message:
+        error_code = exc.args[0] if exc.args else None
+        # MySQL 用错误码区分行锁等待超时和已回滚的死锁事务。
+        if error_code in (1205, 1213) or "locked" in message or "busy" in message:
             raise TelegramAccountError(
                 "账号状态正被其他请求更新，请稍后重试。",
                 code="database_busy",
