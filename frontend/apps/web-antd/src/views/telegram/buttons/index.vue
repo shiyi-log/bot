@@ -9,13 +9,21 @@ import type {
 import type { EntityOption } from '../use-entity-options';
 
 import type {
+  TelegramBot,
   TelegramBotButton,
   TelegramBotButtonModule,
   TelegramBotButtonPayload,
   TelegramBotButtonPlacement,
 } from '#/api/telegram-bots';
 
-import { computed, reactive, ref, watch } from 'vue';
+import {
+  computed,
+  reactive,
+  ref,
+  shallowReactive,
+  shallowRef,
+  watch,
+} from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Link2, MessageSquareCode, Plus } from '@vben/icons';
@@ -38,12 +46,14 @@ import {
   Tag,
 } from 'ant-design-vue';
 
+import { botApiErrorMessage } from '#/api/bot-api-error';
 import {
   createTelegramBotButtonApi,
   deleteTelegramBotButtonApi,
   getTelegramBotApi,
   getTelegramBotButtonsApi,
   getTelegramBotsApi,
+  updateTelegramBotApi,
   updateTelegramBotButtonApi,
 } from '#/api/telegram-bots';
 
@@ -84,6 +94,11 @@ const buttonPlacements: Record<TelegramBotButtonPlacement, string> = {
 const placementOptions = Object.entries(buttonPlacements).map(
   ([value, label]) => ({ label, value }),
 );
+const visibilityOptions = [
+  { field: 'reply_keyboard_visible', label: '显示底部键盘' },
+  { field: 'inline_buttons_visible', label: '显示消息按钮' },
+] as const;
+type VisibilityField = (typeof visibilityOptions)[number]['field'];
 
 const route = useRoute();
 const router = useRouter();
@@ -95,6 +110,19 @@ const originalBotId = ref<number>();
 const keyword = ref('');
 const formRef = ref<FormInstance>();
 const saveError = ref('');
+const visibilityBot = shallowRef<TelegramBot>();
+const visibilityError = shallowRef('');
+const visibilitySaves = shallowReactive(
+  new Map<
+    number,
+    { field: VisibilityField; result: Promise<TelegramBot | undefined> }
+  >(),
+);
+const savingVisibility = computed(() =>
+  visibilityBot.value
+    ? visibilitySaves.get(visibilityBot.value.id)?.field
+    : undefined,
+);
 const buttonDefaults: Required<Omit<TelegramBotButtonPayload, 'bot'>> = {
   enabled: true,
   module: '',
@@ -182,6 +210,8 @@ function loadData() {
 let routeRequest = 0;
 async function restoreBot() {
   const request = ++routeRequest;
+  visibilityBot.value = undefined;
+  visibilityError.value = '';
   clear();
   pagination.page = 1;
   if (route.name !== 'TelegramBotButtons') {
@@ -189,8 +219,15 @@ async function restoreBot() {
     modalOpen.value = false;
     return;
   }
-  await resolveBot(route.query.bot, true);
-  if (request === routeRequest) await loadData();
+  // 读回同一机器人时保留进行中的保存，避免用较早的查询结果覆盖已保存的状态。
+  const pendingSaves = new Map(visibilitySaves);
+  const bot = await resolveBot(route.query.bot, true);
+  if (request !== routeRequest) return;
+  const data = loadData();
+  const pending = bot && pendingSaves.get(bot.id);
+  const saved = pending ? await pending.result : undefined;
+  if (request === routeRequest) visibilityBot.value = saved ?? bot;
+  await data;
 }
 
 async function changeBot(option: EntityOption | undefined) {
@@ -206,6 +243,43 @@ async function changeBot(option: EntityOption | undefined) {
         }));
   } finally {
     changingBot.value = false;
+  }
+}
+
+async function changeVisibility(
+  field: VisibilityField,
+  checked: boolean | number | string,
+) {
+  const bot = visibilityBot.value;
+  if (
+    !bot ||
+    bot.id !== selectedBot.value?.value ||
+    changingBot.value ||
+    visibilitySaves.has(bot.id) ||
+    typeof checked !== 'boolean' ||
+    checked === bot[field]
+  ) {
+    return;
+  }
+  visibilityError.value = '';
+  const result = updateTelegramBotApi(bot.id, { [field]: checked }).catch(
+    (error) => {
+      if (selectedBot.value?.value === bot.id) {
+        visibilityError.value = botApiErrorMessage(
+          error,
+          '保存显示设置失败，请重试。',
+        );
+      }
+      return undefined;
+    },
+  );
+  visibilitySaves.set(bot.id, { field, result });
+  try {
+    const saved = await result;
+    if (saved && visibilityBot.value?.id === bot.id)
+      visibilityBot.value = saved;
+  } finally {
+    visibilitySaves.delete(bot.id);
   }
 }
 
@@ -382,6 +456,27 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
         @search="searchBots"
         @select="changeBot"
       />
+      <div
+        v-if="visibilityBot"
+        aria-label="显示设置"
+        class="scope-visibility"
+        role="group"
+      >
+        <div
+          v-for="{ field, label } in visibilityOptions"
+          :key="field"
+          class="scope-switch"
+        >
+          <span>{{ label }}</span>
+          <Switch
+            :aria-label="label"
+            :checked="visibilityBot[field]"
+            :disabled="changingBot || !!savingVisibility"
+            :loading="savingVisibility === field"
+            @change="(checked) => changeVisibility(field, checked)"
+          />
+        </div>
+      </div>
     </div>
     <Alert
       v-if="botError"
@@ -389,6 +484,13 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
       :message="botErrorMessage"
       show-icon
       type="warning"
+    />
+    <Alert
+      v-if="visibilityError"
+      :message="visibilityError"
+      class="mb-4"
+      show-icon
+      type="error"
     />
     <Card>
       <template #title>
@@ -631,6 +733,19 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
 .scope-select {
   width: min(21rem, 100%);
   max-width: 100%;
+}
+
+.scope-visibility {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  align-items: center;
+}
+
+.scope-switch {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
 }
 
 .button-url {

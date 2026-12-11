@@ -46,7 +46,7 @@ class TronAddressCacheTests(TestCase):
             output = StringIO()
             call_command("warm_tron_address_cache", stdout=output)
         self.assertEqual(self.cache.get(MONITORED_ADDRESSES_KEY), sorted([managed.address, subscribed.address]))
-        self.assertIn("tron.address_cache_ready addresses=2", output.getvalue())
+        self.assertIn("信息 [TRON] TRON 监控地址已写入 Redis。 监控地址数=2", output.getvalue())
 
         TronAddress.objects.update(enabled=False)
         call_command("warm_tron_address_cache", stdout=StringIO())
@@ -69,7 +69,7 @@ class TronAddressCacheTests(TestCase):
     def test_redis_failures_are_redacted_and_refresh_can_recover(self):
         error = ConnectionError("redis://synthetic-secret@example.test")
         with patch.object(self.cache, "set", side_effect=error):
-            with self.assertRaisesMessage(CommandError, "error_type=ConnectionError") as raised:
+            with self.assertRaisesMessage(CommandError, "错误类型=连接失败") as raised:
                 call_command("warm_tron_address_cache", stdout=StringIO())
         self.assertNotIn("synthetic-secret", str(raised.exception))
 

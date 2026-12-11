@@ -1,4 +1,5 @@
 import type {
+  TelegramBot,
   TelegramBotButton,
   TelegramBotButtonPayload,
 } from '#/api/telegram-bots';
@@ -15,6 +16,7 @@ const api = vi.hoisted(() => ({
   getTelegramBotApi: vi.fn(),
   getTelegramBotButtonsApi: vi.fn(),
   getTelegramBotsApi: vi.fn(),
+  updateTelegramBotApi: vi.fn(),
   updateTelegramBotButtonApi: vi.fn(),
 }));
 vi.mock('#/api/telegram-bots', () => api);
@@ -32,18 +34,19 @@ function page<T>(results: T[]) {
   return { count: results.length, next: null, previous: null, results };
 }
 
-async function mountSettings() {
+async function mountSettings(bot?: number) {
   const path = '/admin/telegram-buttons';
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ component: ButtonSettings, name: 'TelegramBotButtons', path }],
   });
-  await router.push(path);
+  await router.push({ path, query: bot === undefined ? {} : { bot } });
   const host = document.createElement('div');
   document.body.append(host);
   const app = createApp(ButtonSettings).use(router);
   app.mount(host);
   unmount = () => app.unmount();
+  return router;
 }
 
 function button(name: string) {
@@ -53,6 +56,28 @@ function button(name: string) {
   if (!result) throw new Error(`找不到按钮 ${name}`);
   return result;
 }
+
+function visibilitySwitch(label: string) {
+  const result = document.querySelector<HTMLButtonElement>(
+    `button[role="switch"][aria-label="${label}"]`,
+  );
+  if (!result) throw new Error(`找不到开关 ${label}`);
+  return result;
+}
+
+function visibilityChecked(label: string) {
+  return visibilitySwitch(label).getAttribute('aria-checked');
+}
+
+const visibilityBot: Pick<
+  TelegramBot,
+  'id' | 'inline_buttons_visible' | 'name' | 'reply_keyboard_visible'
+> = {
+  id: 19,
+  inline_buttons_visible: true,
+  name: '测试机器人',
+  reply_keyboard_visible: true,
+};
 
 function field(labelText: string) {
   const label = [...document.querySelectorAll('label')].find(
@@ -160,4 +185,98 @@ describe('Telegram 按钮显示位置', () => {
       );
     },
   );
+});
+
+describe('Telegram 按钮显示开关', () => {
+  it('独立保存显示开关，失败时保留已保存的状态', async () => {
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([]));
+    api.updateTelegramBotApi
+      .mockResolvedValueOnce({
+        ...visibilityBot,
+        reply_keyboard_visible: false,
+      })
+      .mockRejectedValueOnce(new Error('保存失败'))
+      .mockResolvedValueOnce({
+        ...visibilityBot,
+        inline_buttons_visible: false,
+        reply_keyboard_visible: false,
+      });
+    await mountSettings(19);
+
+    const keyboardLabel = '显示底部键盘';
+    const inlineLabel = '显示消息按钮';
+    await vi.waitFor(() =>
+      expect(visibilityChecked(keyboardLabel)).toBe('true'),
+    );
+    visibilitySwitch(keyboardLabel).click();
+    await vi.waitFor(() =>
+      expect(visibilityChecked(keyboardLabel)).toBe('false'),
+    );
+    expect(api.updateTelegramBotApi).toHaveBeenNthCalledWith(1, 19, {
+      reply_keyboard_visible: false,
+    });
+    expect(visibilityChecked(inlineLabel)).toBe('true');
+
+    visibilitySwitch(inlineLabel).click();
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('保存显示设置失败，请重试。'),
+    );
+    expect(visibilityChecked(inlineLabel)).toBe('true');
+    expect(api.updateTelegramBotApi).toHaveBeenNthCalledWith(2, 19, {
+      inline_buttons_visible: false,
+    });
+
+    visibilitySwitch(inlineLabel).click();
+    await vi.waitFor(() =>
+      expect(visibilityChecked(inlineLabel)).toBe('false'),
+    );
+    expect(document.body.textContent).not.toContain('保存显示设置失败');
+  });
+
+  it('切换机器人时使开关跟随已核实的机器人和各自的保存结果', async () => {
+    const otherBot = {
+      ...visibilityBot,
+      id: 20,
+      inline_buttons_visible: false,
+    };
+    const operation = Promise.withResolvers<typeof visibilityBot>();
+    api.getTelegramBotApi.mockImplementation((id: number) =>
+      Promise.resolve(id === 19 ? visibilityBot : otherBot),
+    );
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([]));
+    api.updateTelegramBotApi.mockReturnValue(operation.promise);
+    const router = await mountSettings(19);
+    const keyboardLabel = '显示底部键盘';
+    const inlineLabel = '显示消息按钮';
+
+    await vi.waitFor(() => expect(visibilityChecked(inlineLabel)).toBe('true'));
+    visibilitySwitch(keyboardLabel).click();
+    await router.replace({ query: { bot: '20' } });
+    await vi.waitFor(() =>
+      expect(visibilityChecked(inlineLabel)).toBe('false'),
+    );
+    expect(visibilityChecked(keyboardLabel)).toBe('true');
+
+    await router.replace({ query: { bot: '19' } });
+    await vi.waitFor(() =>
+      expect(api.getTelegramBotApi).toHaveBeenCalledTimes(3),
+    );
+    operation.resolve({ ...visibilityBot, reply_keyboard_visible: false });
+    await vi.waitFor(() =>
+      expect(visibilityChecked(keyboardLabel)).toBe('false'),
+    );
+    expect(visibilityChecked(inlineLabel)).toBe('true');
+  });
+
+  it('无效的机器人链接无法修改显示开关', async () => {
+    api.getTelegramBotApi.mockRejectedValue({ status: 404 });
+    await mountSettings(19);
+
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('链接指定的机器人不存在'),
+    );
+    expect(document.querySelector('[role="switch"]')).toBeNull();
+    expect(api.getTelegramBotButtonsApi).not.toHaveBeenCalled();
+  });
 });

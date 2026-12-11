@@ -21,6 +21,8 @@ class TelegramBot(models.Model):
     enabled = models.BooleanField(default=False)
     welcome_enabled = models.BooleanField(default=True)
     welcome_message = models.TextField(default=DEFAULT_WELCOME_MESSAGE)
+    reply_keyboard_visible = models.BooleanField(default=True, db_default=True)
+    inline_buttons_visible = models.BooleanField(default=True, db_default=True)
     clone_enabled = models.BooleanField(default=True)
     tron_notification_retry_at = models.DateTimeField(null=True, blank=True, editable=False)
     private_support_retry_at = models.DateTimeField(null=True, blank=True, editable=False)

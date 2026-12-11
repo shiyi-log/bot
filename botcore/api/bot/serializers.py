@@ -30,7 +30,8 @@ class TelegramBotSerializer(serializers.ModelSerializer):
         model = TelegramBot
         fields = [
             "id", "name", "telegram_name", "username", "telegram_id", "token_env_var", "token", "enabled",
-            "welcome_enabled", "welcome_message", "clone_enabled", "credential_configured",
+            "welcome_enabled", "welcome_message", "reply_keyboard_visible", "inline_buttons_visible",
+            "clone_enabled", "credential_configured",
             "credential_source", "button_count",
             "clone_count", "cloned_from", "created_at", "updated_at",
         ]

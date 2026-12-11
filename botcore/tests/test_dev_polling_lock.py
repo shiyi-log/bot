@@ -39,6 +39,8 @@ with patch("botcore.bot.polling.BotPolling.supervise", new=fake_supervise):
 
 
 class LauncherPollingLockTests(TestCase):
+    lock_warning = "警告 [Telegram] 同一个 SQLite 库已有本地轮询进程，正在等待接管。"
+
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -99,7 +101,7 @@ class LauncherPollingLockTests(TestCase):
         self._wait_for(holder, holder_output, "test.supervising")
 
         waiting, waiting_output = self._launch("waiting", self.alias, "--local-launcher")
-        logs = self._wait_for(waiting, waiting_output, "bot.supervisor_lock_waiting")
+        logs = self._wait_for(waiting, waiting_output, self.lock_warning)
         self.assertNotIn("test.supervising", logs)
 
         other, other_output = self._launch("other", self.directory / "other.sqlite3", "--local-launcher")
@@ -107,7 +109,7 @@ class LauncherPollingLockTests(TestCase):
         self._stop(other)
 
         cancelled, cancelled_output = self._launch("cancelled", self.database, "--local-launcher")
-        self._wait_for(cancelled, cancelled_output, "bot.supervisor_lock_waiting")
+        self._wait_for(cancelled, cancelled_output, self.lock_warning)
         self._stop(cancelled)
         self.assertEqual(cancelled.returncode, 0, cancelled_output.read_text(encoding="utf-8"))
         self.assertNotIn("test.supervising", cancelled_output.read_text(encoding="utf-8"))
@@ -119,7 +121,7 @@ class LauncherPollingLockTests(TestCase):
         (self.directory / "release-holder").touch()
         self.assertEqual(holder.wait(timeout=5), 0, holder_output.read_text(encoding="utf-8"))
         logs = self._wait_for(waiting, waiting_output, "test.supervising")
-        self.assertEqual(logs.count("bot.supervisor_lock_waiting"), 1)
+        self.assertEqual(logs.count(self.lock_warning), 1)
 
     def test_direct_command_is_outside_the_launcher_lock(self):
         holder, holder_output = self._launch("holder", self.database, "--local-launcher")
@@ -127,4 +129,4 @@ class LauncherPollingLockTests(TestCase):
 
         direct, direct_output = self._launch("direct", self.database)
         logs = self._wait_for(direct, direct_output, "test.supervising")
-        self.assertNotIn("bot.supervisor_lock_waiting", logs)
+        self.assertNotIn(self.lock_warning, logs)

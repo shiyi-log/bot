@@ -161,9 +161,10 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
     button = TelegramBotButton.objects.select_related("bot").filter(
         pk=callback.button_id, bot_id=bot.pk, bot__enabled=True, module=callback.module, enabled=True,
     ).first()
+    # 显示开关只影响菜单入口，已经开始的模块交互仍可继续。
+    menu_entry = not (callback.confirmation or callback.monitor_action or callback.subscription_action)
     if button is None or (
-        button.placement == TelegramBotButton.Placement.KEYBOARD
-        and callback.confirmation is None and callback.monitor_action is None and callback.subscription_action is None
+        menu_entry and (button.placement != TelegramBotButton.Placement.INLINE or not button.bot.inline_buttons_visible)
     ):
         return _reply(callback.chat_id, "这个按钮已失效。发送 /start 获取当前菜单。")
     return _module_action_replies(button, callback.sender, callback.chat, telegram_bot_id, callback)
@@ -178,7 +179,8 @@ def keyboard_button_replies(message: MessageUpdate, bot: TelegramBot, telegram_b
     if not 1 <= len(text) <= 64 or text.startswith("/"):
         return None
     button = TelegramBotButton.objects.select_related("bot").filter(
-        bot_id=bot.pk, bot__enabled=True, placement=TelegramBotButton.Placement.KEYBOARD, enabled=True, text=text,
+        bot_id=bot.pk, bot__enabled=True, bot__reply_keyboard_visible=True,
+        placement=TelegramBotButton.Placement.KEYBOARD, enabled=True, text=text,
     ).first()
     if button is None:
         return None

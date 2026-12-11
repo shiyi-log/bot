@@ -291,8 +291,8 @@ class PrivateSupportCommandTests(TestCase):
             call_command("process_private_messages", "--once", stdout=output)
         calls = delivery.return_value.deliver_batch.call_args_list
         self.assertEqual([call.kwargs["lookup_lane"] for call in calls], [False, True])
-        self.assertIn("lane=relay", output.getvalue())
-        self.assertIn("lane=lookup", output.getvalue())
+        self.assertIn("队列=客服转发", output.getvalue())
+        self.assertIn("队列=地址查询", output.getvalue())
 
     def test_lookup_waiting_does_not_block_the_relay_loop(self):
         stop = Event()

@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 from threading import Event
 from unittest.mock import call, patch
+from urllib.error import URLError
 
 from django.db import close_old_connections, connections
 from django.test import TransactionTestCase
@@ -94,13 +95,48 @@ class TelegramPollingReplayTests(TransactionTestCase):
             call(offset=None, timeout=1),
         ])
         self.assertEqual(transport.send_message.call_count, 3)
-        self.assertEqual(stdout.getvalue().count("INFO botcore.telegram bot.message_processed"), 2)
-        self.assertEqual(stdout.getvalue().count(f"bot_id={bot.pk} command=/chatid replies_sent=1"), 1)
-        self.assertIn("WARNING botcore.telegram bot.retry_scheduled", stderr.getvalue())
-        self.assertIn("phase=process_update retry_in_s=5", stderr.getvalue())
-        self.assertIn("error_type=TimeoutError", stderr.getvalue())
+        self.assertEqual(stdout.getvalue().count("信息 [Telegram] 群组｜发送者"), 2)
+        self.assertEqual(stdout.getvalue().count("命令=/chatid 回复数=1"), 1)
+        self.assertIn("警告 [Telegram] 机器人操作失败，将重试。", stderr.getvalue())
+        self.assertIn("阶段=处理更新 重试等待=5 秒", stderr.getvalue())
+        self.assertIn("错误类型=超时", stderr.getvalue())
         for private_value in (token, private_detail, "private_bot_name"):
             self.assertNotIn(private_value, stdout.getvalue() + stderr.getvalue())
         self.assertEqual(TelegramUser.objects.get(telegram_id=42).message_count, 2)
         self.assertEqual(TelegramGroup.objects.get(telegram_id=-42).message_count, 2)
         self.assertEqual(TelegramGroupMember.objects.get(bot=bot).message_count, 2)
+
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
+    def test_get_updates_network_error_logs_chinese_and_resumes_polling(self, transport_class):
+        bot = TelegramBot.objects.create(name="Polling bot")
+        token = "17:fake-polling-network-token"
+        private_detail = f"https://example.test/bot{token}/getUpdates"
+        poller = BotPoller(bot, token)
+        transport = transport_class.return_value
+        transport.get_me.return_value = TelegramBotIdentity(17, "Polling bot", None)
+
+        def get_updates(offset, timeout):
+            if transport.get_updates.call_count == 2:
+                raise URLError(private_detail)
+            if transport.get_updates.call_count == 3:
+                poller.stop_event.set()
+            return []
+
+        transport.get_updates.side_effect = get_updates
+        stdout, stderr = StringIO(), StringIO()
+        with patch.object(poller.stop_event, "wait") as retry:
+            Command(stdout=stdout, stderr=stderr).polling._poll_forever(poller, timeout=30)
+
+        retry.assert_called_once_with(5)
+        self.assertEqual(transport.get_updates.call_args_list, [
+            call(offset=None, timeout=0),
+            call(offset=None, timeout=30),
+            call(offset=None, timeout=30),
+        ])
+        warning, = stderr.getvalue().splitlines()
+        self.assertRegex(
+            warning, rf"警告 \[Telegram\] 机器人操作失败，将重试。 机器人编号={bot.pk} "
+            r"阶段=轮询 重试等待=5 秒 耗时=\d+ 毫秒 错误类型=网络请求失败$",
+        )
+        self.assertNotIn(token, warning)
+        self.assertNotIn(private_detail, warning)
