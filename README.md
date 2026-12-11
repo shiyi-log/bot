@@ -33,6 +33,8 @@
 
 从 Fuwu 下载的发行归档可在解压目录运行 `uv sync --locked` 和 `uv run python manage.py check`。部署时由静态站点托管 `frontend-dist/`，并将同源 `/api` 转发到 Django。
 
+首次运行时按 [`.env.example`](.env.example) 配置 `.env`。新环境可运行两次 `openssl rand -hex 32`，将两个值分别填入 `SECRET_KEY` 和 `CONFIG_ENCRYPTION_KEY`。Django 默认关闭 `DEBUG`，生产环境使用 `DEBUG=0`。本机回环启动时，可用 `DEBUG=1` 由 Django 开发服务器提供管理后台静态文件，并启用客服设置和数据库连接设置的免登录调试模式。
+
 在 Git 检出的仓库根目录运行以下命令，或在 PyCharm 中以普通 Run 运行 `run.py`，脚本参数留空。启动器先完成数据库迁移，再启动 Django 和 Vite。两个服务均绑定回环地址时，Telegram 轮询监督进程也会在同一个控制台启动，并恢复已启用且有可用令牌的机器人轮询。
 
 ```bash
@@ -63,7 +65,7 @@ ENABLE_TRON_NETWORK=1 python3 run.py
 
 ### 调试与手动启动
 
-启动器用中文报告迁移、实际选择的地址和退出状态。需要查看端口选择、子进程 PID 和后台任务批次诊断时，加 `--debug`。Django 与 Vite 的原生输出继续显示在同一终端。`BACKEND_PORT` 和 `FRONTEND_PORT` 可指定范围内的首选端口，也可以按下面的命令分别启动两个 Web 服务。
+启动器用中文报告迁移、实际选择的地址和退出状态。可用 `run.py --debug` 增加端口选择、子进程 PID 和后台任务批次的终端日志。Django 的调试模式由 `DEBUG` 环境变量控制。Django 与 Vite 的原生输出继续显示在同一终端。`BACKEND_PORT` 和 `FRONTEND_PORT` 可指定范围内的首选端口，也可以按下面的命令分别启动两个 Web 服务。
 
 ```bash
 uv sync
@@ -173,7 +175,9 @@ uv run python manage.py import_tron_redis
 
 轮询进程持久化更新处理和回复进度。重放不会重复增加用户、群组或成员计数，部分发送失败时会继续处理尚未确认的回复。超时或进程中断可能使 Telegram 已接收的那一条回复再次发送。状态、保存周期和失败语义见[后端 API 契约](docs/backend-api.md#runtime-boundaries)。
 
-机器人令牌使用 `CONFIG_ENCRYPTION_KEY` 加密，未设置时从 Django `SECRET_KEY` 派生密钥。录入真实令牌前，请配置并保留自己的密钥。恢复数据库时使用同一密钥。TRON API Key 可在“运行设置”中录入，或使用配置的环境变量作为兜底。直接运行 Telegram 或 TRON 管理命令仍需显式开启相应网络环境变量，并提供所需凭据。
+机器人令牌使用 `CONFIG_ENCRYPTION_KEY` 加密。所有环境必须设置 `SECRET_KEY`，关闭 `DEBUG` 时同时要求 `CONFIG_ENCRYPTION_KEY`。显式开启 `DEBUG` 的开发环境可在缺少 `CONFIG_ENCRYPTION_KEY` 时按旧规则从 `SECRET_KEY` 派生。TRON API Key 可在“运行设置”中录入，或使用配置的环境变量作为兜底。直接运行 Telegram 或 TRON 管理命令仍需显式开启相应网络环境变量，并提供所需凭据。
+
+`SECRET_KEY` 管理 Django 签名，`CONFIG_ENCRYPTION_KEY` 管理已保存的令牌和账号凭据。若数据库原来使用 `SECRET_KEY` 派生加密密钥，先将**原签名密钥的精确值**配置为 `CONFIG_ENCRYPTION_KEY`，确认旧凭据可读取后再独立更换 `SECRET_KEY`。恢复数据库时保留与密文对应的 `CONFIG_ENCRYPTION_KEY`。更换加密密钥时，需安全地重新加密或重新录入对应的凭据。
 
 ```bash
 ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot
@@ -184,7 +188,7 @@ ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py deliver_tron_notifications
 ENABLE_TELEGRAM_NETWORK=1 ENABLE_TRON_NETWORK=1 uv run python manage.py process_private_messages
 ```
 
-个人 Telegram 账号登录需要另外配置 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH` 或运行设置中的对应值，并显式开启 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。账号会话、验证码哈希和 API Hash 使用 `CONFIG_ENCRYPTION_KEY`（未配置时从 Django `SECRET_KEY` 派生）加密保存；接口只返回公开身份、状态和脱敏预览，不返回会话、验证码或 Hash 原值。测试不会连接 Telegram 网络。
+个人 Telegram 账号登录需要另外配置 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH` 或运行设置中的对应值，并显式开启 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。账号会话、验证码哈希和 API Hash 使用上述凭据加密设置保存。接口返回公开身份、状态和脱敏预览。测试使用假 Telegram 客户端。
 
 独立 `run_bot` 默认并发运行全部已启用且有可用令牌的机器人。`--bot-id` 可重复指定范围，`--once` 只读取当前配置并获取一批更新。两个选项均要求 `ENABLE_TELEGRAM_NETWORK=1`。
 

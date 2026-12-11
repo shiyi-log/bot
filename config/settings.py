@@ -20,12 +20,14 @@ load_dotenv(BASE_DIR / ".env", override=False)
 # Django 自动重载子进程会继承环境。只留调用方传入的连接值，子进程自行读取 .env。
 _connection_dotenv = {name: os.environ.pop(name, "") for name, value in _connection_env.items() if value is None}
 
-DEBUG = os.getenv("DEBUG", "1") == "1"
+DEBUG = os.getenv("DEBUG", "0") == "1"
 BOT_LOCAL_SUPPORT_SETTINGS = os.getenv("BOT_LOCAL_SUPPORT_SETTINGS") == "1"
-SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-secret-key")
+SECRET_KEY = os.getenv("SECRET_KEY", "")
 CONFIG_ENCRYPTION_KEY = os.getenv("CONFIG_ENCRYPTION_KEY", "")
-if not DEBUG and SECRET_KEY == "dev-only-secret-key":
-    raise ImproperlyConfigured("SECRET_KEY must be configured when DEBUG is disabled")
+if SECRET_KEY.strip().casefold() in {"", "dev-only-secret-key", "change-me-in-production"}:
+    raise ImproperlyConfigured("必须设置 SECRET_KEY，并替换旧版占位值。")
+if not DEBUG and not CONFIG_ENCRYPTION_KEY.strip():
+    raise ImproperlyConfigured("DEBUG=0 时必须设置 CONFIG_ENCRYPTION_KEY。")
 
 ALLOWED_HOSTS = [value.strip() for value in os.getenv("ALLOWED_HOSTS", "127.0.0.1,localhost").split(",") if value.strip()]
 

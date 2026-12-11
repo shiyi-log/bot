@@ -77,7 +77,7 @@ class TelegramBotAPITransport:
         self.base_url = f"{api_base.rstrip('/')}/bot{token}"
         self.send_timeout = send_timeout
         prefix, separator, _ = token.partition(":")
-        # The prefix is the public bot ID and remains stable through token replacement.
+        # 令牌的数字前缀提供公开机器人 ID，供未调用 getMe 的单批轮询使用。
         self.telegram_bot_id = 0
         if separator and len(prefix) <= 19 and prefix.isascii() and prefix.isdecimal():
             bot_id = int(prefix)
@@ -183,6 +183,7 @@ class TelegramBotAPITransport:
         self._request("answerCallbackQuery", {"callback_query_id": callback_query_id})
 
     def get_me(self) -> TelegramBotIdentity:
+        """查询公开身份，校验成功后将本传输的机器人 ID 更新为 Telegram 返回值。"""
         profile = self._request("getMe", {})
         if not isinstance(profile, dict) or profile.get("is_bot") is not True:
             raise ValueError("Invalid Telegram bot profile")

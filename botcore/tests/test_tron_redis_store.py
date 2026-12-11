@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, call, patch
 from django.test import SimpleTestCase, override_settings
 from redis.exceptions import ConnectionError, TimeoutError, WatchError
 
-from botcore.tron.redis_store import TronRedisStore, TronRedisUnavailable, get_tron_store
+from botcore.tron.redis_store import TronRedisStore, TronRedisUnavailable, _open_store, get_tron_store
 
 
 class TronRedisStoreTests(SimpleTestCase):
@@ -196,3 +196,19 @@ class TronRedisStoreTests(SimpleTestCase):
             get_tron_store()
         open_store.return_value.get.return_value = {"schema": 1}
         self.assertIs(get_tron_store(), open_store.return_value)
+
+    @override_settings(TRON_REDIS_URL="redis://first.example.test/0", TRON_REDIS_PREFIX="cache-first")
+    @patch("botcore.tron.redis_store.Redis.from_url", side_effect=lambda *args, **kwargs: MagicMock())
+    def test_store_cache_selects_current_url_and_prefix(self, from_url):
+        _open_store.cache_clear()
+        self.addCleanup(_open_store.cache_clear)
+        first = get_tron_store(require_initialized=False)
+        with self.settings(TRON_REDIS_URL="redis://second.example.test/1", TRON_REDIS_PREFIX="cache-second"):
+            second = get_tron_store(require_initialized=False)
+            self.assertIsNot(first, second)
+            self.assertEqual(second._prefix, "cache-second:tron:v1")
+
+        self.assertIs(get_tron_store(require_initialized=False), first)
+        self.assertEqual([invocation.args[0] for invocation in from_url.call_args_list], [
+            "redis://first.example.test/0", "redis://second.example.test/1",
+        ])

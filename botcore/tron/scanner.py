@@ -7,7 +7,7 @@ from typing import Any
 from django.utils import timezone
 
 from botcore.commerce.chain_receipts import TX_ID_PATTERN, match_shop_receipts
-from botcore.models import TronAddress, TronAlert, TronTransferEvent
+from botcore.models import TronAddress, TronAlert, TronSubscription, TronTransferEvent
 from botcore.tron.block_transfers import (
     APPROVE_METHOD_ID,
     iter_successful_contracts,
@@ -16,7 +16,11 @@ from botcore.tron.block_transfers import (
     parse_trc20_call,
 )
 from botcore.tron.normalization import normalize_permission_state
-from botcore.tron.notification_events import build_transfer_notifications, queue_notifications
+from botcore.tron.notification_events import (
+    build_transfer_notifications,
+    load_transfer_subscriptions,
+    queue_notifications,
+)
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable, get_tron_store
 from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, load_scan_cursor
@@ -109,7 +113,10 @@ def scan_blocks(
     store: TronRedisStore | None = None,
     on_block_committed: Callable[[int, int], None] | None = None,
 ) -> dict[str, int]:
-    """顺序扫到本次读取的已确认高度，逐块提交 Redis 结果和游标。"""
+    """事务外取块并读取配置，提交时复核游标。
+
+    失败后可能重新读取同一块。事件以交易哈希和合约索引去重，区块结果和游标原子提交。
+    """
     if store is None:
         store = get_tron_store()
     latest = provider.get_latest_block_number()
@@ -129,6 +136,19 @@ def scan_blocks(
         block = provider.get_block(number)
         events = parse_block_transfers(block, number, getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT))
         alerts = parse_block_alerts(block, number)
+        relevant_addresses = {alert["address_value"] for alert in alerts}
+        transfer_addresses = set()
+        for event in events:
+            addresses = (event["from_address"], event["to_address"])
+            relevant_addresses.update(addresses)
+            if event["block_timestamp"] is not None:
+                transfer_addresses.update(addresses)
+        # SQL 配置在 WATCH 前求值，同一次区块提交的乐观重试共用该快照。
+        monitored = eligible_addresses().in_bulk(sorted(relevant_addresses), field_name="address")
+        subscriptions = load_transfer_subscriptions([
+            address.pk for value, address in monitored.items() if value in transfer_addresses
+        ])
+        shop_receipts = match_shop_receipts(events)
 
         def commit(txn: TronRedisTransaction):
             current = txn.get("cursor", "mainnet")
@@ -137,7 +157,10 @@ def scan_blocks(
             if number != current["next_block"]:
                 return current, None
             updated_at = timezone.now().isoformat()
-            counts = _write_scanned_block(txn, events, alerts, updated_at)
+            counts = _write_scanned_block(
+                txn, events, alerts, updated_at, monitored=monitored, subscriptions=subscriptions,
+                shop_receipts=shop_receipts,
+            )
             updated = {"next_block": number + 1, "last_scanned_block": number, "updated_at": updated_at}
             txn.put("cursor", "mainnet", updated)
             return updated, counts
@@ -157,16 +180,10 @@ def scan_blocks(
 
 
 def _write_scanned_block(
-    txn: TronRedisTransaction, events: list[dict[str, Any]], alerts: list[dict[str, Any]], created_at: str,
+    txn: TronRedisTransaction, events: list[dict[str, Any]], alerts: list[dict[str, Any]], created_at: str, *,
+    monitored: dict[str, TronAddress], subscriptions: dict[str, list[TronSubscription]],
+    shop_receipts: set[tuple[str, int]],
 ) -> tuple[int, int, int]:
-    relevant_addresses = {alert["address_value"] for alert in alerts}
-    for event in events:
-        relevant_addresses.update((event["from_address"], event["to_address"]))
-    # 监控地址和订阅仍由 SQL 管理。扫块只读取配置，区块结果一起提交到 Redis。
-    monitored = eligible_addresses(TronAddress.objects.all()).in_bulk(
-        sorted(relevant_addresses), field_name="address",
-    )
-    shop_receipts = match_shop_receipts(events)
     matched = 0
     notifications = 0
     for event in events:
@@ -189,7 +206,7 @@ def _write_scanned_block(
             ids = prior_events["event_ids"] if prior_events else []
             txn.put("events_by_tx", tx_id, {"event_ids": [*ids, event_id]})
         if monitored_transfer:
-            notices = build_transfer_notifications(TronTransferEvent(id=event_id, **event))
+            notices = build_transfer_notifications(TronTransferEvent(id=event_id, **event), subscriptions)
             notifications += queue_notifications(txn, notices)
 
     created_alerts = 0

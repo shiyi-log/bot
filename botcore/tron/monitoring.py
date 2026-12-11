@@ -8,7 +8,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from botcore.models import TronAddress, TronAlert
+from botcore.models import TronAddress, TronAlert, TronSubscription
 from botcore.tron.notification_events import build_resource_notifications, queue_notifications
 from botcore.tron.persistence import reserve_sqlite_write
 from botcore.tron.providers import TronProvider, TronSnapshot
@@ -98,6 +98,12 @@ def _record_resources(
     store: TronRedisStore, current: TronAddress, resources: dict, sampled_at: datetime,
 ) -> bool:
     """先原子保存资源采样、变化及通知，保证 SQL 保存失败时也能安全重试。"""
+    subscriptions = []
+    if current.enabled:
+        subscriptions = list(TronSubscription.objects.filter(
+            address=current, resource_started_at__isnull=False,
+        ).only("resource_started_at", "energy_threshold", "bandwidth_threshold"))
+
     def record(redis_transaction) -> tuple[bool, int]:
         baseline = redis_transaction.get("resource_baselines", current.pk)
         if (
@@ -146,7 +152,7 @@ def _record_resources(
         if not current.enabled:
             return True, 0
         notices = build_resource_notifications(
-            alert, previous_sampled_at=previous_at, sampled_at=sampled_at,
+            alert, subscriptions, previous_sampled_at=previous_at, sampled_at=sampled_at,
         )
         return True, queue_notifications(redis_transaction, notices)
 

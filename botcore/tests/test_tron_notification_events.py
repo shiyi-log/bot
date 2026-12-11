@@ -1,8 +1,10 @@
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from django.test import TestCase
 
+from botcore.commerce.recharges import ShopReceivingAddress
 from botcore.models import (
     TelegramBot,
     TelegramUser,
@@ -82,6 +84,15 @@ class TronNotificationEventTests(TestCase):
             **fields,
         )
 
+    def atomic_replaying_without_sql(self, callback):
+        def run(txn):
+            with self.assertNumQueries(0):
+                # 模拟第一次提交冲突，只提交第二次运行的结果。
+                callback(deepcopy(txn))
+                return callback(txn)
+
+        return MemoryTronStore.atomic(self.store, run)
+
     def test_confirmed_mainnet_usdt_fans_out_per_address_and_respects_time_and_threshold(self):
         second_bot = TelegramBot.objects.create(name="Bot B", telegram_id=102, enabled=True)
         sender = TronAddress.objects.create(address=hex_to_address(SENDER_HEX), admin_managed=False)
@@ -124,6 +135,25 @@ class TronNotificationEventTests(TestCase):
         self.assertIn("支出 1 USDT", rows[expense.pk]["text"])
         self.assertFalse(TronTransferEvent.objects.exists())
         self.assertFalse(TronNotification.objects.exists())
+
+    def test_block_loads_address_subscription_and_shop_config_once_before_redis_retries(self):
+        subscription = self.subscribe(transfer_started_at=self.started_at, trx_threshold_sun=1_000_000)
+        ShopReceivingAddress.objects.create(bot=self.bot, telegram_bot_id=self.bot.telegram_id, address=self.address.address)
+        block = FakeTransferBlockProvider({**native_transfer(), "txID": "ab" * 32}, self.block_time)
+        block.block["transactions"].append({**native_transfer(), "txID": "cd" * 32})
+
+        with (
+            patch.object(self.store, "atomic", side_effect=self.atomic_replaying_without_sql),
+            self.assertNumQueries(3),
+        ):
+            result = scan_blocks(block, confirmations=0, batch_size=1, store=self.store)
+
+        self.assertEqual(result["matched"], 2)
+        self.assertEqual(result["notifications"], 2)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 101)
+        notifications = self.store.records("notifications")
+        self.assertEqual([notice["subscription_id"] for notice in notifications], [subscription.pk, subscription.pk])
+        self.assertCountEqual([notice["source_id"] for notice in notifications], [1, 2])
 
     def test_transfer_with_missing_block_time_does_not_notify(self):
         self.subscribe(transfer_started_at=self.started_at, trx_threshold_sun=1)
@@ -185,7 +215,8 @@ class TronNotificationEventTests(TestCase):
         self.assertEqual(self.store.records("notifications"), [])
 
         sampled_at = self.block_time + timedelta(minutes=1)
-        self.apply_resource_snapshot(changed, checked_at=sampled_at)
+        with patch.object(self.store, "atomic", side_effect=self.atomic_replaying_without_sql):
+            self.apply_resource_snapshot(changed, checked_at=sampled_at)
         self.apply_resource_snapshot(changed, checked_at=sampled_at + timedelta(minutes=1))
 
         notification, = self.store.records("notifications")

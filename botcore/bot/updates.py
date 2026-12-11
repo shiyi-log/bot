@@ -285,7 +285,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
                 rejected_status = exc.status_code
             else:
                 replies_sent += 1
-            # A crash between sendMessage and this write leaves its outcome unknown.
+            # Telegram 接收消息与本次写入之间若中断，只重发已保存的回复，业务操作由更新回执去重。
             if not owned.update(
                 pending_replies=pending[index:], send_lease_until=timezone.now() + REPLY_LEASE_DURATION,
             ):

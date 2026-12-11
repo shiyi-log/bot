@@ -11,6 +11,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  DEBUG: "0"
+  PYTHON_DOTENV_DISABLED: "1"
   ENABLE_TELEGRAM_NETWORK: "0"
   ENABLE_TELEGRAM_ACCOUNT_NETWORK: "0"
   ENABLE_TRON_NETWORK: "0"
@@ -35,6 +37,11 @@ jobs:
 
       - name: Install locked Python dependencies
         run: uv sync --locked
+
+      - name: Configure temporary Django keys
+        run: >-
+          uv run --no-sync python -c 'import secrets; print("SECRET_KEY=" + secrets.token_hex(32)); print("CONFIG_ENCRYPTION_KEY=" + secrets.token_hex(32))'
+          >> "$GITHUB_ENV"
 
       - name: Run Django tests
         run: uv run --no-sync python manage.py test botcore.tests

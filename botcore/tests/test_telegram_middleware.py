@@ -1,7 +1,7 @@
 from functools import partial
 from io import StringIO
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
 
@@ -13,6 +13,26 @@ from botcore.runtime_logging import write_runtime_event
 
 
 class TelegramUpdateMiddlewareTests(SimpleTestCase):
+    @patch("botcore.middleware.update.parse_button_callback", side_effect=ValueError("synthetic callback details"))
+    def test_callback_description_error_preserves_successful_update(self, parse_button_callback):
+        result = UpdateResult(user_id=7123, replies_sent=1)
+        terminal = Mock(return_value=result)
+        emit = Mock()
+        handler = build_update_pipeline(terminal, emit=emit)
+        update = {"callback_query": {
+            "from": {"id": 7123}, "message": {"chat": {"id": 7123, "type": "private"}},
+        }}
+        transport = Mock(spec=TelegramTransport)
+        bot = TelegramBot(id=3)
+
+        self.assertIs(handler(update, transport, bot=bot), result)
+
+        terminal.assert_called_once_with(update, transport, bot=bot)
+        parse_button_callback.assert_called_once_with(update)
+        emit.assert_called_once()
+        self.assertIn("点击按钮｜已发送 1 条回复", emit.call_args.args[2])
+        self.assertNotIn("synthetic callback details", emit.call_args.args[2])
+
     def test_sender_chat_logs_public_name_without_the_anonymous_user_or_message_contents(self):
         stdout = StringIO()
         result = UpdateResult(user_id=7123)

@@ -3,13 +3,18 @@ import hashlib
 
 from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 
 
 FERNET_PREFIX = "fernet:"
 
 
 def _fernet() -> Fernet:
-    source_key = getattr(settings, "CONFIG_ENCRYPTION_KEY", "") or settings.SECRET_KEY
+    source_key = getattr(settings, "CONFIG_ENCRYPTION_KEY", "")
+    if not source_key or not source_key.strip():
+        if not settings.DEBUG:
+            raise ImproperlyConfigured("DEBUG=0 时必须设置 CONFIG_ENCRYPTION_KEY。")
+        source_key = settings.SECRET_KEY
     digest = hashlib.sha256(str(source_key).encode()).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
 

@@ -150,6 +150,7 @@ def _finish(
 def _defer_bot(owned: QuerySet[PrivateSupportTask], task: PrivateSupportTask, delay: int) -> str:
     retry_at = timezone.now() + timedelta(seconds=delay)
     with transaction.atomic():
+        # 退还本次因机器人限流或凭据问题占用的任务尝试次数。
         updated = owned.update(next_attempt_at=retry_at, attempts=F("attempts") - 1)
         if not updated:
             return "skipped"
@@ -197,6 +198,7 @@ def _context(
     if task is None:
         return "skipped"
     if token is not None and task.bot.resolve_token() != token:
+        # 令牌已更换，退还旧令牌流程已占用的任务尝试次数。
         owned.filter(attempts__gt=0).update(attempts=F("attempts") - 1)
         return "deferred"
     if not _valid_destination(task) or (identity is not None and task.telegram_bot_id != identity):
