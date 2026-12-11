@@ -176,10 +176,11 @@ class TronGridProvider:
             if timeout <= 0:
                 raise TimeoutError("TRON address lookup timed out")
             key = keys[(start + offset) % len(keys)]
-            headers = {"TRON-PRO-API-KEY": key} if key else {}
-            if data is not None:
-                headers["Content-Type"] = "application/json"
+            headers = {"Content-Type": "application/json"} if data is not None else {}
             request = urllib.request.Request(url, data=data, headers=headers)
+            if key:
+                # 密钥只随初始请求发送，避免标准库复制到重定向请求。
+                request.add_unredirected_header("TRON-PRO-API-KEY", key)
             try:
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     return json.load(response)

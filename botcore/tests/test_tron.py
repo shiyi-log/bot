@@ -1,7 +1,8 @@
 import os
 import urllib.error
+import urllib.request
 from datetime import timedelta
-from io import StringIO
+from io import BytesIO, StringIO
 from unittest.mock import Mock, patch
 
 from django.contrib import admin
@@ -378,6 +379,29 @@ class TronProviderTests(SimpleTestCase):
             self.assertEqual(provider._post("/wallet/getnowblock", {}), {"ok": True})
 
         self.assertEqual(calls, [("GET", "first"), ("GET", "second"), ("POST", "second"), ("POST", "first")])
+
+    def test_api_key_is_sent_on_initial_request_and_omitted_on_redirects(self):
+        provider = TronGridProvider("https://tron-origin.example.test", "synthetic-redirect-test-key")
+        handler = urllib.request.HTTPRedirectHandler()
+        for method, fetch in (
+            ("GET", lambda: provider._get("/v1/accounts/T")),
+            ("POST", lambda: provider._post("/wallet/getnowblock", {})),
+        ):
+            with self.subTest(method=method), patch("urllib.request.urlopen", return_value=BytesIO(b"{}")) as open_url:
+                self.assertEqual(fetch(), {})
+                request = open_url.call_args.args[0]
+                self.assertEqual(request.get_method(), method)
+                self.assertEqual(request.get_header("Tron-pro-api-key"), "synthetic-redirect-test-key")
+
+                for target in (
+                    "https://redirected.example.test/read",
+                    "http://tron-origin.example.test/read",
+                    "https://tron-origin.example.test/read",
+                ):
+                    with self.subTest(target=target):
+                        redirected = handler.redirect_request(request, None, 302, "Found", {}, target)
+                        self.assertIsNotNone(redirected)
+                        self.assertFalse(redirected.has_header("Tron-pro-api-key"))
 
     def test_snapshot_extracts_usdt_from_trc20(self):
         provider = TronGridProvider("https://api.trongrid.io", "key")

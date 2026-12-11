@@ -34,6 +34,8 @@ Both TRON credential fields are write-only. `tron_api_key` replaces the stored v
 
 The response returns `tron_api_key_configured` and `tron_api_key_previews`, an ordered array with one masked value per effective key. The legacy `tron_api_key_preview` returns the first masked value or an empty string. `tron_api_key_source` is `stored`, `environment`, or `null` when no effective key is configured. The environment variable is a fallback until a database value takes precedence. Appending the first database key does not copy any environment keys to the database. Django requires `CONFIG_ENCRYPTION_KEY` at startup with `DEBUG=0` for encrypted Telegram credentials. The TRON provider reads its configured API key directly from the database or the designated environment variable.
 
+The TRON provider sends `TRON-PRO-API-KEY` on the initial request to the configured endpoint. Redirected requests omit this header. Set `tron_api_url` to the final API base URL when the destination requires an API key. HTTP 401 can still trigger a new request to the configured endpoint with the next key.
+
 ## Runtime Connections
 
 `GET /api/runtime-connections/` returns `database`, `redis`, `restart_required`, and a masked `csrf_token`. Each connection object contains `configured`, `source` (`environment`, `settings`, or `default`), and `editable`. These fields describe the saved configuration. `restart_required` compares it with the connections loaded by the current process. Responses disable caching and omit connection strings.
