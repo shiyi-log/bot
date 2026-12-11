@@ -24,6 +24,7 @@ from botcore.tron.scanner import scan_blocks
 
 LOG_COMPONENT = "botcore.tron"
 RETRY_SECONDS = 15
+IDLE_POLL_SECONDS = 3
 
 
 class Command(BaseCommand):
@@ -32,7 +33,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--once", action="store_true")
         parser.add_argument("--confirmations", type=int, default=20)
-        parser.add_argument("--batch-size", type=int, default=20)
+        parser.add_argument("--batch-size", type=int, help="Limit the number of blocks for --once.")
         parser.add_argument("--local-launcher", action="store_true", help=SUPPRESS)
 
     def _event(self, level: str, event: str, message: str, **fields: RuntimeLogValue) -> None:
@@ -78,6 +79,7 @@ class Command(BaseCommand):
                 signal.signal(signum, handler)
 
     def _run(self, options: dict, *, stop_event: threading.Event | None = None) -> None:
+        once = options["once"]
         provider = None
         announced = False
         warnings = RuntimeWarningLimiter()
@@ -85,7 +87,7 @@ class Command(BaseCommand):
             while stop_event is None or not stop_event.is_set():
                 if provider is None:
                     try:
-                        provider, settings = configure_tron_provider()
+                        provider, _ = configure_tron_provider()
                     except (TronConfigurationError, DatabaseError) as error:
                         message = str(error) if isinstance(error, TronConfigurationError) else "无法读取 TRON 配置。"
                         if stop_event is None:
@@ -99,23 +101,22 @@ class Command(BaseCommand):
                             )
                         stop_event.wait(RETRY_SECONDS)
                         continue
-                    interval = settings.tron_poll_interval or 30
                     if not announced:
                         self._event(
                             "INFO", "tron.scan_started", "TRON 扫块已启动。",
-                            interval_s=interval, confirmations=options["confirmations"],
-                            batch_size=options["batch_size"],
+                            confirmations=options["confirmations"],
                         )
                         announced = True
 
-                if not options["once"]:
+                if not once:
                     refresh_monitored_addresses()
                 if stop_event is not None and stop_event.is_set():
                     return
                 started = time.monotonic()
                 try:
                     result = scan_blocks(
-                        provider, confirmations=options["confirmations"], batch_size=options["batch_size"],
+                        provider, confirmations=options["confirmations"],
+                        batch_size=options["batch_size"] if once else None,
                         should_stop=stop_event.is_set if stop_event is not None else None,
                     )
                 except Exception as error:
@@ -124,7 +125,7 @@ class Command(BaseCommand):
                         raise CommandError(format_runtime_event(
                             LOG_COMPONENT, "ERROR", "tron.scan_failed", "TRON 扫块失败。", **fields,
                         )) from None
-                    if warnings.permits("batch"):
+                    if warnings.permits("scan"):
                         write_runtime_event(
                             self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_retry_scheduled",
                             "TRON 扫块失败，将重试。", retry_in_s=RETRY_SECONDS, **fields,
@@ -132,17 +133,20 @@ class Command(BaseCommand):
                     provider = None
                     stop_event.wait(RETRY_SECONDS)
                     continue
-                if result["scanned"] or options["verbosity"] >= 2 or options["once"]:
+                if result["scanned"] or options["verbosity"] >= 2 or once:
                     self._event(
-                        "INFO" if result["scanned"] or options["once"] else "DEBUG",
+                        "INFO" if result["scanned"] or once else "DEBUG",
                         "tron.scan_finished", "TRON 扫块完成。", duration_ms=elapsed_ms(started), **result,
                     )
-                if options["once"]:
+                if once:
                     return
+                # 扫完已知区块后立即读新高度。只有当前没有可扫区块才等待。
+                if result["scanned"]:
+                    continue
                 if stop_event is None:
-                    time.sleep(interval)
+                    time.sleep(IDLE_POLL_SECONDS)
                 else:
-                    stop_event.wait(interval)
+                    stop_event.wait(IDLE_POLL_SECONDS)
         finally:
             if announced:
                 self._event("INFO", "tron.scan_stopped", "TRON 扫块已停止。")

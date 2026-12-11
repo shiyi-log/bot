@@ -16,6 +16,9 @@ from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
 from botcore.tron.subscriptions import eligible_addresses
 
 
+_BEFORE_GENESIS = -1
+
+
 def _transaction_succeeded(tx: dict[str, Any]) -> bool:
     results = tx.get("ret") or []
     return bool(results) and all(str(item.get("contractRet", "")).upper() == "SUCCESS" for item in results)
@@ -103,18 +106,22 @@ def parse_block_alerts(block: dict[str, Any], block_number: int) -> list[dict[st
 
 
 def scan_blocks(
-    provider: TronBlockProvider, *, confirmations: int = 20, batch_size: int = 20,
+    provider: TronBlockProvider, *, confirmations: int = 20, batch_size: int | None = None,
     should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
-    """在写事务外取块，按游标提交结果，并在区块之间响应停止请求。"""
+    """顺序扫到本次读取的已确认高度，并逐块提交结果和游标。"""
     latest = provider.get_latest_block_number()
     target = latest - max(confirmations, 0)
-    cursor, _ = TronBlockCursor.objects.get_or_create(network="mainnet")
     result = {"latest": latest, "scanned": 0, "events": 0, "matched": 0, "alerts": 0, "notifications": 0}
-    while result["scanned"] < max(batch_size, 1):
+    if target < 0:
+        return result
+
+    cursor = _load_scan_cursor(target)
+    limit = None if batch_size is None else max(batch_size, 1)
+    while limit is None or result["scanned"] < limit:
         if should_stop is not None and should_stop():
             break
-        number = _next_scan_block(cursor, target)
+        number = cursor.next_block
         if number > target:
             break
         block = provider.get_block(number)
@@ -124,7 +131,7 @@ def scan_blocks(
         with scanner_process_lock(), transaction.atomic():
             reserve_sqlite_write(TronBlockCursor.objects.filter(pk=cursor.pk), "next_block")
             cursor = TronBlockCursor.objects.select_for_update().get(pk=cursor.pk)
-            if number != _next_scan_block(cursor, target):
+            if number != cursor.next_block:
                 continue
             matched, created_alerts, notifications = _write_scanned_block(events, alerts)
             cursor.last_scanned_block = number
@@ -138,8 +145,21 @@ def scan_blocks(
     return result
 
 
-def _next_scan_block(cursor: TronBlockCursor, target: int) -> int:
-    return cursor.next_block if cursor.next_block > 0 else max(0, target)
+def _load_scan_cursor(first_block: int) -> TronBlockCursor:
+    """先保存起扫高度，确保首次读块失败重试时沿用同一位置。"""
+    initial = {"next_block": first_block}
+    if first_block == 0:
+        # next_block 的默认值也是 0，用前一高度区分已选定的创世块与未初始化游标。
+        initial["last_scanned_block"] = _BEFORE_GENESIS
+    with scanner_process_lock():
+        cursor, created = TronBlockCursor.objects.get_or_create(network="mainnet", defaults=initial)
+        if not created and cursor.next_block <= 0 and cursor.last_scanned_block != _BEFORE_GENESIS:
+            # 在更新条件里重新检查游标，保留其他进程已经记录的进度。
+            TronBlockCursor.objects.filter(pk=cursor.pk, next_block__lte=0).exclude(
+                last_scanned_block=_BEFORE_GENESIS,
+            ).update(**initial, updated_at=timezone.now())
+            cursor.refresh_from_db()
+        return cursor
 
 
 def _write_scanned_block(events: list[dict[str, Any]], alerts: list[dict[str, Any]]) -> tuple[int, int, int]:
