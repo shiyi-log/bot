@@ -198,6 +198,7 @@ class TronRedisStore:
 
 @lru_cache(maxsize=8)
 def _open_store(url: str, prefix: str, require_initialized: bool) -> TronRedisStore:
+    """按连接地址、命名空间和初始化要求复用连接池。"""
     try:
         client = Redis.from_url(url, decode_responses=True, socket_connect_timeout=1, socket_timeout=2)
     except (RedisError, ValueError):

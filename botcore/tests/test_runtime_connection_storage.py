@@ -180,7 +180,12 @@ class RuntimeConnectionStorageTests(SimpleTestCase):
         )
         subprocess.run(
             [sys.executable, str(probe)],
-            env={"PYTHONPATH": str(project_root), "REDIS_URL": FALLBACK_REDIS},
+            env={
+                "PYTHONPATH": str(project_root),
+                "REDIS_URL": FALLBACK_REDIS,
+                "SECRET_KEY": "offline-runtime-settings-signing-fixture",
+                "CONFIG_ENCRYPTION_KEY": "offline-runtime-settings-encryption-fixture",
+            },
             check=True,
             timeout=10,
         )

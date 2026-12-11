@@ -9,6 +9,7 @@ import { useRouter } from 'vue-router';
 import { MessageSquareCode, Plus, RotateCw } from '@vben/icons';
 
 import {
+  Alert,
   Button,
   Card,
   Input,
@@ -44,6 +45,7 @@ const appliedKeyword = shallowRef('');
 const enabledFilter = shallowRef<'disabled' | 'enabled'>();
 const {
   cancelRefresh,
+  failure,
   items,
   load: loadData,
   loading,
@@ -62,8 +64,6 @@ const {
       { pageHandlesError: true, signal },
     ),
   {
-    onError: (error) =>
-      message.error(botApiErrorMessage(error, '加载机器人失败')),
     retainOnError: true,
   },
 );
@@ -243,7 +243,17 @@ useBotListAutoRefresh(refresh, cancelRefresh);
         </div>
       </div>
 
+      <Alert
+        v-if="failure"
+        class="mb-3"
+        :description="botApiErrorMessage(failure.cause, '请点击刷新重试。')"
+        message="加载机器人列表失败"
+        show-icon
+        type="error"
+      />
+
       <Table
+        v-if="!failure || items.length > 0"
         :columns="columns"
         :data-source="items"
         :loading="loading"

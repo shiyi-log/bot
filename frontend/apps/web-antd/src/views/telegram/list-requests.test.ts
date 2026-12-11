@@ -96,9 +96,35 @@ describe('Telegram list requests', () => {
     await pending;
     expect(list.items.value).toEqual(['saved']);
     expect(list.pagination.total).toBe(50);
+    expect(list.failure.value).toBeUndefined();
     expect(onError).not.toHaveBeenCalled();
     await list.refresh();
     expect(list.items.value).toEqual(['synced']);
+  });
+
+  it('只保留当前前台请求的错误并在成功后清除', async () => {
+    const stale = Promise.withResolvers<ReturnType<typeof page<string>>>();
+    const error = new Error('当前请求失败');
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce(page(['saved']))
+      .mockReturnValueOnce(stale.promise)
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(page(['recovered']));
+    const list = useLatestList<string>(query, { retainOnError: true });
+    await list.load();
+
+    const outdatedLoad = list.load();
+    await list.load();
+    stale.reject(new Error('过期请求失败'));
+    await outdatedLoad;
+
+    expect(list.failure.value?.cause).toBe(error);
+    expect(list.items.value).toEqual(['saved']);
+
+    await list.refresh();
+    expect(list.failure.value).toBeUndefined();
+    expect(list.items.value).toEqual(['recovered']);
   });
 
   it('aborts a background refresh when a newer foreground request starts', async () => {

@@ -235,7 +235,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         "BOT_SECRET_KEY": secrets.token_urlsafe(48),
         "BOT_ALLOWED_HOSTS": "",
         "BOT_SMOKE_RECORD": RECORD,
-        "CONFIG_ENCRYPTION_KEY": "",
+        "CONFIG_ENCRYPTION_KEY": secrets.token_urlsafe(48),
         "DJANGO_SUPERUSER_USERNAME": "smoke-admin",
         "DJANGO_SUPERUSER_EMAIL": "smoke@example.invalid",
         "DJANGO_SUPERUSER_PASSWORD": secrets.token_urlsafe(24),

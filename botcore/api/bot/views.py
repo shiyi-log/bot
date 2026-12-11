@@ -85,6 +85,7 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
         )
 
         data = TelegramBotSerializer(clone, context=self.get_serializer_context()).data
+        # TODO: 接入真实计费系统后，由计费服务提供计划与状态。
         data["billing"] = {
             "status": "reserved",
             "plan": billing_plan,

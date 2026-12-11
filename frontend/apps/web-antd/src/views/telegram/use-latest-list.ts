@@ -11,6 +11,7 @@ export function useLatestList<T>(
   ) => Promise<DrfPaginatedResponse<T>>,
   options: { onError?: (error: unknown) => void; retainOnError?: boolean } = {},
 ) {
+  const failure = shallowRef<{ cause: unknown }>();
   const items = shallowRef<T[]>([]);
   const loading = shallowRef(false);
   const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
@@ -26,6 +27,7 @@ export function useLatestList<T>(
   function clear() {
     cancelRefresh();
     latestRequest += 1;
+    failure.value = undefined;
     items.value = [];
     pagination.total = 0;
     loading.value = false;
@@ -43,12 +45,14 @@ export function useLatestList<T>(
         ? query(params, background.signal)
         : query(params));
       if (request === latestRequest && !background?.signal.aborted) {
+        failure.value = undefined;
         items.value = result.results;
         pagination.total = result.count;
       }
     } catch (error) {
       if (request === latestRequest && !background) {
         if (!options.retainOnError) clear();
+        failure.value = { cause: error };
         options.onError?.(error);
       }
     } finally {
@@ -70,5 +74,14 @@ export function useLatestList<T>(
     await requestPage(backgroundRefresh);
   }
 
-  return { cancelRefresh, clear, items, load, loading, pagination, refresh };
+  return {
+    cancelRefresh,
+    clear,
+    failure,
+    items,
+    load,
+    loading,
+    pagination,
+    refresh,
+  };
 }

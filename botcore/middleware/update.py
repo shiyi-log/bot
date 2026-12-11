@@ -110,7 +110,14 @@ def _processed_message_text(
     sender_chat = _object(message.get("sender_chat")) if not query else {}
     sender = sender_chat or _object((query or message).get("from"))
     sender_label = _sender_label(sender, result.user_id, as_chat=bool(sender_chat))
-    description = _describe_callback(update) if query else _describe_message(message, command)
+    if query:
+        try:
+            description = _describe_callback(update)
+        except Exception:
+            # 更新已经处理完成，日志描述失败时保留通用消息，避免影响轮询确认。
+            description = "点击按钮"
+    else:
+        description = _describe_message(message, command)
     reply_label = "欢迎消息" if command == "/start" else "回复"
     outcome = f"已发送 {result.replies_sent} 条{reply_label}" if result.replies_sent else "本次未发送回复"
     return f"{chat_label}｜发送者 {sender_label}｜{description}｜{outcome}｜耗时 {duration_ms} 毫秒。"

@@ -16,6 +16,8 @@ permissions:
   contents: read
 
 env:
+  DEBUG: "0"
+  PYTHON_DOTENV_DISABLED: "1"
   ENABLE_TELEGRAM_NETWORK: "0"
   ENABLE_TELEGRAM_ACCOUNT_NETWORK: "0"
   ENABLE_TRON_NETWORK: "0"
@@ -40,6 +42,11 @@ jobs:
       - name: Install locked Python dependencies
         run: uv sync --locked
 
+      - name: Configure temporary Django keys
+        run: >-
+          uv run --no-sync python -c 'import secrets; print("SECRET_KEY=" + secrets.token_hex(32)); print("CONFIG_ENCRYPTION_KEY=" + secrets.token_hex(32))'
+          >> "$GITHUB_ENV"
+
       - name: Run Django tests
         run: uv run --no-sync python manage.py test botcore.tests
 
@@ -49,7 +56,6 @@ jobs:
       - name: Test managed deployment
         env:
           PYTHONPATH: deployment
-          PYTHON_DOTENV_DISABLED: "1"
         run: uv run --no-sync python manage.py test deployment.tests
 
       - name: Run Django system checks
@@ -64,7 +70,6 @@ jobs:
     timeout-minutes: 15
     env:
       DATABASE_URL: mysql://bot:ci-bot-password@127.0.0.1:3306/bot
-      PYTHON_DOTENV_DISABLED: "1"
     services:
       mysql:
         image: mysql:8.4
@@ -95,6 +100,11 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y default-libmysqlclient-dev pkg-config
           uv sync --locked --extra mysql
+
+      - name: Configure temporary Django keys
+        run: >-
+          uv run --no-sync python -c 'import secrets; print("SECRET_KEY=" + secrets.token_hex(32)); print("CONFIG_ENCRYPTION_KEY=" + secrets.token_hex(32))'
+          >> "$GITHUB_ENV"
 
       - name: Grant access to the temporary Django test database
         env:

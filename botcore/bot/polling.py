@@ -134,7 +134,7 @@ class BotPolling:
                     phase = "poll"
                     started = time.monotonic()
                     updates = self._get_updates(transport, poller.bot.id, offset, timeout if ready else 0)
-                    # The successful request already acknowledged the previous offset.
+                    # 成功请求已确认上批的 offset，即使本批为空也可清除。逐条处理成功后再为下次请求推进。
                     offset = None
                     if stop_event.is_set():
                         return

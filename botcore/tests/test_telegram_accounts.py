@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
+from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, OperationalError, connection, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
@@ -67,13 +68,30 @@ class CryptoTests(TestCase):
         with self.settings(SECRET_KEY="fake-secret-one", CONFIG_ENCRYPTION_KEY="fake-other-config-key"):
             self.assertEqual(decrypt_text(encrypted), "")
 
-    def test_secret_key_is_used_when_config_encryption_key_is_missing(self):
-        with self.settings(SECRET_KEY="fake-fallback-secret", CONFIG_ENCRYPTION_KEY=None):
+    def test_secret_key_is_used_in_debug_when_config_encryption_key_is_missing(self):
+        with self.settings(DEBUG=True, SECRET_KEY="fake-fallback-secret", CONFIG_ENCRYPTION_KEY=None):
             encrypted = encrypt_text("fake-sensitive-value")
             self.assertEqual(decrypt_text(encrypted), "fake-sensitive-value")
 
-        with self.settings(SECRET_KEY="fake-other-secret", CONFIG_ENCRYPTION_KEY=None):
+        with self.settings(DEBUG=True, SECRET_KEY="fake-other-secret", CONFIG_ENCRYPTION_KEY=None):
             self.assertEqual(decrypt_text(encrypted), "")
+
+    def test_production_requires_a_config_encryption_key_for_encryption_and_decryption(self):
+        encrypted = encrypt_text("fake-sensitive-value")
+        for missing in (None, "", " \t "):
+            with self.subTest(missing=missing), self.settings(DEBUG=False, CONFIG_ENCRYPTION_KEY=missing):
+                with self.assertRaisesMessage(ImproperlyConfigured, "CONFIG_ENCRYPTION_KEY"):
+                    encrypt_text("fake-sensitive-value")
+                with self.assertRaisesMessage(ImproperlyConfigured, "CONFIG_ENCRYPTION_KEY"):
+                    decrypt_text(encrypted)
+
+    def test_legacy_ciphertext_uses_the_exact_previous_secret_as_config_encryption_key(self):
+        legacy_key = "  fake-fallback-secret  "
+        with self.settings(DEBUG=True, SECRET_KEY=legacy_key, CONFIG_ENCRYPTION_KEY=None):
+            encrypted = encrypt_text("fake-sensitive-value")
+
+        with self.settings(DEBUG=False, SECRET_KEY="fake-rotated-secret", CONFIG_ENCRYPTION_KEY=legacy_key):
+            self.assertEqual(decrypt_text(encrypted), "fake-sensitive-value")
 
 
 @override_settings(SECRET_KEY="fake-test-secret", CONFIG_ENCRYPTION_KEY="fake-config-key")
