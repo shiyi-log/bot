@@ -7,7 +7,7 @@ from django.urls import reverse
 
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
-from botcore.models import TelegramBot, TelegramUser, TronAddress, TronTransferEvent
+from botcore.models import TelegramBot, TelegramUser, TronTransferEvent
 from botcore.tron.addresses import hex_to_address
 
 
@@ -114,9 +114,8 @@ class CommerceAdminTests(TestCase):
         self.client.force_login(self.operator)
         endpoint = reverse("admin:botcore_shopreceivingaddress_add")
         payload = {"enabled": "on", "bot": self.bot.pk, "telegram_bot_id": 10001, "address": RECIPIENT}
-        self.assertEqual(self.client.post(endpoint, payload).status_code, 200)
+        self.assertEqual(self.client.post(endpoint, {**payload, "address": "T-invalid"}).status_code, 200)
         self.assertFalse(ShopReceivingAddress.objects.exists())
-        TronAddress.objects.create(address=RECIPIENT, enabled=True)
         self.assertEqual(self.client.post(endpoint, {**payload, "telegram_bot_id": 10002}).status_code, 200)
         self.assertFalse(ShopReceivingAddress.objects.exists())
         self.assertEqual(self.client.post(endpoint, payload).status_code, 302)

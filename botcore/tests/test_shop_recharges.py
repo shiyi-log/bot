@@ -1,6 +1,8 @@
+from io import StringIO
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -15,12 +17,13 @@ from botcore.commerce.recharges import (
     submit_recharge,
 )
 from botcore.commerce.services import ShopOwner, shop_summary
-from botcore.models import TelegramBot, TelegramUser, TronAddress, TronTransferEvent
+from botcore.models import TelegramBot, TelegramUser, TronAddress, TronBlockCursor, TronNotification, TronTransferEvent
 from botcore.tests.test_tron_notification_events import (
     RECIPIENT_HEX,
     SENDER_HEX,
     FakeTransferBlockProvider,
     native_transfer,
+    usdt_transfer,
 )
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.scanner import scan_blocks
@@ -35,9 +38,9 @@ class ShopRechargeTests(TestCase):
         self.other = TelegramUser.objects.create(telegram_id=202)
         self.owner = ShopOwner(self.bot.pk, 101, 201)
         self.other_owner = ShopOwner(self.bot.pk, 101, 202)
-        self.address = TronAddress.objects.create(address=hex_to_address(RECIPIENT_HEX))
+        self.address = hex_to_address(RECIPIENT_HEX)
         self.receiving = ShopReceivingAddress.objects.create(
-            bot=self.bot, telegram_bot_id=101, address=self.address.address,
+            bot=self.bot, telegram_bot_id=101, address=self.address,
         )
         self.admin = get_user_model().objects.create_superuser(username="shop-reviewer")
 
@@ -46,6 +49,32 @@ class ShopRechargeTests(TestCase):
         transfer["txID"] = self.txid.upper()
         scan_blocks(FakeTransferBlockProvider(transfer, None), confirmations=20, batch_size=1)
         return TronTransferEvent.objects.get()
+
+    def test_scan_command_keeps_typed_incoming_receipts_without_address_subscription(self):
+        trx = {**native_transfer(), "txID": self.txid.upper()}
+        usdt = {**usdt_transfer(), "txID": "b1" * 32}
+        outgoing = {**native_transfer(SENDER_HEX), "txID": "c2" * 32}
+        outgoing["raw_data"]["contract"][0]["parameter"]["value"]["owner_address"] = RECIPIENT_HEX
+        self_transfer = {**native_transfer(), "txID": "d3" * 32}
+        self_transfer["raw_data"]["contract"][0]["parameter"]["value"]["owner_address"] = RECIPIENT_HEX
+        provider = FakeTransferBlockProvider(trx, None)
+        provider.block["transactions"] = [trx, usdt, outgoing, self_transfer]
+
+        with patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider", return_value=(provider, None)):
+            call_command("scan_tron_blocks", "--once", stdout=StringIO())
+            self.assertEqual(TronBlockCursor.objects.get().next_block, 81)
+            TronBlockCursor.objects.update(next_block=80)
+            call_command("scan_tron_blocks", "--once", stdout=StringIO())
+
+        self.assertFalse(TronAddress.objects.exists())
+        self.assertFalse(TronNotification.objects.exists())
+        self.assertCountEqual(TronTransferEvent.objects.values_list("currency", "to_address", "amount_sun"), [
+            ("TRX", self.address, 1_000_000), ("USDT", self.address, 1_000_000),
+        ])
+        request = submit_recharge(self.owner, tx_id=usdt["txID"])
+        self.assertEqual(shop_summary(self.owner).usdt_balance_sun, 0)
+        approved = confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        self.assertEqual(approved.currency, "USDT")
 
     def test_scanner_observation_requires_review_and_only_credits_one_claim(self):
         first = submit_recharge(self.owner, tx_id=self.txid.upper())
@@ -85,7 +114,7 @@ class ShopRechargeTests(TestCase):
         with self.assertRaisesRegex(RechargeError, "无法匹配"):
             confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
         TronTransferEvent.objects.filter(pk=event.pk).update(
-            to_address=self.address.address, currency="USDT", contract_address=hex_to_address(SENDER_HEX),
+            to_address=self.address, currency="USDT", contract_address=hex_to_address(SENDER_HEX),
         )
         with self.assertRaisesRegex(RechargeError, "无法匹配"):
             confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
@@ -110,13 +139,29 @@ class ShopRechargeTests(TestCase):
         self.assertTrue(TelegramBot.objects.filter(pk=self.bot.pk).exists())
         self.assertEqual(shop_summary(self.owner).trx_balance_sun, 1_000_000)
 
-    def test_disabled_tron_monitor_closes_new_claims_without_losing_open_claim(self):
+    def test_disabled_shop_address_keeps_only_its_pending_exact_receipt(self):
         request = submit_recharge(self.owner, tx_id=self.txid)
-        event = self.observe_transfer()
-        TronAddress.objects.filter(pk=self.address.pk).update(enabled=False)
+        ShopReceivingAddress.objects.filter(pk=self.receiving.pk).update(enabled=False)
         with self.assertRaisesRegex(RechargeError, "尚未开放"):
             submit_recharge(self.owner, tx_id="b1" * 32)
         self.assertEqual(submit_recharge(self.owner, tx_id=self.txid).pk, request.pk)
+
+        transfer = {**native_transfer(), "txID": self.txid.upper()}
+        wrong_id = {**native_transfer(), "txID": "b1" * 32}
+        wrong_address = {**native_transfer("41" + "00" * 19 + "02"), "txID": self.txid.upper()}
+        transfer["raw_data"]["contract"] += wrong_address["raw_data"]["contract"]
+        provider = FakeTransferBlockProvider(transfer, None)
+        provider.block["transactions"].append(wrong_id)
+        TronBlockCursor.objects.create(next_block=80, last_scanned_block=79)
+        with patch.object(TronBlockCursor, "save", side_effect=RuntimeError("cursor save failed")):
+            with self.assertRaisesRegex(RuntimeError, "cursor save failed"):
+                scan_blocks(provider, confirmations=20, batch_size=1)
+        self.assertFalse(TronTransferEvent.objects.exists())
+        self.assertEqual(TronBlockCursor.objects.get().next_block, 80)
+        scan_blocks(provider, confirmations=20, batch_size=1)
+        event = TronTransferEvent.objects.get()
+        self.assertEqual(event.event_index, 0)
+        self.assertEqual(event.to_address, self.address)
         credited = confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
         self.assertEqual(credited.event_id, event.pk)
 

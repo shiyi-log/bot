@@ -12,6 +12,7 @@ from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.html import format_html
 
+from botcore.commerce.chain_receipts import is_shop_receipt
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.recharges import (
     RechargeError,
@@ -154,7 +155,7 @@ class ReceivingAddressForm(forms.ModelForm):
     class Meta:
         model = ShopReceivingAddress
         fields = "__all__"
-        help_texts = {"address": "请先在 TRON 地址管理中登记并启用该地址。"}
+        help_texts = {"address": "启用后，TRON 扫块器将匹配发往此地址的商城入账。"}
 
     def clean(self):
         cleaned = super().clean()
@@ -192,7 +193,9 @@ class RechargeApprovalForm(forms.Form):
                 f"{format_sun(event.amount_sun)} {event.currency}，"
                 f"{event.from_address} → {event.to_address}",
             )
-            for event in events
+            for event in events if is_shop_receipt(
+                event.currency, event.contract_address, event.amount_sun, event.from_address, event.to_address,
+            )
         ]
         self.fields["event_index"].choices = [("", "请选择已核验的事件"), *choices]
         self.has_events = bool(choices)

@@ -37,14 +37,8 @@ class ShopReceivingAddress(models.Model):
         ]
 
     def clean(self):
-        from botcore.models import TronAddress
-
-        if not is_valid_tron_address(self.address):
+        if not isinstance(self.address, str) or not is_valid_tron_address(self.address):
             raise ValidationError({"address": "请输入有效的 TRON 主网地址。"})
-        if self.enabled and not TronAddress.objects.filter(
-            address=self.address, admin_managed=True, enabled=True,
-        ).exists():
-            raise ValidationError({"address": "请先在运行后台添加并启用该监控地址。"})
 
 
 class ShopRechargeRequest(models.Model):
@@ -94,12 +88,8 @@ def list_recharges(owner: "ShopOwner", *, limit: int = 10, offset: int = 0):
 
 def get_receiving_address(owner: "ShopOwner") -> str | None:
     """返回此机器人身份当前开放的收款地址。"""
-    from botcore.models import TronAddress
-
-    monitored_addresses = TronAddress.objects.filter(admin_managed=True, enabled=True).values("address")
     return ShopReceivingAddress.objects.filter(
-        bot_id=owner.bot_id, telegram_bot_id=owner.telegram_bot_id,
-        enabled=True, address__in=monitored_addresses,
+        bot_id=owner.bot_id, telegram_bot_id=owner.telegram_bot_id, enabled=True,
     ).values_list("address", flat=True).first()
 
 
@@ -135,9 +125,9 @@ def _review_target(recharge_id: int, reviewed_by) -> ShopRechargeRequest:
 
 @transaction.atomic
 def confirm_recharge(recharge_id: int, *, event_index: int, reviewed_by, verified: bool) -> ShopRechargeRequest:
+    from botcore.commerce.chain_receipts import is_shop_receipt
     from botcore.commerce.services import ShopError, ShopOwner, credit_balance
     from botcore.models import TronTransferEvent
-    from botcore.tron.providers import DEFAULT_USDT_CONTRACT
 
     if verified is not True:
         raise RechargeError("请先核验链上实际到账及申请人归属。")
@@ -157,11 +147,10 @@ def confirm_recharge(recharge_id: int, *, event_index: int, reviewed_by, verifie
     if len(candidates) != 1:
         raise RechargeError("未找到唯一的扫块事件，请核对哈希和事件索引。")
     event = candidates[0]
-    if (
-        event.to_address != recharge.receiving_address or event.from_address == event.to_address
-        or event.amount_sun <= 0
-        or (event.currency, event.contract_address) not in {("TRX", ""), ("USDT", DEFAULT_USDT_CONTRACT)}
-    ):
+    valid_receipt = is_shop_receipt(
+        event.currency, event.contract_address, event.amount_sun, event.from_address, event.to_address,
+    )
+    if event.to_address != recharge.receiving_address or not valid_receipt:
         raise RechargeError("扫块事件的收款地址、来源、币种或金额无法匹配。")
     if ShopRechargeRequest.objects.filter(event=event).exists():
         raise RechargeError("该转账事件已用于入账。")

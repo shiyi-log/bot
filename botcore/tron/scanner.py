@@ -1,4 +1,4 @@
-"""Scan confirmed TRON blocks and persist observed events and cursor progress."""
+"""扫描已确认的 TRON 区块，保存观察事件与游标。"""
 
 from collections.abc import Callable
 from datetime import datetime
@@ -7,8 +7,15 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
+from botcore.commerce.chain_receipts import match_shop_receipts
 from botcore.models import TronAddress, TronAlert, TronBlockCursor, TronTransferEvent
-from botcore.tron.addresses import hex_to_address
+from botcore.tron.block_transfers import (
+    APPROVE_METHOD_ID,
+    iter_successful_contracts,
+    parse_hex_address,
+    parse_transfer_contract,
+    parse_trc20_call,
+)
 from botcore.tron.normalization import normalize_permission_state
 from botcore.tron.notification_events import enqueue_transfer_notifications
 from botcore.tron.persistence import reserve_sqlite_write, scanner_process_lock
@@ -19,90 +26,84 @@ from botcore.tron.subscriptions import eligible_addresses
 _BEFORE_GENESIS = -1
 
 
-def _transaction_succeeded(tx: dict[str, Any]) -> bool:
-    results = tx.get("ret") or []
-    return bool(results) and all(str(item.get("contractRet", "")).upper() == "SUCCESS" for item in results)
-
-
-def parse_block_transfers(block: dict[str, Any], block_number: int, usdt_contract: str = DEFAULT_USDT_CONTRACT) -> list[dict[str, Any]]:
+def _block_timestamp(block: dict[str, Any]) -> datetime | None:
     timestamp = ((block.get("block_header") or {}).get("raw_data") or {}).get("timestamp")
-    block_time = datetime.fromtimestamp(int(timestamp) / 1000, tz=timezone.get_current_timezone()) if timestamp else None
+    return datetime.fromtimestamp(int(timestamp) / 1000, tz=timezone.get_current_timezone()) if timestamp else None
+
+
+def parse_block_transfers(
+    block: dict[str, Any], block_number: int, usdt_contract: str = DEFAULT_USDT_CONTRACT,
+) -> list[dict[str, Any]]:
+    block_time = _block_timestamp(block)
     events = []
-    for tx in block.get("transactions") or []:
-        if not _transaction_succeeded(tx):
-            continue
-        tx_id = str(tx.get("txID", ""))
-        for index, contract in enumerate(((tx.get("raw_data") or {}).get("contract") or [])):
-            value = contract.get("parameter", {}).get("value", {})
-            if contract.get("type") == "TransferContract":
-                from_address = hex_to_address(str(value.get("owner_address", "")))
-                to_address = hex_to_address(str(value.get("to_address", "")))
-                if from_address and to_address:
-                    events.append({"block_number": block_number, "block_timestamp": block_time, "tx_id": tx_id, "event_index": index, "currency": "TRX", "contract_address": "", "from_address": from_address, "to_address": to_address, "amount_sun": int(value.get("amount", 0) or 0)})
-            elif contract.get("type") == "TriggerSmartContract":
-                data = str(value.get("data", ""))
-                contract_address = hex_to_address(str(value.get("contract_address", "")))
-                if data.lower().startswith("a9059cbb") and len(data) >= 136 and contract_address.lower() == usdt_contract.lower():
-                    to_address = hex_to_address(data[32:72])
-                    amount = int(data[72:136], 16)
-                    from_address = hex_to_address(str(value.get("owner_address", "")))
-                    if from_address and to_address:
-                        events.append({"block_number": block_number, "block_timestamp": block_time, "tx_id": tx_id, "event_index": index, "currency": "USDT", "contract_address": contract_address, "from_address": from_address, "to_address": to_address, "amount_sun": amount})
+    for tx_id, event_index, contract_type, value in iter_successful_contracts(block):
+        transfer = parse_transfer_contract(contract_type, value, usdt_contract)
+        if transfer is not None:
+            events.append({
+                "block_number": block_number,
+                "block_timestamp": block_time,
+                "tx_id": tx_id,
+                "event_index": event_index,
+                **transfer,
+            })
     return events
 
 
 def parse_block_alerts(block: dict[str, Any], block_number: int) -> list[dict[str, Any]]:
-    timestamp = ((block.get("block_header") or {}).get("raw_data") or {}).get("timestamp")
-    block_time = datetime.fromtimestamp(int(timestamp) / 1000, tz=timezone.get_current_timezone()) if timestamp else None
+    block_time = _block_timestamp(block)
     alerts: list[dict[str, Any]] = []
-    for tx in block.get("transactions") or []:
-        if not _transaction_succeeded(tx):
+    for tx_id, event_index, contract_type, value in iter_successful_contracts(block):
+        if contract_type not in {"TriggerSmartContract", "AccountPermissionUpdateContract"}:
             continue
-        tx_id = str(tx.get("txID", ""))
-        for index, contract in enumerate(((tx.get("raw_data") or {}).get("contract") or [])):
-            value = contract.get("parameter", {}).get("value", {})
-            contract_type = contract.get("type")
-            if contract_type == "TriggerSmartContract":
-                data = str(value.get("data", ""))
-                if not data.lower().startswith("095ea7b3") or len(data) < 136:
-                    continue
-                owner_address = hex_to_address(str(value.get("owner_address", "")))
-                spender_address = hex_to_address(data[32:72])
-                contract_address = hex_to_address(str(value.get("contract_address", "")))
-                if not owner_address or not spender_address or not contract_address:
-                    continue
-                alerts.append(
-                    {
-                        "alert_type": TronAlert.Type.AUTHORIZATION_CHANGED,
-                        "address_value": owner_address,
-                        "block_number": block_number,
-                        "block_timestamp": block_time,
-                        "tx_id": tx_id,
-                        "event_index": index,
-                        "current_value": {
-                            "contract_address": contract_address,
-                            "owner_address": owner_address,
-                            "spender_address": spender_address,
-                            "amount_raw": str(int(data[72:136], 16)),
-                        },
-                    }
-                )
-            elif contract_type == "AccountPermissionUpdateContract":
-                owner_address = hex_to_address(str(value.get("owner_address", "")))
-                if not owner_address:
-                    continue
-                alerts.append(
-                    {
-                        "alert_type": TronAlert.Type.PERMISSION_CHANGED,
-                        "address_value": owner_address,
-                        "block_number": block_number,
-                        "block_timestamp": block_time,
-                        "tx_id": tx_id,
-                        "event_index": index,
-                        "current_value": normalize_permission_state(value),
-                    }
-                )
+        owner_address = parse_hex_address(value.get("owner_address"))
+        if not owner_address:
+            continue
+        if contract_type == "TriggerSmartContract":
+            contract_address = parse_hex_address(value.get("contract_address"))
+            call = parse_trc20_call(value.get("data"), APPROVE_METHOD_ID)
+            if call is None or not contract_address:
+                continue
+            spender_address, amount = call
+            alert_type = TronAlert.Type.AUTHORIZATION_CHANGED
+            state = {
+                "contract_address": contract_address,
+                "owner_address": owner_address,
+                "spender_address": spender_address,
+                "amount_raw": str(amount),
+            }
+        else:
+            alert_type = TronAlert.Type.PERMISSION_CHANGED
+            state = _permission_update_state(value)
+            if state is None:
+                continue
+        alerts.append({
+            "alert_type": alert_type,
+            "address_value": owner_address,
+            "block_number": block_number,
+            "block_timestamp": block_time,
+            "tx_id": tx_id,
+            "event_index": event_index,
+            "current_value": state,
+        })
     return alerts
+
+
+def _permission_update_state(value: dict[str, Any]) -> dict[str, Any] | None:
+    actives = value.get("actives")
+    if actives is not None and not isinstance(actives, list):
+        return None
+    for permission in [value.get("owner"), value.get("witness"), *(actives or [])]:
+        if permission is None:
+            continue
+        if not isinstance(permission, dict):
+            return None
+        keys = permission.get("keys")
+        if keys is not None and (not isinstance(keys, list) or any(not isinstance(key, dict) for key in keys)):
+            return None
+    try:
+        return normalize_permission_state(value)
+    except OverflowError:
+        return None
 
 
 def scan_blocks(
@@ -169,17 +170,19 @@ def _write_scanned_block(events: list[dict[str, Any]], alerts: list[dict[str, An
     monitored = eligible_addresses(TronAddress.objects.select_for_update().order_by("pk")).in_bulk(
         sorted(relevant_addresses), field_name="address",
     )
+    shop_receipts = match_shop_receipts(events)
     matched = 0
     notifications = 0
     for event in events:
-        if event["from_address"] not in monitored and event["to_address"] not in monitored:
+        monitored_transfer = event["from_address"] in monitored or event["to_address"] in monitored
+        if not monitored_transfer and (event["tx_id"], event["event_index"]) not in shop_receipts:
             continue
         stored, created = TronTransferEvent.objects.get_or_create(
             tx_id=event["tx_id"],
             event_index=event["event_index"],
             defaults=event,
         )
-        if created:
+        if created and monitored_transfer:
             notifications += enqueue_transfer_notifications(stored)
         matched += 1
 
