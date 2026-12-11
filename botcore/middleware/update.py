@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections.abc import Sequence
@@ -39,6 +40,24 @@ SUBSCRIPTION_LABELS = {
 }
 PUBLIC_USERNAME = re.compile(r"[A-Za-z0-9_]{1,64}")
 TOKEN_LIKE = re.compile(r"[0-9]{5,19}\s*:\s*[A-Za-z0-9_-]{20,}")
+LABELED_CREDENTIAL = re.compile(
+    r"""(?P<label>
+        (?<!\w)(?:[a-z0-9]+[_-])*
+        (?:api[ _-]?(?:key|hash)|token|password|passwd|secret(?:[ _-]?key)?|private[ _-]?key|
+           encryption[ _-]?key|string[ _-]?session|session(?:[ _-]?(?:id|string))?|
+           authorization|redis[_-]url|database[_-]url)
+        ["']?\s*[:：=]\s*(?:(?:bearer|basic)[ \t]+)?
+        | (?:密码|验证码|私钥|密钥|令牌)[ \t]*(?:[:：=]|是)[ \t]*
+        | \bbearer[ \t]+
+    )(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;，；&]+)""",
+    re.IGNORECASE | re.VERBOSE,
+)
+CREDENTIAL_URI = re.compile(r"(?P<scheme>\b(?:https?|rediss?|postgres(?:ql)?)://)[^/?#@\s]+@", re.IGNORECASE)
+KEY_LIKE = re.compile(
+    r"(?<![\w-])(?:0x)?[0-9a-f]{64}(?![\w-])|"
+    r"(?<![\w-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-])",
+    re.IGNORECASE,
+)
 
 
 def _object(value: Any) -> dict[str, Any]:
@@ -93,7 +112,19 @@ def _describe_message(message: dict[str, Any], command: str | None) -> str:
             return "命令 /cancel（取消操作）"
         if is_valid_tron_address(text):
             return "TRON 地址消息"
-    return next((label for key, label in MESSAGE_LABELS.items() if key in message), "服务消息")
+    message_type = next((key for key in MESSAGE_LABELS if key in message), "")
+    label = MESSAGE_LABELS.get(message_type, "服务消息")
+    if (
+        message_type == "text" and isinstance(raw_text, str) and not raw_text.lstrip().startswith("/")
+        and not message.get("has_protected_content") and not _object(message.get("chat")).get("has_protected_content")
+    ):
+        # 保留原文中的空白和标点，先遮盖凭据，再转义换行和引号。
+        redacted = LABELED_CREDENTIAL.sub(r"\g<label>[已隐藏]", raw_text)
+        redacted = CREDENTIAL_URI.sub(r"\g<scheme>[已隐藏]@", redacted)
+        redacted = TOKEN_LIKE.sub("[已隐藏]", redacted)
+        redacted = KEY_LIKE.sub("[已隐藏]", redacted)
+        return f"{label}｜正文 {json.dumps(redacted, ensure_ascii=False)}"
+    return label
 
 
 def _processed_message_text(

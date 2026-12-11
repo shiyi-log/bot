@@ -13,6 +13,54 @@ from botcore.runtime_logging import write_runtime_event
 
 
 class TelegramUpdateMiddlewareTests(SimpleTestCase):
+    def test_text_log_redacts_credential_patterns_and_keeps_the_event_on_one_line(self):
+        stdout = StringIO()
+        handler = build_update_pipeline(
+            Mock(return_value=UpdateResult(user_id=7123)), emit=partial(write_runtime_event, stdout, "telegram"),
+        )
+        bot_token = "123456:fake-bot-credential-for-logs"
+        api_key = "fake-tron-key-in-text"
+        password = "synthetic password with spaces"
+        private_key = "0a" * 32
+        api_key_uuid = "00000000-0000-4000-8000-000000000000"
+        redis_password = "synthetic-redis-password"
+        session_id = "synthetic-session-value"
+        update = {"message": {
+            "from": {"id": 7123}, "chat": {"id": 7123, "type": "private"},
+            "text": (
+                f"普通内容\n第二行\u2028控制符\x1b。\n{bot_token}\n"
+                f'API_KEY={api_key}\npassword: "{password}"\n{private_key}\n{api_key_uuid}\n'
+                f"redis://:{redis_password}@localhost:6379/0\nCookie: sessionid={session_id}"
+            ),
+        }}
+
+        handler(update, Mock(spec=TelegramTransport), bot=TelegramBot(id=3))
+
+        line, = stdout.getvalue().splitlines()
+        self.assertIn(r'｜正文 "普通内容\n第二行\u2028控制符\u001b。', line)
+        self.assertIn("API_KEY=[已隐藏]", line)
+        self.assertIn("password: [已隐藏]", line)
+        self.assertIn("redis://[已隐藏]@localhost:6379/0", line)
+        self.assertIn("sessionid=[已隐藏]", line)
+        self.assertEqual(line.count("[已隐藏]"), 7)
+        for value in (bot_token, api_key, password, private_key, api_key_uuid, redis_password, session_id):
+            self.assertNotIn(value, line)
+
+    def test_protected_text_is_described_without_a_body(self):
+        emit = Mock()
+        handler = build_update_pipeline(Mock(return_value=UpdateResult(user_id=7123)), emit=emit)
+        transport = Mock(spec=TelegramTransport)
+        bot = TelegramBot(id=3)
+        chat = {"id": 7123, "type": "private"}
+        for protected in ({"has_protected_content": True}, {"chat": {**chat, "has_protected_content": True}}):
+            with self.subTest(protected=protected):
+                update = {"message": {"from": {"id": 7123}, "chat": chat, "text": "受保护的文本", **protected}}
+                handler(update, transport, bot=bot)
+                summary = emit.call_args.args[2]
+                self.assertIn("文字消息", summary)
+                self.assertNotIn("正文", summary)
+                self.assertNotIn("受保护的文本", summary)
+
     def test_sender_chat_logs_public_name_without_the_anonymous_user_or_message_contents(self):
         stdout = StringIO()
         result = UpdateResult(user_id=7123)

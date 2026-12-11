@@ -140,9 +140,13 @@ class FailClosedCommandTests(TestCase):
         sender = {"id": 9007199254740993, "first_name": "示例\n用户", "last_name": "测试", "username": "sample_user"}
         private_chat = {"id": sender["id"], "type": "private"}
         chat = {"id": -353533506, "type": "supergroup", "title": "private-chat-title"}
+        transport_class.return_value.telegram_bot_id = 5421
         transport_class.return_value.get_updates.return_value = [
             {"message": {"from": sender, "chat": private_chat, "text": "/START@private-bot-username"}},
             {"message": {"from": sender, "chat": chat, "text": "/private-message-text"}},
+            {"update_id": 12, "message": {
+                "message_id": 42, "from": sender, "chat": private_chat, "text": '你好，想查一下订单\n第二行有"引号"。',
+            }},
             {"message": {"from": sender, "chat": chat, "photo": [{"file_id": "private-photo"}], "caption": "private-caption"}},
             {"update_id": 13, "callback_query": {
                 "id": "private-callback-id", "from": sender, "data": callback_data,
@@ -161,16 +165,17 @@ class FailClosedCommandTests(TestCase):
         )
         self.assertIn(f"bot.message_processed bot_id={bot.pk} command=null replies_sent=0", logs)
         events = [line for line in logs.splitlines() if "bot.message_processed" in line]
-        self.assertEqual(len(events), 4)
+        self.assertEqual(len(events), 5)
         self.assertRegex(
             events[0], r"私聊｜发送者 「示例 用户 测试」（@sample_user，用户 ID 9007199254740993）"
             r"｜命令 /start（开始会话）｜已发送 1 条欢迎消息｜耗时 \d+ 毫秒。",
         )
         self.assertIn("超级群组｜发送者 「示例 用户 测试」", events[1])
         self.assertIn("｜文字消息｜本次未发送回复", events[1])
-        self.assertIn("｜图片消息｜本次未发送回复", events[2])
-        self.assertIn("｜点击「转账监听」按钮｜已发送 1 条回复", events[3])
-        self.assertEqual(transport_class.return_value.send_message.call_count, 2)
+        self.assertIn(r'｜文字消息｜正文 "你好，想查一下订单\n第二行有\"引号\"。"｜已发送 1 条回复', events[2])
+        self.assertIn("｜图片消息｜本次未发送回复", events[3])
+        self.assertIn("｜点击「转账监听」按钮｜已发送 1 条回复", events[4])
+        self.assertEqual(transport_class.return_value.send_message.call_count, 3)
         for private_value in (
             token, bot.name, "private-bot-username", "private-message-text",
             str(chat["id"]), chat["title"], "private-photo", "private-caption",
