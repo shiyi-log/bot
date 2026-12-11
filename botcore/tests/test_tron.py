@@ -430,6 +430,111 @@ class TronProviderTests(SimpleTestCase):
 
 
 class TronBlockScannerTests(TransactionTestCase):
+    def test_scan_drains_confirmed_range_in_order_without_a_default_limit(self):
+        requested_blocks = []
+
+        class FakeBlockProvider:
+            def get_latest_block_number(self):
+                return 132
+
+            def get_block(self, number):
+                requested_blocks.append(number)
+                return {"transactions": []}
+
+        cursor = TronBlockCursor.objects.create(next_block=100, last_scanned_block=99)
+        result = scan_blocks(FakeBlockProvider(), confirmations=2)
+
+        cursor.refresh_from_db()
+        self.assertEqual(result["latest"], 132)
+        self.assertEqual(result["scanned"], 31)
+        self.assertEqual(requested_blocks, list(range(100, 131)))
+        self.assertEqual(cursor.last_scanned_block, 130)
+        self.assertEqual(cursor.next_block, 131)
+
+    def test_retry_keeps_first_confirmed_block_when_head_advances(self):
+        class FakeBlockProvider:
+            latest = 105
+
+            def __init__(self):
+                self.requested_blocks = []
+
+            def get_latest_block_number(self):
+                return self.latest
+
+            def get_block(self, number):
+                self.requested_blocks.append(number)
+                if len(self.requested_blocks) == 1:
+                    raise TimeoutError("synthetic first block timeout")
+                return {"transactions": []}
+
+        for legacy_cursor in (False, True):
+            with self.subTest(legacy_cursor=legacy_cursor):
+                TronBlockCursor.objects.all().delete()
+                if legacy_cursor:
+                    TronBlockCursor.objects.create(next_block=0)
+                provider = FakeBlockProvider()
+
+                with self.assertRaises(TimeoutError):
+                    scan_blocks(provider, confirmations=2)
+                cursor = TronBlockCursor.objects.get(network="mainnet")
+                self.assertEqual(cursor.next_block, 103)
+                self.assertEqual(cursor.last_scanned_block, 0)
+
+                provider.latest = 107
+                result = scan_blocks(provider, confirmations=2)
+
+                cursor.refresh_from_db()
+                self.assertEqual(provider.requested_blocks, [103, 103, 104, 105])
+                self.assertEqual(result["scanned"], 3)
+                self.assertEqual(cursor.last_scanned_block, 105)
+                self.assertEqual(cursor.next_block, 106)
+
+    def test_explicit_block_limit_keeps_the_next_block_for_a_later_scan(self):
+        requested_blocks = []
+
+        class FakeBlockProvider:
+            def get_latest_block_number(self):
+                return 105
+
+            def get_block(self, number):
+                requested_blocks.append(number)
+                return {"transactions": []}
+
+        cursor = TronBlockCursor.objects.create(next_block=100, last_scanned_block=99)
+        result = scan_blocks(FakeBlockProvider(), confirmations=2, batch_size=1)
+
+        cursor.refresh_from_db()
+        self.assertEqual(result["scanned"], 1)
+        self.assertEqual(requested_blocks, [100])
+        self.assertEqual(cursor.last_scanned_block, 100)
+        self.assertEqual(cursor.next_block, 101)
+
+    def test_retry_keeps_block_zero_when_the_initial_confirmed_height_was_zero(self):
+        requested_blocks = []
+
+        class FakeBlockProvider:
+            latest = 0
+
+            def get_latest_block_number(self):
+                return self.latest
+
+            def get_block(self, number):
+                requested_blocks.append(number)
+                if len(requested_blocks) == 1:
+                    raise TimeoutError("synthetic genesis block timeout")
+                return {}
+
+        provider = FakeBlockProvider()
+        with self.assertRaises(TimeoutError):
+            scan_blocks(provider, confirmations=0)
+
+        provider.latest = 2
+        result = scan_blocks(provider, confirmations=0)
+
+        self.assertEqual(requested_blocks, [0, 0, 1, 2])
+        self.assertEqual(result["scanned"], 3)
+        self.assertEqual(TronBlockCursor.objects.get().next_block, 3)
+
     def test_scan_blocks_advances_cursor_and_deduplicates_matching_events(self):
         monitored = TronAddress.objects.create(address=VALID_ADDRESS)
 

@@ -212,21 +212,22 @@ onMounted(loadSettings);
           <div class="settings-monitor-controls">
             <FormItem
               class="settings-monitor-toggle"
-              label="启用 TRON 监控"
+              label="启用 TRON 地址监控"
               name="tron_monitor_enabled"
             >
               <Switch
                 v-model:checked="form.tron_monitor_enabled"
-                aria-label="启用 TRON 监控"
+                aria-label="启用 TRON 地址监控"
               />
             </FormItem>
-            <FormItem label="轮询间隔（秒）" name="tron_poll_interval">
+            <FormItem label="地址轮询间隔（秒）" name="tron_poll_interval">
               <InputNumber
                 v-model:value="form.tron_poll_interval"
                 :disabled="!form.tron_monitor_enabled"
                 :min="5"
                 :max="3600"
                 :step="5"
+                aria-label="地址轮询间隔（秒）"
                 class="settings-interval"
               />
             </FormItem>

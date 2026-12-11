@@ -18,6 +18,7 @@ from botcore.tron.normalization import normalize_account_permission_state, norma
 DEFAULT_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 ADDRESS_LOOKUP_TIMEOUT = 30
 ADDRESS_HISTORY_LIMIT = 20
+_BLOCK_ID = re.compile(r"[0-9a-fA-F]{64}")
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,32 @@ def _address_lookup_rows(payload: Any, limit: int) -> list[dict[str, Any]]:
     return rows
 
 
+def _block_number(payload: Any) -> int:
+    if not isinstance(payload, dict) or payload.get("success") is False or "Error" in payload or "error" in payload:
+        raise ValueError("无效的 TRON 区块响应。")
+    header = payload.get("block_header")
+    raw_data = header.get("raw_data") if isinstance(header, dict) else None
+    if not isinstance(raw_data, dict) or not raw_data:
+        raise ValueError("无效的 TRON 区块头。")
+
+    id_number = None
+    if "blockID" in payload:
+        block_id = payload["blockID"]
+        if not isinstance(block_id, str) or not _BLOCK_ID.fullmatch(block_id):
+            raise ValueError("无效的 TRON 区块 ID。")
+        id_number = int(block_id[:16], 16)
+
+    # 创世区块的高度为零，节点可能省略区块头中的默认值。
+    number = raw_data.get("number", 0 if id_number == 0 else None)
+    if isinstance(number, str) and re.fullmatch(r"[0-9]{1,19}", number):
+        number = int(number)
+    if type(number) is not int or number < 0:
+        raise ValueError("无效的 TRON 区块高度。")
+    if id_number is not None and number != id_number:
+        raise ValueError("TRON 区块头和区块 ID 的高度不一致。")
+    return number
+
+
 class TronGridProvider:
     """Read-only provider for public TRON account and transaction endpoints."""
 
@@ -216,11 +243,16 @@ class TronGridProvider:
         )
 
     def get_latest_block_number(self) -> int:
-        payload = self._post("/wallet/getnowblock", {})
-        return int(((payload.get("block_header") or {}).get("raw_data") or {}).get("number", 0))
+        return _block_number(self._post("/wallet/getnowblock", {}))
 
     def get_block(self, number: int) -> dict[str, Any]:
-        return self._post("/wallet/getblockbynum", {"num": number})
+        block = self._post("/wallet/getblockbynum", {"num": number})
+        if _block_number(block) != number:
+            raise ValueError("TRON 节点返回的区块高度与请求不一致。")
+        transactions = block.get("transactions", [])
+        if not isinstance(transactions, list) or any(not isinstance(row, dict) for row in transactions):
+            raise ValueError("无效的 TRON 区块交易列表。")
+        return block
 
     def _post(self, path: str, payload: dict[str, Any], *, deadline: float | None = None) -> dict[str, Any]:
         return self._request_json(f"{self.api_url}{path}", data=json.dumps(payload).encode(), deadline=deadline)

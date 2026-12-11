@@ -8,7 +8,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 
 from django.core.management import call_command
@@ -16,8 +16,9 @@ from django.core.management.base import CommandError
 from django.db import OperationalError
 from django.test import TestCase as DjangoTestCase
 
-from botcore.models import BotSettings
+from botcore.models import BotSettings, TronBlockCursor
 from botcore.runtime_logging import RuntimeWarningLimiter, format_runtime_event, runtime_error_fields
+from botcore.tron.providers import TronBlockProvider
 
 
 class RuntimeEventTests(TestCase):
@@ -331,7 +332,7 @@ class TronCommandLoggingTests(DjangoTestCase):
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "TRONGRID_API_KEY": ""})
     @patch("botcore.management.commands.scan_tron_blocks.refresh_monitored_addresses")
     @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
-    def test_local_scanner_waits_for_credentials_then_recovers_from_failed_batch(self, scan, refresh):
+    def test_local_scanner_waits_for_credentials_then_recovers_from_failed_scan(self, scan, refresh):
         settings = BotSettings.load()
         settings.tron_api_key = ""
         settings.save(update_fields=["tron_api_key"])
@@ -356,16 +357,17 @@ class TronCommandLoggingTests(DjangoTestCase):
         scan.side_effect = [
             HTTPError("https://example.test/secret", 429, "private", None, None),
             {"latest": 88777318, "scanned": 20, "events": 7047, "matched": 0, "alerts": 0, "notifications": 0},
+            {"latest": 88777319, "scanned": 0},
         ]
         stdout, stderr = StringIO(), StringIO()
         with patch("botcore.management.commands.scan_tron_blocks.local_database_process_lock", new=lock):
             call_command("scan_tron_blocks", "--local-launcher", stdout=stdout, stderr=stderr)
 
-        self.assertEqual(wait_intervals, [15, 15, 30])
+        self.assertEqual(wait_intervals, [15, 15, 3])
         self.assertEqual([item.args[0].api_keys for item in scan.call_args_list], [
-            ["first-synthetic-key"], ["second-synthetic-key"],
+            ["first-synthetic-key"], ["second-synthetic-key"], ["second-synthetic-key"],
         ])
-        self.assertEqual(refresh.call_args_list, [call(), call()])
+        self.assertEqual(refresh.call_args_list, [call(), call(), call()])
         configuration, retry = stderr.getvalue().splitlines()
         self.assertIn("警告 [TRON]", configuration)
         self.assertIn("重试等待=15 秒", configuration)
@@ -428,7 +430,7 @@ class TronCommandLoggingTests(DjangoTestCase):
         self.assertEqual(stdout.getvalue(), "")
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
-    @patch("botcore.management.commands.scan_tron_blocks.time.sleep", side_effect=[None, None, KeyboardInterrupt])
+    @patch("botcore.management.commands.scan_tron_blocks.time.sleep", side_effect=KeyboardInterrupt)
     @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
     def test_running_scanner_observes_changes_without_restart(self, scan, sleep):
         def batch(*args, **kwargs):
@@ -437,7 +439,7 @@ class TronCommandLoggingTests(DjangoTestCase):
                 self._set_scanner_output(False)
             if number == 3:
                 self._set_scanner_output(True)
-            return {"scanned": number}
+            return {"scanned": number if number <= 3 else 0}
 
         scan.side_effect = batch
         stdout = StringIO()
@@ -449,7 +451,47 @@ class TronCommandLoggingTests(DjangoTestCase):
         self.assertIn("已扫描区块=1", first)
         self.assertIn("已扫描区块=3", third)
         self.assertIn("TRON 扫块已停止。", stopped)
-        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(scan.call_count, 4)
+        sleep.assert_called_once_with(3)
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.time.sleep")
+    @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
+    def test_continuous_scanner_follows_live_tip_in_order_and_waits_only_when_caught_up(self, configure, sleep):
+        settings = BotSettings.load()
+        settings.tron_poll_interval = 3600
+        provider = Mock(spec=TronBlockProvider)
+        provider.get_latest_block_number.side_effect = [150, 155, 155, 157, 157]
+        provider.get_block.return_value = {}
+        configure.return_value = provider, settings
+        TronBlockCursor.objects.create(next_block=101, last_scanned_block=100)
+        idle_cursors = []
+
+        def wait(seconds):
+            self.assertEqual(seconds, 3)
+            idle_cursors.append(TronBlockCursor.objects.get().last_scanned_block)
+            if len(idle_cursors) == 2:
+                raise KeyboardInterrupt
+
+        sleep.side_effect = wait
+        stdout = StringIO()
+        with self.assertRaises(KeyboardInterrupt):
+            call_command("scan_tron_blocks", "--batch-size", "20", stdout=stdout)
+
+        self.assertEqual(provider.get_block.call_args_list, [call(number) for number in range(101, 138)])
+        self.assertEqual(provider.get_latest_block_number.call_count, 5)
+        self.assertEqual(idle_cursors, [135, 137])
+        self.assertEqual(TronBlockCursor.objects.get().next_block, 138)
+        self.assertIn("最新区块=150 已扫描区块=30", stdout.getvalue())
+        self.assertIn("最新区块=155 已扫描区块=5", stdout.getvalue())
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks", return_value={"scanned": 1})
+    def test_once_supports_only_an_explicit_block_limit(self, scan):
+        call_command("scan_tron_blocks", "--once", stdout=StringIO())
+        call_command("scan_tron_blocks", "--once", "--batch-size", "3", stdout=StringIO())
+
+        self.assertEqual([item.kwargs["batch_size"] for item in scan.call_args_list], [None, 3])
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.scan_tron_blocks.get_tron_scan_log_enabled", side_effect=OperationalError)
