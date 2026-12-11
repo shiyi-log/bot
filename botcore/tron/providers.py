@@ -19,6 +19,8 @@ DEFAULT_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 ADDRESS_LOOKUP_TIMEOUT = 30
 ADDRESS_HISTORY_LIMIT = 20
 _BLOCK_ID = re.compile(r"[0-9a-fA-F]{64}")
+# 扫描后还要把 number + 1 保存到有符号 64 位的游标字段。
+_MAX_SCANNABLE_BLOCK = (1 << 63) - 2
 
 
 @dataclass(frozen=True)
@@ -139,7 +141,7 @@ def _block_number(payload: Any) -> int:
     number = raw_data.get("number", 0 if id_number == 0 else None)
     if isinstance(number, str) and re.fullmatch(r"[0-9]{1,19}", number):
         number = int(number)
-    if type(number) is not int or number < 0:
+    if type(number) is not int or not 0 <= number <= _MAX_SCANNABLE_BLOCK:
         raise ValueError("无效的 TRON 区块高度。")
     if id_number is not None and number != id_number:
         raise ValueError("TRON 区块头和区块 ID 的高度不一致。")

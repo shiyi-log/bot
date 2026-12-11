@@ -154,6 +154,7 @@ def _load_scan_cursor(first_block: int) -> TronBlockCursor:
     with scanner_process_lock():
         cursor, created = TronBlockCursor.objects.get_or_create(network="mainnet", defaults=initial)
         if not created and cursor.next_block <= 0 and cursor.last_scanned_block != _BEFORE_GENESIS:
+            # 在更新条件里重新检查游标，保留其他进程已经记录的进度。
             TronBlockCursor.objects.filter(pk=cursor.pk, next_block__lte=0).exclude(
                 last_scanned_block=_BEFORE_GENESIS,
             ).update(**initial, updated_at=timezone.now())

@@ -30,12 +30,16 @@ class TronGridBlockProviderTests(SimpleTestCase):
         genesis = _block(0)
         del genesis["block_header"]["raw_data"]["number"]
         legacy = {"block_header": {"raw_data": {"number": "42"}}}
-        request.side_effect = [_response(genesis), _response(legacy), _response(_block(42))]
+        last_scannable = (1 << 63) - 2
+        request.side_effect = [
+            _response(genesis), _response(legacy), _response(_block(42)), _response(_block(last_scannable)),
+        ]
 
         provider = _provider()
         self.assertEqual(provider.get_latest_block_number(), 0)
         self.assertEqual(provider.get_latest_block_number(), 42)
         self.assertEqual(provider.get_block(42), _block(42))
+        self.assertEqual(provider.get_latest_block_number(), last_scannable)
 
     @patch("botcore.tron.providers.urllib.request.urlopen")
     def test_rejects_malformed_latest_height(self, request):
@@ -46,6 +50,8 @@ class TronGridBlockProviderTests(SimpleTestCase):
             {"block_header": {"raw_data": {"number": True}}},
             {"block_header": {"raw_data": {"number": -1}}},
             {"block_header": {"raw_data": {"number": 42.5}}},
+            _block((1 << 63) - 1),
+            {"block_header": {"raw_data": {"number": "9999999999999999999"}}},
             {**_block(42), "blockID": "invalid"},
             {**_block(42), "blockID": _block(43)["blockID"]},
         ):
@@ -70,6 +76,22 @@ class TronGridBlockProviderTests(SimpleTestCase):
 
 
 class TronGridBlockCursorTests(TestCase):
+    @patch("botcore.tron.providers.urllib.request.urlopen")
+    def test_out_of_range_tip_is_rejected_before_initializing_cursor(self, request):
+        request.side_effect = [
+            _response({"block_header": {"raw_data": {"number": "9999999999999999999"}}}),
+            _response(_block(43)), _response(_block(43)),
+        ]
+        provider = _provider()
+
+        with self.assertRaises(ValueError):
+            scan_blocks(provider, confirmations=0)
+        self.assertFalse(TronBlockCursor.objects.exists())
+
+        result = scan_blocks(provider, confirmations=0)
+        self.assertEqual(result["scanned"], 1)
+        self.assertEqual(TronBlockCursor.objects.get().next_block, 44)
+
     @patch("botcore.tron.providers.urllib.request.urlopen")
     def test_wrong_block_does_not_advance_cursor_and_is_retried_in_order(self, request):
         cursor = TronBlockCursor.objects.create(network="mainnet", last_scanned_block=42, next_block=43)
