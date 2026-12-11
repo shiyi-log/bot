@@ -53,6 +53,82 @@ function button(name: string) {
 }
 
 describe('机器人私聊客服设置', () => {
+  it('受信任的本地会话直接读取和保存名单，无需登录或退出', async () => {
+    const sessionPath = '/api/private-support/session/';
+    const settingsPath = '/api/private-support/bots/19/settings/';
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          authenticated: false,
+          csrf_token: 'local',
+          local_access: true,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          admin_chat_ids: ['42'],
+          telegram_bot_id: LOADED_BOT_ID,
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ detail: '请求校验已过期。' }, 403))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          authenticated: false,
+          csrf_token: 'renewed',
+          local_access: true,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          admin_chat_ids: ['43'],
+          telegram_bot_id: LOADED_BOT_ID,
+        }),
+      );
+    vi.stubGlobal('fetch', fetcher);
+    mountDialog().open({ id: 19, name: '测试机器人' });
+
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector<HTMLTextAreaElement>(ADMIN_ID_FIELD)?.value,
+      ).toBe('42'),
+    );
+    expect(document.querySelector('input[autocomplete="username"]')).toBeNull();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+    expect(document.body.textContent).not.toContain('退出登录');
+
+    await inputValue(ADMIN_ID_FIELD, '43');
+    button('保存客服设置').click();
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('请求校验已过期。');
+      expect(button('保存客服设置').disabled).toBe(false);
+    });
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>(ADMIN_ID_FIELD)?.value,
+    ).toBe('43');
+    button('保存客服设置').click();
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('客服设置已保存'),
+    );
+
+    expect(
+      fetcher.mock.calls.map(([path, request]) => [path, request?.method]),
+    ).toEqual([
+      [sessionPath, 'GET'],
+      [settingsPath, 'GET'],
+      [settingsPath, 'PUT'],
+      [sessionPath, 'GET'],
+      [settingsPath, 'PUT'],
+    ]);
+    expect(
+      new Headers(fetcher.mock.calls[2]?.[1]?.headers).get('X-CSRFToken'),
+    ).toBe('local');
+    expect(
+      new Headers(fetcher.mock.calls[4]?.[1]?.headers).get('X-CSRFToken'),
+    ).toBe('renewed');
+  });
+
   it('登录后用新 CSRF 令牌保存当前机器人的大整数 ID，再退出会话', async () => {
     const botSettings = '/api/private-support/bots/19/settings/';
     const session = '/api/private-support/session/';

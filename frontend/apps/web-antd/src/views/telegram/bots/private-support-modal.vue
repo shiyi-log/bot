@@ -43,6 +43,9 @@ const fieldId = useId();
 let dialogController: AbortController | undefined;
 
 const busy = computed(() => operation.value !== undefined);
+const canAccessSettings = computed(() =>
+  Boolean(session.value?.authenticated || session.value?.local_access),
+);
 const settingsLoaded = computed(() => telegramBotId.value !== undefined);
 const writing = computed(() => busy.value && operation.value !== 'load');
 
@@ -94,7 +97,7 @@ function load() {
       const current = await getPrivateSupportSession(signal);
       if (signal.aborted) return;
       session.value = current;
-      if (current.authenticated) await loadSettings(bot, signal);
+      if (canAccessSettings.value) await loadSettings(bot, signal);
     },
     '加载客服设置失败，请重试。',
   );
@@ -127,7 +130,15 @@ function close() {
 function login() {
   const csrfToken = session.value?.csrf_token;
   const user = loginForm.username.trim();
-  if (!csrfToken || !user || !loginForm.password || busy.value) return;
+  if (
+    canAccessSettings.value ||
+    !csrfToken ||
+    !user ||
+    !loginForm.password ||
+    busy.value
+  ) {
+    return;
+  }
   const credentials = { username: user, password: loginForm.password };
   loginForm.password = '';
 
@@ -138,7 +149,7 @@ function login() {
       if (signal.aborted) return;
       session.value = current;
       loginForm.username = '';
-      if (current.authenticated) await loadSettings(bot, signal);
+      if (canAccessSettings.value) await loadSettings(bot, signal);
     },
     '登录或加载客服设置失败，请重试。',
   );
@@ -146,7 +157,7 @@ function login() {
 
 function logout() {
   const csrfToken = session.value?.csrf_token;
-  if (!csrfToken) return;
+  if (!csrfToken || session.value?.local_access) return;
 
   return run(
     'logout',
@@ -163,7 +174,14 @@ function logout() {
 function save() {
   const csrfToken = session.value?.csrf_token;
   const expectedBotId = telegramBotId.value;
-  if (!csrfToken || expectedBotId === undefined || busy.value) return;
+  if (
+    !canAccessSettings.value ||
+    !csrfToken ||
+    expectedBotId === undefined ||
+    busy.value
+  ) {
+    return;
+  }
   let ids: string[];
   try {
     ids = parseSupportAdminChatIds(settingsForm.adminChatIds);
@@ -209,7 +227,7 @@ function save() {
           const current = await getPrivateSupportSession(signal);
           if (signal.aborted) return;
           session.value = current;
-          if (!current.authenticated) {
+          if (!canAccessSettings.value) {
             clearSettings();
             throw new PrivateSupportApiError(
               401,
@@ -256,7 +274,7 @@ defineExpose({ open });
     </div>
     <Button v-else-if="!session" @click="load">重新加载</Button>
     <Form
-      v-else-if="!session.authenticated"
+      v-else-if="!canAccessSettings"
       :disabled="busy"
       :model="loginForm"
       layout="vertical"
@@ -331,9 +349,13 @@ defineExpose({ open });
           保存客服设置
         </Button>
         <Button v-else type="primary" @click="load">重新加载</Button>
-        <Button :loading="operation === 'logout'" @click="logout"
-          >退出登录</Button
+        <Button
+          v-if="!session.local_access"
+          :loading="operation === 'logout'"
+          @click="logout"
         >
+          退出登录
+        </Button>
       </Space>
     </Form>
   </Modal>

@@ -2,10 +2,14 @@
 
 import json
 import re
+from ipaddress import ip_address
 from typing import TypeGuard
+from urllib.parse import urlsplit
 
+from django.conf import settings
 from django.contrib.auth import get_user_model, login, logout
 from django.contrib.auth.forms import AuthenticationForm
+from django.core.exceptions import DisallowedHost
 from django.db import connection, transaction
 from django.db.models import F
 from django.http import HttpRequest, JsonResponse
@@ -37,11 +41,28 @@ def _json_object(request: HttpRequest) -> dict[str, object] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def _local_access(request: HttpRequest) -> bool:
+    """仅信任开发启动器开启的本机访问，公网代理请求仍需会话。"""
+    if not settings.DEBUG or not settings.BOT_LOCAL_SUPPORT_SETTINGS:
+        return False
+    if any(header in request.META for header in (
+        "HTTP_FORWARDED", "HTTP_X_FORWARDED_FOR", "HTTP_X_FORWARDED_HOST", "HTTP_X_FORWARDED_PROTO", "HTTP_X_REAL_IP",
+    )):
+        return False
+    try:
+        peer = ip_address(request.META.get("REMOTE_ADDR", ""))
+        host = urlsplit(f"//{request.get_host()}").hostname
+        return peer.is_loopback and (host in {"localhost", "localhost."} or ip_address(host).is_loopback)
+    except (DisallowedHost, ValueError):
+        return False
+
+
 def _session_status(request: HttpRequest) -> JsonResponse:
     user = request.user
     return JsonResponse({
         "authenticated": user.is_authenticated and user.is_active and user.is_superuser,
         "csrf_token": get_token(request),
+        "local_access": _local_access(request),
     })
 
 
@@ -106,12 +127,16 @@ def _settings_response(telegram_bot_id: int, chat_ids: list[str]) -> JsonRespons
 
 
 @transaction.atomic
-def _save_admin_chat_ids(bot_id: int, user_id: int, chat_ids: list[str], expected_id: int) -> JsonResponse:
+def _save_admin_chat_ids(
+    bot_id: int, user_id: int | None, chat_ids: list[str], expected_id: int, *, local_access: bool,
+) -> JsonResponse:
     bots = TelegramBot.objects.filter(pk=bot_id)
     if connection.vendor == "sqlite":
         # SQLite 忽略行锁。先取得写锁，再读取管理员权限和机器人令牌。
         bots.update(updated_at=F("updated_at"))
-    if not get_user_model().objects.select_for_update().filter(pk=user_id, is_active=True, is_superuser=True).exists():
+    if not local_access and not get_user_model().objects.select_for_update().filter(
+        pk=user_id, is_active=True, is_superuser=True,
+    ).exists():
         return _detail("请使用 Django 超级管理员账号登录客服管理。", 403)
     bot = bots.select_for_update().first()
     if bot is None:
@@ -136,7 +161,8 @@ def _save_admin_chat_ids(bot_id: int, user_id: int, chat_ids: list[str], expecte
 @require_http_methods(["GET", "PUT"])
 def support_settings(request: HttpRequest, bot_id: int) -> JsonResponse:
     user = request.user
-    if not user.is_authenticated or not user.is_active or not user.is_superuser:
+    local_access = _local_access(request)
+    if not local_access and not (user.is_authenticated and user.is_active and user.is_superuser):
         return _detail("请使用 Django 超级管理员账号登录客服管理。", 403 if user.is_authenticated else 401)
 
     if request.method == "GET":
@@ -154,4 +180,4 @@ def support_settings(request: HttpRequest, bot_id: int) -> JsonResponse:
     if settings_data is None:
         return _detail("请提交读取到的机器人身份和有效的 Telegram 正整数私聊 ID 列表。", 400)
     chat_ids, expected_id = settings_data
-    return _save_admin_chat_ids(bot_id, user.pk, chat_ids, expected_id)
+    return _save_admin_chat_ids(bot_id, user.pk, chat_ids, expected_id, local_access=local_access)

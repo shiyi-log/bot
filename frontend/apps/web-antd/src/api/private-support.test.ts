@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  getPrivateSupportSession,
   getPrivateSupportSettings,
   parseSupportAdminChatIds,
   savePrivateSupportSettings,
@@ -9,6 +10,33 @@ import {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('私聊客服设置请求', () => {
+  it('保留显式本地授权，兼容旧会话响应并拒绝非布尔授权值', async () => {
+    const credentials = { authenticated: false, csrf_token: 'csrf' };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify(credentials)))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...credentials, local_access: true })),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...credentials, local_access: 'true' })),
+      );
+    vi.stubGlobal('fetch', fetcher);
+    const { signal } = new AbortController();
+
+    await expect(getPrivateSupportSession(signal)).resolves.toEqual({
+      ...credentials,
+      local_access: false,
+    });
+    await expect(getPrivateSupportSession(signal)).resolves.toEqual({
+      ...credentials,
+      local_access: true,
+    });
+    await expect(getPrivateSupportSession(signal)).rejects.toThrow(
+      '会话响应无效',
+    );
+  });
+
   it('保留 Telegram 用户 ID 的完整精度，并允许清空名单', () => {
     expect(parseSupportAdminChatIds(' 1 \r\n9223372036854775807\n')).toEqual([
       '1',
