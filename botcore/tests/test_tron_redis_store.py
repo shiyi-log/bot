@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, call, patch
 from django.test import SimpleTestCase, override_settings
 from redis.exceptions import AuthenticationError, ConnectionError, NoPermissionError, ResponseError, TimeoutError, WatchError
 
-from botcore.tron.redis_store import TronRedisStore, TronRedisUnavailable, _open_store, get_tron_store
+from botcore.tron.redis_store import TronRedisDiagnostic, TronRedisStore, TronRedisUnavailable, _open_store, get_tron_store
 
 
 class TronRedisStoreTests(SimpleTestCase):
@@ -108,6 +108,20 @@ class TronRedisStoreTests(SimpleTestCase):
         self.pipeline.execute.assert_called_once_with()
         self.client.get.assert_called_once_with(f"{self.prefix}:revision")
 
+    def test_lost_exec_ack_with_failed_confirmation_stays_unconfirmed(self):
+        self.pipeline.execute.side_effect = TimeoutError("synthetic private detail")
+        self.client.get.side_effect = ConnectionError("redis://synthetic-secret@example.test")
+        callback = MagicMock(side_effect=lambda txn: txn.put("cursor", "mainnet", {"next_block": 11}))
+
+        with self.assertRaises(TronRedisUnavailable) as raised:
+            self.store.atomic(callback)
+
+        self.assertEqual(raised.exception.diagnostic, TronRedisDiagnostic.UNCONFIRMED)
+        self.assertNotIn("synthetic-secret", str(raised.exception))
+        callback.assert_called_once()
+        self.pipeline.execute.assert_called_once()
+        self.client.get.assert_called_once_with(f"{self.prefix}:revision")
+
     def test_callback_failure_leaves_event_and_cursor_unwritten(self):
         def fail(transaction):
             transaction.put("events", 1, {"id": 1})
@@ -186,6 +200,13 @@ class TronRedisStoreTests(SimpleTestCase):
         with self.assertRaises(TronRedisUnavailable) as result:
             self.store.get("events", 1)
         self.assertNotIn("test-secret", str(result.exception))
+
+    def test_due_notifications_retain_only_safe_connection_diagnostic(self):
+        self.client.zrangebyscore.side_effect = NoPermissionError("redis://synthetic-secret@example.test")
+        with self.assertRaises(TronRedisUnavailable) as raised:
+            self.store.due_notifications(datetime(2026, 1, 1, tzinfo=timezone.utc), 1)
+        self.assertEqual(raised.exception.diagnostic, TronRedisDiagnostic.ACCESS_DENIED)
+        self.assertNotIn("synthetic-secret", str(raised.exception))
 
     @override_settings(TRON_REDIS_URL="", REDIS_URL="")
     def test_missing_url_names_both_configuration_sources(self):

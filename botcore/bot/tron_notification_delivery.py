@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from http.client import HTTPException
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from urllib.error import HTTPError
 from uuid import uuid4
 
@@ -20,7 +21,7 @@ from botcore.bot.transport import (
 )
 from botcore.models import TelegramBot, TronNotification, TronSubscription
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, runtime_error_fields
-from botcore.tron.redis_store import get_tron_store
+from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
 
 if TYPE_CHECKING:
     from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction
@@ -125,9 +126,14 @@ def _ready(
 
 
 def _handle_failure(
-    txn: TronRedisTransaction, lease: _Lease, error: Exception, *, bot_id: int, previous_attempts: int,
+    txn: TronRedisTransaction, lease: _Lease, error: Exception, *, bot_id: int, attempts_before_request: int,
 ) -> str:
-    """基于本次请求前的次数处理失败，并在机器人级退避时归还发送预留。"""
+    """处理请求失败对通知重试预算的影响。
+
+    attempts_before_request 是本次请求前已计入预算的次数。身份查询不预留次数，发送前预留一次，
+    使进程中断后仍可限制重试。机器人级退避保留请求前的次数，归还可能已有的发送预留。
+    其余失败计入本次请求，按累积次数决定重试间隔或是否终止投递。
+    """
     current = lease.read(txn)
     if current is None:
         return "skipped"
@@ -146,9 +152,9 @@ def _handle_failure(
         if previous is not None:
             retry_at = max(retry_at, datetime.fromisoformat(previous["retry_at"]))
         txn.put("notification_bot_retry", bot_id, {"retry_at": retry_at.isoformat()})
-        lease.save(txn, current, attempts=previous_attempts, next_attempt_at=retry_at.isoformat())
+        lease.save(txn, current, attempts=attempts_before_request, next_attempt_at=retry_at.isoformat())
         return "deferred"
-    attempts = previous_attempts + 1
+    attempts = attempts_before_request + 1
     terminal = isinstance(error, TelegramReplyRejected) or (
         status is not None and 400 <= status < 500 and status != 408
     )
@@ -170,8 +176,8 @@ class TronNotificationDelivery:
         self._emit = emit
         self._warnings = RuntimeWarningLimiter()
 
-    def _report_send_failure(
-        self, lease: _Lease, error: Exception, *, bot_id: int, outcome: str,
+    def _report_request_failure(
+        self, lease: _Lease, error: Exception, *, bot_id: int, outcome: str, stage: Literal["identity", "send"],
     ) -> None:
         if self._emit is None or outcome not in {"failed", "retried", "deferred"}:
             return
@@ -180,13 +186,14 @@ class TronNotificationDelivery:
             fields["http_status"] = error.status_code
         elif isinstance(error, TelegramCredentialsRejected):
             fields["http_status"] = 401
-        if outcome != "failed" and not self._warnings.permits(
-            bot_id, outcome, fields["error_type"], fields.get("http_status"),
+        if (outcome != "failed" or stage == "identity") and not self._warnings.permits(
+            stage, bot_id, outcome, fields["error_type"], fields.get("http_status"),
         ):
             return
+        message = "Telegram 机器人身份验证失败。" if stage == "identity" else "Telegram 通知发送失败。"
         self._emit(
             "ERROR" if outcome == "failed" else "WARNING",
-            "tron.delivery_send_failed", "Telegram 通知发送失败。",
+            f"tron.delivery_{stage}_failed", message,
             bot_id=bot_id, notification_id=lease.notification_id, outcome=outcome, **fields,
         )
 
@@ -231,9 +238,14 @@ class TronNotificationDelivery:
                 lease.save(txn, current, lease_id=None, lease_until=None)
 
         try:
-            return self._deliver(store, lease, profiles, stopping)
-        finally:
-            store.atomic(release)
+            outcome = self._deliver(store, lease, profiles, stopping)
+        except BaseException:
+            # Redis 不可用时租约会自然过期，保留原始投递异常以供诊断。
+            with suppress(TronRedisUnavailable):
+                store.atomic(release)
+            raise
+        store.atomic(release)
+        return outcome
 
     def _deliver(
         self, store: TronRedisStore, lease: _Lease,
@@ -262,18 +274,22 @@ class TronNotificationDelivery:
                 profiles[token] = transport, transport.get_me()
             transport, identity = profiles[token]
         except REQUEST_ERRORS as error:
-            def handle_profile_failure(txn):
+            def handle_profile_failure(txn) -> tuple[str, int | None]:
                 renewed, outcome = _ready(txn, lease, timezone.now())
                 if renewed is None:
-                    return outcome
+                    return outcome, None
                 cfg = renewed.subscription
                 if cfg.bot.resolve_token() != token:
-                    return "deferred"
-                return _handle_failure(
-                    txn, lease, error, bot_id=cfg.bot_id, previous_attempts=renewed.record["attempts"],
+                    return "deferred", None
+                outcome = _handle_failure(
+                    txn, lease, error, bot_id=cfg.bot_id, attempts_before_request=renewed.record["attempts"],
                 )
+                return outcome, cfg.bot_id
 
-            return store.atomic(handle_profile_failure)
+            outcome, bot_id = store.atomic(handle_profile_failure)
+            if bot_id is not None:
+                self._report_request_failure(lease, error, bot_id=bot_id, outcome=outcome, stage="identity")
+            return outcome
 
         def reserve(txn):
             now = timezone.now()
@@ -303,9 +319,9 @@ class TronNotificationDelivery:
             transport.send_message(subscription.user.telegram_id, text)
         except REQUEST_ERRORS as error:
             outcome = store.atomic(lambda txn: _handle_failure(
-                txn, lease, error, bot_id=subscription.bot_id, previous_attempts=record["attempts"],
+                txn, lease, error, bot_id=subscription.bot_id, attempts_before_request=record["attempts"],
             ))
-            self._report_send_failure(lease, error, bot_id=subscription.bot_id, outcome=outcome)
+            self._report_request_failure(lease, error, bot_id=subscription.bot_id, outcome=outcome, stage="send")
             return outcome
 
         def sent(txn):

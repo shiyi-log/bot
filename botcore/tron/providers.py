@@ -75,7 +75,7 @@ def resolve_tron_api_key(settings: BotSettings) -> str:
 
 
 def configure_tron_provider(*, require_monitoring: bool = False) -> tuple[TronGridProvider, BotSettings]:
-    """Enforce the network gate and build a provider for the requested operation."""
+    """校验网络开关和 TRON API Key，再构造只读客户端。密钥直接读取已存配置或环境变量。"""
     if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
         raise TronConfigurationError("TRON network is disabled; set ENABLE_TRON_NETWORK=1 explicitly.")
     settings = BotSettings.objects.filter(singleton_key=1).first() or BotSettings()

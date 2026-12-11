@@ -3,6 +3,7 @@
 import json
 from collections.abc import Callable, Iterator
 from datetime import datetime
+from enum import Enum
 from functools import lru_cache
 from typing import Any, TypeVar
 from uuid import uuid4
@@ -19,16 +20,35 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 _Result = TypeVar("_Result")
 _Record = dict[str, Any]
 _TRANSACTION_RETRIES = 8
-_UNINITIALIZED = "TRON Redis 持久存储尚未初始化。"
-_UNCONFIRMED = "无法确认 TRON Redis 事务的提交结果。"
-_ACCESS_DENIED = "TRON Redis 拒绝访问。请检查连接凭据和用户权限。"
-_CONNECTION_UNAVAILABLE = "无法连接 TRON Redis。请检查 Redis 服务、网络和连接配置。"
 _ACCESS_ERRORS = (AuthenticationError, AuthorizationError, NoPermissionError)
 _TRANSPORT_ERRORS = (RedisConnectionError, RedisTimeoutError)
 
 
+class TronRedisDiagnostic(Enum):
+    """可安全写入运行日志的固定诊断。"""
+
+    MISSING_URL = "请配置 TRON_REDIS_URL 或 REDIS_URL 后启动 TRON 持久存储。"
+    INVALID_URL = "TRON Redis 连接配置无效。请检查持久 Redis 的连接地址格式。"
+    ACCESS_DENIED = "TRON Redis 拒绝访问。请检查连接凭据和用户权限。"
+    CONNECTION_UNAVAILABLE = "无法连接 TRON Redis。请检查 Redis 服务、网络和连接配置。"
+    UNINITIALIZED = "TRON Redis 持久存储尚未初始化。请核对命名空间及初始化状态。"
+    UNCONFIRMED = "无法确认 TRON Redis 事务的提交结果。"
+
+
 class TronRedisUnavailable(RuntimeError):
     """Redis 状态无法读取或提交。"""
+
+    def __init__(self, message: str | TronRedisDiagnostic = "") -> None:
+        self.diagnostic = message if isinstance(message, TronRedisDiagnostic) else None
+        super().__init__(self.diagnostic.value if self.diagnostic else message)
+
+
+def _redis_io_error(error: Exception, fallback: str) -> TronRedisUnavailable:
+    if isinstance(error, _ACCESS_ERRORS):
+        return TronRedisUnavailable(TronRedisDiagnostic.ACCESS_DENIED)
+    if isinstance(error, _TRANSPORT_ERRORS):
+        return TronRedisUnavailable(TronRedisDiagnostic.CONNECTION_UNAVAILABLE)
+    return TronRedisUnavailable(fallback)
 
 
 def _decode(raw: str) -> _Record:
@@ -155,30 +175,22 @@ class TronRedisStore:
         try:
             raw = self._client.hget(f"{self._prefix}:records:{collection}", str(key))
             return _decode(raw) if raw is not None else None
-        except _ACCESS_ERRORS:
-            raise TronRedisUnavailable(_ACCESS_DENIED) from None
-        except _TRANSPORT_ERRORS:
-            raise TronRedisUnavailable(_CONNECTION_UNAVAILABLE) from None
-        except (RedisError, UnicodeError):
-            raise TronRedisUnavailable("无法读取 TRON Redis。") from None
+        except (RedisError, UnicodeError) as error:
+            raise _redis_io_error(error, "无法读取 TRON Redis。") from None
 
     def records(self, collection: str) -> list[_Record]:
         try:
             return [_decode(raw) for raw in self._client.hvals(f"{self._prefix}:records:{collection}")]
-        except (RedisError, UnicodeError):
-            raise TronRedisUnavailable("无法读取 TRON Redis。") from None
+        except (RedisError, UnicodeError) as error:
+            raise _redis_io_error(error, "无法读取 TRON Redis。") from None
 
     def scan_records(self, collection: str, *, count: int) -> Iterator[tuple[str, _Record]]:
         """逐页读取一个记录集合，调用方应在提交前重新读取待修改记录。"""
         try:
             for field, raw in self._client.hscan_iter(f"{self._prefix}:records:{collection}", count=count):
                 yield field, _decode(raw)
-        except _ACCESS_ERRORS:
-            raise TronRedisUnavailable(_ACCESS_DENIED) from None
-        except _TRANSPORT_ERRORS:
-            raise TronRedisUnavailable(_CONNECTION_UNAVAILABLE) from None
-        except (RedisError, UnicodeError):
-            raise TronRedisUnavailable("无法扫描 TRON Redis 记录。") from None
+        except (RedisError, UnicodeError) as error:
+            raise _redis_io_error(error, "无法扫描 TRON Redis 记录。") from None
 
     def due_notifications(self, now: datetime, limit: int) -> list[int]:
         if limit <= 0:
@@ -188,8 +200,8 @@ class TronRedisStore:
                 f"{self._prefix}:notifications:due", "-inf", now.timestamp(), start=0, num=limit,
             )
             return [int(key) for key in keys]
-        except (RedisError, ValueError):
-            raise TronRedisUnavailable("无法读取 TRON Redis 待发通知。") from None
+        except (RedisError, ValueError) as error:
+            raise _redis_io_error(error, "无法读取 TRON Redis 待发通知。") from None
 
     def atomic(self, callback: Callable[[TronRedisTransaction], _Result]) -> _Result:
         """冲突时重读并重试。回调不得执行不可重试的外部操作。"""
@@ -203,7 +215,7 @@ class TronRedisStore:
                     pipeline.watch(*watched_keys)
                     transaction = TronRedisTransaction(pipeline, self._prefix)
                     if self._require_initialized and not transaction.get("meta", "initialized"):
-                        raise TronRedisUnavailable(_UNINITIALIZED)
+                        raise TronRedisUnavailable(TronRedisDiagnostic.UNINITIALIZED)
                     result = callback(transaction)
                     revision = transaction._queue_writes(revision_key)
                     try:
@@ -214,15 +226,21 @@ class TronRedisStore:
                         ):
                             raise
                         # redis-py 也用 WatchError 报告连接丢失。此时 EXEC 可能已生效，不能重跑回调。
-                        if revision is None or self._client.get(revision_key) not in (
+                        if revision is None:
+                            raise TronRedisUnavailable(TronRedisDiagnostic.UNCONFIRMED) from None
+                        try:
+                            visible_revision = self._client.get(revision_key)
+                        except (RedisError, UnicodeError):
+                            raise TronRedisUnavailable(TronRedisDiagnostic.UNCONFIRMED) from None
+                        if visible_revision not in (
                             revision, revision.encode("ascii"),
                         ):
-                            raise TronRedisUnavailable(_UNCONFIRMED) from None
+                            raise TronRedisUnavailable(TronRedisDiagnostic.UNCONFIRMED) from None
                     return result
             except WatchError:
                 continue
-            except (RedisError, UnicodeError):
-                raise TronRedisUnavailable("无法提交 TRON Redis 事务。") from None
+            except (RedisError, UnicodeError) as error:
+                raise _redis_io_error(error, "无法提交 TRON Redis 事务。") from None
         raise TronRedisUnavailable("TRON Redis 写入冲突，请重试。")
 
 
@@ -232,16 +250,16 @@ def _open_store(url: str, prefix: str, require_initialized: bool) -> TronRedisSt
     try:
         client = Redis.from_url(url, decode_responses=True, socket_connect_timeout=1, socket_timeout=2)
     except (RedisError, ValueError):
-        raise TronRedisUnavailable("TRON Redis 连接配置无效。") from None
+        raise TronRedisUnavailable(TronRedisDiagnostic.INVALID_URL) from None
     return TronRedisStore(client, prefix, require_initialized=require_initialized)
 
 
 def get_tron_store(*, require_initialized: bool = True) -> TronRedisStore:
     url = getattr(settings, "TRON_REDIS_URL", "") or getattr(settings, "REDIS_URL", "")
     if not url:
-        raise TronRedisUnavailable("请配置 TRON_REDIS_URL 或 REDIS_URL 后启动 TRON 持久存储。")
+        raise TronRedisUnavailable(TronRedisDiagnostic.MISSING_URL)
     prefix = getattr(settings, "TRON_REDIS_PREFIX", "") or "telegram-tron-bot:local"
     store = _open_store(url, prefix, require_initialized)
     if require_initialized and not store.get("meta", "initialized"):
-        raise TronRedisUnavailable(_UNINITIALIZED)
+        raise TronRedisUnavailable(TronRedisDiagnostic.UNINITIALIZED)
     return store

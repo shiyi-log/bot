@@ -35,9 +35,11 @@ def _block_timestamp(block: dict[str, Any]) -> datetime | None:
 def parse_block_transfers(
     block: dict[str, Any], block_number: int, usdt_contract: str = DEFAULT_USDT_CONTRACT,
 ) -> list[dict[str, Any]]:
-    """解析成功合约中的受支持转账。
+    """从区块的成功合约中解析 TRX 和指定合约的 USDT 转账。
 
-    交易列表缺失、为空或没有可解析的转账时返回空列表。交易列表为其他类型时抛出 ValueError。
+    每项带调用方提供的 block_number、交易 ID、原合约下标和以最小单位计的金额。
+    区块时间缺失时 block_timestamp 为 None。没有可解析的转账时返回空列表。
+    省略交易列表视为空列表，显式传入其他类型时抛出 ValueError。
     """
     block_time = _block_timestamp(block)
     events = []
@@ -117,14 +119,15 @@ def scan_blocks(
     store: TronRedisStore | None = None,
     on_block_committed: Callable[[int, int], None] | None = None,
 ) -> dict[str, int]:
-    """从保存的游标扫到链头减去 confirmations 的高度，确认数最低为零。
+    """使用 provider 读取链头和区块，扫到本次链头减去 confirmations 的高度（含）。
 
-    首次扫描从目标高度开始。store 省略时使用配置的 TRON Redis 持久存储。
+    confirmations 最低为零。目标高度为负时返回链头及全零计数。
+    已有游标时从 next_block 续扫，首次扫描从目标高度开始。省略 store 时使用配置的 TRON Redis 持久存储。
     batch_size 限制本次成功提交的区块数，整数值最低为一，None 表示只受目标高度和停止信号约束。
     should_stop 返回真时停止取下一块。on_block_committed 在每块提交后接收该区块高度和本次目标高度。
 
-    事务外取块并读取配置，提交时复核游标。失败后可能重新读取同一块，事件以交易哈希和合约索引去重，
-    区块结果和游标原子提交。
+    事务外取块并读取配置。SQL 查询失败会中止当前区块并保留其待扫高度。
+    提交时复核游标，将区块结果和游标原子写入。事件以交易哈希和合约索引去重。
 
     latest 是本次读取的链头高度，scanned 是本次成功提交的区块数，events 是这些区块中解析出的全部转账数。
     matched 是命中监控地址或商城收款条件的转账数，包含已去重的匹配。alerts 和 notifications 分别是

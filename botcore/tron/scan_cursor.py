@@ -13,10 +13,10 @@ _BEFORE_GENESIS = -1
 
 
 def is_scan_cursor_established(cursor: dict[str, Any]) -> bool:
-    """判断是否已选定起扫位置。
+    """判断持久游标是否已选定下一待扫高度。
 
-    next_block 大于零表示游标已建立。起扫位置为创世块时，用 last_scanned_block 为 -1
-    区分已选定的创世块和下一块同样为零的旧版默认游标。
+    next_block 大于零，或 last_scanned_block 为创世块前的哨兵 -1 时返回 True。
+    旧版的全零默认游标返回 False。调用方提供包含这两个整数字段的记录。
     """
     return cursor["next_block"] > 0 or cursor["last_scanned_block"] == _BEFORE_GENESIS
 
