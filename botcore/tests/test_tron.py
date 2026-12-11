@@ -1,8 +1,12 @@
+import json
 import os
+import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from io import BytesIO, StringIO
+from queue import Queue
 from unittest.mock import Mock, patch
 
 from django.contrib import admin
@@ -478,6 +482,116 @@ class TronProviderTests(SimpleTestCase):
 
         self.assertEqual([call.args for call in jitter.call_args_list], [(15, 30), (30, 60), (15, 30)])
 
+    @patch("botcore.tron.providers.monotonic", return_value=100)
+    @patch("botcore.tron.providers.randint", side_effect=lambda low, high: high)
+    def test_concurrent_block_requests_share_cooldown_and_resume_after_throttled_key(self, jitter, clock):
+        provider = TronGridProvider("https://example.test", "first,second,third")
+        opened = Queue()
+        release = {number: threading.Event() for number in range(11, 16)}
+        throttled = {11: {}, 13: {}, 14: {"Retry-After": "45"}, 15: {"Retry-After": "5"}, 16: {}}
+
+        def fake_urlopen(request, timeout):
+            number = json.loads(request.data)["num"]
+            opened.put((number, request.get_header("Tron-pro-api-key")))
+            if number in release and not release[number].wait(5):
+                raise AssertionError("等待测试释放请求超时。")
+            if number in throttled:
+                raise urllib.error.HTTPError(request.full_url, 429, "limited", throttled[number], None)
+            return BytesIO(json.dumps({"block_header": {"raw_data": {"number": number}}}).encode())
+
+        with (
+            patch("urllib.request.urlopen", side_effect=fake_urlopen) as transport,
+            ThreadPoolExecutor(max_workers=len(release)) as executor,
+        ):
+            try:
+                pending = {}
+                for number, key in zip(release, ("first", "second", "third", "first", "second")):
+                    pending[number] = executor.submit(provider.get_block, number)
+                    self.assertEqual(opened.get(timeout=5), (number, key))
+
+                for number, retry_after in ((11, 30), (13, 30), (14, 45), (15, 45)):
+                    release[number].set()
+                    with self.assertRaises(TronRateLimited) as limited:
+                        pending[number].result(timeout=5)
+                    self.assertEqual(limited.exception.retry_after, retry_after)
+
+                self.assertEqual(provider.active_rate_limit().retry_after, 45)
+                with self.assertRaises(TronRateLimited):
+                    provider.get_block(16)
+                self.assertEqual(transport.call_count, 5)
+
+                clock.return_value += 45
+                self.assertIsNone(provider.active_rate_limit())
+                release[12].set()
+                self.assertEqual(pending[12].result(timeout=5)["block_header"]["raw_data"]["number"], 12)
+                with self.assertRaises(TronRateLimited) as resumed:
+                    provider.get_block(16)
+                self.assertEqual(opened.get(timeout=5), (16, "second"))
+                self.assertEqual(resumed.exception.retry_after, 60)
+            finally:
+                for ready in release.values():
+                    ready.set()
+
+        self.assertEqual([call.args for call in jitter.call_args_list], [(15, 30), (30, 60)])
+
+    @patch("botcore.tron.providers.monotonic", return_value=100)
+    @patch("botcore.tron.providers.randint", return_value=30)
+    def test_late_throttle_starts_cooldown_after_the_previous_one_expires(self, jitter, clock):
+        provider = TronGridProvider("https://example.test", "first,second")
+        pending = threading.Event()
+        release = threading.Event()
+
+        def fake_urlopen(request, timeout):
+            number = json.loads(request.data)["num"]
+            if number == 21:
+                pending.set()
+                if not release.wait(5):
+                    raise AssertionError("等待测试释放请求超时。")
+                raise urllib.error.HTTPError(request.full_url, 429, "limited", None, None)
+            if number == 22:
+                raise urllib.error.HTTPError(request.full_url, 429, "limited", {"Retry-After": "1"}, None)
+            return BytesIO(b'{"block_header":{"raw_data":{"number":23}}}')
+
+        with (
+            patch("urllib.request.urlopen", side_effect=fake_urlopen) as transport,
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            try:
+                earlier = executor.submit(provider.get_block, 21)
+                self.assertTrue(pending.wait(5))
+                with self.assertRaises(TronRateLimited) as first:
+                    provider.get_block(22)
+                self.assertEqual(first.exception.retry_after, 1)
+
+                clock.return_value += 1
+                release.set()
+                with self.assertRaises(TronRateLimited) as late:
+                    earlier.result(timeout=5)
+                self.assertEqual(late.exception.retry_after, 30)
+                with self.assertRaises(TronRateLimited):
+                    provider.get_block(23)
+                self.assertEqual(transport.call_count, 2)
+
+                clock.return_value += 30
+                provider.get_block(23)
+                self.assertEqual(transport.call_args.args[0].get_header("Tron-pro-api-key"), "second")
+            finally:
+                release.set()
+
+        jitter.assert_called_once_with(15, 30)
+
+    def test_structured_rate_limit_response_pauses_all_keys(self):
+        provider = TronGridProvider("https://example.test", "first,second")
+        response = BytesIO(b'{"success":false,"statusCode":429,"error":"synthetic"}')
+        response.headers = {"Retry-After": "36"}
+        with patch("urllib.request.urlopen", return_value=response) as opened:
+            with self.assertRaises(TronRateLimited) as limited:
+                provider.get_block(7)
+            self.assertEqual(limited.exception.retry_after, 36)
+            with self.assertRaises(TronRateLimited):
+                provider.get_block(8)
+        opened.assert_called_once()
+
     def test_api_key_is_sent_on_initial_request_and_omitted_on_redirects(self):
         provider = TronGridProvider("https://tron-origin.example.test", "synthetic-redirect-test-key")
         handler = urllib.request.HTTPRedirectHandler()
@@ -668,6 +782,71 @@ class TronBlockScannerTests(TransactionTestCase):
         self.assertEqual(result["scanned"], 1)
         self.assertEqual(self.cursor()["last_scanned_block"], 132)
         self.assertEqual(self.cursor()["next_block"], 133)
+
+    def test_parallel_fetch_commits_in_height_order_and_respects_block_limit(self):
+        provider = Mock()
+        provider.get_latest_block_number.return_value = 108
+        opened = threading.Barrier(4)
+        higher_ready = threading.Event()
+        received = []
+        committed = []
+
+        def get_block(number):
+            opened.wait(timeout=5)
+            if number == 100 and not higher_ready.wait(timeout=5):
+                raise AssertionError("没有先收到较高区块")
+            received.append(number)
+            if number == 101:
+                higher_ready.set()
+            return {}
+
+        provider.get_block.side_effect = get_block
+        self.seed_cursor(100, 99)
+        result = scan_blocks(
+            provider, fetch_workers=4, batch_size=4,
+            on_block_committed=lambda height, target: committed.append(height),
+        )
+
+        self.assertCountEqual(received, [100, 101, 102, 103])
+        self.assertLess(received.index(101), received.index(100))
+        self.assertEqual(committed, [100, 101, 102, 103])
+        self.assertEqual(result["scanned"], 4)
+        self.assertEqual(self.cursor()["next_block"], 104)
+
+    def test_parallel_fetch_failure_leaves_later_prefetched_heights_uncommitted(self):
+        provider = Mock()
+        provider.get_latest_block_number.return_value = 103
+        committed = []
+
+        def get_block(number):
+            if number == 101:
+                raise TronRateLimited(25)
+            return {}
+
+        def record_commit(height, target):
+            committed.append(height)
+
+        provider.get_block.side_effect = get_block
+        self.seed_cursor(100, 99)
+        with self.assertRaises(TronRateLimited):
+            scan_blocks(provider, fetch_workers=4, on_block_committed=record_commit)
+
+        self.assertEqual(committed, [100])
+        self.assertEqual(self.cursor()["next_block"], 101)
+        provider.get_block.side_effect = lambda number: {}
+        self.assertEqual(scan_blocks(provider, fetch_workers=4, on_block_committed=record_commit)["scanned"], 3)
+        self.assertEqual(committed, [100, 101, 102, 103])
+        self.assertEqual(self.cursor()["next_block"], 104)
+
+    def test_parallel_fetch_shutdown_keeps_the_next_height_for_resume(self):
+        provider = Mock()
+        provider.get_latest_block_number.return_value = 103
+        provider.get_block.return_value = {}
+        self.seed_cursor(100, 99)
+        result = scan_blocks(provider, fetch_workers=4, should_stop=lambda: self.cursor()["next_block"] > 100)
+
+        self.assertEqual(result["scanned"], 1)
+        self.assertEqual(self.cursor()["next_block"], 101)
 
     def test_scan_drains_confirmed_range_in_order_without_a_default_limit(self):
         requested_blocks = []

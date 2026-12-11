@@ -1,6 +1,8 @@
 """将 TRON 区块结果和游标原子写入 Redis。"""
 
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import datetime
 from typing import Any
 
@@ -28,6 +30,7 @@ from botcore.tron.subscriptions import eligible_addresses
 
 
 DEFAULT_CONFIRMATIONS = 0
+MAX_FETCH_WORKERS = 4
 
 
 def _block_timestamp(block: dict[str, Any]) -> datetime | None:
@@ -118,7 +121,7 @@ def _permission_update_state(value: dict[str, Any]) -> dict[str, Any] | None:
 
 def scan_blocks(
     provider: TronBlockProvider, *, confirmations: int = DEFAULT_CONFIRMATIONS, batch_size: int | None = None,
-    should_stop: Callable[[], bool] | None = None,
+    fetch_workers: int = 1, should_stop: Callable[[], bool] | None = None,
     store: TronRedisStore | None = None,
     on_block_committed: Callable[[int, int], None] | None = None,
 ) -> dict[str, int]:
@@ -129,6 +132,7 @@ def scan_blocks(
     batch_size 限制本次成功提交的区块数，整数值最低为一，None 表示只受目标高度和停止信号约束。
     should_stop 返回真时停止取下一块。on_block_committed 在每块提交后接收该区块高度和本次目标高度。
 
+    fetch_workers 仅用于可并发调用的 provider。每个请求读取一个高度，区块仍按高度逐块提交。
     事务外取块并读取配置。SQL 查询失败会中止当前区块并保留其待扫高度。
     提交时复核游标，将区块结果和游标原子写入。事件以交易哈希和合约索引去重。
 
@@ -146,55 +150,72 @@ def scan_blocks(
 
     cursor = load_scan_cursor(store, target)
     limit = None if batch_size is None else max(batch_size, 1)
-    while limit is None or result["scanned"] < limit:
-        if should_stop is not None and should_stop():
-            break
-        number = cursor["next_block"]
-        if number > target:
-            break
-        block = provider.get_block(number)
-        events = parse_block_transfers(block, number, getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT))
-        alerts = parse_block_alerts(block, number)
-        relevant_addresses = {alert["address_value"] for alert in alerts}
-        transfer_addresses = set()
-        for event in events:
-            addresses = (event["from_address"], event["to_address"])
-            relevant_addresses.update(addresses)
-            if event["block_timestamp"] is not None:
-                transfer_addresses.update(addresses)
-        # SQL 配置在 WATCH 前求值，同一次区块提交的乐观重试共用该快照。
-        monitored = eligible_addresses().in_bulk(sorted(relevant_addresses), field_name="address")
-        subscriptions = load_transfer_subscriptions([
-            address.pk for value, address in monitored.items() if value in transfer_addresses
-        ])
-        shop_receipts = match_shop_receipts(events)
+    workers = min(max(1, fetch_workers), MAX_FETCH_WORKERS)
+    pending: dict[int, Future[dict[str, Any]]] = {}
+    with ExitStack() as stack:
+        executor = None
+        if workers > 1 and cursor["next_block"] < target and (limit is None or limit > 1):
+            executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tron-block")
+            stack.callback(executor.shutdown, cancel_futures=True)
+        while limit is None or result["scanned"] < limit:
+            if should_stop is not None and should_stop():
+                break
+            number = cursor["next_block"]
+            if number > target:
+                break
+            if executor is None:
+                block = provider.get_block(number)
+            else:
+                if number not in pending:
+                    for future in pending.values():
+                        future.cancel()
+                    end = min(number + workers, target + 1)
+                    if limit is not None:
+                        end = min(end, number + limit - result["scanned"])
+                    pending = {height: executor.submit(provider.get_block, height) for height in range(number, end)}
+                block = pending.pop(number).result()
+            events = parse_block_transfers(block, number, getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT))
+            alerts = parse_block_alerts(block, number)
+            relevant_addresses = {alert["address_value"] for alert in alerts}
+            transfer_addresses = set()
+            for event in events:
+                addresses = (event["from_address"], event["to_address"])
+                relevant_addresses.update(addresses)
+                if event["block_timestamp"] is not None:
+                    transfer_addresses.update(addresses)
+            # SQL 配置在 WATCH 前求值，同一次区块提交的乐观重试共用该快照。
+            monitored = eligible_addresses().in_bulk(sorted(relevant_addresses), field_name="address")
+            subscriptions = load_transfer_subscriptions([
+                address.pk for value, address in monitored.items() if value in transfer_addresses
+            ])
+            shop_receipts = match_shop_receipts(events)
 
-        def commit(txn: TronRedisTransaction):
-            current = txn.get("cursor", "mainnet")
-            if current is None or not is_scan_cursor_established(current):
-                raise TronRedisUnavailable(CURSOR_LOST)
-            if number != current["next_block"]:
-                return current, None
-            updated_at = timezone.now().isoformat()
-            counts = _write_scanned_block(
-                txn, events, alerts, updated_at, monitored=monitored, subscriptions=subscriptions,
-                shop_receipts=shop_receipts,
-            )
-            updated = {"next_block": number + 1, "last_scanned_block": number, "updated_at": updated_at}
-            txn.put("cursor", "mainnet", updated)
-            return updated, counts
+            def commit(txn: TronRedisTransaction):
+                current = txn.get("cursor", "mainnet")
+                if current is None or not is_scan_cursor_established(current):
+                    raise TronRedisUnavailable(CURSOR_LOST)
+                if number != current["next_block"]:
+                    return current, None
+                updated_at = timezone.now().isoformat()
+                counts = _write_scanned_block(
+                    txn, events, alerts, updated_at, monitored=monitored, subscriptions=subscriptions,
+                    shop_receipts=shop_receipts,
+                )
+                updated = {"next_block": number + 1, "last_scanned_block": number, "updated_at": updated_at}
+                txn.put("cursor", "mainnet", updated)
+                return updated, counts
 
-        cursor, counts = store.atomic(commit)
-        if counts is None:
-            continue
-        matched, created_alerts, notifications = counts
-        result["scanned"] += 1
-        result["events"] += len(events)
-        result["matched"] += matched
-        result["alerts"] += created_alerts
-        result["notifications"] += notifications
-        if on_block_committed is not None:
-            on_block_committed(number, target)
+            cursor, counts = store.atomic(commit)
+            if counts is None:
+                continue
+            matched, created_alerts, notifications = counts
+            result["scanned"] += 1
+            result["events"] += len(events)
+            result["matched"] += matched
+            result["alerts"] += created_alerts
+            result["notifications"] += notifications
+            if on_block_committed is not None:
+                on_block_committed(number, target)
     return result
 
 

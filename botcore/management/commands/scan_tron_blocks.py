@@ -18,9 +18,9 @@ from botcore.runtime_logging import (
 )
 from botcore.services.operation_logs import get_tron_scan_log_enabled
 from botcore.tron.address_cache import refresh_monitored_addresses
-from botcore.tron.providers import TronConfigurationError, TronRateLimited, configure_tron_provider
+from botcore.tron.providers import TronConfigurationError, TronGridProvider, TronRateLimited, configure_tron_provider
 from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
-from botcore.tron.scanner import DEFAULT_CONFIRMATIONS, scan_blocks
+from botcore.tron.scanner import DEFAULT_CONFIRMATIONS, MAX_FETCH_WORKERS, scan_blocks
 
 
 LOG_COMPONENT = "botcore.tron"
@@ -39,6 +39,10 @@ class Command(BaseCommand):
             help="Scan this many blocks behind the chain head. The default is 0.",
         )
         parser.add_argument("--batch-size", type=int, help="Limit the number of blocks for --once.")
+        parser.add_argument(
+            "--fetch-workers", type=int, choices=range(1, MAX_FETCH_WORKERS + 1), default=MAX_FETCH_WORKERS,
+            help="Limit concurrent single-block requests. Use 1 to fetch sequentially.",
+        )
         parser.add_argument("--local-launcher", action="store_true", help=SUPPRESS)
 
     def _event(self, level: str, event: str, message: str, **fields: RuntimeLogValue) -> None:
@@ -137,32 +141,40 @@ class Command(BaseCommand):
                     result = scan_blocks(
                         provider, confirmations=options["confirmations"],
                         batch_size=options["batch_size"] if once else None,
+                        fetch_workers=options["fetch_workers"],
                         should_stop=stop_event.is_set if stop_event is not None else None,
                         store=store, on_block_committed=None if once else log_progress,
                     )
-                except TronRateLimited as error:
-                    fields = {
-                        "retry_in_s": error.retry_after, "duration_ms": elapsed_ms(started),
-                        **runtime_error_fields(error),
-                    }
-                    if once:
-                        raise CommandError(format_runtime_event(
-                            LOG_COMPONENT, "ERROR", "tron.scan_rate_limited", "TRON 节点要求稍后重试。", **fields,
-                        )) from None
-                    if warnings.permits("scan_rate_limit", error.code):
-                        write_runtime_event(
-                            self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_rate_limited",
-                            "TRON 节点要求稍后重试，扫块暂时等待。", **fields,
-                        )
-                    if stop_event is None:
-                        time.sleep(error.retry_after)
-                    else:
-                        stop_event.wait(error.retry_after)
-                    continue
                 except Exception as error:
-                    fields = {"duration_ms": elapsed_ms(started), **runtime_error_fields(error)}
                     diagnostic = error.diagnostic if isinstance(error, TronRedisUnavailable) else None
                     detail = diagnostic.value if diagnostic else ""
+                    # 其他在途请求可能已触发或延长退避，优先读取最终截止时间。
+                    rate_limit = None
+                    if isinstance(provider, TronGridProvider):
+                        rate_limit = provider.active_rate_limit()
+                    if rate_limit is None and isinstance(error, TronRateLimited):
+                        rate_limit = error
+                    if rate_limit is not None:
+                        fields = {
+                            "retry_in_s": rate_limit.retry_after, "duration_ms": elapsed_ms(started),
+                            **runtime_error_fields(rate_limit),
+                        }
+                        if once:
+                            raise CommandError(format_runtime_event(
+                                LOG_COMPONENT, "ERROR", "tron.scan_rate_limited",
+                                f"TRON 节点要求稍后重试。{detail}", **fields,
+                            )) from None
+                        if warnings.permits("scan_rate_limit", rate_limit.code, detail):
+                            write_runtime_event(
+                                self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_rate_limited",
+                                f"TRON 节点要求稍后重试，扫块暂时等待。{detail}", **fields,
+                            )
+                        if stop_event is None:
+                            time.sleep(rate_limit.retry_after)
+                        else:
+                            stop_event.wait(rate_limit.retry_after)
+                        continue
+                    fields = {"duration_ms": elapsed_ms(started), **runtime_error_fields(error)}
                     if stop_event is None:
                         raise CommandError(format_runtime_event(
                             LOG_COMPONENT, "ERROR", "tron.scan_failed", f"TRON 扫块失败。{detail}", **fields,
