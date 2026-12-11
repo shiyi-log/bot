@@ -17,7 +17,11 @@ Docker 托管进程从 Fuwu 安装 Bot 的 Python 发行包及随包的 Vben 静
 
 Telegram Bot、Telegram 个人账号和 TRON 网络开关默认关闭。需要运行受托管的 `run_bot` 或 TRON 监控时，再显式设置对应开关。在线切换期间，由容器在切换前停止并在切换成功后重启这些进程。同一卷由一个托管容器管理。维护命令使用 `docker compose exec bot python -m bot_deploy manage …`，使数据库操作与版本切换互斥。
 
-TRON 私聊通知由 `deliver_tron_notifications` 发送。使用包含新版监督进程的镜像时，已启用 Telegram 网络且运行版本包含该命令，托管进程会自动启动发送器。已有旧镜像只切换应用版本时，需要保留数据卷并重建镜像，才能接管发送器。TRON 采集使用独立网络开关和现有凭据，资源巡检还需在运行设置中开启。
+设置 `ENABLE_TRON_NETWORK=1` 后，托管容器自动启动 `scan_tron_blocks`，扫描需要在运行设置中配置可用的 TRON API Key。资源巡检还需在运行设置中开启。
+
+如需缓存，在 Compose 的 `.env` 中设置容器可访问的 `REDIS_URL` 和该数据库专用的 `REDIS_CACHE_KEY_PREFIX`。新版监督进程在启动后台任务前预热 TRON 地址缓存。所选发行版提供 `warm_tron_address_cache` 时便可预热，TRON 网络开关可保持关闭。Redis 故障会记录警告，服务继续启动。使用旧镜像的实例需要保留数据卷并重建镜像，才能启用该启动步骤。
+
+TRON 私聊通知由 `deliver_tron_notifications` 发送。使用包含新版监督进程的镜像时，已启用 Telegram 网络且运行版本包含该命令，托管进程会自动启动发送器。已有旧镜像只切换应用版本时，需要保留数据卷并重建镜像，才能接管发送器。
 
 私聊客服和地址实时查询由 `process_private_messages` 处理。包含该进程接线的镜像会在启用 Telegram 网络且发行版提供命令时启动它。地址实时查询同时使用 TRON 网络开关。客服管理员在 Vben 的机器人管理中配置，使用 Django 超级管理员会话。
 

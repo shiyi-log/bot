@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""执行数据库迁移并启动本地 Web 服务和 Telegram 轮询管理进程。"""
+"""执行本地数据库迁移，启动 Web 服务及 Telegram 和 TRON 后台任务。"""
 
 import argparse
 import os
@@ -10,10 +10,14 @@ from botcore.runtime_logging import format_runtime_event
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="执行数据库迁移并启动 Django 和 Vben。两个 Web 服务均使用回环 IP 时，自动恢复已启用机器人的轮询。"
+        description=(
+            "执行数据库迁移并启动 Django 和 Vben。"
+            "两个 Web 服务均使用回环 IP 时恢复 Telegram 轮询，"
+            "设置 ENABLE_TRON_NETWORK=1 时自动启动 TRON 扫块。"
+        )
     )
     parser.add_argument("--with-bot", action="store_true", help="显式启动轮询，包括 Web 服务使用非回环地址时。")
-    parser.add_argument("--debug", action="store_true", help="打印端口检查、服务进程和机器人轮询的调试日志。")
+    parser.add_argument("--debug", action="store_true", help="打印端口检查、服务进程和后台任务的调试日志。")
     options = parser.parse_args()
     arguments = []
     if options.with_bot:

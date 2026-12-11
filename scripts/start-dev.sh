@@ -98,6 +98,11 @@ else
   exit "${status}"
 fi
 
+"${PYTHON[@]}" -u manage.py warm_tron_address_cache || {
+  status=$?
+  runtime_log WARNING launcher.tron_cache_warmup_failed 'TRON 监控地址预热失败。' "exit_code=${status}" >&2
+}
+
 pids=()
 services=()
 cleanup() {
@@ -161,9 +166,9 @@ runtime_log INFO launcher.frontend_starting 'Vite 前端地址。' "port=${FRONT
 debug_log launcher.child_started 'Vite 进程已创建。' 'service=Vite' "pid=${pids[1]}" \
   "$(printf 'api_proxy=%q' "http://${proxy_host}:${BACKEND_PORT}")"
 
+verbosity=1
+if ((DEBUG_LOGS)); then verbosity=2; fi
 if ((WITH_BOT || LOOPBACK_WEB)); then
-  verbosity=1
-  if ((DEBUG_LOGS)); then verbosity=2; fi
   runtime_log INFO launcher.bot_starting '正在启动 Telegram 轮询，日志将显示在本终端。'
   ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py run_bot --local-launcher --verbosity "${verbosity}" &
   pids+=("$!")
@@ -172,6 +177,12 @@ if ((WITH_BOT || LOOPBACK_WEB)); then
 else
   runtime_log INFO launcher.bot_disabled '自动轮询要求两个 Web 服务均使用回环 IP。运行 python3 run.py --with-bot 可明确启动。'
 fi
+
+"${PYTHON[@]}" -u manage.py scan_tron_blocks --local-launcher --verbosity "${verbosity}" &
+pids+=("$!")
+services+=(TRON)
+debug_log launcher.child_started 'TRON 扫块进程已创建。' 'service=TRON' "pid=$!"
+
 runtime_log INFO launcher.waiting '按 Ctrl+C 停止本次启动的服务。'
 
 # macOS 的 Bash 3.2 没有 wait -n，轮询子进程以发现退出。
@@ -181,6 +192,13 @@ while true; do
     if ! kill -0 "${pid}" 2>/dev/null; then
       status=0
       wait "${pid}" || status=$?
+      if [[ "${services[i]}" == TRON ]]; then
+        if ((status)); then
+          runtime_log WARNING launcher.tron_scan_exited 'TRON 扫块进程异常退出。' "exit_code=${status}" >&2
+        fi
+        unset 'pids[i]'
+        continue
+      fi
       if ((status)); then
         runtime_log ERROR launcher.child_failed '服务进程异常退出。' \
           "service=${services[i]}" "exit_code=${status}" >&2

@@ -62,17 +62,30 @@ redis_url = os.getenv("REDIS_URL", "").strip()
 CACHES = {
     "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
     "dashboard": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"},
+    "tron_addresses": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"},
 }
 if redis_url:
-    CACHES["dashboard"] = {
+    redis_cache = {
         "BACKEND": "django.core.cache.backends.redis.RedisCache",
         "LOCATION": [redis_url],
         "KEY_PREFIX": os.getenv("REDIS_CACHE_KEY_PREFIX", "").strip() or "telegram-tron-bot:local",
+    }
+    redis_timeouts = {"socket_connect_timeout": 0.25, "socket_timeout": 0.25}
+    CACHES["dashboard"] = {
+        **redis_cache,
         "TIMEOUT": 10,
         "OPTIONS": {
+            **redis_timeouts,
             "serializer": "botcore.services.dashboard.DashboardCacheSerializer",
-            "socket_connect_timeout": 0.25,
-            "socket_timeout": 0.25,
+        },
+    }
+    CACHES["tron_addresses"] = {
+        **redis_cache,
+        "VERSION": 1,
+        "TIMEOUT": 60,
+        "OPTIONS": {
+            **redis_timeouts,
+            "serializer": "botcore.tron.address_cache.MonitoredAddressSerializer",
         },
     }
 
