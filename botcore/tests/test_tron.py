@@ -447,6 +447,26 @@ class TronBlockScannerTests(TransactionTestCase):
         self.assertEqual(cursor.next_block, 104)
         self.assertEqual(TronTransferEvent.objects.count(), 0)
 
+    def test_shutdown_finishes_current_block_and_leaves_remaining_blocks_to_next_run(self):
+        requested_blocks = []
+
+        class FakeBlockProvider:
+            def get_latest_block_number(self):
+                return 105
+
+            def get_block(self, number):
+                requested_blocks.append(number)
+                return {"transactions": []}
+
+        cursor = TronBlockCursor.objects.create(network="mainnet", next_block=100)
+        result = scan_blocks(
+            FakeBlockProvider(), confirmations=2, batch_size=10, should_stop=lambda: bool(requested_blocks),
+        )
+        cursor.refresh_from_db()
+        self.assertEqual(requested_blocks, [100])
+        self.assertEqual(result["scanned"], 1)
+        self.assertEqual(cursor.next_block, 101)
+
     def test_scan_blocks_saves_chain_alerts_idempotently(self):
         monitored = TronAddress.objects.create(address=VALID_ADDRESS)
         owner = "41" + "00" * 20

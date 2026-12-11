@@ -15,7 +15,7 @@
 - Vben 机器人、按钮、用户、群组、群组成员、TRON 地址和运行设置页面
 - Vben Telegram 账号管理页：手机号、验证码、二级密码三步登录，续登、状态检查、搜索和本地删除
 - Docker 托管实例从 Fuwu 在线升级或回退，切换前备份 SQLite，目标启动失败时自动恢复
-- 独立 Telegram/TRON 命令默认关闭真实网络访问，本地普通 Run 恢复已启用且有可用令牌的机器人轮询
+- 本地普通 Run 恢复已启用且有可用令牌的机器人轮询，开启 TRON 网络时自动运行扫块器
 - 项目专属技能：`skills/telegram-tron-bot/`
 
 ## 技术栈
@@ -24,7 +24,7 @@
 - Telegram：Telegram Bot API（自研只读 HTTP transport）、Telethon 1.43+（个人账号登录，独立开关控制）
 - TRON：TRONGrid HTTP API，只读查询账户余额、Energy/Bandwidth 资源、交易和区块事件；使用 Python 标准库 `urllib`，不执行签名、转账、授权或支付
 - 安全与配置：`cryptography`/Fernet 加密机器人令牌和 Telegram 账号敏感字段，`python-dotenv` 加载本地环境变量
-- 缓存：Django Cache 与 redis-py，可选 Redis 仪表盘统计缓存
+- 缓存：Django Cache 与 redis-py，可选 Redis 仪表盘统计和 TRON 监控地址缓存
 - 前端：Vue 3、Vben Admin 5.7.0、Ant Design Vue、Pinia、Vue Router、Vite、TypeScript
 - 前端工程化：pnpm 10.33.0 workspace、Node.js 22.22.0、vue-tsc、Turbo 任务编排
 - 质量保障：Django 测试、系统检查、迁移漂移检查、Vben typecheck 与生产构建；普通 CI 使用 GitHub 托管 `ubuntu-latest`，可信 `main` 可用一次性 macOS ARM64 自托管 Runner 做完整验收
@@ -41,7 +41,7 @@ python3 run.py
 
 `run.py` 调用 `./scripts/start-dev.sh`。默认前端为 `http://127.0.0.1:2000/`，后端为 `http://127.0.0.1:2001/`。首选端口被占用时，启动器会在 `2000–2020` 内为两个服务挑选不同的空闲端口、更新 `/api` 代理并打印实际地址。空闲端口少于两个时，启动器会报错退出。
 
-普通启动以回环 IP 判断是否启动轮询监督进程，支持 `127.0.0.0/8` 和 `::1`。使用 `BACKEND_HOST` 或 `FRONTEND_HOST` 配置其他地址或主机名时，普通启动只运行 Web 服务，可加 `--with-bot` 显式启动轮询。启动器仅为轮询子进程开启 Telegram Bot API 网络访问。
+普通启动以回环 IP 判断是否启动 Telegram 轮询监督进程，支持 `127.0.0.0/8` 和 `::1`。使用 `BACKEND_HOST` 或 `FRONTEND_HOST` 配置其他地址或主机名时，可加 `--with-bot` 显式启动 Telegram 轮询。启动器仅为轮询子进程开启 Telegram Bot API 网络访问。
 
 ```bash
 python3 run.py --with-bot
@@ -49,7 +49,19 @@ python3 run.py --with-bot
 
 无参数启动和 `--with-bot` 共用按 SQLite 数据库绝对路径区分的进程锁。同一个库已有启动器负责轮询时，后启动的进程在控制台提示一次并等待。原持有进程退出后，等候进程可以接管。同一个库的轮询只选本地启动器或独立 `run_bot` 其中一种入口。独立命令在本地启动器的锁范围之外。
 
-启动器用中文报告迁移、实际选择的地址和退出状态。需要查看端口选择、子进程 PID 和轮询批次诊断时，加 `--debug`。Django 与 Vite 的原生输出继续显示在同一终端。`BACKEND_PORT` 和 `FRONTEND_PORT` 可指定范围内的首选端口，也可以按下面的命令分别启动两个 Web 服务。
+### 自动启动 TRON 扫块器
+
+在 `.env` 或 PyCharm Run 的环境变量中设置 `ENABLE_TRON_NETWORK=1`，运行 `run.py` 即可自动以常驻模式启动扫块器。也可以在命令行启动时设置。
+
+```bash
+ENABLE_TRON_NETWORK=1 python3 run.py
+```
+
+扫块器使用「运行设置」中保存的 TRON API Key，或读取该设置指定的环境变量。缺少 Key 或扫块失败时，后台进程等待 15 秒后重新读取配置并重试。使用同一 SQLite 库的本地启动器之间只运行一份扫块任务。退出启动器时，正在处理的区块完成后会停止扫块，下次从保存的游标继续。对同一个库，选择自动启动或独立运行 `scan_tron_blocks` 其中一种方式。
+
+### 调试与手动启动
+
+启动器用中文报告迁移、实际选择的地址和退出状态。需要查看端口选择、子进程 PID 和后台任务批次诊断时，加 `--debug`。Django 与 Vite 的原生输出继续显示在同一终端。`BACKEND_PORT` 和 `FRONTEND_PORT` 可指定范围内的首选端口，也可以按下面的命令分别启动两个 Web 服务。
 
 ```bash
 uv sync
@@ -82,7 +94,9 @@ REDIS_URL=redis://127.0.0.1:2020/0
 REDIS_CACHE_KEY_PREFIX=telegram-tron-bot:local
 ```
 
-部署时使用私有、受信任的 Redis 和独立前缀，凭据留在环境变量或配置文件中。启用后仪表盘统计缓存 10 秒，机器人启停和监控开关实时查库。Redis 连接失败或超时时回退数据库，Run 控制台输出脱敏的限频警告。
+部署时使用私有、受信任的 Redis，每个数据库使用独立前缀，凭据留在环境变量或配置文件中。启用后仪表盘统计缓存 10 秒，机器人启停和监控开关实时查库。
+
+启动器完成数据库迁移后，将已启用的后台管理地址和已有生效转账或资源订阅的启用地址写入 Redis，保存 60 秒。常驻扫块器会在缓存过期后的下一轮重建，也可用 `uv run python manage.py warm_tron_address_cache` 手动重建。缓存预热独立于 TRON 网络开关。Redis 未配置或不可用时，Web 和扫块器可继续启动。扫块时按数据库中的有效地址匹配并保存游标。
 
 ## 机器人与监控
 

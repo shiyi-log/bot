@@ -1,21 +1,29 @@
+import os
+import signal
+import threading
 import time
+from argparse import SUPPRESS
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError
 
+from botcore.local_process_lock import local_database_process_lock
 from botcore.runtime_logging import (
     RuntimeLogValue,
+    RuntimeWarningLimiter,
     elapsed_ms,
     format_runtime_event,
     runtime_error_fields,
     write_runtime_event,
 )
 from botcore.services.operation_logs import get_tron_scan_log_enabled
+from botcore.tron.address_cache import refresh_monitored_addresses
 from botcore.tron.providers import TronConfigurationError, configure_tron_provider
 from botcore.tron.scanner import scan_blocks
 
 
 LOG_COMPONENT = "botcore.tron"
+RETRY_SECONDS = 15
 
 
 class Command(BaseCommand):
@@ -25,6 +33,7 @@ class Command(BaseCommand):
         parser.add_argument("--once", action="store_true")
         parser.add_argument("--confirmations", type=int, default=20)
         parser.add_argument("--batch-size", type=int, default=20)
+        parser.add_argument("--local-launcher", action="store_true", help=SUPPRESS)
 
     def _event(self, level: str, event: str, message: str, **fields: RuntimeLogValue) -> None:
         try:
@@ -36,30 +45,89 @@ class Command(BaseCommand):
             write_runtime_event(self.stdout, LOG_COMPONENT, level, event, message, **fields)
 
     def handle(self, *args, **options):
-        try:
-            provider, settings = configure_tron_provider()
-        except TronConfigurationError as exc:
-            raise CommandError(format_runtime_event(
-                LOG_COMPONENT, "ERROR", "tron.scan_configuration_failed", str(exc),
-            )) from None
+        if not options["local_launcher"]:
+            self._run(options)
+            return
+        if options["once"]:
+            raise CommandError("本地启动器只支持常驻扫块。")
+        if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
+            return
 
-        interval = settings.tron_poll_interval or 30
-        self._event(
-            "INFO", "tron.scan_started", "TRON 扫块已启动。",
-            interval_s=interval, confirmations=options["confirmations"], batch_size=options["batch_size"],
-        )
+        stop_event = threading.Event()
+        previous_handlers = {}
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGTERM, signal.SIGINT):
+                previous_handlers[signum] = signal.signal(signum, lambda *_: stop_event.set())
+
+        def report_lock_wait():
+            write_runtime_event(
+                self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_lock_waiting",
+                "同一个 SQLite 库已有本地扫块器，正在等待接管。",
+            )
+
         try:
-            while True:
+            with local_database_process_lock("tron-scanner", stop_event, report_lock_wait) as acquired:
+                if acquired:
+                    self._run(options, stop_event=stop_event)
+        finally:
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
+
+    def _run(self, options: dict, *, stop_event: threading.Event | None = None) -> None:
+        provider = None
+        announced = False
+        warnings = RuntimeWarningLimiter()
+        try:
+            while stop_event is None or not stop_event.is_set():
+                if provider is None:
+                    try:
+                        provider, settings = configure_tron_provider()
+                    except (TronConfigurationError, DatabaseError) as error:
+                        message = str(error) if isinstance(error, TronConfigurationError) else "无法读取 TRON 配置。"
+                        if stop_event is None:
+                            raise CommandError(format_runtime_event(
+                                LOG_COMPONENT, "ERROR", "tron.scan_configuration_failed", message,
+                            )) from None
+                        if warnings.permits("configuration"):
+                            write_runtime_event(
+                                self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_configuration_waiting",
+                                message, retry_in_s=RETRY_SECONDS,
+                            )
+                        stop_event.wait(RETRY_SECONDS)
+                        continue
+                    interval = settings.tron_poll_interval or 30
+                    if not announced:
+                        self._event(
+                            "INFO", "tron.scan_started", "TRON 扫块已启动。",
+                            interval_s=interval, confirmations=options["confirmations"],
+                            batch_size=options["batch_size"],
+                        )
+                        announced = True
+
+                if not options["once"]:
+                    refresh_monitored_addresses()
+                if stop_event is not None and stop_event.is_set():
+                    return
                 started = time.monotonic()
                 try:
                     result = scan_blocks(
                         provider, confirmations=options["confirmations"], batch_size=options["batch_size"],
+                        should_stop=stop_event.is_set if stop_event is not None else None,
                     )
-                except Exception as exc:
-                    raise CommandError(format_runtime_event(
-                        LOG_COMPONENT, "ERROR", "tron.scan_failed", "TRON 扫块失败。",
-                        duration_ms=elapsed_ms(started), **runtime_error_fields(exc),
-                    )) from None
+                except Exception as error:
+                    fields = {"duration_ms": elapsed_ms(started), **runtime_error_fields(error)}
+                    if stop_event is None:
+                        raise CommandError(format_runtime_event(
+                            LOG_COMPONENT, "ERROR", "tron.scan_failed", "TRON 扫块失败。", **fields,
+                        )) from None
+                    if warnings.permits("batch"):
+                        write_runtime_event(
+                            self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_retry_scheduled",
+                            "TRON 扫块失败，将重试。", retry_in_s=RETRY_SECONDS, **fields,
+                        )
+                    provider = None
+                    stop_event.wait(RETRY_SECONDS)
+                    continue
                 if result["scanned"] or options["verbosity"] >= 2 or options["once"]:
                     self._event(
                         "INFO" if result["scanned"] or options["once"] else "DEBUG",
@@ -67,6 +135,10 @@ class Command(BaseCommand):
                     )
                 if options["once"]:
                     return
-                time.sleep(interval)
+                if stop_event is None:
+                    time.sleep(interval)
+                else:
+                    stop_event.wait(interval)
         finally:
-            self._event("INFO", "tron.scan_stopped", "TRON 扫块已停止。")
+            if announced:
+                self._event("INFO", "tron.scan_stopped", "TRON 扫块已停止。")

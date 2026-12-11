@@ -6,8 +6,8 @@ from contextlib import nullcontext
 
 from django.core.management.base import BaseCommand, CommandError
 
-from botcore.bot.dev_polling import polling_process_lock
 from botcore.bot.polling import BOT_REFRESH_INTERVAL, BotPolling, enabled_bots
+from botcore.local_process_lock import local_database_process_lock
 from botcore.models import TelegramBot
 from botcore.runtime_logging import RuntimeLogValue, format_runtime_event, runtime_error_fields, write_runtime_event
 
@@ -111,7 +111,10 @@ class Command(BaseCommand):
             def report_lock_wait():
                 self._event("WARNING", "bot.supervisor_lock_waiting", "同一个 SQLite 库已有本地轮询进程，正在等待接管。")
 
-            lock = polling_process_lock(stop_event, report_lock_wait) if local_launcher else nullcontext(True)
+            lock = (
+                local_database_process_lock("polling", stop_event, report_lock_wait)
+                if local_launcher else nullcontext(True)
+            )
             with lock as acquired:
                 if acquired:
                     self.polling.supervise(options["bot_ids"], timeout, stop_event, local_launcher=local_launcher)

@@ -3,11 +3,12 @@ import shutil
 import subprocess
 import sys
 import traceback
+from contextlib import contextmanager
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.error import HTTPError
 
 from django.core.management import call_command
@@ -84,16 +85,22 @@ class LauncherLoggingTests(TestCase):
 printf 'native Vite proxy=%s %s\n' "$BOT_DEV_BACKEND_URL" "$*"
 for i in {1..30}; do
   if [[ -f "$CLEANUP_TRACE.ready" ]] &&
-    { [[ "${EXPECT_BOT:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.bot-ready" ]]; }; then
+    { [[ "${EXPECT_BOT:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.bot-ready" ]]; } &&
+    { [[ "${EXPECT_SCANNER:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.scanner-ready" ]]; }; then
     break
   fi
   sleep 0.1
 done
+sleep "${VITE_EXIT_DELAY:-0}"
 exit 7
 ''')
         self._fake_executable(root / ".venv" / "bin" / "python", '''
 case "$3" in
   migrate) echo 'native Django migration'; exit "${MIGRATION_STATUS:-0}" ;;
+  warm_tron_address_cache)
+    echo 'native TRON address cache warmup'
+    exit "${WARMUP_STATUS:-0}"
+    ;;
   runserver)
     printf 'native Django bind=%s\n' "$4"
     printf 'native Django local_support=%s\n' "$BOT_LOCAL_SUPPORT_SETTINGS"
@@ -105,6 +112,14 @@ case "$3" in
     printf 'native Telegram network=%s %s\n' "$ENABLE_TELEGRAM_NETWORK" "$*"
     trap 'touch "$CLEANUP_TRACE.bot-stopped"; exit' TERM
     touch "$CLEANUP_TRACE.bot-ready"
+    for i in {1..70}; do sleep 0.1; done
+    ;;
+  scan_tron_blocks)
+    [[ "$ENABLE_TRON_NETWORK" == 1 ]] || exit 0
+    printf 'native TRON scanner %s\n' "$*"
+    trap 'touch "$CLEANUP_TRACE.scanner-stopped"; exit' TERM
+    touch "$CLEANUP_TRACE.scanner-ready"
+    if [[ -n "${SCANNER_STATUS:-}" ]]; then exit "$SCANNER_STATUS"; fi
     for i in {1..70}; do sleep 0.1; done
     ;;
 esac
@@ -145,6 +160,7 @@ esac
         self.assertIn("native Django migration", result.stdout)
         self.assertIn("ERROR launcher launcher.migration_failed exit_code=5", result.stderr)
         self.assertNotIn("backend_starting", result.stdout)
+        self.assertNotIn("native TRON address cache warmup", result.stdout)
         self.assertNotIn("DEBUG", result.stderr)
 
     def test_with_bot_streams_polling_to_the_console_without_debug(self):
@@ -168,12 +184,44 @@ esac
         self.assertIn("launcher.migration_finished", result.stdout)
         self.assertLess(result.stdout.index("launcher.migration_finished"), result.stdout.index("launcher.bot_starting"))
         self.assertIn("native Django local_support=1", result.stdout)
+        self.assertIn("native TRON address cache warmup", result.stdout)
+        self.assertNotIn("native TRON scanner", result.stdout)
         self.assertIn(
             "native Telegram network=1 -u manage.py run_bot --local-launcher --verbosity 1",
             result.stdout.splitlines(),
         )
         self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.bot-stopped").is_file())
         self.assertNotIn("DEBUG launcher", result.stdout + result.stderr)
+
+    def test_python_run_prewarms_addresses_before_starting_and_cleans_up_the_scanner(self):
+        self.env.update(ENABLE_TRON_NETWORK="1", EXPECT_SCANNER="1")
+        result = self._launch("--debug", through_python=True)
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertLess(
+            result.stdout.index("launcher.migration_finished"), result.stdout.index("native TRON address cache warmup"),
+        )
+        self.assertLess(
+            result.stdout.index("native TRON address cache warmup"), result.stdout.index("native TRON scanner"),
+        )
+        self.assertIn(
+            "native TRON scanner -u manage.py scan_tron_blocks --local-launcher --verbosity 2",
+            result.stdout.splitlines(),
+        )
+        self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.scanner-stopped").is_file())
+        self.assertNotIn("native Telegram", result.stdout)
+
+    def test_cache_warmup_failure_and_scanner_exit_do_not_stop_web_services(self):
+        self.env.update(
+            ENABLE_TRON_NETWORK="1", EXPECT_SCANNER="1",
+            WARMUP_STATUS="4", SCANNER_STATUS="5", VITE_EXIT_DELAY="1.2",
+        )
+        result = self._launch()
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("WARNING launcher launcher.tron_cache_warmup_failed exit_code=4", result.stderr)
+        self.assertIn("WARNING launcher launcher.tron_scan_exited exit_code=5", result.stderr)
+        self.assertIn("ERROR launcher launcher.child_failed service=Vite exit_code=7", result.stderr)
 
     def test_ipv6_loopback_hosts_start_supervision_and_preserve_proxy(self):
         self.env.update(BACKEND_HOST="::1", FRONTEND_HOST="[::1]", EXPECT_BOT="1")
@@ -211,6 +259,56 @@ class TronCommandLoggingTests(DjangoTestCase):
             "/api/logs/settings/", {"tron_scan_log_enabled": enabled}, content_type="application/json",
         )
         self.assertEqual(response.status_code, 200)
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "0"})
+    @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
+    @patch("botcore.management.commands.scan_tron_blocks.local_database_process_lock")
+    def test_local_scanner_skips_network_and_lock_when_disabled(self, lock, configure):
+        call_command("scan_tron_blocks", "--local-launcher", stdout=StringIO())
+        lock.assert_not_called()
+        configure.assert_not_called()
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "TRONGRID_API_KEY": ""})
+    @patch("botcore.management.commands.scan_tron_blocks.refresh_monitored_addresses")
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
+    def test_local_scanner_waits_for_credentials_then_recovers_from_failed_batch(self, scan, refresh):
+        settings = BotSettings.load()
+        settings.tron_api_key = ""
+        settings.save(update_fields=["tron_api_key"])
+        wait_intervals = []
+
+        @contextmanager
+        def lock(worker, stop_event, on_wait):
+            self.assertEqual(worker, "tron-scanner")
+
+            def wait(seconds):
+                wait_intervals.append(seconds)
+                if len(wait_intervals) == 1:
+                    BotSettings.objects.update(tron_api_key="first-synthetic-key")
+                elif len(wait_intervals) == 2:
+                    BotSettings.objects.update(tron_api_key="second-synthetic-key")
+                else:
+                    stop_event.set()
+
+            with patch.object(stop_event, "wait", side_effect=wait):
+                yield True
+
+        scan.side_effect = [HTTPError("https://example.test/secret", 429, "private", None, None), {"scanned": 1}]
+        stdout, stderr = StringIO(), StringIO()
+        with patch("botcore.management.commands.scan_tron_blocks.local_database_process_lock", new=lock):
+            call_command("scan_tron_blocks", "--local-launcher", stdout=stdout, stderr=stderr)
+
+        self.assertEqual(wait_intervals, [15, 15, 30])
+        self.assertEqual([item.args[0].api_keys for item in scan.call_args_list], [
+            ["first-synthetic-key"], ["second-synthetic-key"],
+        ])
+        self.assertEqual(refresh.call_args_list, [call(), call()])
+        self.assertIn("tron.scan_configuration_waiting", stderr.getvalue())
+        self.assertIn("tron.scan_retry_scheduled", stderr.getvalue())
+        self.assertIn("http_status=429", stderr.getvalue())
+        self.assertNotIn("https://example.test/secret", stderr.getvalue())
+        self.assertIn("tron.scan_finished", stdout.getvalue())
+        self.assertIn("tron.scan_stopped", stdout.getvalue())
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.monitor_tron.poll_enabled_addresses")

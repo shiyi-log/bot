@@ -4,7 +4,7 @@ from contextlib import closing, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from bot_deploy.releases import Release
 from bot_deploy.runtime import WORKER_RETRY_SECONDS, Runtime, RuntimeFailure
@@ -188,13 +188,67 @@ class SupervisorTests(unittest.TestCase):
 class RuntimeWorkerTests(unittest.TestCase):
     def test_disabled_network_never_starts_background_commands(self):
         with (
-            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0", "ENABLE_TRON_NETWORK": "0"}),
+            patch.dict("os.environ", {
+                "ENABLE_TELEGRAM_NETWORK": "0", "ENABLE_TRON_NETWORK": "0", "REDIS_URL": "redis://cache/0",
+            }),
+            patch.object(Runtime, "manage") as manage,
             patch.object(Runtime, "spawn") as spawn,
         ):
             runtime = Runtime(Path("/bot/data/db.sqlite3"))
             runtime.start_workers(Path("/bot/releases/0.8.1"))
             runtime.maintain_workers()
+        manage.assert_not_called()
         spawn.assert_not_called()
+
+    def test_warm_tron_addresses_before_starting_workers_even_with_network_disabled(self):
+        with TemporaryDirectory() as working:
+            release = Path(working)
+            command = release / "botcore/management/commands/warm_tron_address_cache.py"
+            command.parent.mkdir(parents=True)
+            command.touch()
+            for enable_tron_network, redis_url in (("0", "redis://cache/0"), ("1", "redis://cache/0"), ("1", "")):
+                with (
+                    self.subTest(enable_tron_network=enable_tron_network, redis_configured=bool(redis_url)),
+                    patch.dict("os.environ", {
+                        "ENABLE_TELEGRAM_NETWORK": "0", "ENABLE_TRON_NETWORK": enable_tron_network,
+                        "REDIS_URL": redis_url,
+                    }),
+                ):
+                    runtime = Runtime(Path("/bot/data/db.sqlite3"))
+                    execution = Mock()
+                    execution.manage.return_value = 0
+                    with (
+                        patch.object(runtime, "manage", execution.manage),
+                        patch.object(runtime, "spawn", execution.spawn),
+                    ):
+                        runtime.start_workers(release)
+                    expected = [call.manage(release, "warm_tron_address_cache")] if redis_url else []
+                    if enable_tron_network == "1":
+                        expected.extend([
+                            call.spawn(release, "manage.py", "monitor_tron"),
+                            call.spawn(release, "manage.py", "scan_tron_blocks"),
+                        ])
+                    self.assertEqual(execution.mock_calls, expected)
+
+    def test_warm_tron_addresses_failure_still_starts_scanner(self):
+        with (
+            TemporaryDirectory() as working,
+            patch.dict("os.environ", {
+                "ENABLE_TELEGRAM_NETWORK": "0", "ENABLE_TRON_NETWORK": "1", "REDIS_URL": "redis://cache/0",
+            }),
+            patch.object(Runtime, "spawn") as spawn,
+            redirect_stdout(StringIO()) as output,
+        ):
+            release = Path(working)
+            command = release / "botcore/management/commands/warm_tron_address_cache.py"
+            command.parent.mkdir(parents=True)
+            command.touch()
+            runtime = Runtime(Path("/bot/data/db.sqlite3"))
+            with patch.object(runtime, "manage", side_effect=RuntimeFailure("synthetic sensitive details")):
+                runtime.start_workers(release)
+        spawn.assert_called_with(release, "manage.py", "scan_tron_blocks")
+        self.assertIn("缓存预热失败", output.getvalue())
+        self.assertNotIn("synthetic sensitive details", output.getvalue())
 
     def test_telegram_network_starts_workers_only_when_the_release_supports_them(self):
         worker = Mock()

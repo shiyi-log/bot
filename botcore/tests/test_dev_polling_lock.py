@@ -20,9 +20,9 @@ django.setup()
 
 from django.core.management import call_command
 
-from botcore.bot import dev_polling
+from botcore import local_process_lock
 
-dev_polling._LOCK_DIRECTORY = Path(sys.argv[1])
+local_process_lock._LOCK_DIRECTORY = Path(sys.argv[1])
 
 def fake_supervise(self, bot_ids, timeout, stop_event, *, local_launcher):
     print("test.supervising", flush=True)
