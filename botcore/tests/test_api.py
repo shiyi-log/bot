@@ -108,6 +108,8 @@ class ApiContractTests(TestCase):
         self.assertEqual(response.data["tron_api_url"], "https://api.trongrid.io")
         self.assertEqual(response.data["tron_api_key_env_var"], "TRONGRID_API_KEY")
         self.assertFalse(response.data["tron_api_key_configured"])
+        self.assertEqual(response.data["tron_api_key_previews"], [])
+        self.assertIsNone(response.data["tron_api_key_source"])
         self.assertNotIn("tron_api_key", response.data)
         response = self.client.patch("/api/settings/", {
             "tron_api_key": "alpha-secret,beta-secret",
@@ -131,6 +133,77 @@ class ApiContractTests(TestCase):
             "tron_api_key_env_var": "not-a-valid-name",
         }, format="json")
         self.assertEqual(invalid.status_code, 400)
+
+    def test_settings_list_masked_keys_and_append_in_order_without_duplicates(self):
+        url = "/api/settings/"
+        stored_keys = "alpha-fixture,xy；beta-fixture\nalpha-fixture"
+        BotSettings.objects.create(tron_api_key=stored_keys)
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["tron_api_key_source"], "stored")
+        self.assertEqual(response.data["tron_api_key_previews"], ["alp***ure", "**", "bet***ure"])
+        self.assertEqual(response.data["tron_api_key_preview"], "alp***ure")
+
+        payload = {"tron_api_key_append": "beta-fixture; gamma-fixture, delta-fixture\nxy"}
+        for _ in range(2):
+            response = self.client.patch(url, payload, format="json")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data["tron_api_key_previews"], [
+                "alp***ure", "**", "bet***ure", "gam***ure", "del***ure",
+            ])
+            self.assertNotIn("tron_api_key", response.data)
+            self.assertNotIn("tron_api_key_append", response.data)
+            self.assertNotIn("gamma-fixture", response.content.decode())
+        self.assertEqual(
+            BotSettings.load().tron_api_key,
+            "alpha-fixture\nxy\nbeta-fixture\ngamma-fixture\ndelta-fixture",
+        )
+
+    @patch.dict(os.environ, {"TRONGRID_API_KEY": "abc,fixture-environment-key"})
+    def test_settings_append_keeps_environment_fallback_out_of_storage(self):
+        url = "/api/settings/"
+        response = self.client.get(url)
+        self.assertEqual(response.data["tron_api_key_source"], "environment")
+        self.assertEqual(response.data["tron_api_key_preview"], "***")
+        self.assertEqual(response.data["tron_api_key_previews"], ["***", "fix***key"])
+
+        response = self.client.patch(url, {"tron_api_key_append": "fixture-stored-key"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["tron_api_key_source"], "stored")
+        self.assertEqual(response.data["tron_api_key_previews"], ["fix***key"])
+        self.assertEqual(BotSettings.load().tron_api_key, "fixture-stored-key")
+
+        response = self.client.patch(url, {"tron_api_key": ""}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["tron_api_key_source"], "environment")
+        self.assertEqual(response.data["tron_api_key_previews"], ["***", "fix***key"])
+        self.assertEqual(BotSettings.load().tron_api_key, "")
+
+    def test_settings_reject_ambiguous_or_invalid_append_without_writing(self):
+        BotSettings.objects.create(tron_api_key="original-fixture")
+        for extra in ({"tron_api_key": ""}, {"tron_poll_interval": 4}):
+            response = self.client.patch("/api/settings/", {
+                "tron_api_key_append": "appended-fixture",
+                **extra,
+            }, format="json")
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(BotSettings.load().tron_api_key, "original-fixture")
+
+    def test_settings_patch_merges_appends_from_stale_reads(self):
+        url = "/api/settings/"
+        stale = BotSettings.objects.create(tron_api_key="original-fixture")
+        with patch.object(BotSettings, "load", return_value=stale):
+            for payload in (
+                {"tron_api_key_append": "first-fixture"},
+                {"tron_api_key_append": "second-fixture"},
+                {"tron_poll_interval": 45},
+            ):
+                response = self.client.patch(url, payload, format="json")
+                self.assertEqual(response.status_code, 200)
+        current = BotSettings.load()
+        self.assertEqual(current.tron_api_key, "original-fixture\nfirst-fixture\nsecond-fixture")
+        self.assertEqual(current.tron_poll_interval, 45)
 
     def test_telegram_settings_hide_hash_and_preserve_omitted_hash(self):
         response = self.client.patch("/api/settings/", {
