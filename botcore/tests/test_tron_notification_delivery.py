@@ -250,8 +250,8 @@ class TronNotificationDeliveryTests(TestCase):
         ):
             call_command("deliver_tron_notifications", "--once", stdout=output)
         logged = output.getvalue()
-        self.assertIn("tron.delivery_batch_finished", logged)
-        self.assertIn("retried=1", logged)
+        self.assertIn("信息 [Telegram] 本批 TRON 通知投递已结束。", logged)
+        self.assertIn("已安排重试=1", logged)
         for value in (self.token, str(self.user.telegram_id), "private response", notification.text):
             self.assertNotIn(value, logged)
 
