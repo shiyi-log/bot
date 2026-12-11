@@ -34,6 +34,16 @@ Both TRON credential fields are write-only. `tron_api_key` replaces the stored v
 
 The response returns `tron_api_key_configured` and `tron_api_key_previews`, an ordered array with one masked value per effective key. The legacy `tron_api_key_preview` returns the first masked value or an empty string. `tron_api_key_source` is `stored`, `environment`, or `null` when no effective key is configured. The environment variable is a fallback until a database value takes precedence. Appending the first database key does not copy any environment keys to the database.
 
+## Runtime Connections
+
+`GET /api/runtime-connections/` returns `database`, `redis`, `restart_required`, and a masked `csrf_token`. Each connection object contains `configured`, `source` (`environment`, `settings`, or `default`), and `editable`. These fields describe the saved configuration. `restart_required` compares it with the connections loaded by the current process. Responses disable caching and omit connection strings.
+
+`PATCH /api/runtime-connections/` accepts `database_url` and `tron_redis_url` as write-only JSON strings. An omitted field keeps its saved value. An empty string uses SQLite for the database or the existing `REDIS_URL` fallback for TRON. Successful saves return the same status shape. Invalid URIs return `400` with `field_errors`. A process environment override returns `409`. These two errors leave both saved values intact. A file access failure returns `503` with a generic error.
+
+Both operations require a Django superuser session or an eligible loopback request from the local development launcher. For `PATCH`, use the returned token as `X-CSRFToken` and send the same-origin session and CSRF cookies. Fuwu managed deployments return `403` with `runtime_connections_unavailable`. [Django CSRF protection](https://docs.djangoproject.com/en/5.2/ref/csrf/)
+
+The local settings file is `.runtime-connections.json`. Access is limited to its owner and concurrent writes merge fields under a file lock. Explicit process environment values take precedence over saved settings, which take precedence over `.env` defaults. The endpoint validates URI syntax and saves configuration for process startup. Stop all Bot processes before restarting with the new configuration. When moving a database, migrate existing data and keep the corresponding `TRON_REDIS_PREFIX`.
+
 ## Operation Logs
 
 - `GET /api/logs/settings/` returns `{"operation_log_enabled": true, "tron_scan_log_enabled": true}` by default.

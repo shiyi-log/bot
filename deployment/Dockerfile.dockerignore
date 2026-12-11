@@ -11,4 +11,5 @@
 **/dist.zip
 **/.turbo
 **/.env*
+**/.runtime-connections.json*
 !frontend/apps/web-antd/.env.production

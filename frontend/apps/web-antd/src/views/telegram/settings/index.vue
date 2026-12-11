@@ -20,6 +20,7 @@ import {
 import { getBotSettingsApi, updateBotSettingsApi } from '#/api/bot-settings';
 
 import ManagementPage from '../components/management-page.vue';
+import RuntimeConnections from './runtime-connections.vue';
 
 interface BotSettingsForm extends BotSettings {
   telegram_api_hash: string;
@@ -131,7 +132,7 @@ onMounted(loadSettings);
 
 <template>
   <ManagementPage
-    description="配置 Telegram 账号登录与 TRON 只读监控参数"
+    description="配置 Telegram 账号、TRON 只读监控与数据库连接"
     title="运行设置"
   >
     <Alert
@@ -315,6 +316,7 @@ onMounted(loadSettings);
         </Space>
       </div>
     </Form>
+    <RuntimeConnections />
   </ManagementPage>
 </template>
 

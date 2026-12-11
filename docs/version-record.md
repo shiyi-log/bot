@@ -2,6 +2,14 @@
 
 ## 未发布
 
+### 运行设置中的 MySQL 和 Redis 连接
+
+本机回环启动器和具备 Django 超级管理员会话的独立部署可在「运行设置」保存 MySQL 和 TRON Redis 连接。配置通过独立启动文件保存，页面只返回配置状态，重启后加载。含环境变量覆盖的连接在页面只读。Fuwu 托管连接由启动环境管理。
+
+更换 SQL 数据库前先迁移数据。已有 TRON 实例保留原 Redis 前缀。若新连接启动失败，停止进程后备份并移走 `.runtime-connections.json`，从 `.env` 或进程环境恢复。 [连接配置说明](../README.md#在运行设置录入数据库连接)
+
+412 项 Django 测试和 71 项前端测试通过，Vben 类型检查及生产构建通过。启动回归覆盖 `.env` 的编辑优先级和 Django 自动重载子进程，权限回归覆盖回环请求、Django 管理员会话及同源写入。
+
 ### MySQL 配置库
 
 本地启动器和独立 Django 部署可通过 `DATABASE_URL` 连接 MySQL 8.4，`mysql` 依赖组提供驱动。默认使用 SQLite。迁移 `0023_mysql_text_constraints` 保留启用键盘按钮和链上记录的唯一性约束，对精确匹配的 TRON 地址、交易号及按钮文字保留大小写区分。两种数据库的本机进程互斥按数据库标识区分。Fuwu 托管在线切换继续使用 SQLite 快照。 [MySQL 配置](../README.md#mysql-配置)

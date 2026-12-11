@@ -10,6 +10,7 @@ from botcore.api.bot.views import (
     TelegramUserViewSet,
 )
 from botcore.api.private_support import support_session, support_settings
+from botcore.api.runtime_connections import runtime_connections
 from botcore.api.system.views import (
     BotSettingsView,
     DashboardSummaryView,
@@ -32,6 +33,7 @@ router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")
 urlpatterns = [
     path("dashboard/summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("settings/", BotSettingsView.as_view(), name="bot-settings"),
+    path("runtime-connections/", runtime_connections, name="runtime-connections"),
     path("logs/", OperationLogListView.as_view(), name="operation-log-list"),
     path("logs/settings/", OperationLogSettingsView.as_view(), name="operation-log-settings"),
     path("private-support/session/", support_session, name="private-support-session"),

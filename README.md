@@ -81,6 +81,14 @@ pnpm --filter @vben/web-antd dev --host 127.0.0.1
 
 手动启动时访问 `http://127.0.0.1:2000/`。如果手动更改了 Django 监听地址，启动 Vite 时设置 `BOT_DEV_BACKEND_URL` 为对应的后端 URL。
 
+### 在运行设置录入数据库连接
+
+打开「运行设置 → 数据库与 Redis 连接」，可录入 MySQL 连接 URI 和 TRON Redis 连接 URI。本机回环启动器可直接录入，独立部署使用 Django 超级管理员会话。保存后的页面仅显示配置状态。要更新连接，重新填写完整 URI。
+
+连接写入仓库根目录的 `.runtime-connections.json`，文件权限为 `0600`。显式传入进程的 `DATABASE_URL` 和 `TRON_REDIS_URL` 优先，在页面上显示为部署管理。页面保存的设置优先于 `.env`。清除 MySQL 连接后使用 SQLite。清除 TRON Redis 连接后，按 `REDIS_URL` 的现有配置回退。
+
+页面保存时检查 URI 格式。停止旧服务并重新启动 Bot 的 Web 和后台进程后，统一使用保存的连接。切换已有数据库前，先按下文迁移数据并保留原 Redis 前缀。若连接填写有误导致应用无法启动，停止进程，将 `.runtime-connections.json` 移到权限受限的位置，再从 `.env` 或启动环境恢复连接。Fuwu 托管实例在托管配置中管理连接。
+
 ### MySQL 配置
 
 本地启动器和独立 Django 部署支持 MySQL 8.4。准备使用 InnoDB、`utf8mb4` 字符集且启用严格 SQL 模式的数据库，将 `DATABASE_URL` 写入本地 `.env`。数据库账户需能在该库执行 Django 迁移。未配置 `DATABASE_URL` 时使用 SQLite。 [Django 数据库文档](https://docs.djangoproject.com/en/5.2/ref/databases/#mysql-notes)

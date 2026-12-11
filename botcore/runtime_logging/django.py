@@ -18,7 +18,7 @@ LOGGING = {
 
 class ExceptionReporterFilter(SafeExceptionReporterFilter):
     def cleanse_setting(self, key, value):
-        if key in {"DATABASE_URL", "TRON_REDIS_URL"} and value:
+        if key in {"DATABASE_URL", "TRON_REDIS_URL", "RUNTIME_CONNECTIONS"} and value:
             return self.cleansed_substitute
         if key == "CACHES" and isinstance(value, dict):
             value = {
