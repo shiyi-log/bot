@@ -19,7 +19,7 @@ from django.test import TestCase as DjangoTestCase
 from botcore.models import BotSettings
 from botcore.runtime_logging import RuntimeWarningLimiter, format_runtime_event, runtime_error_fields
 from botcore.tests.tron_store_fake import MemoryTronStore
-from botcore.tron.providers import TronBlockProvider, TronRateLimited
+from botcore.tron.providers import TronBlockProvider, TronGridProvider, TronRateLimited
 from botcore.tron.redis_store import TronRedisDiagnostic, TronRedisUnavailable
 
 
@@ -443,8 +443,15 @@ class TronCommandLoggingTests(DjangoTestCase):
     @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
     def test_scanner_reports_unconfirmed_redis_commit_during_scan(self, scan):
         scan.side_effect = TronRedisUnavailable(TronRedisDiagnostic.UNCONFIRMED)
-        with self.assertRaisesMessage(CommandError, TronRedisDiagnostic.UNCONFIRMED.value):
-            call_command("scan_tron_blocks", "--once", stdout=StringIO(), stderr=StringIO())
+        for rate_limit in (None, TronRateLimited(60)):
+            with (
+                self.subTest(rate_limit=rate_limit),
+                patch.object(TronGridProvider, "active_rate_limit", return_value=rate_limit),
+                self.assertRaisesMessage(CommandError, TronRedisDiagnostic.UNCONFIRMED.value) as raised,
+            ):
+                call_command("scan_tron_blocks", "--once", stdout=StringIO(), stderr=StringIO())
+            if rate_limit is not None:
+                self.assertIn("重试等待=60 秒", str(raised.exception))
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.scan_tron_blocks.scan_blocks", return_value={"scanned": 2})
@@ -508,7 +515,7 @@ class TronCommandLoggingTests(DjangoTestCase):
         with self.assertRaises(KeyboardInterrupt):
             call_command("scan_tron_blocks", "--batch-size", "20", stdout=stdout)
 
-        self.assertEqual(provider.get_block.call_args_list, [call(number) for number in range(101, 163)])
+        self.assertCountEqual(provider.get_block.call_args_list, [call(number) for number in range(101, 163)])
         self.assertEqual(provider.get_latest_block_number.call_count, 5)
         self.assertEqual(idle_cursors, [160, 162])
         self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 163)
@@ -545,10 +552,14 @@ class TronCommandLoggingTests(DjangoTestCase):
     @patch("botcore.management.commands.scan_tron_blocks.scan_blocks", return_value={"scanned": 1})
     def test_once_supports_only_an_explicit_block_limit(self, scan):
         call_command("scan_tron_blocks", "--once", stdout=StringIO())
-        call_command("scan_tron_blocks", "--once", "--batch-size", "3", "--confirmations", "20", stdout=StringIO())
+        call_command(
+            "scan_tron_blocks", "--once", "--batch-size", "3", "--confirmations", "20", "--fetch-workers", "1",
+            stdout=StringIO(),
+        )
 
         self.assertEqual([item.kwargs["batch_size"] for item in scan.call_args_list], [None, 3])
         self.assertEqual([item.kwargs["confirmations"] for item in scan.call_args_list], [0, 20])
+        self.assertEqual([item.kwargs["fetch_workers"] for item in scan.call_args_list], [4, 1])
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"})
     @patch("botcore.management.commands.scan_tron_blocks.time.sleep", side_effect=[None, KeyboardInterrupt])
@@ -567,6 +578,23 @@ class TronCommandLoggingTests(DjangoTestCase):
         self.assertEqual([entry.args[0] for entry in scan.call_args_list], [provider, provider])
         self.assertIn("tron.scan_rate_limited retry_in_s=42", stderr.getvalue())
         self.assertIn("http_status=429", stderr.getvalue())
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"})
+    @patch("botcore.management.commands.scan_tron_blocks.time.sleep", side_effect=[None, KeyboardInterrupt])
+    @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
+    def test_earlier_fetch_failure_does_not_discard_later_fetch_rate_limit(self, scan, configure, sleep):
+        provider = TronGridProvider("https://example.test", "fixture-first,fixture-second")
+        configure.return_value = provider, BotSettings.load()
+        scan.side_effect = [ValueError("synthetic invalid block"), {"scanned": 0}]
+        stderr = StringIO()
+        with patch.object(provider, "active_rate_limit", return_value=TronRateLimited(60)):
+            with self.assertRaises(KeyboardInterrupt):
+                call_command("scan_tron_blocks", stdout=StringIO(), stderr=stderr)
+
+        self.assertEqual(sleep.call_args_list, [call(60), call(3)])
+        configure.assert_called_once_with()
+        self.assertIn("tron.scan_rate_limited retry_in_s=60", stderr.getvalue())
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.scan_tron_blocks.time.sleep")

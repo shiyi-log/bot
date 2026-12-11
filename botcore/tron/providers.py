@@ -13,6 +13,7 @@ from datetime import UTC
 from email.utils import parsedate_to_datetime
 from math import ceil, isfinite
 from random import randint
+from threading import Lock
 from time import monotonic, time
 from typing import Any, Protocol
 
@@ -187,21 +188,42 @@ class TronGridProvider:
         self.api_url = api_url.rstrip("/")
         self.api_keys = parse_tron_api_keys(api_key)
         self.usdt_contract = usdt_contract.strip() or DEFAULT_USDT_CONTRACT
+        self._request_lock = Lock()
         self._key_index = 0
         self._rejected_until: dict[str, float] = {}
         self._rate_limited_until = 0.0
         self._rate_limit_status = 429
+        self._rate_limit_generation = 0
         self._backoff_ceiling = _INITIAL_BACKOFF_SECONDS
 
-    def _defer_requests(self, status: int, seconds: float | None) -> TronRateLimited:
-        if seconds is None:
-            ceiling = self._backoff_ceiling
-            seconds = randint(ceiling // 2, ceiling)
-            self._backoff_ceiling = min(ceiling * 2, _MAX_BACKOFF_SECONDS)
-        self._rate_limited_until = monotonic() + seconds
-        self._rate_limit_status = status
-        # 单次等待保留合理上限，较长的服务端冷却仍由已记录的截止时间约束。
-        return TronRateLimited(ceil(min(seconds, _MAX_RETRY_SLEEP_SECONDS)), status=status)
+    def _rate_limit_error(self, now: float) -> TronRateLimited:
+        # 调用方持锁。单次等待设上限，服务端冷却截止时间仍完整保留。
+        seconds = min(self._rate_limited_until - now, _MAX_RETRY_SLEEP_SECONDS)
+        return TronRateLimited(max(1, ceil(seconds)), status=self._rate_limit_status)
+
+    def active_rate_limit(self) -> TronRateLimited | None:
+        """返回客户端当前的退避剩余时间。"""
+        with self._request_lock:
+            now = monotonic()
+            return self._rate_limit_error(now) if self._rate_limited_until > now else None
+
+    def _defer_requests(
+        self, status: int, seconds: float | None, next_key_index: int,
+    ) -> TronRateLimited:
+        with self._request_lock:
+            now = monotonic()
+            if self._rate_limited_until <= now:
+                self._rate_limit_generation += 1
+                self._key_index = next_key_index
+                if seconds is None:
+                    ceiling = self._backoff_ceiling
+                    seconds = randint(ceiling // 2, ceiling)
+                    self._backoff_ceiling = min(ceiling * 2, _MAX_BACKOFF_SECONDS)
+            # 冷却期间只接受更晚的 Retry-After 截止时间。
+            if seconds is not None and now + seconds > self._rate_limited_until:
+                self._rate_limited_until = now + seconds
+                self._rate_limit_status = status
+            return self._rate_limit_error(now)
 
     def _get(
         self, path: str, params: dict[str, str] | None = None, *, deadline: float | None = None,
@@ -215,20 +237,26 @@ class TronGridProvider:
         self, url: str, *, data: bytes | None = None, deadline: float | None = None,
     ) -> dict[str, Any]:
         keys = self.api_keys or [""]
-        start = self._key_index % len(keys)
-        for offset in range(len(keys)):
-            now = monotonic()
-            timeout = min(20, deadline - now) if deadline is not None else 20
-            if timeout <= 0:
-                raise TimeoutError("TRON address lookup timed out")
-            wait = self._rate_limited_until - now
-            if wait > 0:
-                raise TronRateLimited(ceil(min(wait, _MAX_RETRY_SLEEP_SECONDS)), status=self._rate_limit_status)
-            index = (start + offset) % len(keys)
-            key = keys[index]
-            if self._rejected_until.get(key, 0) > now:
-                continue
-            self._key_index = (index + 1) % len(keys)
+        attempted_keys = set()
+        while len(attempted_keys) < len(keys):
+            with self._request_lock:
+                now = monotonic()
+                timeout = min(20, deadline - now) if deadline is not None else 20
+                if timeout <= 0:
+                    raise TimeoutError("TRON address lookup timed out")
+                if self._rate_limited_until > now:
+                    raise self._rate_limit_error(now)
+                for offset in range(len(keys)):
+                    index = (self._key_index + offset) % len(keys)
+                    key = keys[index]
+                    if key not in attempted_keys and self._rejected_until.get(key, 0) <= now:
+                        break
+                else:
+                    break
+                attempted_keys.add(key)
+                next_key_index = (index + 1) % len(keys)
+                self._key_index = next_key_index
+                generation = self._rate_limit_generation
             headers = {"Content-Type": "application/json"} if data is not None else {}
             request = urllib.request.Request(url, data=data, headers=headers)
             if key:
@@ -239,7 +267,8 @@ class TronGridProvider:
                     result = json.load(response)
             except urllib.error.HTTPError as exc:
                 if exc.code == 401:
-                    self._rejected_until[key] = monotonic() + _KEY_REJECTION_SECONDS
+                    with self._request_lock:
+                        self._rejected_until[key] = monotonic() + _KEY_REJECTION_SECONDS
                     exc.close()
                     continue
                 if exc.code in (403, 429):
@@ -247,9 +276,16 @@ class TronGridProvider:
                     if exc.code == 429 or delay is not None:
                         # 限流可能由账号共享，在退避结束前停用当前客户端的全部密钥。
                         exc.close()
-                        raise self._defer_requests(exc.code, delay) from None
+                        raise self._defer_requests(exc.code, delay, next_key_index) from None
                 raise
-            self._backoff_ceiling = _INITIAL_BACKOFF_SECONDS
+            if isinstance(result, dict) and result.get("success") is False and result.get("statusCode") == 429:
+                response_headers = getattr(response, "headers", None) or {}
+                delay = _retry_after_seconds(response_headers.get("Retry-After"))
+                raise self._defer_requests(429, delay, next_key_index)
+            with self._request_lock:
+                # 更早发出的成功响应不能清除并发请求刚触发的退避。
+                if generation == self._rate_limit_generation:
+                    self._backoff_ceiling = _INITIAL_BACKOFF_SECONDS
             return result
         raise urllib.error.HTTPError("", 401, "TRON API credentials rejected", None, None)
 
