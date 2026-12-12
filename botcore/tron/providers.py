@@ -339,10 +339,8 @@ class TronGridProvider:
         for token in tokens:
             if not isinstance(token, dict) or not token:
                 raise ValueError("无效的 TRON 代币余额记录。")
-            for contract, value in token.items():
-                if str(contract).lower() == self.usdt_contract.lower():
-                    usdt_balance = snapshot_integer(value)
-                    break
+            if self.usdt_contract in token:
+                usdt_balance = snapshot_integer(token[self.usdt_contract])
         transactions = self._get(
             f"/v1/accounts/{address}/transactions",
             {"limit": "1", "order_by": "block_timestamp,desc", "only_confirmed": "true"},

@@ -81,6 +81,18 @@ class SnapshotValidationTests(TestCase):
                 self.assertEqual(self.poll(resources={**RESOURCES, "code": code})["updated"], 1)
                 self.assertEqual(self.address.resource_snapshot["energy_available"], 160)
 
+    def test_snapshot_matches_only_the_exact_configured_token_address(self):
+        contract = DEFAULT_USDT_CONTRACT
+        other = contract[:1] + contract[1:].swapcase()
+        for balances, expected in (
+            ([{other: "99"}], 0),
+            ([{contract: "12"}, {other: "99"}], 12),
+            ([{other: "99"}, {contract: "12"}], 12),
+        ):
+            with self.subTest(balances=balances):
+                self.assertEqual(self.poll(account={"data": [{"trc20": balances}]})["updated"], 1)
+                self.assertEqual(self.address.usdt_balance_sun, expected)
+
     def test_asset_bandwidth_accepts_http_entries_and_legacy_maps(self):
         for limits, used in (
             ([{"key": "1000001", "value": "40"}], [{"key": "1000001", "value": 0}]),
