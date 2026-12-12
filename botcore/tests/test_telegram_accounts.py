@@ -682,6 +682,14 @@ class TelegramAccountApiTests(TestCase):
         service.sign_in_with_password.assert_not_called()
         service.check_session.assert_not_called()
 
+    def test_account_detail_returns_large_telegram_id_as_decimal_string(self):
+        account = self.create_account(telegram_id=9007199254740993)
+
+        response = self.client.get(f"/api/telegram-accounts/{account.pk}/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["telegram_id"], "9007199254740993")
+
     def test_list_searches_public_account_fields_and_preserves_pagination(self):
         matched = self.create_account(
             label="Primary Search Account",
