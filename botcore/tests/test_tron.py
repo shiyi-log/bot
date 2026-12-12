@@ -435,7 +435,8 @@ class TronProviderTests(SimpleTestCase):
         ])
 
     @patch("botcore.tron.providers.time", return_value=1_000)
-    def test_403_respects_retry_after_http_date_when_present(self, _clock):
+    @patch("botcore.tron.providers.monotonic", return_value=100)
+    def test_403_respects_retry_after_http_date_when_present(self, _monotonic, _clock):
         provider = TronGridProvider("https://example.test", "first,second")
         blocked = urllib.error.HTTPError(
             "https://example.test", 403, "blocked", {"Retry-After": "Thu, 01 Jan 1970 00:17:35 GMT"}, None,
