@@ -18,9 +18,12 @@ async function readHealth(page, expectedVersion) {
 
 async function verifyApplication(page, expectedVersion) {
   await readHealth(page, expectedVersion);
-  const response = await page.request.get('/api/bots/');
-  assert.equal(response.status(), 200);
-  const { results } = await response.json();
+  // 使用页面自己的同源请求，沿用 Chrome 的回环 Cookie 策略。
+  const { status, results } = await page.evaluate(async () => {
+    const response = await fetch('/api/bots/');
+    return { status: response.status, results: response.ok ? (await response.json()).results : [] };
+  });
+  assert.equal(status, 200);
   assert.ok(results.some((bot) => bot.name === process.env.BOT_SMOKE_RECORD && bot.enabled === false),
     'The SQLite record must survive the version switch.');
   const index = await page.request.get('/');
@@ -123,6 +126,12 @@ try {
     await changeVersion(page, 'upgrade', target, 'succeeded');
     await waitForCurrentVersion(page, target);
     await verifyApplication(page, target);
+    const session = await page.evaluate(async () => {
+      const response = await fetch('/api/backoffice/session/');
+      return response.json();
+    });
+    assert.equal(session.authenticated, true);
+    assert.ok(session.capabilities.includes('deployment.manage'));
     const reviewPath = process.env.BOT_SMOKE_REVIEW_PATH;
     assert.equal((await page.goto(reviewPath)).status(), 200);
     await page.getByLabel('扫块转账记录').selectOption('4');

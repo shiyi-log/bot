@@ -8,6 +8,7 @@ import {
   MessageSquareCode,
   MonitorSmartphone,
   Settings2,
+  ShoppingCart,
   Users,
 } from '@vben/icons';
 
@@ -18,6 +19,7 @@ const routes: RouteRecordRaw[] = [
     component: () => import('#/views/telegram/overview/index.vue'),
     meta: {
       affixTab: true,
+      authority: ['dashboard.read'],
       icon: LayoutDashboard,
       order: 0,
       title: '运行总览',
@@ -33,19 +35,32 @@ const routes: RouteRecordRaw[] = [
         name: 'TelegramBots',
         path: 'telegram-bots',
         component: () => import('#/views/telegram/bots/index.vue'),
-        meta: { icon: MessageSquareCode, title: '机器人管理' },
+        meta: {
+          authority: ['bots.read'],
+          icon: MessageSquareCode,
+          title: '机器人管理',
+        },
       },
       {
         name: 'TelegramAccounts',
         path: 'telegram-accounts',
         component: () => import('#/views/telegram/accounts/index.vue'),
-        meta: { icon: MonitorSmartphone, title: 'Telegram 账号' },
+        meta: {
+          authority: ['accounts.manage'],
+          icon: MonitorSmartphone,
+          title: 'Telegram 账号',
+        },
       },
       {
         name: 'TelegramBotButtons',
         path: 'telegram-buttons',
         component: () => import('#/views/telegram/buttons/index.vue'),
-        meta: { fullPathKey: false, icon: Link2, title: '按钮设置' },
+        meta: {
+          authority: ['buttons.read'],
+          fullPathKey: false,
+          icon: Link2,
+          title: '按钮设置',
+        },
       },
     ],
   },
@@ -59,19 +74,28 @@ const routes: RouteRecordRaw[] = [
         name: 'TelegramUsers',
         path: '/admin/telegram-users',
         component: () => import('#/views/telegram/users/index.vue'),
-        meta: { icon: Users, title: '用户列表' },
+        meta: { authority: ['directory.read'], icon: Users, title: '用户列表' },
       },
       {
         name: 'TelegramGroups',
         path: '/admin/telegram-groups',
         component: () => import('#/views/telegram/groups/index.vue'),
-        meta: { icon: MessageCircle, title: '群组列表' },
+        meta: {
+          authority: ['directory.read'],
+          icon: MessageCircle,
+          title: '群组列表',
+        },
       },
       {
         name: 'TelegramGroupMembers',
         path: '/admin/telegram-group-members',
         component: () => import('#/views/telegram/group-members/index.vue'),
-        meta: { fullPathKey: false, icon: Users, title: '群组成员' },
+        meta: {
+          authority: ['directory.read'],
+          fullPathKey: false,
+          icon: Users,
+          title: '群组成员',
+        },
       },
     ],
   },
@@ -80,6 +104,7 @@ const routes: RouteRecordRaw[] = [
     path: '/admin/tron-addresses',
     component: () => import('#/views/telegram/tron-addresses/index.vue'),
     meta: {
+      authority: ['tron.read'],
       fullPathKey: false,
       icon: LayoutDashboard,
       order: 30,
@@ -90,13 +115,34 @@ const routes: RouteRecordRaw[] = [
     name: 'TelegramBotSettings',
     path: '/admin/settings',
     component: () => import('#/views/telegram/settings/index.vue'),
-    meta: { icon: Settings2, order: 40, title: '运行设置' },
+    meta: {
+      authority: ['settings.manage'],
+      icon: Settings2,
+      order: 40,
+      title: '运行设置',
+    },
   },
   {
     name: 'OperationLogs',
     path: '/admin/logs',
     component: () => import('#/views/telegram/operation-logs/index.vue'),
-    meta: { icon: Logs, order: 45, title: '日志管理' },
+    meta: {
+      authority: ['logs.read'],
+      icon: Logs,
+      order: 45,
+      title: '日志管理',
+    },
+  },
+  {
+    name: 'CommerceRechargeReview',
+    path: '/admin/commerce/recharges',
+    component: () => import('#/views/telegram/commerce/recharges.vue'),
+    meta: {
+      authority: ['commerce.review'],
+      icon: ShoppingCart,
+      order: 47,
+      title: '商城充值审核',
+    },
   },
 ];
 

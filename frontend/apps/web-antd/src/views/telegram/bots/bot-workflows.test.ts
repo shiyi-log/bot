@@ -76,6 +76,31 @@ describe('bot editor', () => {
     );
   });
 
+  it('运营只能提交获准的字段且不能创建机器人', async () => {
+    const editor = useBotEditor(
+      vi.fn().mockResolvedValue(undefined),
+      () => false,
+    );
+    editor.openEditor();
+    expect(editor.modalOpen.value).toBe(false);
+
+    editor.openEditor(bot);
+    editor.form.name = '运营修改';
+    editor.form.enabled = !bot.enabled;
+    editor.form.telegram_id = '9007199254740995';
+    editor.form.username = 'restricted';
+    editor.form.clone_enabled = !bot.clone_enabled;
+    editor.tokenInput.value = 'synthetic-token';
+    await editor.saveBot(valid);
+
+    expect(api.update).toHaveBeenCalledExactlyOnceWith(bot.id, {
+      enabled: !bot.enabled,
+      name: '运营修改',
+      welcome_enabled: bot.welcome_enabled,
+      welcome_message: bot.welcome_message,
+    });
+  });
+
   it('retains failed edits, then replaces or explicitly clears the token', async () => {
     api.update.mockRejectedValueOnce(new Error('synthetic request failure'));
     const onSaved = vi.fn().mockResolvedValue(undefined);

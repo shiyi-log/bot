@@ -20,6 +20,7 @@ const api = vi.hoisted(() => ({
   updateTelegramBotButtonApi: vi.fn(),
 }));
 vi.mock('#/api/telegram-bots', () => api);
+vi.mock('#/store', () => ({ useAuthStore: () => ({ can: () => true }) }));
 
 let unmount: (() => void) | undefined;
 
@@ -189,35 +190,38 @@ describe('Telegram 按钮显示位置', () => {
   it.each([
     { hint: '本人监听地址数', label: '个人中心', module: 'profile' },
     { hint: '查看储值、下单与查询订单', label: '商城', module: 'shop' },
-  ])('配置 $label 模块时使用默认按键文字并清空链接', async ({ hint, label, module }) => {
-    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
-    api.getTelegramBotButtonsApi.mockResolvedValue(page([]));
-    api.createTelegramBotButtonApi.mockResolvedValue({});
-    await mountSettings(19);
+  ])(
+    '配置 $label 模块时使用默认按键文字并清空链接',
+    async ({ hint, label, module }) => {
+      api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+      api.getTelegramBotButtonsApi.mockResolvedValue(page([]));
+      api.createTelegramBotButtonApi.mockResolvedValue({});
+      await mountSettings(19);
 
-    await vi.waitFor(() => expect(button('新增按钮').disabled).toBe(false));
-    button('新增按钮').click();
-    await vi.waitFor(() =>
-      expect(field('按钮类型').textContent).toContain('自定义链接'),
-    );
-    await enterText('链接', 'https://example.com/help');
-    await chooseOption('按钮类型', label);
-    await chooseOption('显示位置', '底部键盘');
-    expect(document.body.textContent).toContain(hint);
-    button('保存').click();
+      await vi.waitFor(() => expect(button('新增按钮').disabled).toBe(false));
+      button('新增按钮').click();
+      await vi.waitFor(() =>
+        expect(field('按钮类型').textContent).toContain('自定义链接'),
+      );
+      await enterText('链接', 'https://example.com/help');
+      await chooseOption('按钮类型', label);
+      await chooseOption('显示位置', '底部键盘');
+      expect(document.body.textContent).toContain(hint);
+      button('保存').click();
 
-    await vi.waitFor(() =>
-      expect(api.createTelegramBotButtonApi).toHaveBeenCalledWith(
-        expect.objectContaining({
-          bot: 19,
-          module,
-          placement: 'keyboard',
-          text: label,
-          url: '',
-        }),
-      ),
-    );
-  });
+      await vi.waitFor(() =>
+        expect(api.createTelegramBotButtonApi).toHaveBeenCalledWith(
+          expect.objectContaining({
+            bot: 19,
+            module,
+            placement: 'keyboard',
+            text: label,
+            url: '',
+          }),
+        ),
+      );
+    },
+  );
 });
 
 describe('Telegram 按钮显示开关', () => {

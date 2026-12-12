@@ -46,7 +46,10 @@ const welcomeVariables = [
   },
 ];
 
-const { onSaved } = defineProps<{ onSaved: () => Promise<void> }>();
+const { canManage, onSaved } = defineProps<{
+  canManage: boolean;
+  onSaved: () => Promise<void>;
+}>();
 const {
   clearStoredToken,
   closeEditor,
@@ -58,7 +61,7 @@ const {
   saveError,
   saving,
   tokenInput,
-} = useBotEditor(onSaved);
+} = useBotEditor(onSaved, () => canManage);
 const formRef = useTemplateRef<FormInstance>('formRef');
 const fieldId = useId();
 const modalTitle = computed(() =>
@@ -113,7 +116,7 @@ defineExpose({ open });
             placeholder="例如：主服务机器人"
           />
         </FormItem>
-        <div class="editor-identity">
+        <div v-if="canManage" class="editor-identity">
           <FormItem label="用户名" name="username">
             <Input
               v-model:value="form.username"
@@ -133,8 +136,14 @@ defineExpose({ open });
       </fieldset>
 
       <fieldset class="editor-section">
-        <legend class="editor-section-title">令牌与权限</legend>
-        <FormItem :html-for="`${fieldId}-token`" label="机器人令牌">
+        <legend class="editor-section-title">
+          {{ canManage ? '令牌与权限' : '运行配置' }}
+        </legend>
+        <FormItem
+          v-if="canManage"
+          :html-for="`${fieldId}-token`"
+          label="机器人令牌"
+        >
           <Input.Password
             :id="`${fieldId}-token`"
             v-model:value="tokenInput"
@@ -176,7 +185,12 @@ defineExpose({ open });
           <FormItem class="editor-toggle" label="启用机器人" name="enabled">
             <Switch v-model:checked="form.enabled" aria-label="启用机器人" />
           </FormItem>
-          <FormItem class="editor-toggle" label="允许克隆" name="clone_enabled">
+          <FormItem
+            v-if="canManage"
+            class="editor-toggle"
+            label="允许克隆"
+            name="clone_enabled"
+          >
             <Switch
               v-model:checked="form.clone_enabled"
               aria-label="允许克隆"

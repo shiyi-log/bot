@@ -1,129 +1,117 @@
-import type { Router } from 'vue-router';
+import type { RouteLocationNormalized, Router } from 'vue-router';
 
 import { LOGIN_PATH } from '@vben/constants';
 import { preferences } from '@vben/preferences';
-import { useAccessStore, useUserStore } from '@vben/stores';
+import { isAxiosError } from '@vben/request';
+import { useAccessStore } from '@vben/stores';
 import { startProgress, stopProgress } from '@vben/utils';
 
-import { accessRoutes, coreRouteNames } from '#/router/routes';
-import { generateAccess } from './access';
+import { requestClient } from '#/api/request';
+import { accessRoutes } from '#/router/routes';
+import { useAuthStore } from '#/store';
 
-/**
- * 通用守卫配置
- * @param router
- */
+import {
+  createAccessMenus,
+  hasRouteAuthority,
+  isEmbeddedReleaseConsole,
+  loginDestination,
+} from './access';
+
 function setupCommonGuard(router: Router) {
-  // 记录已经加载的页面
   const loadedPaths = new Set<string>();
-
   router.beforeEach((to) => {
     to.meta.loaded = loadedPaths.has(to.path);
-
-    // 页面加载进度条
-    if (!to.meta.loaded && preferences.transition.progress) {
-      startProgress();
-    }
-    return true;
+    if (!to.meta.loaded && preferences.transition.progress) startProgress();
   });
-
   router.afterEach((to) => {
-    // 记录页面是否加载,如果已经加载，后续的页面切换动画等效果不在重复执行
-
     loadedPaths.add(to.path);
-
-    // 关闭页面加载进度条
-    if (preferences.transition.progress) {
-      stopProgress();
-    }
+    if (preferences.transition.progress) stopProgress();
   });
 }
 
-/**
- * 权限访问守卫配置
- * @param router
- */
+function loginRoute(to: RouteLocationNormalized) {
+  return { path: LOGIN_PATH, query: { redirect: to.fullPath }, replace: true };
+}
+
+function canVisit(
+  route: RouteLocationNormalized,
+  capabilities: readonly string[],
+) {
+  return route.matched.every((record) =>
+    hasRouteAuthority(record.meta.authority, capabilities),
+  );
+}
+
+function updateMenus(router: Router) {
+  const auth = useAuthStore();
+  const access = useAccessStore();
+  access.setAccessMenus(
+    auth.canEnter
+      ? createAccessMenus(accessRoutes, router, auth.capabilities)
+      : [],
+  );
+}
+
 function setupAccessGuard(router: Router) {
-  router.beforeEach(async (to, from) => {
-    const accessStore = useAccessStore();
-    const userStore = useUserStore();
-
-    // 基本路由，这些路由不需要进入权限拦截
-    if (coreRouteNames.includes(to.name as string)) {
-      if (to.path === LOGIN_PATH && accessStore.accessToken) {
-        return decodeURIComponent(
-          (to.query?.redirect as string) ||
-            userStore.userInfo?.homePath ||
-            preferences.app.defaultHomePath,
-        );
-      }
-      return true;
-    }
-
-    // Starter mode mirrors the backend AllowAny policy. Replace this local
-    // identity together with the backend permission policy before production.
-    if (!accessStore.accessToken) {
-      accessStore.setAccessToken('local-starter');
-      userStore.setUserInfo({
-        avatar: '',
-        homePath: preferences.app.defaultHomePath,
-        realName: '本地管理员',
-        roles: ['admin'],
-        userId: 'local-starter',
-        username: 'local-admin',
-      });
-    }
-
-    // 是否已经生成过动态路由
-    if (accessStore.isAccessChecked) {
-      return true;
-    }
-
-    // 生成路由表
-    // 当前登录用户拥有的角色标识列表
-    const userInfo = userStore.userInfo || {
-      avatar: '',
-      homePath: preferences.app.defaultHomePath,
-      realName: '本地管理员',
-      roles: ['admin'],
-      userId: 'local-starter',
-      username: 'local-admin',
-    };
-    userStore.setUserInfo(userInfo);
-    const userRoles = userInfo.roles ?? [];
-
-    // 生成菜单和路由
-    const { accessibleMenus, accessibleRoutes } = await generateAccess({
-      roles: userRoles,
-      router,
-      // 则会在菜单中显示，但是访问会被重定向到403
-      routes: accessRoutes,
+  if (isEmbeddedReleaseConsole) {
+    router.beforeEach((to) => {
+      if (to.name !== 'BotReleases')
+        return { name: 'BotReleases', replace: true };
     });
+    return;
+  }
 
-    // 保存菜单信息和路由信息
-    accessStore.setAccessMenus(accessibleMenus);
-    accessStore.setAccessRoutes(accessibleRoutes);
-    accessStore.setIsAccessChecked(true);
-    const redirectPath = (from.query.redirect ??
-      (to.path === preferences.app.defaultHomePath
-        ? userInfo.homePath || preferences.app.defaultHomePath
-        : to.fullPath)) as string;
+  router.beforeEach(async (to) => {
+    const auth = useAuthStore();
+    if (!auth.session && !auth.sessionError) {
+      await auth.refreshSession().catch(() => null);
+    }
+    updateMenus(router);
 
-    return {
-      ...router.resolve(decodeURIComponent(redirectPath)),
-      replace: true,
-    };
+    if (to.path === LOGIN_PATH) {
+      if (auth.canEnter) return loginDestination(to.query.redirect);
+      return;
+    }
+    if (!auth.canEnter) return loginRoute(to);
+    if (!canVisit(to, auth.capabilities)) {
+      return { name: 'BackofficeForbidden', replace: true };
+    }
+  });
+
+  let refreshing = false;
+  async function recheckAccess() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const auth = useAuthStore();
+      const session = await auth.refreshSession().catch(() => null);
+      updateMenus(router);
+      const current = router.currentRoute.value;
+      if (current.path === LOGIN_PATH) return;
+      if (!session || !auth.canEnter) {
+        await router.replace(loginRoute(current));
+      } else if (!canVisit(current, auth.capabilities)) {
+        await router.replace({ name: 'BackofficeForbidden' });
+      }
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  requestClient.addResponseInterceptor({
+    rejected: (error: unknown) => {
+      if (
+        isAxiosError(error) &&
+        [401, 403].includes(error.response?.status ?? 0)
+      ) {
+        void recheckAccess().catch(() => undefined);
+      }
+      return Promise.reject(error);
+    },
   });
 }
 
-/**
- * 项目守卫配置
- * @param router
- */
-function createRouterGuard(router: Router) {
-  /** 通用 */
+export function createRouterGuard(router: Router) {
   setupCommonGuard(router);
-  /** 权限访问 */
   setupAccessGuard(router);
 }
-
-export { createRouterGuard };

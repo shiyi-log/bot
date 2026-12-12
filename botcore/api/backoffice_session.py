@@ -1,0 +1,59 @@
+"""提供后台同源会话及当前账号的有效能力。"""
+
+import json
+
+from django.contrib.auth import login, logout
+from django.contrib.auth.forms import AuthenticationForm
+from django.http import HttpRequest, JsonResponse
+from django.middleware.csrf import get_token, rotate_token
+from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.debug import sensitive_variables
+from django.views.decorators.http import require_http_methods
+
+from botcore.api.operator_access import (
+    backoffice_request_capabilities,
+    backoffice_user_capabilities,
+    is_local_backoffice_request,
+)
+
+
+def _status(request: HttpRequest) -> JsonResponse:
+    capabilities = backoffice_request_capabilities(request)
+    local_access = is_local_backoffice_request(request)
+    user = request.user
+    authenticated = user.is_authenticated and bool(capabilities)
+    profile = {
+        "id": str(user.pk), "username": user.get_username(), "name": user.get_full_name() or user.get_username(),
+    } if authenticated else None
+    return JsonResponse({
+        "authenticated": authenticated,
+        "local_access": local_access,
+        "user": profile,
+        "capabilities": sorted(capabilities),
+        "csrf_token": get_token(request),
+    })
+
+
+@never_cache
+@csrf_protect
+@require_http_methods(["GET", "POST", "DELETE"])
+@sensitive_variables()
+def backoffice_session(request: HttpRequest) -> JsonResponse:
+    if request.method == "GET":
+        return _status(request)
+    if request.method == "DELETE":
+        logout(request)
+        rotate_token(request)
+        return _status(request)
+    try:
+        payload = json.loads(request.body) if request.content_type == "application/json" else None
+    except (ValueError, RecursionError):
+        payload = None
+    if not isinstance(payload, dict) or not all(isinstance(payload.get(key), str) for key in ("username", "password")):
+        return JsonResponse({"detail": "请输入账号和密码。"}, status=400)
+    form = AuthenticationForm(request, data=payload)
+    if not form.is_valid() or not backoffice_user_capabilities(form.get_user()):
+        return JsonResponse({"detail": "账号或密码无效，或账号没有后台访问权限。"}, status=403)
+    login(request, form.get_user())
+    return _status(request)

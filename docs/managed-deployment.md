@@ -17,6 +17,8 @@ MySQL 部署使用 Django 标准进程并单独管理数据库备份。使用 Do
 
 4. 在 Vben 侧栏打开「版本管理」，在模块内使用 Django 超级管理员登录。如果当前发行版还没有该菜单，在同一端口访问 `/version-management/#/admin/releases`，即可打开镜像中的同一个 Vben 模块。
 
+正式后台使用 Django 同源会话与角色授权。通过 HTTPS 反代对外提供界面时，在 Compose 环境配置 `BOT_ALLOWED_HOSTS` 和 `CSRF_TRUSTED_ORIGINS`。在 Django Admin 的用户页给运营、只读和商城审核分配对应组。商城审核员还需 Django 的 staff 标志以进入专用审单入口，通用账号管理仍由超管执行。 [权限矩阵](access-control-matrix.md)
+
 Telegram Bot、Telegram 个人账号和 TRON 网络开关默认关闭。需要运行受托管的 `run_bot` 或 TRON 监控时，再显式设置对应开关。在线切换期间，由容器在切换前停止并在切换成功后重启这些进程。同一卷由一个托管容器管理。维护命令使用 `docker compose exec bot python -m bot_deploy manage …`，使数据库操作与版本切换互斥。
 
 设置 `ENABLE_TRON_NETWORK=1` 后，托管容器自动启动 `scan_tron_blocks`。启用扫描需配置可用的 TRON API Key，并完成下方的 Redis 初始化。运行设置中的 Key 列表优先。该设置为空且环境变量名使用默认值时，Compose 会将 `.env` 中的 `TRONGRID_API_KEY` 传给容器，多个 Key 可用逗号分隔。更新 Compose 环境变量后需要重新创建容器。网络未开启时，托管进程会输出 `tron.scan_disabled` 并提示如何开启。资源巡检还需在运行设置中开启。
@@ -46,6 +48,8 @@ TRON 私聊通知由 `deliver_tron_notifications` 发送。使用包含新版监
 在模块内核对当前版本和目标版本，经确认后提交。升级目标取自 Fuwu 的 `stable` 指针，回退选项取自 Fuwu 项目的历史发行目录。更新器在执行前复核目标和 SHA256，准备好发行归档和锁定依赖后才暂停服务。模块在当前页面显示任务进度，并在短暂 `503` 或连接中断后自动重连。
 
 旧托管镜像的解包器不识别商城到账审核模板。安装包含该模板的发行包前，保留现有数据卷并用 `docker compose up -d --build --wait` 更新托管镜像。
+
+若目标版本早于正式后台认证，先在反代关闭其公网入口，再执行回退。回退后的旧应用沿用其原有 API 权限。恢复公网前，切换到支持后台权限的版本并重新验证匿名拒绝。
 
 - **升级**会检查目标版本认识当前数据库中已应用的迁移，然后运行适用的正向迁移。
 - **回退**切换 Django 和 Vben，继续使用最新的 SQLite 数据和迁移状态。如果旧版缺少已应用的迁移或需要执行迁移，回退会被拒绝，原版本继续提供服务。

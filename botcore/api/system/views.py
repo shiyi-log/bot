@@ -16,6 +16,7 @@ from botcore.services.operation_logs import get_log_settings, update_log_setting
 
 
 class DashboardSummaryView(generics.GenericAPIView):
+    backoffice_permissions = "dashboard.read"
     pagination_class = None
 
     def get(self, request):
@@ -23,6 +24,7 @@ class DashboardSummaryView(generics.GenericAPIView):
 
 
 class BotSettingsView(generics.RetrieveUpdateAPIView):
+    backoffice_permissions = "settings.manage"
     serializer_class = BotSettingsSerializer
     http_method_names = ["get", "patch", "head", "options"]
 
@@ -32,6 +34,7 @@ class BotSettingsView(generics.RetrieveUpdateAPIView):
 
 @method_decorator(never_cache, name="dispatch")
 class OperationLogListView(generics.ListAPIView):
+    backoffice_permissions = "logs.read"
     queryset = OperationLog.objects.all()
     serializer_class = OperationLogSerializer
     filter_backends = []
@@ -39,6 +42,7 @@ class OperationLogListView(generics.ListAPIView):
 
 @method_decorator(never_cache, name="dispatch")
 class OperationLogSettingsView(generics.GenericAPIView):
+    backoffice_permissions = "logs.manage"
     serializer_class = OperationLogSettingsSerializer
     parser_classes = [JSONParser]
 

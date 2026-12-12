@@ -7,6 +7,7 @@ import type {
   TronAlert,
   TronAlertType,
 } from '#/api/tron';
+import { useAuthStore } from '#/store';
 
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -45,6 +46,9 @@ import {
 import ManagementPage from '../components/management-page.vue';
 import { formatTronBalance } from '../format-tron-balance';
 import { useLatestList } from '../use-latest-list';
+
+const auth = useAuthStore();
+const canOperate = computed(() => auth.can('tron.operate'));
 
 const route = useRoute();
 const router = useRouter();
@@ -127,6 +131,9 @@ const columns: TableColumnsType<TronAddress> = [
   { title: '错误信息', dataIndex: 'last_error', key: 'last_error', width: 240 },
   { title: '操作', key: 'actions', fixed: 'right', width: 150 },
 ];
+const visibleColumns = computed(() =>
+  canOperate.value ? columns : columns.filter(({ key }) => key !== 'actions'),
+);
 const alertColumns: TableColumnsType<TronAlert> = [
   { title: '提醒类型', dataIndex: 'alert_type', key: 'alert_type', width: 140 },
   {
@@ -180,12 +187,14 @@ const alertTypeOptions = Object.entries(alertTypeMeta).map(([value, meta]) => ({
 }));
 
 function openCreate() {
+  if (!canOperate.value) return;
   editingId.value = null;
   Object.assign(form, { address: '', enabled: true, label: '' });
   modalOpen.value = true;
 }
 
 function openEdit(id: number) {
+  if (!canOperate.value) return;
   const record = items.value.find((item) => item.id === id);
   if (!record) return;
   editingId.value = record.id;
@@ -198,16 +207,16 @@ function openEdit(id: number) {
 }
 
 async function saveAddress() {
+  if (!canOperate.value || saving.value) return;
   saving.value = true;
   try {
     const payload = {
-      ...form,
-      address: form.address.trim(),
+      enabled: form.enabled,
       label: form.label.trim(),
     };
     await (editingId.value
       ? updateTronAddressApi(editingId.value, payload)
-      : createTronAddressApi(payload));
+      : createTronAddressApi({ ...payload, address: form.address.trim() }));
     message.success(editingId.value ? '监控地址已更新' : '监控地址已添加');
     modalOpen.value = false;
     await loadData();
@@ -217,6 +226,7 @@ async function saveAddress() {
 }
 
 async function removeAddress(id: number) {
+  if (!auth.can('tron.manage')) return;
   await deleteTronAddressApi(id);
   message.success('监控地址已删除');
   if (items.value.length === 1 && pagination.page > 1) pagination.page -= 1;
@@ -224,7 +234,7 @@ async function removeAddress(id: number) {
 }
 
 async function checkAddress(id: number) {
-  if (checkingIds.has(id)) return;
+  if (!canOperate.value || checkingIds.has(id)) return;
   checkingIds.add(id);
   try {
     await checkTronAddressApi(id);
@@ -350,7 +360,7 @@ onMounted(() => {
                   刷新
                 </Button>
               </div>
-              <Button type="primary" @click="openCreate">
+              <Button v-if="canOperate" type="primary" @click="openCreate">
                 <template #icon>
                   <Plus aria-hidden="true" class="inline size-4" />
                 </template>
@@ -359,7 +369,7 @@ onMounted(() => {
             </div>
           </template>
           <Table
-            :columns="columns"
+            :columns="visibleColumns"
             :data-source="items"
             :loading="loading"
             :locale="{
@@ -425,6 +435,7 @@ onMounted(() => {
                     编辑
                   </Button>
                   <Popconfirm
+                    v-if="auth.can('tron.manage')"
                     title="确认删除这个监控地址？"
                     @confirm="removeAddress(record.id)"
                   >
@@ -531,6 +542,7 @@ onMounted(() => {
     </Tabs>
 
     <Modal
+      v-if="canOperate"
       v-model:open="modalOpen"
       :confirm-loading="saving"
       :title="modalTitle"

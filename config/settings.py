@@ -21,9 +21,16 @@ load_dotenv(BASE_DIR / ".env", override=False)
 _connection_dotenv = {name: os.environ.pop(name, "") for name, value in _connection_env.items() if value is None}
 
 DEBUG = os.getenv("DEBUG", "0") == "1"
-if DEBUG and os.getenv("DJANGO_ENV", "").strip().casefold() == "production":
+DJANGO_ENV = os.getenv("DJANGO_ENV", "").strip().casefold()
+if DEBUG and DJANGO_ENV == "production":
     raise ImproperlyConfigured("DJANGO_ENV=production 时必须关闭 DEBUG。")
 BOT_LOCAL_SUPPORT_SETTINGS = os.getenv("BOT_LOCAL_SUPPORT_SETTINGS") == "1"
+BOT_BACKOFFICE_REQUIRE_AUTH = DJANGO_ENV == "production" or os.getenv("BOT_BACKOFFICE_REQUIRE_AUTH") == "1"
+SESSION_COOKIE_SECURE = DJANGO_ENV == "production"
+CSRF_COOKIE_SECURE = DJANGO_ENV == "production"
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip() for origin in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",") if origin.strip()
+]
 SECRET_KEY = os.getenv("SECRET_KEY", "")
 CONFIG_ENCRYPTION_KEY = os.getenv("CONFIG_ENCRYPTION_KEY", "")
 if SECRET_KEY.strip().casefold() in {"", "dev-only-secret-key", "change-me-in-production"}:
@@ -34,7 +41,7 @@ if not DEBUG and not CONFIG_ENCRYPTION_KEY.strip():
 ALLOWED_HOSTS = [value.strip() for value in os.getenv("ALLOWED_HOSTS", "127.0.0.1,localhost").split(",") if value.strip()]
 
 INSTALLED_APPS = [
-    "django.contrib.admin",
+    "botcore.backoffice_admin.BackofficeAdminConfig",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
@@ -136,7 +143,8 @@ STATIC_URL = "static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
-    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
+    "DEFAULT_AUTHENTICATION_CLASSES": ["botcore.api.backoffice_permissions.BackofficeSessionAuthentication"],
+    "DEFAULT_PERMISSION_CLASSES": ["botcore.api.backoffice_permissions.BackofficePermission"],
     "DEFAULT_FILTER_BACKENDS": [
         "django_filters.rest_framework.DjangoFilterBackend",
         "rest_framework.filters.SearchFilter",

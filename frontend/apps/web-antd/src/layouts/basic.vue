@@ -2,14 +2,16 @@
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
-import { AuthenticationLoginExpiredModal } from '@vben/common-ui';
+import { LOGIN_PATH } from '@vben/constants';
 import { useWatermark } from '@vben/hooks';
 import { BasicLayout, LockScreen, UserDropdown } from '@vben/layouts';
 import { preferences } from '@vben/preferences';
 import { useAccessStore, useUserStore } from '@vben/stores';
 
+import { message } from 'ant-design-vue';
+
+import { isEmbeddedReleaseConsole } from '#/router/access';
 import { useAuthStore } from '#/store';
-import LoginForm from '#/views/_core/authentication/login.vue';
 
 const userStore = useUserStore();
 const authStore = useAuthStore();
@@ -68,7 +70,13 @@ const avatar = computed(() => {
 });
 
 async function handleLogout() {
-  await authStore.logout(false);
+  if (authStore.logoutLoading) return;
+  try {
+    await authStore.logout();
+    await router.replace(authStore.canEnter ? '/admin/overview' : LOGIN_PATH);
+  } catch {
+    message.error('退出登录失败，请重试。');
+  }
 }
 
 watch(
@@ -123,26 +131,26 @@ onBeforeUnmount(() => {
   <BasicLayout
     class="bot-layout"
     @clear-preferences-and-logout="handleLogout"
-    @click-logo="router.push({ name: 'BotOverview' })"
+    @click-logo="
+      router.push({
+        name: isEmbeddedReleaseConsole ? 'BotReleases' : 'BotOverview',
+      })
+    "
   >
     <template #logo-text>
       <span class="bot-brand">Bot 控制台</span>
     </template>
     <template #user-dropdown>
       <UserDropdown
+        v-if="authStore.session?.authenticated"
         :avatar
         :menus
         :text="userStore.userInfo?.realName"
         @logout="handleLogout"
       />
-    </template>
-    <template #extra>
-      <AuthenticationLoginExpiredModal
-        v-model:open="accessStore.loginExpired"
-        :avatar
-      >
-        <LoginForm />
-      </AuthenticationLoginExpiredModal>
+      <span v-else-if="authStore.session?.local_access" class="px-3 text-sm">
+        本地开发
+      </span>
     </template>
     <template #lock-screen>
       <LockScreen :avatar @to-login="handleLogout" />

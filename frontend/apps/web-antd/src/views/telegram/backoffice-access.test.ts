@@ -1,0 +1,156 @@
+import type { BackofficeSession } from '#/api/backoffice-session';
+
+import { createMemoryHistory, createRouter } from 'vue-router';
+
+import { useAccessStore } from '@vben/stores';
+
+import { createPinia, setActivePinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createAccessMenus, loginDestination } from '#/router/access';
+import { accessRoutes, routes } from '#/router/routes';
+import { useAuthStore } from '#/store';
+
+vi.mock('#/locales', () => ({ $t: (key: string) => key }));
+
+const anonymous: BackofficeSession = {
+  authenticated: false,
+  capabilities: [],
+  csrf_token: 'csrf-anonymous',
+  local_access: false,
+  user: null,
+};
+const operator: BackofficeSession = {
+  ...anonymous,
+  authenticated: true,
+  capabilities: ['dashboard.read', 'bots.read', 'bots.operate', 'buttons.read'],
+  csrf_token: 'csrf-operator',
+  user: { id: '17', name: '运营测试', username: 'operator' },
+};
+const fetchSession = vi.fn<typeof fetch>();
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  vi.stubGlobal('fetch', fetchSession);
+});
+
+afterEach(() => {
+  fetchSession.mockReset();
+  vi.unstubAllGlobals();
+});
+
+describe('后台 Django 会话', () => {
+  it('清除旧持久化身份并用同源 CSRF 登录、读取权限和退出', async () => {
+    const access = useAccessStore();
+    access.setAccessToken('local-starter');
+    access.setRefreshToken('legacy-token');
+    access.setAccessCodes(['settings.manage']);
+    fetchSession
+      .mockResolvedValueOnce(Response.json(anonymous))
+      .mockResolvedValueOnce(Response.json(operator))
+      .mockResolvedValueOnce(
+        Response.json({ ...operator, csrf_token: 'csrf-fresh' }),
+      )
+      .mockResolvedValueOnce(Response.json(anonymous));
+
+    const auth = useAuthStore();
+    expect(access.accessToken).toBeNull();
+    expect(access.refreshToken).toBeNull();
+    expect(auth.can('settings.manage')).toBe(false);
+    await auth.refreshSession();
+    expect(auth.canEnter).toBe(false);
+    await auth.authLogin({
+      password: 'synthetic-password',
+      username: 'operator',
+    });
+    expect(auth.session?.user?.username).toBe('operator');
+    expect(auth.can('bots.operate')).toBe(true);
+    expect(auth.can('bots.manage')).toBe(false);
+    await auth.logout();
+    expect(auth.canEnter).toBe(false);
+    expect(auth.can('bots.operate')).toBe(false);
+    expect(access.accessCodes).toEqual([]);
+
+    const calls = fetchSession.mock.calls;
+    expect(calls.map(([, config]) => config?.method)).toEqual([
+      'GET',
+      'POST',
+      'GET',
+      'DELETE',
+    ]);
+    for (const [url, config] of calls) {
+      expect(url).toBe('/api/backoffice/session/');
+      expect(config?.credentials).toBe('same-origin');
+      expect(config?.cache).toBe('no-store');
+    }
+    expect(new Headers(calls[1]?.[1]?.headers).get('X-CSRFToken')).toBe(
+      'csrf-anonymous',
+    );
+    expect(new Headers(calls[3]?.[1]?.headers).get('X-CSRFToken')).toBe(
+      'csrf-fresh',
+    );
+  });
+
+  it('服务器未授予开发访问时清除权限，忽略登录前较慢的响应', async () => {
+    let finishRefresh: (response: Response) => void = () => {};
+    fetchSession
+      .mockResolvedValueOnce(Response.json(anonymous))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishRefresh = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(Response.json(operator))
+      .mockResolvedValueOnce(Response.json(anonymous));
+
+    const auth = useAuthStore();
+    await auth.refreshSession();
+    const stale = auth.refreshSession();
+    await auth.authLogin({
+      password: 'synthetic-password',
+      username: 'operator',
+    });
+    finishRefresh(Response.json(anonymous));
+    await stale;
+    expect(auth.can('bots.operate')).toBe(true);
+    await auth.refreshSession();
+    expect(auth.canEnter).toBe(false);
+    expect(auth.can('bots.read')).toBe(false);
+  });
+});
+
+it('只读只见总览、TRON 和日志，审核员另见商城审核入口', () => {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  const readOnly = createAccessMenus(accessRoutes, router, [
+    'dashboard.read',
+    'logs.read',
+    'tron.read',
+  ]);
+  const reviewer = createAccessMenus(accessRoutes, router, [
+    'dashboard.read',
+    'commerce.review',
+  ]);
+
+  expect(readOnly.map((item) => item.path)).toEqual([
+    '/admin/overview',
+    '/admin/tron-addresses',
+    '/admin/logs',
+  ]);
+  expect(reviewer.map((item) => item.path)).toEqual([
+    '/admin/overview',
+    '/admin/commerce/recharges',
+  ]);
+  expect(router.resolve('/admin/releases').meta.authority).toEqual([
+    'deployment.manage',
+  ]);
+});
+
+it('会话登录仅接收后台路由返回路径', () => {
+  expect(loginDestination('/admin/telegram-buttons?bot=101')).toBe(
+    '/admin/telegram-buttons?bot=101',
+  );
+  expect(loginDestination('//example.invalid')).toBe('/admin/overview');
+  expect(loginDestination('https://example.invalid')).toBe('/admin/overview');
+  expect(loginDestination('/auth/login')).toBe('/admin/overview');
+});

@@ -64,7 +64,10 @@ export function createTronAddressApi(payload: TronAddressPayload) {
   return requestClient.post<TronAddress>('/tron/addresses/', payload);
 }
 
-export function updateTronAddressApi(id: number, payload: TronAddressPayload) {
+export function updateTronAddressApi(
+  id: number,
+  payload: Partial<TronAddressPayload>,
+) {
   return requestClient.request<TronAddress>(`/tron/addresses/${id}/`, {
     data: payload,
     method: 'PATCH',

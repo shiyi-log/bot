@@ -15,6 +15,7 @@ import type {
   TelegramBotButtonPayload,
   TelegramBotButtonPlacement,
 } from '#/api/telegram-bots';
+import { useAuthStore } from '#/store';
 
 import {
   computed,
@@ -63,6 +64,7 @@ import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
 
+const auth = useAuthStore();
 const buttonModules: Record<
   TelegramBotButtonModule,
   { hint?: string; label: string }
@@ -260,6 +262,7 @@ async function changeVisibility(
 ) {
   const bot = visibilityBot.value;
   if (
+    !auth.can('bots.operate') ||
     !bot ||
     bot.id !== selectedBot.value?.value ||
     changingBot.value ||
@@ -293,7 +296,8 @@ async function changeVisibility(
 
 function openCreate() {
   const bot = selectedBot.value;
-  if (!bot || changingBot.value || saving.value) return;
+  if (!auth.can('buttons.manage') || !bot || changingBot.value || saving.value)
+    return;
   editingId.value = null;
   originalBotId.value = undefined;
   selectFormBot(bot);
@@ -306,6 +310,7 @@ function openCreate() {
 function openEdit(id: number) {
   const record = items.value.find((item) => item.id === id);
   if (
+    !auth.can('buttons.manage') ||
     !record ||
     record.bot !== selectedBot.value?.value ||
     changingBot.value ||
@@ -356,7 +361,8 @@ async function saveButton() {
   const target = formBot.value;
   const id = editingId.value;
   const originalId = originalBotId.value;
-  if (!target || !formRef.value || saving.value) return;
+  if (!auth.can('buttons.manage') || !target || !formRef.value || saving.value)
+    return;
   saving.value = true;
   saveError.value = '';
   try {
@@ -397,6 +403,7 @@ async function saveButton() {
 }
 
 async function removeButton(id: number) {
+  if (!auth.can('buttons.manage')) return;
   const record = items.value.find((item) => item.id === id);
   if (
     !record ||
@@ -479,7 +486,9 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
           <Switch
             :aria-label="label"
             :checked="visibilityBot[field]"
-            :disabled="changingBot || !!savingVisibility"
+            :disabled="
+              !auth.can('bots.operate') || changingBot || !!savingVisibility
+            "
             :loading="savingVisibility === field"
             @change="(checked) => changeVisibility(field, checked)"
           />
@@ -515,6 +524,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
             @search="search"
           >
             <Button
+              v-if="auth.can('buttons.manage')"
               :disabled="!selectedBot || changingBot || saving"
               aria-label="新增按钮"
               title="新增按钮"
@@ -586,7 +596,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
             </Tag>
           </template>
           <template v-else-if="column.key === 'actions'">
-            <Space>
+            <Space v-if="auth.can('buttons.manage')">
               <Button size="small" type="link" @click="openEdit(record.id)">
                 编辑
               </Button>
@@ -603,6 +613,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
     </Card>
 
     <Modal
+      v-if="auth.can('buttons.manage')"
       v-model:open="modalOpen"
       :confirm-loading="saving"
       :ok-button-props="{ disabled: !formBot }"

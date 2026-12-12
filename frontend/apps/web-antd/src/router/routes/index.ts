@@ -1,27 +1,33 @@
 import type { RouteRecordRaw } from 'vue-router';
 
-import { mergeRouteModules, traverseTreeValues } from '@vben/utils';
+import { mergeRouteModules } from '@vben/utils';
 
 import { coreRoutes, fallbackNotFoundRoute } from './core';
 
-const dynamicRouteFiles = import.meta.glob(
+const routeModules = import.meta.glob(
   ['./modules/admin.ts', './modules/releases.ts'],
   { eager: true },
 );
 
-/** 动态路由 */
-const dynamicRoutes: RouteRecordRaw[] = mergeRouteModules(dynamicRouteFiles);
-
-const staticRoutes: RouteRecordRaw[] = [];
-const externalRoutes: RouteRecordRaw[] = [];
-
+const accessRoutes: RouteRecordRaw[] = mergeRouteModules(routeModules);
 const routes: RouteRecordRaw[] = [
-  ...coreRoutes,
-  ...externalRoutes,
+  ...coreRoutes.map((route) =>
+    route.name === 'Root'
+      ? {
+          ...route,
+          children: [
+            ...accessRoutes,
+            {
+              component: () => import('#/views/_core/fallback/forbidden.vue'),
+              meta: { hideInMenu: true, title: '无权访问' },
+              name: 'BackofficeForbidden',
+              path: '/403',
+            },
+          ],
+        }
+      : route,
+  ),
   fallbackNotFoundRoute,
 ];
 
-const coreRouteNames = traverseTreeValues(coreRoutes, (route) => route.name);
-
-const accessRoutes = [...dynamicRoutes, ...staticRoutes];
-export { accessRoutes, coreRouteNames, routes };
+export { accessRoutes, routes };
