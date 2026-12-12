@@ -14,17 +14,18 @@ from botcore.tron.transaction_indexes import alert_index_keys, event_index_keys,
 _BATCH_SIZE = 100
 
 
-def _group(collection: str, field: str, row: dict) -> str | None:
+def _valid_source_id(field: str, row: dict) -> bool:
+    return type(row.get("id")) is int and row["id"] > 0 and str(row["id"]) == field
+
+
+def _group(collection: str, row: dict) -> str | None:
+    """独立确定分组，编号损坏的来源也不能让同键的其他记录成为唯一候选。"""
     tx_id = normalized_tx_id(row.get("tx_id"))
-    if (
-        tx_id is None or type(row.get("id")) is not int or row["id"] <= 0 or str(row["id"]) != field
-        or type(row.get("event_index")) is not int or row["event_index"] < 0
-    ):
-        return None
     if collection == "events":
         return tx_id
     if (
-        type(row.get("address")) is not int or row["address"] <= 0
+        tx_id is None or type(row.get("event_index")) is not int or row["event_index"] < 0
+        or type(row.get("address")) is not int or row["address"] <= 0
         or row.get("alert_type") not in (TronAlert.Type.PERMISSION_CHANGED, TronAlert.Type.AUTHORIZATION_CHANGED)
     ):
         return None
@@ -61,7 +62,7 @@ def _check_batch(
         rows = {}
         for pk in ids:
             row = txn.get(collection, pk)
-            if row is None or _group(collection, str(pk), row) != group:
+            if row is None or not _valid_source_id(str(pk), row) or _group(collection, row) != group:
                 issues.append(f"{collection} 来源已变化，记录编号 {pk}。")
                 break
             if collection == "events":
@@ -113,25 +114,26 @@ def repair_tron_indexes(store: TronRedisStore, *, apply: bool, report: Callable[
     changes = Counter()
     for collection in ("events", "alerts"):
         groups = defaultdict(set)
-        invalid_transactions = set()
+        invalid_groups = set()
         for field, row in store.scan_records(collection, count=_BATCH_SIZE):
             tx_id = normalized_tx_id(row.get("tx_id"))
             if not tx_id:
                 # 资源提醒没有 TXID；旧版的非哈希标识保留区分大小写的原索引。
                 continue
-            group = _group(collection, field, row)
+            group = _group(collection, row)
             if group is None:
-                if collection == "events":
-                    invalid_transactions.add(tx_id)
-                    report("events 来源格式无效，跳过整笔交易。")
-                else:
-                    report("alerts 来源格式无效，跳过该记录。")
+                report(f"{collection} 来源格式无效，跳过该记录。")
+                continue
+            if not _valid_source_id(field, row):
+                invalid_groups.add(group)
+                action = "跳过整笔交易" if collection == "events" else "跳过同键告警"
+                report(f"{collection} 来源编号无效，{action}。")
                 continue
             if collection == "events":
                 try:
                     receipt = ObservedRechargeReceipt.from_redis(row, group)
                 except RechargeError:
-                    invalid_transactions.add(group)
+                    invalid_groups.add(group)
                     report(f"事件 #{row['id']} 的凭证格式无效，跳过整笔交易。")
                     continue
                 if pending and is_shop_receipt(
@@ -140,9 +142,9 @@ def repair_tron_indexes(store: TronRedisStore, *, apply: bool, report: Callable[
                     pending.pop((group, receipt.to_address), None)
             groups[group].add(row["id"])
 
-        # 同笔交易的来源可能分布在不同扫描页，不能把剩下的有效记录误当成唯一来源。
-        for tx_id in invalid_transactions:
-            groups.pop(tx_id, None)
+        # 同键来源可能分布在不同扫描页，汇总后统一排除。
+        for group in invalid_groups:
+            groups.pop(group, None)
         candidates = iter(groups.items())
         while batch := list(islice(candidates, _BATCH_SIZE)):
             counts, issues = store.atomic(lambda txn: _check_batch(txn, collection, batch, apply=apply))

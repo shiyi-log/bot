@@ -267,6 +267,24 @@ class TronIndexTests(TestCase):
         self.assertFalse(self.store.records("event_index"))
         self.assertFalse(self.store.records("events_by_tx"))
 
+    def test_mismatched_alert_id_blocks_only_the_same_alert_key(self):
+        def seed(txn):
+            txn.put("alerts", 3, {**self.alert, "id": 3})
+            txn.put("alerts", 4, {**self.alert, "id": 9, "tx_id": TX.upper()})
+            txn.put("alerts", 5, {**self.alert, "id": 5, "event_index": 3})
+
+        self.store.atomic(seed)
+        before = deepcopy(self.store._rows)
+        preview = self.repair()
+        self.assertEqual(self.store._rows, before)
+        self.assertIn("alert_index 1", preview)
+        self.assertIn("跳过同键告警", self.repair(apply=True))
+        key = f"{self.address.pk}:permission_changed:{TX.lower()}"
+        self.assertIsNone(self.store.get("alert_index", f"{key}:2"))
+        self.assertEqual(self.store.get("alert_index", f"{key}:3"), {"id": 5})
+        self.assertEqual(self.store._rows["alerts"], before["alerts"])
+        self.assertIn("已补 0", self.repair(apply=True))
+
     def test_existing_conflicting_pointer_is_never_replaced_or_used_to_approve(self):
         pending = submit_recharge(self.owner, tx_id=TX)
 
