@@ -17,11 +17,14 @@ def main() -> None:
         )
     )
     parser.add_argument("--with-bot", action="store_true", help="显式启动轮询，包括 Web 服务使用非回环地址时。")
+    parser.add_argument("--with-tron-notifications", action="store_true", help="启动 TRON 通知投递，包括已到期的积压提醒。")
     parser.add_argument("--debug", action="store_true", help="打印端口检查、服务进程和后台任务的调试日志。")
     options = parser.parse_args()
     arguments = []
     if options.with_bot:
         arguments.append("--with-bot")
+    if options.with_tron_notifications:
+        arguments.append("--with-tron-notifications")
     if options.debug:
         arguments.append("--debug")
 

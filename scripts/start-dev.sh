@@ -9,6 +9,7 @@ PREFERRED_FRONTEND_PORT="${FRONTEND_PORT:-2000}"
 MIN_PORT=2000
 MAX_PORT=2020
 WITH_BOT=0
+WITH_TRON_NOTIFICATIONS=0
 DEBUG_LOGS=0
 
 # shellcheck source=../botcore/runtime_logging/launcher.sh
@@ -17,6 +18,7 @@ source "${ROOT_DIR}/botcore/runtime_logging/launcher.sh"
 for option in "$@"; do
   case "${option}" in
     --with-bot) WITH_BOT=1 ;;
+    --with-tron-notifications) WITH_TRON_NOTIFICATIONS=1 ;;
     --debug) DEBUG_LOGS=1 ;;
     *) runtime_log ERROR launcher.invalid_argument '不支持的启动参数。' >&2; exit 2 ;;
   esac
@@ -184,6 +186,14 @@ pids+=("$!")
 services+=(TRON)
 debug_log launcher.child_started 'TRON 扫块进程已创建。' 'service=TRON' "pid=$!"
 
+if ((WITH_TRON_NOTIFICATIONS)); then
+  runtime_log INFO launcher.tron_delivery_starting '正在启动 TRON 通知投递，将处理已到期提醒。'
+  ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py deliver_tron_notifications --verbosity "${verbosity}" &
+  pids+=("$!")
+  services+=(TRON通知)
+  debug_log launcher.child_started 'TRON 通知投递进程已创建。' 'service=TRON通知' "pid=$!"
+fi
+
 runtime_log INFO launcher.waiting '按 Ctrl+C 停止本次启动的服务。'
 
 # macOS 的 Bash 3.2 没有 wait -n，轮询子进程以发现退出。
@@ -197,6 +207,11 @@ while true; do
         if ((status)); then
           runtime_log WARNING launcher.tron_scan_exited 'TRON 扫块进程异常退出。' "exit_code=${status}" >&2
         fi
+        unset 'pids[i]'
+        continue
+      fi
+      if [[ "${services[i]}" == TRON通知 ]]; then
+        runtime_log WARNING launcher.tron_delivery_exited 'TRON 通知投递进程已退出。' "exit_code=${status}" >&2
         unset 'pids[i]'
         continue
       fi

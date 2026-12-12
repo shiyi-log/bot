@@ -142,7 +142,8 @@ printf 'native Vite proxy=%s %s\n' "$BOT_DEV_BACKEND_URL" "$*"
 for i in {1..30}; do
   if [[ -f "$CLEANUP_TRACE.ready" ]] &&
     { [[ "${EXPECT_BOT:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.bot-ready" ]]; } &&
-    { [[ "${EXPECT_SCANNER:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.scanner-ready" ]]; }; then
+    { [[ "${EXPECT_SCANNER:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.scanner-ready" ]]; } &&
+    { [[ "${EXPECT_DELIVERY:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.delivery-ready" ]]; }; then
     break
   fi
   sleep 0.1
@@ -177,6 +178,13 @@ case "$3" in
     trap 'touch "$CLEANUP_TRACE.scanner-stopped"; exit' TERM
     touch "$CLEANUP_TRACE.scanner-ready"
     if [[ -n "${SCANNER_STATUS:-}" ]]; then exit "$SCANNER_STATUS"; fi
+    for i in {1..70}; do sleep 0.1; done
+    ;;
+  deliver_tron_notifications)
+    printf 'native TRON delivery network=%s %s\n' "$ENABLE_TELEGRAM_NETWORK" "$*"
+    trap 'touch "$CLEANUP_TRACE.delivery-stopped"; exit' TERM
+    touch "$CLEANUP_TRACE.delivery-ready"
+    if [[ -n "${DELIVERY_STATUS:-}" ]]; then exit "$DELIVERY_STATUS"; fi
     for i in {1..70}; do sleep 0.1; done
     ;;
 esac
@@ -239,6 +247,24 @@ esac
             result.stdout.splitlines(),
         )
         self.assertNotIn("调试 [启动器]", result.stdout + result.stderr)
+        self.assertNotIn("native TRON delivery", result.stdout)
+
+    def test_python_run_starts_and_cleans_up_explicit_notification_delivery(self):
+        self.env["EXPECT_DELIVERY"] = "1"
+        result = self._launch("--with-tron-notifications", "--debug", through_python=True)
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("native TRON delivery network=1 -u manage.py deliver_tron_notifications --verbosity 2", result.stdout)
+        self.assertNotIn("native Telegram network=", result.stdout)
+        self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.delivery-stopped").is_file())
+
+    def test_failed_notification_delivery_does_not_stop_the_web_services(self):
+        self.env.update(EXPECT_DELIVERY="1", DELIVERY_STATUS="8", VITE_EXIT_DELAY="1.5")
+        result = self._launch("--with-tron-notifications")
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("TRON 通知投递进程已退出。 退出码=8", result.stderr)
+        self.assertIn("服务=Vite 退出码=7", result.stderr)
 
     def test_python_run_starts_and_stops_its_supervisor_without_arguments(self):
         del self.env["BACKEND_HOST"]
@@ -251,6 +277,7 @@ esac
         self.assertIn("native Django launch option=--noreload", result.stdout)
         self.assertIn("native TRON address cache warmup", result.stdout)
         self.assertNotIn("native TRON scanner", result.stdout)
+        self.assertNotIn("native TRON delivery", result.stdout)
         self.assertIn(
             "native Telegram network=1 -u manage.py run_bot --local-launcher --verbosity 1",
             result.stdout.splitlines(),

@@ -53,7 +53,7 @@
 
 ## 外部网络和本地运行
 
-- Telegram Bot、Telegram 个人账号、TRON 使用独立网络开关。直接运行 `run_bot` 时必须设置 `ENABLE_TELEGRAM_NETWORK=1`，包括 `--once` 和 `--bot-id`。本地启动器只为轮询子进程开启 Bot API 网络。Django 和 Vite 均绑定回环 IP 时自动启动监督进程，非回环绑定可用 `--with-bot` 显式启动。
+- Telegram Bot、Telegram 个人账号、TRON 使用独立网络开关。直接运行 `run_bot` 或 `deliver_tron_notifications` 时必须设置 `ENABLE_TELEGRAM_NETWORK=1`。Django 和 Vite 均绑定回环 IP 时，本地启动器会为轮询子进程启用 Bot API 网络，非回环绑定可用 `--with-bot` 显式启动。`--with-tron-notifications` 为投递子进程启用同一网络并开始处理到期队列。退出本地启动器会清理投递进程，其单独退出不影响 Web 和扫块。
 - 轮询启动和定期检查均以数据库中的 `TelegramBot.enabled` 为准。已启用且有可用令牌的机器人恢复轮询，停用的机器人在创建 Telegram 传输前跳过。管理 API 省略 `enabled` 时保留现值，进程退出时保留所有机器人已保存的启停状态。
 - 本地启动器的轮询进程按 SQLite 绝对路径或 MySQL 主机、端口和库名持有 Unix 文件锁。同一主机上的竞争者提示一次后等待，持有进程退出后可以接管。独立 `run_bot` 在锁范围之外，同库使用一种轮询入口。启动器回归覆盖默认子进程、非回环与显式启用、同库互斥、接管和退出清理。
 - 本地启动器和 Docker 托管进程在 `ENABLE_TRON_NETWORK=1` 时自动运行扫块器。自动启动的本地扫块器使用独立的数据库标识文件锁，和 Telegram 轮询分别持锁。独立的扫块命令仍要求显式开启 TRON 网络。
