@@ -11,14 +11,14 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import UTC
 from email.utils import parsedate_to_datetime
-from math import ceil, isfinite
+from math import isfinite
 from random import randint
 from threading import Lock
 from time import monotonic, time
 from typing import Any, Protocol
 
 from botcore.models import BotSettings
-from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state
+from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state, snapshot_integer
 
 DEFAULT_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 ADDRESS_LOOKUP_TIMEOUT = 30
@@ -72,6 +72,14 @@ class TronConfigurationError(Exception):
     """The runtime settings prevent this TRON operation."""
 
 
+class TronMonitoringPaused(TronConfigurationError):
+    """可在运行设置中恢复的地址监控暂停状态。"""
+
+    def __init__(self, message: str, interval: int):
+        self.interval = interval
+        super().__init__(message)
+
+
 class TronRateLimited(urllib.error.HTTPError):
     """携带下一次等待时间，省略上游地址及响应内容。"""
 
@@ -107,26 +115,44 @@ def resolve_tron_api_key(settings: BotSettings) -> str:
     return settings.tron_api_key.strip() or os.getenv(settings.tron_api_key_env_var, "").strip()
 
 
-def configure_tron_provider(*, require_monitoring: bool = False) -> tuple[TronGridProvider, BotSettings]:
+def configure_tron_provider(
+    *, require_monitoring: bool = False, previous: TronGridProvider | None = None,
+) -> tuple[TronGridProvider, BotSettings]:
     """校验网络开关和 TRON API Key，再构造只读客户端。密钥直接读取已存配置或环境变量。"""
     if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
         raise TronConfigurationError("TRON network is disabled; set ENABLE_TRON_NETWORK=1 explicitly.")
     settings = BotSettings.objects.filter(singleton_key=1).first() or BotSettings()
-    api_key = resolve_tron_api_key(settings)
-    if not parse_tron_api_keys(api_key):
-        raise TronConfigurationError(f"{settings.tron_api_key_env_var} is required.")
     if require_monitoring and not settings.tron_monitor_enabled:
-        raise TronConfigurationError("TRON monitoring is disabled in settings.")
-    return TronGridProvider(settings.tron_api_url, api_key, os.getenv("TRON_USDT_CONTRACT", "")), settings
+        raise TronMonitoringPaused("TRON monitoring is disabled in settings.", settings.tron_poll_interval)
+    api_key = resolve_tron_api_key(settings)
+    keys = parse_tron_api_keys(api_key)
+    if not keys:
+        message = f"{settings.tron_api_key_env_var} is required."
+        if require_monitoring:
+            raise TronMonitoringPaused(message, settings.tron_poll_interval)
+        raise TronConfigurationError(message)
+    contract = os.getenv("TRON_USDT_CONTRACT", "").strip() or DEFAULT_USDT_CONTRACT
+    if (
+        previous is not None and previous.api_url == settings.tron_api_url.rstrip("/")
+        and previous.api_keys == keys and previous.usdt_contract == contract
+    ):
+        # 只变更轮询间隔或暂停后恢复时，继续使用现有密钥轮换和限流截止时间。
+        return previous, settings
+    return TronGridProvider(settings.tron_api_url, api_key, contract), settings
 
 
 def _address_lookup_object(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict) or payload.get("success") is False or "Error" in payload or "error" in payload:
+    if (
+        not isinstance(payload, dict) or payload.get("success", True) is not True
+        or "Error" in payload or "error" in payload or payload.get("statusCode", 200) not in (200, "200")
+        or str(payload.get("code", 0)) not in ("0", "200", "SUCCESS")
+        or ("message" in payload and "success" not in payload)
+    ):
         raise ValueError("Invalid TRON address lookup response")
     return payload
 
 
-def _validate_address_lookup_permissions(account: dict[str, Any]) -> None:
+def _validate_address_lookup_permissions(account: dict[str, Any], *, strict: bool = False) -> None:
     active_permissions = account.get("active_permission")
     if active_permissions is None:
         active_permissions = []
@@ -143,6 +169,13 @@ def _validate_address_lookup_permissions(account: dict[str, Any]) -> None:
         keys = permission.get("keys")
         if keys is not None and (not isinstance(keys, list) or any(not isinstance(key, dict) for key in keys)):
             raise ValueError("Invalid TRON address lookup permission keys")
+        if strict:
+            for name in ("threshold", "id", "parent_id"):
+                if name in permission:
+                    snapshot_integer(permission[name])
+            for key in keys or []:
+                if "weight" in key:
+                    snapshot_integer(key["weight"])
 
 
 def _address_lookup_rows(payload: Any, limit: int) -> list[dict[str, Any]]:
@@ -184,6 +217,8 @@ def _block_number(payload: Any) -> int:
 class TronGridProvider:
     """Read-only provider for public TRON account and transaction endpoints."""
 
+    includes_resources = True
+
     def __init__(self, api_url: str, api_key: str, usdt_contract: str = DEFAULT_USDT_CONTRACT):
         self.api_url = api_url.rstrip("/")
         self.api_keys = parse_tron_api_keys(api_key)
@@ -198,8 +233,11 @@ class TronGridProvider:
 
     def _rate_limit_error(self, now: float) -> TronRateLimited:
         # 调用方持锁。单次等待设上限，服务端冷却截止时间仍完整保留。
-        seconds = min(self._rate_limited_until - now, _MAX_RETRY_SLEEP_SECONDS)
-        return TronRateLimited(max(1, ceil(seconds)), status=self._rate_limit_status)
+        # 用截止时间判断是否还差不足一秒，避免浮点相减后把整秒误进位。
+        seconds = int(self._rate_limited_until - now)
+        if now + seconds < self._rate_limited_until:
+            seconds += 1
+        return TronRateLimited(max(1, min(seconds, _MAX_RETRY_SLEEP_SECONDS)), status=self._rate_limit_status)
 
     def active_rate_limit(self) -> TronRateLimited | None:
         """返回客户端当前的退避剩余时间。"""
@@ -290,30 +328,37 @@ class TronGridProvider:
         raise urllib.error.HTTPError("", 401, "TRON API credentials rejected", None, None)
 
     def get_snapshot(self, address: str) -> TronSnapshot:
-        account = self._get(f"/v1/accounts/{address}")
-        account_rows = account.get("data") or []
-        account_data = account_rows[0] if account_rows else {}
-        balance = int(account_data.get("balance", 0) or 0)
-        usdt_balance = 0
-        for token in account_data.get("trc20") or []:
-            if not isinstance(token, dict):
-                continue
-            for contract, value in token.items():
-                if str(contract).lower() == self.usdt_contract.lower():
-                    usdt_balance = int(value or 0)
-                    break
+        account_rows = _address_lookup_rows(self._get(f"/v1/accounts/{address}"), 1)
+        account_data = _address_lookup_object(account_rows[0]) if account_rows else {}
+        _validate_address_lookup_permissions(account_data, strict=True)
+        balance = snapshot_integer(account_data.get("balance", 0))
+        tokens = account_data.get("trc20", [])
+        if not isinstance(tokens, list):
+            raise ValueError("无效的 TRON 代币余额列表。")
+        usdt_balance = None
+        for token in tokens:
+            if not isinstance(token, dict) or not token:
+                raise ValueError("无效的 TRON 代币余额记录。")
+            if self.usdt_contract in token:
+                if usdt_balance is not None:
+                    raise ValueError("重复的 TRON 代币余额记录。")
+                usdt_balance = snapshot_integer(token[self.usdt_contract])
         transactions = self._get(
             f"/v1/accounts/{address}/transactions",
             {"limit": "1", "order_by": "block_timestamp,desc", "only_confirmed": "true"},
         )
-        rows = transactions.get("data") or []
-        transaction_id = str(rows[0].get("txID", "")) if rows else ""
-        resources = self._post("/wallet/getaccountresource", {"address": address, "visible": True})
+        rows = _address_lookup_rows(transactions, 1)
+        transaction_id = rows[0].get("txID") if rows else ""
+        if rows and (not isinstance(transaction_id, str) or not transaction_id.strip() or len(transaction_id) > 128):
+            raise ValueError("无效的 TRON 最近交易编号。")
+        resources = _address_lookup_object(
+            self._post("/wallet/getaccountresource", {"address": address, "visible": True})
+        )
         return TronSnapshot(
             balance_sun=balance,
-            usdt_balance_sun=usdt_balance,
+            usdt_balance_sun=0 if usdt_balance is None else usdt_balance,
             latest_transaction_id=transaction_id,
-            resource_state=normalize_tron_resource_state(resources),
+            resource_state=normalize_tron_resource_state(resources, strict=True),
             permission_state=normalize_account_permission_state(account_data),
         )
 

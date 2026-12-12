@@ -70,6 +70,32 @@ describe('Telegram list requests', () => {
     expect(list.loading.value).toBe(false);
   });
 
+  it('仅当前请求的失效页回退一次，迟到的失败不会重设新页码', async () => {
+    const invalid = new Error('页码无效');
+    const query = vi
+      .fn()
+      .mockRejectedValueOnce(invalid)
+      .mockRejectedValueOnce(invalid)
+      .mockRejectedValueOnce(invalid);
+    const list = useLatestList<string>(query, {
+      isInvalidPage: (error) => error === invalid,
+    });
+    list.pagination.page = 3;
+    const pending = list.load();
+    list.clear();
+    list.pagination.page = 2;
+    await pending;
+    expect(list.pagination.page).toBe(2);
+    expect(query).toHaveBeenCalledTimes(1);
+
+    await list.load();
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenLastCalledWith({ page: 1, page_size: 20 });
+    expect(list.pagination.page).toBe(1);
+    expect(list.failure.value?.cause).toBe(invalid);
+    expect(list.loading.value).toBe(false);
+  });
+
   it('refreshes the current page quietly and retains rows when the request fails', async () => {
     const background = Promise.withResolvers<ReturnType<typeof page<string>>>();
     const onError = vi.fn();

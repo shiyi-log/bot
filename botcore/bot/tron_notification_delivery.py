@@ -101,6 +101,7 @@ def _subscribed(record: dict[str, Any], subscription: TronSubscription) -> bool:
 
 def _ready(
     txn: TronRedisTransaction, lease: _Lease, now: datetime,
+    *, merging_backoff: bool = False,
 ) -> tuple[_ReadyNotice | None, str]:
     record = lease.read(txn)
     lease_until = _moment(record["lease_until"]) if record is not None else None
@@ -115,7 +116,7 @@ def _ready(
         return None, "cancelled"
     bot = subscription.bot
     retry_at = _bot_retry_at(txn, bot)
-    if not bot.enabled or (retry_at is not None and retry_at > now):
+    if not bot.enabled or (not merging_backoff and retry_at is not None and retry_at > now):
         next_attempt = max(retry_at or now, now + timedelta(seconds=PAUSED_RECHECK_SECONDS))
         lease.save(txn, record, next_attempt_at=next_attempt.isoformat())
         return None, "deferred"
@@ -123,6 +124,16 @@ def _ready(
         lease.save(txn, record, **_finish(TronNotification.Status.FAILED, now))
         return None, "failed"
     return _ReadyNotice(record, subscription), ""
+
+
+def _bot_retry_delay(error: Exception) -> int | None:
+    if isinstance(error, TelegramRateLimited):
+        return error.retry_after
+    if isinstance(error, HTTPError) and error.code == 429:
+        return DEFAULT_RATE_LIMIT_SECONDS
+    if isinstance(error, TelegramCredentialsRejected) or (isinstance(error, HTTPError) and error.code == 401):
+        return CREDENTIAL_RECHECK_SECONDS
+    return None
 
 
 def _handle_failure(
@@ -139,13 +150,7 @@ def _handle_failure(
         return "skipped"
     now = timezone.now()
     status = error.code if isinstance(error, HTTPError) else None
-    retry_after = None
-    if isinstance(error, TelegramRateLimited):
-        retry_after = error.retry_after
-    elif status == 429:
-        retry_after = DEFAULT_RATE_LIMIT_SECONDS
-    elif status == 401 or isinstance(error, TelegramCredentialsRejected):
-        retry_after = CREDENTIAL_RECHECK_SECONDS
+    retry_after = _bot_retry_delay(error)
     if retry_after is not None:
         retry_at = now + timedelta(seconds=retry_after)
         previous = txn.get("notification_bot_retry", bot_id)
@@ -275,7 +280,8 @@ class TronNotificationDelivery:
             transport, identity = profiles[token]
         except REQUEST_ERRORS as error:
             def handle_profile_failure(txn) -> tuple[str, int | None]:
-                renewed, outcome = _ready(txn, lease, timezone.now())
+                # 并发身份请求可能已写入较短的退避，复核租约和配置后仍需合并本次期限。
+                renewed, outcome = _ready(txn, lease, timezone.now(), merging_backoff=_bot_retry_delay(error) is not None)
                 if renewed is None:
                     return outcome, None
                 cfg = renewed.subscription

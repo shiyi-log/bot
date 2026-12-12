@@ -8,7 +8,7 @@ from typing import Any
 
 from django.utils import timezone
 
-from botcore.commerce.chain_receipts import TX_ID_PATTERN, match_shop_receipts
+from botcore.commerce.chain_receipts import SHOP_USDT_CONTRACTS, match_shop_receipts
 from botcore.models import TronAddress, TronAlert, TronSubscription, TronTransferEvent
 from botcore.tron.block_transfers import (
     APPROVE_METHOD_ID,
@@ -27,6 +27,7 @@ from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable, get_tron_store
 from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, last_committed_height, load_scan_cursor
 from botcore.tron.subscriptions import eligible_addresses
+from botcore.tron.transaction_indexes import alert_index_keys, event_index_keys, normalized_tx_id
 
 
 DEFAULT_CONFIRMATIONS = 0
@@ -41,6 +42,7 @@ def _block_timestamp(block: dict[str, Any]) -> datetime | None:
 
 def parse_block_transfers(
     block: dict[str, Any], block_number: int, usdt_contract: str = DEFAULT_USDT_CONTRACT,
+    *, extra_usdt_contracts: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """从区块的成功合约中解析 TRX 和指定合约的 USDT 转账。
 
@@ -48,10 +50,11 @@ def parse_block_transfers(
     区块时间缺失时 block_timestamp 为 None。没有可解析的转账时返回空列表。
     省略交易列表视为空列表，显式传入其他类型时抛出 ValueError。
     """
+    usdt_contracts = extra_usdt_contracts | {usdt_contract}
     block_time = _block_timestamp(block)
     events = []
     for tx_id, event_index, contract_type, value in iter_successful_contracts(block):
-        transfer = parse_transfer_contract(contract_type, value, usdt_contract)
+        transfer = parse_transfer_contract(contract_type, value, usdt_contracts)
         if transfer is not None:
             events.append({
                 "block_number": block_number,
@@ -184,11 +187,16 @@ def scan_blocks(
                         end = min(end, number + limit - result["scanned"])
                     pending = {height: executor.submit(provider.get_block, height) for height in range(number, end)}
                 block = pending.pop(number).result()
-            events = parse_block_transfers(block, number, getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT))
+            usdt_contract = getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT)
+            events = parse_block_transfers(block, number, usdt_contract, extra_usdt_contracts=SHOP_USDT_CONTRACTS)
+            # 原生 TRX 的合约地址为空。商城额外接受的主网合约不扩大普通监听范围。
+            monitored_contracts = {"", usdt_contract}
             alerts = parse_block_alerts(block, number)
             relevant_addresses = {alert["address_value"] for alert in alerts}
             transfer_addresses = set()
             for event in events:
+                if event["contract_address"] not in monitored_contracts:
+                    continue
                 addresses = (event["from_address"], event["to_address"])
                 relevant_addresses.update(addresses)
                 if event["block_timestamp"] is not None:
@@ -209,7 +217,7 @@ def scan_blocks(
                 updated_at = timezone.now().isoformat()
                 counts = _write_scanned_block(
                     txn, events, alerts, updated_at, monitored=monitored, subscriptions=subscriptions,
-                    shop_receipts=shop_receipts,
+                    monitored_contracts=monitored_contracts, shop_receipts=shop_receipts,
                 )
                 updated = {"next_block": number + 1, "last_scanned_block": number, "updated_at": updated_at}
                 txn.put("cursor", "mainnet", updated)
@@ -234,32 +242,61 @@ def scan_blocks(
     return {"latest": latest, "last_scanned_block": last_committed_height(cursor), **result}
 
 
+def _prior_events(txn: TronRedisTransaction, tx_id: str) -> tuple[list[int], set[int]]:
+    bucket = txn.get("events_by_tx", tx_id)
+    if bucket is None:
+        return [], set()
+    ids = bucket.get("event_ids")
+    if not isinstance(ids, list) or not all(type(pk) is int and pk > 0 for pk in ids):
+        raise TronRedisUnavailable("TRON 交易索引格式无效，请核对历史索引。")
+    offsets = set()
+    for pk in ids:
+        event = txn.get("events", pk)
+        if (
+            not event or normalized_tx_id(event.get("tx_id")) != tx_id
+            or type(event.get("event_index")) is not int or event["event_index"] < 0
+            or ("id" in event and (type(event["id"]) is not int or event["id"] != pk))
+        ):
+            raise TronRedisUnavailable("TRON 交易索引与事件不符，请核对历史索引。")
+        offsets.add(event["event_index"])
+    return ids, offsets
+
+
 def _write_scanned_block(
     txn: TronRedisTransaction, events: list[dict[str, Any]], alerts: list[dict[str, Any]], created_at: str, *,
     monitored: dict[str, TronAddress], subscriptions: dict[str, list[TronSubscription]],
-    shop_receipts: set[tuple[str, int]],
+    monitored_contracts: set[str], shop_receipts: set[tuple[str, int]],
 ) -> tuple[int, int, int]:
     matched = 0
     notifications = 0
+    prior: dict[str, tuple[list[int], set[int]]] = {}
     for event in events:
-        monitored_transfer = event["from_address"] in monitored or event["to_address"] in monitored
+        monitored_transfer = event["contract_address"] in monitored_contracts and (
+            event["from_address"] in monitored or event["to_address"] in monitored
+        )
         if not monitored_transfer and (event["tx_id"], event["event_index"]) not in shop_receipts:
             continue
         matched += 1
-        event_key = f"{event['tx_id']}:{event['event_index']}"
-        if txn.get("event_index", event_key) is not None:
+        keys = event_index_keys(event["tx_id"], event["event_index"])
+        if any(txn.get("event_index", key) is not None for key in keys):
             continue
+        tx_id = normalized_tx_id(event["tx_id"])
+        if tx_id:
+            # 旧版混合大小写的原键无法穷举。按交易索引直接核对已有合约，每笔只读一次。
+            if tx_id not in prior:
+                prior[tx_id] = _prior_events(txn, tx_id)
+            event_ids, offsets = prior[tx_id]
+            if event["event_index"] in offsets:
+                continue
         event_id = txn.next_id("events")
         txn.put("events", event_id, {
             **event, "id": event_id, "created_at": created_at,
             "block_timestamp": _serialize_timestamp(event["block_timestamp"]),
         })
-        txn.put("event_index", event_key, {"id": event_id})
-        if TX_ID_PATTERN.fullmatch(event["tx_id"]):
-            tx_id = event["tx_id"].lower()
-            prior_events = txn.get("events_by_tx", tx_id)
-            ids = prior_events["event_ids"] if prior_events else []
-            txn.put("events_by_tx", tx_id, {"event_ids": [*ids, event_id]})
+        txn.put("event_index", keys[0], {"id": event_id})
+        if tx_id:
+            event_ids.append(event_id)
+            txn.put("events_by_tx", tx_id, {"event_ids": event_ids})
         if monitored_transfer:
             notices = build_transfer_notifications(TronTransferEvent(id=event_id, **event), subscriptions)
             notifications += queue_notifications(txn, notices)
@@ -269,8 +306,8 @@ def _write_scanned_block(
         address = monitored.get(alert["address_value"])
         if address is None:
             continue
-        alert_key = f"{address.pk}:{alert['alert_type']}:{alert['tx_id']}:{alert['event_index']}"
-        if txn.get("alert_index", alert_key) is not None:
+        keys = alert_index_keys(address.pk, alert)
+        if any(txn.get("alert_index", key) is not None for key in keys):
             continue
         permission_changed = alert["alert_type"] == TronAlert.Type.PERMISSION_CHANGED
         previous = {}
@@ -293,7 +330,7 @@ def _write_scanned_block(
             **alert, "id": alert_id, "created_at": created_at, "address": address.pk, "address_label": address.label,
             "block_timestamp": _serialize_timestamp(alert["block_timestamp"]), "previous_value": previous,
         })
-        txn.put("alert_index", alert_key, {"id": alert_id})
+        txn.put("alert_index", keys[0], {"id": alert_id})
         created_alerts += 1
     return matched, created_alerts, notifications
 

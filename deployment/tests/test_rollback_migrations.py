@@ -1,0 +1,80 @@
+import json
+import os
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from subprocess import CompletedProcess
+from unittest import skipUnless
+from unittest.mock import patch
+
+from bot_deploy.migrations import main as migration_check
+from django.db import connection
+from django.db.migrations.loader import MigrationLoader
+from django.test import SimpleTestCase, TestCase
+
+from . import docker_smoke
+
+
+@skipUnless(connection.vendor == "sqlite", "托管版本切换仅支持 SQLite。")
+class RollbackMigrationTests(TestCase):
+    def test_rollback_requires_the_applied_private_seen_migration(self):
+        load_disk = MigrationLoader.load_disk
+
+        def load_baseline(loader):
+            # 用项目保留的 0025 及更早迁移模拟 v1.0.0，离线测试无需历史 Git 标签。
+            load_disk(loader)
+            for app, name in list(loader.disk_migrations):
+                if app == "botcore" and name >= "0026":
+                    del loader.disk_migrations[app, name]
+
+        with patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])):
+            self.assertEqual(migration_check("rollback"), 0)
+            with patch.object(MigrationLoader, "load_disk", load_baseline):
+                self.assertEqual(migration_check("rollback"), 2)
+            self.assertEqual(migration_check("rollback"), 0)
+
+
+class SmokeScenarioTests(SimpleTestCase):
+    def test_browser_round_trip_stays_on_the_new_schema(self):
+        versions = []
+
+        def release(temporary, fixture, dist, version, **options):
+            (fixture / version).mkdir()
+            return {"version": version, "revision": "a" * 40}
+
+        def run(command, **options):
+            if command[0] == "node":
+                original, target, scenario = command[-3:]
+                versions.append((original, target, scenario))
+                catalog = json.loads((fixture_root / "versions.json").read_text())
+                available = [row["version"] for row in catalog["versions"]]
+                self.assertIn(original, available)
+                self.assertIn(target, available)
+                if scenario != "incompatible":
+                    self.assertEqual(available[0], target)
+            return CompletedProcess(command, 0, stdout="/admin/botcore/shoprechargerequest/1/review/")
+
+        def candidate(temporary, fixture, dist, env):
+            nonlocal fixture_root
+            fixture_root = fixture
+            return release(temporary, fixture, dist, docker_smoke.CANDIDATE)
+
+        fixture_root = None
+        with (
+            patch.object(docker_smoke, "tagged_release", release),
+            patch.object(docker_smoke, "candidate_release", release),
+            patch.object(docker_smoke, "smoke_candidate", candidate),
+            patch.object(docker_smoke, "wait_for_version"),
+            patch.object(docker_smoke.subprocess, "run", run),
+            redirect_stdout(StringIO()),
+        ):
+            docker_smoke.smoke(2002, Path("dist"), "")
+
+        self.assertEqual(versions, [
+            ("1.0.0", "1.0.1", "upgrade"),
+            ("1.0.1", "1.0.2", "switch"),
+            ("1.0.1", "1.0.0", "incompatible"),
+            ("1.0.1", "0.8.1", "incompatible"),
+            ("1.0.1", "1.0.3", "corrupt"),
+            ("1.0.1", "1.0.4", "migration"),
+        ])

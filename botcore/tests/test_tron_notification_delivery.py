@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from uuid import uuid4
 
+from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test import TestCase, TransactionTestCase
@@ -193,6 +194,21 @@ class TronNotificationDeliveryTests(TransactionTestCase):
         self.assertEqual(self.notice(notification)["status"], TronNotification.Status.CANCELLED)
         self.transport.get_me.assert_not_called()
 
+    def test_admin_resume_cancels_both_kinds_of_pre_pause_notices(self):
+        self.client.force_login(get_user_model().objects.create_superuser("notice-admin"))
+        endpoint = f"/admin/botcore/tronaddress/{self.address.pk}/change/"
+        self.enqueue()
+        self.enqueue(kind=TronNotification.Kind.RESOURCE)
+        fields = {"address": self.address.address, "status": "pending", "balance_sun": 0, "usdt_balance_sun": 0}
+        self.assertEqual(self.client.post(endpoint, fields).status_code, 302)
+        self.now += timedelta(seconds=3)
+        self.assertEqual(self.client.post(endpoint, {**fields, "enabled": "on"}).status_code, 302)
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.transfer_started_at, self.now)
+        self.assertEqual(self.subscription.resource_started_at, self.now)
+        self.assertEqual(self.deliver()["cancelled"], 2)
+        self.transport.get_me.assert_not_called()
+
     def test_address_and_mode_start_cutoff_are_checked_again_after_profile_lookup(self):
         old_event = self.enqueue(observed_at=self.subscription.transfer_started_at)
         new_event = self.enqueue(source_id=2)
@@ -262,6 +278,34 @@ class TronNotificationDeliveryTests(TransactionTestCase):
         self.assertIsNone(self.store.get("notification_bot_retry", self.bot.pk))
         self.transport.send_message.assert_not_called()
         emit.assert_not_called()
+
+    def test_concurrent_identity_limits_keep_longest_deadline_in_either_order(self):
+        for first_delay, last_delay in ((10, 300), (300, 10)):
+            with self.subTest(first_delay=first_delay):
+                self.store = MemoryTronStore()
+                self.delivery = TronNotificationDelivery(self.factory, store=self.store)
+                first, second = self.enqueue(), self.enqueue(source_id=2)
+
+                def pending_lookup():
+                    # 第二个投递器在第一个身份请求返回前完成自己的查询。
+                    self.transport.get_me.side_effect = TelegramRateLimited(first_delay)
+                    self.assertEqual(self.deliver()["deferred"], 1)
+                    raise TelegramRateLimited(last_delay)
+
+                self.transport.get_me.side_effect = pending_lookup
+                self.deliver()
+                end = self.now + timedelta(seconds=300)
+                self.assertEqual(self.store.get("notification_bot_retry", self.bot.pk)["retry_at"], end.isoformat())
+                self.transport.get_me.reset_mock(side_effect=True)
+                for elapsed in (11, 288):
+                    self.now += timedelta(seconds=elapsed)
+                    self.assertEqual(self.deliver()["sent"], 0)
+                    self.transport.get_me.assert_not_called()
+                    for key in (first, second):
+                        self.assertEqual(self.notice(key)["attempts"], 0)
+                        self.assertIsNone(self.notice(key)["lease_id"])
+                self.now = end
+                self.assertEqual(self.deliver()["sent"], 2)
 
     def test_repeated_terminal_identity_failures_have_one_diagnostic_per_bot(self):
         self.enqueue()

@@ -294,6 +294,26 @@ class PrivateSupportRoutingTests(TestCase):
         self.assertFalse(SupportReplyDraft.objects.exists())
         self.assertIn("取消本次监听操作", self.last_reply)
 
+    def test_start_and_cancel_only_clear_drafts_when_targeting_this_bot(self):
+        self.bot.username = "support_bot"
+        self.create_legacy_overlapping_drafts()
+        for text in ("/cancel@other_bot", "/start@other_bot payload"):
+            self.assertEqual(self.process(self.message(text, user_id=self.ADMIN)).replies_sent, 0)
+            self.assertTrue(TronSubscriptionDraft.objects.exists())
+            self.assertTrue(SupportReplyDraft.objects.exists())
+
+        self.process(self.message("/CANCEL@Support_Bot", user_id=self.ADMIN))
+        self.assertIn("取消本次监听操作", self.last_reply)
+        self.assertFalse(TronSubscriptionDraft.objects.exists())
+        self.assertFalse(SupportReplyDraft.objects.exists())
+
+        link = self.support_link(message_id=504)
+        self.process(self.callback(f"support:reply:{link.forward_task.reference.hex}", message_id=504))
+        self.assertTrue(SupportReplyDraft.objects.exists())
+        self.process(self.message("/start referral", user_id=self.ADMIN))
+        self.assertFalse(SupportReplyDraft.objects.exists())
+        self.assertEqual(self.last_reply, "欢迎")
+
     def test_admin_links_reject_unconfirmed_expired_and_deauthorized_quotes(self):
         cases = (
             self.support_link(status=PrivateSupportTask.Status.PENDING),

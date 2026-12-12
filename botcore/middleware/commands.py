@@ -63,6 +63,11 @@ class CommandRegistry:
 command_registry = CommandRegistry()
 
 
+def is_known_command(command: str | None) -> bool:
+    """取消操作由私聊中间件按当前草稿分派，与注册命令共用识别和日志规则。"""
+    return command == "/cancel" or command_registry.get(command) is not None
+
+
 @command_registry.register("/id")
 def _id_command(context: MessageContext) -> None:
     """Reply with the sender's Telegram user ID."""

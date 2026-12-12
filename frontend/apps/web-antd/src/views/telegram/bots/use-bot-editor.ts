@@ -12,6 +12,7 @@ import {
   createTelegramBotApi,
   updateTelegramBotApi,
 } from '../../../api/telegram-bots';
+import { changedFields } from '../changed-fields';
 
 type BotDraft = Omit<TelegramBotPayload, 'token' | 'token_env_var'>;
 
@@ -24,6 +25,23 @@ const newBot: BotDraft = {
   welcome_enabled: true,
   welcome_message: '欢迎 {first_name} 加入 {group_title}！',
 };
+
+function operationFields(draft: BotDraft) {
+  return {
+    enabled: draft.enabled,
+    name: draft.name.trim(),
+    welcome_enabled: draft.welcome_enabled,
+    welcome_message: draft.welcome_message.trim(),
+  };
+}
+
+function managementFields(draft: BotDraft) {
+  return {
+    clone_enabled: draft.clone_enabled,
+    telegram_id: String(draft.telegram_id ?? '').trim() || null,
+    username: draft.username.trim().replace(/^@/, ''),
+  };
+}
 
 export function useBotEditor(
   onSaved: () => Promise<void>,
@@ -48,7 +66,7 @@ export function useBotEditor(
     }
     resetTokenForm();
     saveError.value = '';
-    editingBot.value = bot;
+    editingBot.value = bot && { ...bot };
     const draft: BotDraft = bot
       ? {
           clone_enabled: bot.clone_enabled,
@@ -81,51 +99,39 @@ export function useBotEditor(
     try {
       await validate();
     } catch {
-      // The form already identifies the invalid fields.
+      // 表单已指出校验失败的字段。
       saving.value = false;
       return;
     }
 
     const target = editingBot.value;
     const manage = canManage();
-    const telegramId = String(form.telegram_id ?? '').trim();
     const token = tokenInput.value.trim();
-    const operation = {
-      name: form.name.trim(),
-      welcome_enabled: form.welcome_enabled,
-      welcome_message: form.welcome_message.trim(),
-    };
-    const username = form.username.trim().replace(/^@/, '');
-    const management = {
-      clone_enabled: form.clone_enabled,
-      ...(token || clearStoredToken.value
+    const credential =
+      token || clearStoredToken.value
         ? { token: clearStoredToken.value ? '' : token }
-        : {}),
-    };
+        : {};
 
     try {
       if (target) {
-        await updateTelegramBotApi(target.id, {
-          ...operation,
-          ...(form.enabled !== target.enabled && { enabled: form.enabled }),
+        const changes = {
+          ...changedFields(operationFields(target), operationFields(form)),
           ...(manage && {
-            ...management,
-            ...(telegramId !== String(target.telegram_id ?? '') && {
-              telegram_id: telegramId || null,
-            }),
-            ...(username !== target.username.trim().replace(/^@/, '') && {
-              username,
-            }),
+            ...changedFields(managementFields(target), managementFields(form)),
+            ...credential,
           }),
-        });
+        };
+        if (Object.keys(changes).length) {
+          await updateTelegramBotApi(target.id, changes);
+          message.success('机器人已更新');
+        }
       } else if (manage) {
         await createTelegramBotApi({
-          ...operation,
-          ...management,
-          enabled: form.enabled,
-          telegram_id: telegramId || null,
-          username,
+          ...operationFields(form),
+          ...managementFields(form),
+          ...credential,
         });
+        message.success('机器人已创建');
       } else {
         return;
       }
@@ -135,7 +141,6 @@ export function useBotEditor(
     } finally {
       saving.value = false;
     }
-    message.success(target ? '机器人已更新' : '机器人已创建');
     closeEditor();
     await onSaved();
   }

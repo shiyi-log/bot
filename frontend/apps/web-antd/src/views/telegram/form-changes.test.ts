@@ -1,0 +1,198 @@
+import type { Component } from 'vue';
+
+import type { BotSettings } from '#/api/bot-settings';
+
+import { createApp, nextTick } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import Settings from './settings/index.vue';
+import TronAddresses from './tron-addresses/index.vue';
+
+const tronApi = vi.hoisted(() => ({
+  createTronAddressApi: vi.fn(),
+  getTronAddressesApi: vi.fn(),
+  getTronAlertsApi: vi.fn(),
+  updateTronAddressApi: vi.fn(),
+}));
+const settingsApi = vi.hoisted(() => ({
+  getBotSettingsApi: vi.fn(),
+  updateBotSettingsApi: vi.fn(),
+}));
+vi.mock('#/api/request', () => ({ requestClient: {} }));
+vi.mock('#/api/tron', () => tronApi);
+vi.mock('#/api/bot-settings', () => settingsApi);
+vi.mock('#/store', () => ({ useAuthStore: () => ({ can: () => true }) }));
+vi.mock('./settings/runtime-connections.vue', () => ({ default: () => null }));
+
+let unmount: (() => void) | undefined;
+
+afterEach(() => {
+  unmount?.();
+  unmount = undefined;
+  document.body.replaceChildren();
+  vi.resetAllMocks();
+});
+
+async function mountPage(component: Component) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ component, path: '/' }],
+  });
+  await router.push('/');
+  const host = document.createElement('div');
+  document.body.append(host);
+  const app = createApp(component).use(router);
+  app.mount(host);
+  unmount = () => app.unmount();
+}
+
+function button(text: string) {
+  const found = [...document.querySelectorAll('button')].find(
+    (item) => item.textContent?.replace(/\s+/gu, '') === text,
+  );
+  if (!found) throw new Error(`找不到按钮 ${text}`);
+  return found;
+}
+
+function input(label: string) {
+  const field = [...document.querySelectorAll('label')].find(
+    (item) => item.textContent?.trim() === label,
+  );
+  const element = field
+    ?.closest('.ant-form-item')
+    ?.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
+  if (!element) throw new Error(`找不到输入框 ${label}`);
+  return element;
+}
+
+async function type(label: string, value: string) {
+  const element = input(label);
+  element.value = value;
+  element.dispatchEvent(new Event('input', { bubbles: true }));
+  await nextTick();
+}
+
+it('编辑地址备注时不恢复其他人停用的监控，新增地址仍提交完整字段', async () => {
+  const record = {
+    address: 'TExample',
+    enabled: true,
+    id: 7,
+    label: '旧备注',
+    status: 'pending',
+  };
+  tronApi.getTronAddressesApi.mockImplementation(async () => ({
+    count: 1,
+    results: [record],
+  }));
+  tronApi.getTronAlertsApi.mockResolvedValue({ count: 0, results: [] });
+  await mountPage(TronAddresses);
+  await vi.waitFor(() => expect(button('编辑')).toBeDefined());
+  button('编辑').click();
+  await vi.waitFor(() => expect(input('备注').value).toBe('旧备注'));
+  record.enabled = false;
+  await type('备注', ' 新备注 ');
+  button('保存').click();
+  await vi.waitFor(() =>
+    expect(tronApi.updateTronAddressApi).toHaveBeenCalledExactlyOnceWith(7, {
+      label: '新备注',
+    }),
+  );
+
+  await vi.waitFor(() =>
+    expect(document.querySelector('tbody')?.textContent).toContain('已停用'),
+  );
+  button('新增地址').click();
+  await vi.waitFor(() => expect(input('TRON 地址').disabled).toBe(false));
+  await type('TRON 地址', ' TAnother ');
+  button('保存').click();
+  await vi.waitFor(() =>
+    expect(tronApi.createTronAddressApi).toHaveBeenCalledExactlyOnceWith({
+      address: 'TAnother',
+      enabled: true,
+      label: '',
+    }),
+  );
+});
+
+const settings: BotSettings = {
+  telegram_api_hash_configured: true,
+  telegram_api_hash_preview: '***',
+  telegram_api_id: '123',
+  tron_api_key_configured: false,
+  tron_api_key_env_var: 'TRONGRID_API_KEY',
+  tron_api_key_preview: '',
+  tron_api_key_previews: [],
+  tron_api_key_source: null,
+  tron_api_url: 'https://example.test/',
+  tron_monitor_enabled: true,
+  tron_poll_interval: 30,
+  updated_at: null,
+};
+
+it('运行设置按首次加载和每次保存的回包比较，追加密钥不覆盖监控配置', async () => {
+  const saved = { ...settings, tron_monitor_enabled: false };
+  settingsApi.getBotSettingsApi.mockResolvedValue(settings);
+  settingsApi.updateBotSettingsApi
+    .mockResolvedValueOnce(saved)
+    .mockResolvedValueOnce({ ...saved, tron_monitor_enabled: true });
+  await mountPage(Settings);
+  await vi.waitFor(() => expect(input('Telegram API ID').value).toBe('123'));
+  expect(button('保存设置').disabled).toBe(true);
+  await type('Telegram API ID', '321');
+  await type('Telegram API ID', '123');
+  expect(button('保存设置').disabled).toBe(true);
+  await type('新增 TRON API Key', ' synthetic-key ');
+  button('保存设置').click();
+  await vi.waitFor(() =>
+    expect(settingsApi.updateBotSettingsApi).toHaveBeenCalledExactlyOnceWith({
+      tron_api_key_append: 'synthetic-key',
+    }),
+  );
+  expect(input('新增 TRON API Key').value).toBe('');
+  expect(button('保存设置').disabled).toBe(true);
+  const toggle = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="启用 TRON 地址监控"]',
+  );
+  expect(toggle?.getAttribute('aria-checked')).toBe('false');
+  toggle?.click();
+  await nextTick();
+  button('保存设置').click();
+  await vi.waitFor(() =>
+    expect(settingsApi.updateBotSettingsApi).toHaveBeenLastCalledWith({
+      tron_monitor_enabled: true,
+    }),
+  );
+});
+
+it('设置保存失败保留输入，重试只写新凭据，主动清空时提交空值', async () => {
+  settingsApi.getBotSettingsApi.mockResolvedValue(settings);
+  settingsApi.updateBotSettingsApi
+    .mockRejectedValueOnce(new Error('写入失败'))
+    .mockResolvedValue(settings);
+  await mountPage(Settings);
+  await vi.waitFor(() => expect(input('Telegram API ID').value).toBe('123'));
+  await type('Telegram API Hash', 'synthetic-hash');
+  button('保存设置').click();
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('设置保存失败'),
+  );
+  expect(input('Telegram API Hash').value).toBe('synthetic-hash');
+  button('保存设置').click();
+  await vi.waitFor(() => expect(input('Telegram API Hash').value).toBe(''));
+  expect(settingsApi.updateBotSettingsApi.mock.calls).toEqual([
+    [{ telegram_api_hash: 'synthetic-hash' }],
+    [{ telegram_api_hash: 'synthetic-hash' }],
+  ]);
+
+  await type('Telegram API Hash', 'discarded');
+  await type('Telegram API Hash', '');
+  await type('Telegram API ID', '');
+  button('保存设置').click();
+  await vi.waitFor(() =>
+    expect(settingsApi.updateBotSettingsApi).toHaveBeenLastCalledWith({
+      telegram_api_hash: '',
+      telegram_api_id: '',
+    }),
+  );
+});

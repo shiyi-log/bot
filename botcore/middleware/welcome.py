@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -12,24 +13,25 @@ if TYPE_CHECKING:
     from botcore.models import TelegramBot
 
 
-def render_welcome(template: str, user: dict[str, Any], chat: dict[str, Any]) -> str:
-    """Render *template* with Telegram user and chat fields.
+# 单独捕获其余花括号，保证遇到非法语法时整段回退。
+WELCOME_TOKEN = re.compile(r"\{\{|\}\}|\{[a-z_]+\}|[{}]")
 
-    Supported placeholders: ``{first_name}``, ``{last_name}``, ``{username}``,
-    ``{user_id}``, ``{group_title}``, ``{group_id}``.  Unknown or malformed
-    placeholders are left as-is.
-    """
+
+def render_welcome(template: str, user: dict[str, Any], chat: dict[str, Any]) -> str:
+    """只展开约定的占位符和双写的花括号，不解释字段访问或格式表达式。"""
     values = {
-        "first_name": user.get("first_name", "") or user.get("username", "") or str(user.get("id", "")),
-        "last_name": user.get("last_name", ""),
-        "username": user.get("username", ""),
-        "user_id": user.get("id", ""),
-        "group_title": chat.get("title", ""),
-        "group_id": chat.get("id", ""),
+        "{{": "{",
+        "}}": "}",
+        "{first_name}": user.get("first_name") or user.get("username") or user.get("id", ""),
+        "{last_name}": user.get("last_name", ""),
+        "{username}": user.get("username", ""),
+        "{user_id}": user.get("id", ""),
+        "{group_title}": chat.get("title", ""),
+        "{group_id}": chat.get("id", ""),
     }
     try:
-        return template.format_map(values)
-    except (KeyError, ValueError):
+        return WELCOME_TOKEN.sub(lambda match: str(values[match[0]]), template)
+    except KeyError:
         return template
 
 

@@ -5,11 +5,13 @@ from typing import Any
 
 from django.db import connection
 
-from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest, TX_ID_PATTERN
+from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT
+from botcore.tron.transaction_indexes import normalized_tx_id
 
 
 SHOP_ASSETS = {("TRX", ""), ("USDT", DEFAULT_USDT_CONTRACT)}
+SHOP_USDT_CONTRACTS = frozenset(contract for currency, contract in SHOP_ASSETS if currency == "USDT")
 
 
 def is_shop_receipt(currency: str, contract_address: str, amount_sun: int, sender: str, recipient: str) -> bool:
@@ -19,17 +21,20 @@ def is_shop_receipt(currency: str, contract_address: str, amount_sun: int, sende
 
 def match_shop_receipts(events: Iterable[dict[str, Any]]) -> set[tuple[str, int]]:
     """读取收款配置与待审核地址，并筛选即将提交的区块事件。"""
-    candidates = [event for event in events if TX_ID_PATTERN.fullmatch(event["tx_id"]) and is_shop_receipt(
-        event["currency"], event["contract_address"], event["amount_sun"], event["from_address"], event["to_address"],
-    )]
+    candidates = [
+        (tx_id, event) for event in events
+        if (tx_id := normalized_tx_id(event["tx_id"])) and is_shop_receipt(
+            event["currency"], event["contract_address"], event["amount_sun"], event["from_address"], event["to_address"],
+        )
+    ]
     if not candidates:
         return set()
 
-    recipients = sorted({event["to_address"] for event in candidates})
+    recipients = sorted({event["to_address"] for _, event in candidates})
     enabled = ShopReceivingAddress.objects.filter(enabled=True).order_by("pk").in_bulk(
         recipients, field_name="address",
     )
-    hashes = sorted({event["tx_id"].lower() for event in candidates if event["to_address"] not in enabled})
+    hashes = sorted({tx_id for tx_id, event in candidates if event["to_address"] not in enabled})
     pending = set()
     # 给待审核状态预留一个参数，避免大区块超过 SQLite 的绑定上限。
     batch_size = (connection.features.max_query_params or 1000) - 1
@@ -40,6 +45,6 @@ def match_shop_receipts(events: Iterable[dict[str, Any]]) -> set[tuple[str, int]
 
     return {
         (event["tx_id"], event["event_index"])
-        for event in candidates
-        if event["to_address"] in enabled or (event["tx_id"].lower(), event["to_address"]) in pending
+        for tx_id, event in candidates
+        if event["to_address"] in enabled or (tx_id, event["to_address"]) in pending
     }

@@ -118,7 +118,27 @@ class ModuleCallbackUpdateTests(TestCase):
                 self.assertEqual(reply, input_prompts[action])
                 self.assertEqual(handle_update(click, self.transport, self.bot).replies_sent, 0)
 
+    def test_long_clone_names_fit_the_limit_without_truncating_explicit_names(self):
+        endpoint = f"/api/bots/{self.bot.pk}/clone/"
+
+        def clone(**fields):
+            return self.client.post(endpoint, fields, content_type="application/json")
+
+        for length in range(125, 129):
+            with self.subTest(length=length):
+                self.bot.name = "甲" * length
+                self.bot.save(update_fields=["name"])
+                response = clone()
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.json()["name"], "甲" * 125 + " 副本")
+
+        explicit = "乙" * 128
+        self.assertEqual(clone(name=explicit).json()["name"], explicit)
+        self.assertEqual(clone(name=explicit + "丙").status_code, 400)
+
     def test_confirmed_clone_is_not_repeated_when_a_reply_times_out(self):
+        self.bot.name = "机器人" * 42
+        self.bot.save(update_fields=["name"])
         clone_button = TelegramBotButton.objects.create(bot=self.bot, text="克隆", module="clone")
         handle_update(self.callback(5, f"module:{clone_button.pk}:clone"), self.transport, self.bot)
         confirmation = self.transport.send_message.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]
@@ -129,6 +149,7 @@ class ModuleCallbackUpdateTests(TestCase):
         with self.assertRaises(TimeoutError):
             handle_update(confirmed, self.transport, self.bot)
         clone = TelegramModuleClone.objects.get(source=self.bot, telegram_user_id=42).clone
+        self.assertEqual(clone.name, self.bot.name[:125] + " 副本")
         self.assertFalse(clone.enabled)
         self.assertFalse(clone.token_ciphertext)
 

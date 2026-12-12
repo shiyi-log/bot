@@ -185,6 +185,7 @@ class TelegramBotUser(models.Model):
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="users")
     user = models.ForeignKey(TelegramUser, on_delete=models.CASCADE, related_name="bots")
     message_count = models.PositiveIntegerField(default=0)
+    private_seen = models.BooleanField(default=False, editable=False)
     first_seen_at = models.DateTimeField(auto_now_add=True)
     last_seen_at = models.DateTimeField(auto_now=True)
 

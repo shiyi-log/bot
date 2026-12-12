@@ -32,7 +32,7 @@ async function verifyApplication(page, expectedVersion) {
   const indexBytes = await index.body();
   const html = indexBytes.toString('utf8');
   const candidateDigest = process.env.BOT_SMOKE_CANDIDATE_INDEX_SHA256;
-  if (scenario === 'switch' && expectedVersion === target && candidateDigest) {
+  if (expectedVersion === process.env.BOT_SMOKE_CANDIDATE && candidateDigest) {
     assert.equal(createHash('sha256').update(indexBytes).digest('hex'), candidateDigest);
   } else {
     assert.ok(html.includes(`<!-- bot-smoke-release:${expectedVersion} -->`));
@@ -128,7 +128,7 @@ try {
   await openStableModule(page);
   assert.equal((await page.request.get(deploymentJobsPath)).status(), 401);
   await login(page);
-  if (scenario === 'switch') {
+  if (scenario === 'upgrade' || scenario === 'switch') {
     await verifyApplication(page, original);
     await changeVersion(page, 'upgrade', target, 'succeeded');
     await waitForCurrentVersion(page, target);
@@ -139,37 +139,44 @@ try {
     });
     assert.equal(session.authenticated, true);
     assert.ok(session.capabilities.includes('deployment.manage'));
-    const reviewPath = process.env.BOT_SMOKE_REVIEW_PATH;
-    assert.equal((await page.goto(reviewPath)).status(), 200);
-    await page.getByLabel('扫块转账记录').selectOption('4');
-    await page.getByLabel('我已核验链上实际到账及申请人归属').check();
-    await page.getByRole('button', { name: '确认到账并记账', exact: true }).click();
-    await page.getByText('已确认到账并记入储值余额。', { exact: true }).waitFor({ state: 'visible' });
+    if (scenario === 'upgrade') {
+      const reviewPath = process.env.BOT_SMOKE_REVIEW_PATH;
+      assert.equal((await page.goto(reviewPath)).status(), 200);
+      await page.getByLabel('扫块转账记录').selectOption('4');
+      await page.getByLabel('我已核验链上实际到账及申请人归属').check();
+      await page.getByRole('button', { name: '确认到账并记账', exact: true }).click();
+      await page.getByText('已确认到账并记入储值余额。', { exact: true }).waitFor({ state: 'visible' });
+    }
     await page.goto('/#/admin/overview');
     const releaseMenu = page.getByRole('menuitem', { name: '版本管理', exact: true });
     await releaseMenu.click();
     await page.waitForURL((url) => url.pathname === '/' && url.hash === releaseRoute);
     await waitForCurrentVersion(page, target);
-    await changeVersion(page, 'rollback', original, 'succeeded');
-    await waitForCurrentVersion(page, original);
-    await verifyApplication(page, original);
-    await openStableModule(page);
-    await waitForCurrentVersion(page, original);
-    await page.getByTestId('upgrade-version').filter({ hasText: target }).waitFor({ state: 'visible' });
-    await page.getByRole('button', { name: '在线升级', exact: true }).waitFor({ state: 'visible' });
-    console.log(`Vben completed inline upgrade to ${target} and rollback to ${original} without leaving the module, with data and session retained.`);
+    if (scenario === 'switch') {
+      await changeVersion(page, 'rollback', original, 'succeeded');
+      await waitForCurrentVersion(page, original);
+      await verifyApplication(page, original);
+      await openStableModule(page);
+      await waitForCurrentVersion(page, original);
+      await page.getByTestId('upgrade-version').filter({ hasText: target }).waitFor({ state: 'visible' });
+      await page.getByRole('button', { name: '在线升级', exact: true }).waitFor({ state: 'visible' });
+      console.log(`已验证同迁移图升级至 ${target} 并回退至 ${original}，数据与会话仍然有效。`);
+    } else {
+      console.log(`已从 ${original} 升级至 ${target}，并在候选版本完成商城审核。`);
+    }
   } else {
     assert.ok(['corrupt', 'incompatible', 'migration'].includes(scenario));
     await changeVersion(page, scenario === 'incompatible' ? 'rollback' : 'upgrade', target, 'failed');
     await waitForCurrentVersion(page, original);
     await verifyApplication(page, original);
     if (scenario === 'migration') {
-      assert.match(await page.getByTestId('release-job').textContent(), /原版本已恢复运行/);
+      assert.match(await page.getByTestId('release-job').textContent(), /数据库迁移失败.*原版本已恢复运行/);
       console.log(`Browser verified a partial ${target} migration restored ${original} and the original SQLite data.`);
     } else if (scenario === 'incompatible') {
       assert.match(await page.getByTestId('release-job').textContent(), /迁移.*不兼容/);
       console.log(`Browser verified that ${target} cannot roll back the current schema.`);
     } else {
+      assert.match(await page.getByTestId('release-job').textContent(), /发行制品大小或 SHA256 与清单不一致/);
       console.log(`Browser verified a corrupt ${target} download left ${original} healthy with unchanged data.`);
     }
   }

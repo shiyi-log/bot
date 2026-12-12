@@ -18,7 +18,7 @@ from botcore.bot.private_support import (
 )
 from botcore.bot.transport import TelegramReplyRejected, TelegramTransport, is_valid_update_id
 from botcore.middleware import MessageContext, plan_message_replies
-from botcore.middleware.commands import command_registry
+from botcore.middleware.commands import is_known_command
 from botcore.models import (
     TelegramBot,
     TelegramBotUser,
@@ -65,6 +65,8 @@ class MessageUpdate:
     chat_id: int
     text: str
     command: str | None
+    command_target: str = ""
+    for_other_bot: bool = False
 
     @property
     def private_user_id(self) -> int | None:
@@ -87,7 +89,9 @@ class Reply(TypedDict):
     reply_markup: dict[str, Any] | None
 
 
-def _persist_user(data: dict[str, Any], bot: TelegramBot) -> tuple[TelegramUser, bool]:
+def _persist_user(
+    data: dict[str, Any], bot: TelegramBot, *, private: bool = False,
+) -> tuple[TelegramUser, bool]:
     telegram_id = int(data["id"])
     defaults = {
         "username": data.get("username", ""),
@@ -100,9 +104,15 @@ def _persist_user(data: dict[str, Any], bot: TelegramBot) -> tuple[TelegramUser,
     user, _ = TelegramUser.objects.update_or_create(telegram_id=telegram_id, defaults=defaults)
     TelegramUser.objects.filter(pk=user.pk).update(message_count=F("message_count") + 1)
     user.refresh_from_db()
-    bot_user, first_interaction = TelegramBotUser.objects.get_or_create(bot=bot, user=user)
-    TelegramBotUser.objects.filter(pk=bot_user.pk).update(message_count=F("message_count") + 1)
-    return user, first_interaction
+    bot_user, _ = TelegramBotUser.objects.get_or_create(bot=bot, user=user)
+    relation = TelegramBotUser.objects.filter(pk=bot_user.pk)
+    relation.update(message_count=F("message_count") + 1)
+    # 首次私聊与计数、待发回复同事务。并发更新中只有成功翻转标记的那条可自动欢迎。
+    first_private = (
+        private and not bot_user.private_seen
+        and relation.filter(private_seen=False).update(private_seen=True) == 1
+    )
+    return user, first_private
 
 
 def _persist_group(chat: dict[str, Any]) -> TelegramGroup | None:
@@ -156,20 +166,23 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
     chat = message.get("chat") or {}
     if not sender.get("id") or not chat.get("id"):
         return None
-    raw_text = message.get("text") or ""
-    text = raw_text.split("@", 1)[0].strip().lower()
-    command = text if command_registry.get(text) is not None else None
-    if command is None:
-        verb = text.split(maxsplit=1)
-        if verb and verb[0] in {"/monitor", "/shop_recharge"}:
-            command = verb[0]
-    return MessageUpdate(message, sender, chat, int(chat["id"]), text, command)
+    text = (message.get("text") or "").strip()
+    command = None
+    target = ""
+    if text.startswith("/"):
+        # 只有命令词内的 @ 指定机器人，处理器仍从原文读取区分大小写的参数。
+        verb, mention, target = text.split(maxsplit=1)[0].lower().partition("@")
+        if is_known_command(verb) and (not mention or (target and "@" not in target)):
+            command = verb
+    return MessageUpdate(message, sender, chat, int(chat["id"]), text, command, command_target=target)
 
 
 def _capture_message(
     message: MessageUpdate, bot: TelegramBot,
 ) -> tuple[UpdateResult, list[dict[str, Any]], TelegramUser]:
-    user, first_interaction = _persist_user(message.sender, bot)
+    user, first_private = _persist_user(
+        message.sender, bot, private=message.private_user_id is not None and not message.for_other_bot,
+    )
     group = _persist_group(message.chat)
     _persist_group_member(message.message, bot, group, user, message.sender)
 
@@ -177,12 +190,19 @@ def _capture_message(
     if bot.welcome_enabled:
         new_members = message.message.get("new_chat_members") or []
         if group and new_members:
+            welcomed_ids = set()
             for member in new_members:
                 if member.get("is_bot"):
                     continue
-                _persist_user(member, bot)
+                member_id = int(member["id"])
+                if member_id in welcomed_ids:
+                    continue
+                welcomed_ids.add(member_id)
+                # 自己入群时，发送者已经计数，仍需生成入群欢迎。
+                if member_id != user.telegram_id:
+                    _persist_user(member, bot)
                 welcome_users.append(member)
-        elif message.chat.get("type") == "private" and first_interaction and not message.text.startswith("/"):
+        elif first_private and not message.text.startswith("/"):
             welcome_users.append(message.sender)
 
     result = UpdateResult(
@@ -202,6 +222,8 @@ def _plan_replies(
     receipt_id: int | None = None,
     user: TelegramUser | None = None,
 ) -> list[Reply]:
+    if message.for_other_bot:
+        return []
     ctx = MessageContext(
         message=message, bot=bot, welcome_users=list(welcome_users), telegram_bot_id=telegram_bot_id,
         receipt_id=receipt_id, user=user,
@@ -325,6 +347,10 @@ def handle_update(
         return UpdateResult()
 
     bot = bot or TelegramBot.load_default()
+    username = bot.username.strip().removeprefix("@").lower()
+    if message.command_target and username and message.command_target != username:
+        # 保留公开的用户和群组发言记录，跳过本机器人的命令、欢迎及草稿处理。
+        message = replace(message, command=None, for_other_bot=True)
     update_id = update.get("update_id")
     if update_id is None:
         # Local callers can still exercise standalone message handling without an update envelope.

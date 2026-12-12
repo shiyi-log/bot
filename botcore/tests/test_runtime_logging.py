@@ -162,6 +162,19 @@ case "$3" in
     printf 'native Django bind=%s\n' "$4"
     printf 'native Django local_support=%s\n' "$BOT_LOCAL_SUPPORT_SETTINGS"
     printf 'native Django launch option=%s\n' "$5"
+    if [[ -n "$PROBE_PYTHON" ]]; then
+      "$PROBE_PYTHON" - <<'PY'
+import os
+from django.conf import settings
+from django.http import HttpRequest
+
+print("native Django hosts=" + ",".join(settings.ALLOWED_HOSTS))
+for host in os.environ["PROBE_HOSTS"].split():
+    request = HttpRequest()
+    request.META["HTTP_HOST"] = host
+    print("native Django accepted=" + request.get_host())
+PY
+    fi
     trap 'echo django-stopped >> "$CLEANUP_TRACE"; exit' TERM
     touch "$CLEANUP_TRACE.ready"
     for i in {1..70}; do sleep 0.1; done
@@ -193,6 +206,13 @@ esac
     def _fake_executable(self, path: Path, body: str) -> None:
         path.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
         path.chmod(0o755)
+
+    def _probe_hosts(self, *hosts: str) -> None:
+        self.env.update(
+            PROBE_PYTHON=sys.executable, PROBE_HOSTS=" ".join(hosts),
+            PYTHONPATH=str(Path(__file__).resolve().parents[2]), DJANGO_SETTINGS_MODULE="config.settings",
+            SECRET_KEY="offline-settings-signing-fixture", CONFIG_ENCRYPTION_KEY="offline-settings-encryption-fixture",
+        )
 
     def _launch(self, *arguments: str, through_python: bool = False) -> subprocess.CompletedProcess[str]:
         entry_point = [sys.executable, str(self.entry_point)] if through_python else ["bash", str(self.script)]
@@ -317,6 +337,7 @@ esac
 
     def test_ipv6_loopback_hosts_start_supervision_and_preserve_proxy(self):
         self.env.update(BACKEND_HOST="::1", FRONTEND_HOST="[::1]", EXPECT_BOT="1")
+        self._probe_hosts("[::1]:2000")
         result = self._launch()
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
@@ -325,8 +346,35 @@ esac
         self.assertIn("native Telegram network=1 -u manage.py run_bot --local-launcher --verbosity 1", result.stdout)
         self.assertIn("native Vite proxy=http://[::1]:2002", result.stdout)
         self.assertIn("--host ::1 --port 2000", result.stdout)
+        self.assertIn("native Django accepted=[::1]:2000", result.stdout, result.stderr)
+        self.assertIn("native Django hosts=127.0.0.1,localhost,[::1]", result.stdout.splitlines())
+
+    def test_loopback_proxy_preserves_configured_hosts_and_both_bound_addresses(self):
+        self.env.update(
+            BACKEND_HOST="127.0.0.3", FRONTEND_HOST="127.0.0.2", EXPECT_BOT="1", ALLOWED_HOSTS="local.example.test",
+        )
+        self._probe_hosts("127.0.0.2:2000", "127.0.0.3:2002")
+        result = self._launch()
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("native Vite proxy=http://127.0.0.3:2002", result.stdout)
+        self.assertIn("native Django accepted=127.0.0.2:2000", result.stdout, result.stderr)
+        self.assertIn("native Django accepted=127.0.0.3:2002", result.stdout, result.stderr)
+        self.assertIn("native Django hosts=local.example.test,127.0.0.3,127.0.0.2", result.stdout.splitlines())
+
+    def test_production_preserves_configured_hosts_even_with_loopback_launcher(self):
+        self.env.update(
+            DJANGO_ENV="production", BACKEND_HOST="::1", FRONTEND_HOST="127.0.0.2",
+            EXPECT_BOT="1", ALLOWED_HOSTS="console.example.test",
+        )
+        self._probe_hosts()
+        result = self._launch()
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("native Django hosts=console.example.test", result.stdout.splitlines())
 
     def test_either_non_loopback_web_binding_skips_default_supervision(self):
+        self._probe_hosts()
         for backend_host, frontend_host in (("0.0.0.0", "127.0.0.1"), ("127.0.0.1", "0.0.0.0")):
             with self.subTest(backend_host=backend_host, frontend_host=frontend_host):
                 Path(f"{self.env['CLEANUP_TRACE']}.ready").unlink(missing_ok=True)
@@ -336,6 +384,7 @@ esac
                 self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
                 self.assertIn("信息 [启动器] 自动轮询要求两个 Web 服务均使用回环 IP。", result.stdout)
                 self.assertIn("native Django local_support=0", result.stdout)
+                self.assertIn("native Django hosts=127.0.0.1,localhost", result.stdout.splitlines())
                 self.assertNotIn("native Telegram", result.stdout)
 
 

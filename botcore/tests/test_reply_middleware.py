@@ -153,7 +153,23 @@ class WelcomeMiddlewareTests(TestCase):
         self.assertEqual(ctx.replies, [])
 
     def test_render_welcome_falls_back_on_bad_template(self):
-        self.assertEqual(render_welcome("{unknown}", {}, {}), "{unknown}")
+        for placeholder in (
+            "{unknown}", "{last_name[0]}", "{first_name[0]}", "{user_id.real}",
+            "{user_id:04d}", "{first_name:}", "{first_name!r}", "{first_name", "}", "{}",
+        ):
+            with self.subTest(placeholder=placeholder):
+                template = f"欢迎 {{first_name}} {placeholder}"
+                self.assertEqual(render_welcome(template, {"first_name": "小明", "id": 7}, {}), template)
+
+    def test_render_welcome_substitutes_only_once_and_supports_literal_braces(self):
+        self.assertEqual(
+            render_welcome(
+                "{{first_name}} {{{first_name}}} {last_name} {username} {user_id} {group_title} {group_id}",
+                {"id": 7, "first_name": "{last_name}", "last_name": "李", "username": "example"},
+                {"id": -9, "title": "测试群"},
+            ),
+            "{first_name} {{last_name}} 李 example 7 测试群 -9",
+        )
 
     def test_build_reply_markup_returns_none_without_buttons(self):
         bot = self._bot()

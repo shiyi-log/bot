@@ -405,7 +405,7 @@ def subscription_message_replies(
         return None
     value = raw_value.strip()
     owner = SubscriptionOwner(bot.pk, telegram_bot_id, user)
-    is_cancel = message.text == "/cancel"
+    is_cancel = message.command == "/cancel"
     if message.command == "/start" or is_cancel:
         deleted, _ = owner.drafts().delete()
         if is_cancel and deleted:

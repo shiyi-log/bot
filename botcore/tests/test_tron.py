@@ -88,7 +88,8 @@ class TronMonitorTests(TestCase):
             patch.object(provider, "get_snapshot") as fetch,
             patch("botcore.tron.monitoring.get_tron_store", side_effect=TronRedisUnavailable),
         ):
-            self.assertEqual(poll_enabled_addresses(provider), {"checked": 1, "updated": 0, "errors": 1})
+            with self.assertRaises(TronRedisUnavailable):
+                poll_enabled_addresses(provider)
 
         fetch.assert_not_called()
         monitored.refresh_from_db()
@@ -253,6 +254,9 @@ class TronMonitorTests(TestCase):
 
 
 class TronConfigurationTests(APITestCase):
+    def setUp(self):
+        self.enterContext(patch("botcore.tron.monitoring.get_tron_store", return_value=MemoryTronStore()))
+
     def test_configuration_prefers_database_keys_and_uses_environment_fallback(self):
         settings = BotSettings.load()
         settings.tron_api_url = "https://example.test/tron/"
@@ -581,7 +585,9 @@ class TronProviderTests(SimpleTestCase):
 
         jitter.assert_called_once_with(15, 30)
 
-    def test_structured_rate_limit_response_pauses_all_keys(self):
+    # 该时刻加 36 秒再相减会得到 36.000000000000014，直接向上取整会多等一秒。
+    @patch("botcore.tron.providers.monotonic", return_value=100.002)
+    def test_structured_rate_limit_response_pauses_all_keys(self, clock):
         provider = TronGridProvider("https://example.test", "first,second")
         response = BytesIO(b'{"success":false,"statusCode":429,"error":"synthetic"}')
         response.headers = {"Retry-After": "36"}
@@ -589,8 +595,13 @@ class TronProviderTests(SimpleTestCase):
             with self.assertRaises(TronRateLimited) as limited:
                 provider.get_block(7)
             self.assertEqual(limited.exception.retry_after, 36)
-            with self.assertRaises(TronRateLimited):
+            with self.assertRaises(TronRateLimited) as waiting:
                 provider.get_block(8)
+            self.assertEqual(waiting.exception.retry_after, 36)
+            clock.return_value += 0.5
+            self.assertEqual(provider.active_rate_limit().retry_after, 36)
+            clock.return_value += 35.5
+            self.assertIsNone(provider.active_rate_limit())
         opened.assert_called_once()
 
     def test_api_key_is_sent_on_initial_request_and_omitted_on_redirects(self):
@@ -1323,7 +1334,7 @@ class TronBlockScannerTests(TransactionTestCase):
         events = self.store.records("events")
         self.assertEqual([(event["tx_id"], event["event_index"]) for event in events], [(tx_id, 0), (tx_id, 1)])
         self.assertEqual(self.store.get("events_by_tx", tx_id.lower()), {"event_ids": [event["id"] for event in events]})
-        self.assertEqual(self.store.get("event_index", f"{tx_id}:0"), {"id": events[0]["id"]})
+        self.assertEqual(self.store.get("event_index", f"{tx_id.lower()}:0"), {"id": events[0]["id"]})
         self.assertFalse(self.store.records("alerts"))
         self.assertFalse(TronTransferEvent.objects.exists())
         self.assertFalse(TronAlert.objects.exists())

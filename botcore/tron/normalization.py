@@ -12,22 +12,44 @@ def _safe_int(value: Any) -> int:
         return 0
 
 
-def normalize_tron_resource_state(payload: dict[str, Any]) -> dict[str, Any]:
-    """Return stable account-only Energy/Bandwidth values for change detection."""
+def snapshot_integer(value: Any) -> int:
+    """节点可以省略零值，已提供的余额或资源数必须是有效的非负整数。"""
+    if isinstance(value, str) and len(value) <= 19 and value.isascii() and value.isdecimal():
+        value = int(value)
+    if type(value) is not int or not 0 <= value < 1 << 63:
+        raise ValueError("无效的 TRON 快照数值。")
+    return value
 
-    energy_limit = _safe_int(payload.get("EnergyLimit"))
-    energy_used = _safe_int(payload.get("EnergyUsed"))
-    net_limit = _safe_int(payload.get("NetLimit"))
-    net_used = _safe_int(payload.get("NetUsed"))
-    free_net_limit = _safe_int(payload.get("freeNetLimit"))
-    free_net_used = _safe_int(payload.get("freeNetUsed"))
-    tron_power_limit = _safe_int(payload.get("tronPowerLimit"))
-    tron_power_used = _safe_int(payload.get("tronPowerUsed"))
+
+def normalize_tron_resource_state(payload: dict[str, Any], *, strict: bool = False) -> dict[str, Any]:
+    """快照写入前严格检查资源数值，实时查询保持原有展示规则。"""
+    number = snapshot_integer if strict else _safe_int
+    energy_limit = number(payload.get("EnergyLimit", 0))
+    energy_used = number(payload.get("EnergyUsed", 0))
+    net_limit = number(payload.get("NetLimit", 0))
+    net_used = number(payload.get("NetUsed", 0))
+    free_net_limit = number(payload.get("freeNetLimit", 0))
+    free_net_used = number(payload.get("freeNetUsed", 0))
+    tron_power_limit = number(payload.get("tronPowerLimit", 0))
+    tron_power_used = number(payload.get("tronPowerUsed", 0))
 
     def normalize_asset_map(value: Any) -> dict[str, int]:
+        # java-tron 的 HTTP 接口将资产映射序列化为键值对数组，部分节点直接返回对象。
+        if isinstance(value, list):
+            entries = {}
+            for row in value:
+                key = row.get("key") if isinstance(row, dict) else None
+                if not isinstance(key, str) or not key.strip() or "value" not in row or key in entries:
+                    if strict:
+                        raise ValueError("无效的 TRON 资产资源条目。")
+                    continue
+                entries[key] = row["value"]
+            value = entries
         if not isinstance(value, dict):
+            if strict:
+                raise ValueError("无效的 TRON 资产资源数据。")
             return {}
-        return {str(key): _safe_int(item) for key, item in sorted(value.items(), key=lambda row: str(row[0]))}
+        return {str(key): number(item) for key, item in sorted(value.items(), key=lambda row: str(row[0]))}
 
     return {
         "energy_limit": energy_limit,
@@ -40,8 +62,8 @@ def normalize_tron_resource_state(payload: dict[str, Any]) -> dict[str, Any]:
         "bandwidth_available": max(net_limit + free_net_limit - net_used - free_net_used, 0),
         "tron_power_limit": tron_power_limit,
         "tron_power_used": tron_power_used,
-        "asset_net_limit": normalize_asset_map(payload.get("assetNetLimit")),
-        "asset_net_used": normalize_asset_map(payload.get("assetNetUsed")),
+        "asset_net_limit": normalize_asset_map(payload.get("assetNetLimit", {})),
+        "asset_net_used": normalize_asset_map(payload.get("assetNetUsed", {})),
     }
 
 

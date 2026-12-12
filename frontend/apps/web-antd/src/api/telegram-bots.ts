@@ -89,6 +89,11 @@ export interface TelegramBotButtonPayload {
   url: string;
 }
 
+export interface TelegramBotButtonVersion {
+  bot: number;
+  expected_updated_at: string;
+}
+
 export type TelegramBotListQuery = PaginatedQuery & { enabled?: boolean };
 export type TelegramButtonListQuery = TelegramBotListQuery & { bot?: number };
 
@@ -142,38 +147,50 @@ export function deleteTelegramBotApi(id: number) {
 }
 
 export function getTelegramBotButtonsApi(params: TelegramButtonListQuery = {}) {
-  return requestClient.get<DrfPaginatedResponse<TelegramBotButton>>(
+  return requestBotApi<DrfPaginatedResponse<TelegramBotButton>>(
     '/bot-buttons/',
     { params },
   );
 }
 
-const buttonFormRequestOptions = {
-  pageHandlesError: true,
-  responseReturn: 'data',
-} as const;
+const buttonValidationFields = [
+  'non_field_errors',
+  'bot',
+  'text',
+  'url',
+  'module',
+  'placement',
+  'row',
+  'position',
+  'enabled',
+] satisfies ('non_field_errors' | keyof TelegramBotButtonPayload)[];
 
 export function createTelegramBotButtonApi(payload: TelegramBotButtonPayload) {
-  return requestClient.post<TelegramBotButton>(
+  return requestBotApi<TelegramBotButton>(
     '/bot-buttons/',
-    payload,
-    buttonFormRequestOptions,
+    { data: payload, method: 'POST' },
+    buttonValidationFields,
   );
 }
 
 export function updateTelegramBotButtonApi(
   id: number,
   payload: Partial<TelegramBotButtonPayload>,
-  params?: { bot: number },
+  params: TelegramBotButtonVersion,
 ) {
-  return requestClient.request<TelegramBotButton>(`/bot-buttons/${id}/`, {
-    ...buttonFormRequestOptions,
-    data: payload,
-    method: 'PATCH',
-    params,
-  });
+  return requestBotApi<TelegramBotButton>(
+    `/bot-buttons/${id}/`,
+    { data: payload, method: 'PATCH', params },
+    buttonValidationFields,
+  );
 }
 
-export function deleteTelegramBotButtonApi(id: number) {
-  return requestClient.delete(`/bot-buttons/${id}/`);
+export function deleteTelegramBotButtonApi(
+  id: number,
+  params: TelegramBotButtonVersion,
+) {
+  return requestBotApi<unknown>(`/bot-buttons/${id}/`, {
+    method: 'DELETE',
+    params,
+  });
 }

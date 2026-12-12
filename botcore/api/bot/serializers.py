@@ -1,9 +1,10 @@
 import re
+from datetime import timedelta
 
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, NotFound
 
 from botcore.api.telegram_ids import TelegramIdField
 from botcore.crypto import encrypt_text
@@ -86,6 +87,22 @@ class TelegramBotButtonConflict(APIException):
     default_code = "button_conflict"
 
 
+class TelegramBotButtonWriteQuery(serializers.Serializer):
+    bot = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+    expected_updated_at = serializers.DateTimeField(
+        required=False, input_formats=("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"),
+    )
+
+
+def update_current_button(button: TelegramBotButton, **changes) -> None:
+    """把归属和版本放入同一条写语句，避免校验后再发生的移交或编辑。"""
+    scope = TelegramBotButton.objects.filter(pk=button.pk, bot_id=button.bot_id)
+    if not scope.filter(updated_at=button.updated_at).update(**changes):
+        if not scope.exists():
+            raise NotFound()
+        raise TelegramBotButtonConflict()
+
+
 class TelegramBotButtonSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True)
     placement_label = serializers.CharField(source="get_placement_display", read_only=True)
@@ -136,12 +153,9 @@ class TelegramBotButtonSerializer(serializers.ModelSerializer):
             raise
 
     def update(self, instance, validated_data):
-        # 校验使用了旧值和提交值的组合，只有源记录未变更时才能写入。
-        updated = TelegramBotButton.objects.filter(
-            pk=instance.pk, updated_at=instance.updated_at,
-        ).update(**validated_data, updated_at=timezone.now())
-        if not updated:
-            raise TelegramBotButtonConflict()
+        # 同一微秒内的连续保存或系统时钟回拨也需要产生新版本。
+        version = max(timezone.now(), instance.updated_at + timedelta(microseconds=1))
+        update_current_button(instance, **validated_data, updated_at=version)
         instance.refresh_from_db()
         return instance
 

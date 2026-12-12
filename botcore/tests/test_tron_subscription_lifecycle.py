@@ -118,6 +118,28 @@ class TronSubscriptionLifecycleTests(TestCase):
         self.assertFalse(TronSubscription.objects.filter(pk=subscription.pk).exists())
         self.assertFalse(TronNotification.objects.filter(pk=pending.pk).exists())
 
+    def test_admin_label_edit_preserves_a_more_recent_monitoring_snapshot(self):
+        address = TronAddress.objects.create(address=FIRST_ADDRESS)
+        self.client.force_login(get_user_model().objects.create_superuser("snapshot-admin"))
+        endpoint = f"/admin/botcore/tronaddress/{address.pk}/change/"
+        form = self.client.get(endpoint).context["adminform"].form
+        snapshot = {
+            "balance_sun": 543210, "usdt_balance_sun": 123456, "last_checked_at": self.observed_at,
+            "last_transaction_id": "example", "resource_snapshot": {"energy_available": 123},
+            "permission_snapshot": {"owner_permission": {"threshold": 1}}, "status": TronAddress.Status.OK,
+        }
+        TronAddress.objects.filter(pk=address.pk).update(**snapshot)
+        response = self.client.post(endpoint, {
+            "address": FIRST_ADDRESS, "label": "已修改", "enabled": "on",
+            "balance_sun": 0, "usdt_balance_sun": 0, "status": TronAddress.Status.PENDING,
+        })
+        self.assertEqual(response.status_code, 302)
+        address.refresh_from_db()
+        self.assertEqual(address.label, "已修改")
+        for field, expected in snapshot.items():
+            self.assertEqual(getattr(address, field), expected)
+        self.assertCountEqual(form.fields, ["address", "enabled", "label"])
+
 
 class TronSubscriptionMigrationTests(TransactionTestCase):
     def migrate(self, name):

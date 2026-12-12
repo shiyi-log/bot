@@ -15,6 +15,35 @@ from botcore.models import TelegramBot, TelegramGroup, TelegramGroupMember, Tele
 
 
 class TelegramPollingReplayTests(TransactionTestCase):
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
+    def test_invalid_welcome_sends_literal_and_advances_past_next_command(self, transport_class):
+        template = "欢迎 {first_name} {last_name[0]}"
+        bot = TelegramBot.objects.create(name="欢迎测试", enabled=True, welcome_message=template)
+        poller = BotPoller(bot, "17:synthetic-polling")
+        transport = transport_class.return_value
+        transport.get_me.return_value = TelegramBotIdentity(17, "欢迎测试", "example_bot")
+
+        def get_updates(offset, timeout):
+            if transport.get_updates.call_count > 1:
+                poller.stop_event.set()
+                return []
+            message = {"from": {"id": 42, "first_name": "小明"}, "chat": {"id": 42, "type": "private"}}
+            return [
+                {"update_id": 21, "message": {**message, "text": "/start"}},
+                {"update_id": 22, "message": {**message, "text": "/id"}},
+            ]
+
+        transport.get_updates.side_effect = get_updates
+        with patch.object(poller.stop_event, "wait") as retry:
+            Command(stdout=StringIO(), stderr=StringIO()).polling._poll_forever(poller, timeout=1)
+
+        retry.assert_not_called()
+        transport.get_updates.assert_called_with(offset=23, timeout=1)
+        self.assertEqual([item.kwargs["text"] for item in transport.send_message.call_args_list], [
+            template, "用户 ID: 42",
+        ])
+        self.assertEqual(bot.update_receipts.filter(pending_replies=[]).count(), 2)
+
     def test_concurrent_replay_cannot_send_while_another_worker_owns_the_reply(self):
         bot = TelegramBot.objects.create(name="Polling bot")
         update = {"update_id": 73, "message": {

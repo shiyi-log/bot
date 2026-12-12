@@ -1,6 +1,6 @@
 """不依赖 Redis 进程的测试存储，模拟事务回滚及通知到期顺序。"""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from copy import deepcopy
 from datetime import datetime
 from threading import RLock
@@ -44,6 +44,11 @@ class MemoryTronStore:
     def records(self, collection: str) -> list[_Record]:
         with self._lock:
             return deepcopy(list(self._rows.get(collection, {}).values()))
+
+    def scan_records(self, collection: str, *, count: int) -> Iterator[tuple[str, _Record]]:
+        with self._lock:
+            rows = deepcopy(self._rows.get(collection, {}))
+        yield from rows.items()
 
     def due_notifications(self, now: datetime, limit: int) -> list[int]:
         if limit <= 0:

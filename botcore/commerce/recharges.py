@@ -16,6 +16,7 @@ from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.block_transfers import TRON_TX_ID_PATTERN
 from botcore.tron.persistence import reserve_sqlite_write
 from botcore.tron.redis_store import TronRedisStore, TronRedisUnavailable, get_tron_store
+from botcore.tron.transaction_indexes import event_index_keys, normalized_tx_id
 
 if TYPE_CHECKING:
     from botcore.commerce.services import ShopOwner
@@ -56,7 +57,7 @@ class ObservedRechargeReceipt:
     def from_redis(cls, row: dict, tx_id: str) -> "ObservedRechargeReceipt":
         try:
             if (
-                row["tx_id"].lower() != tx_id
+                normalized_tx_id(row["tx_id"]) != tx_id
                 or type(row["event_index"]) is not int or not 0 <= row["event_index"] <= MAX_EVENT_INDEX
                 or type(row["block_number"]) is not int or row["block_number"] < 0
                 or type(row["amount_sun"]) is not int or not 0 <= row["amount_sun"] <= 2**63 - 1
@@ -150,9 +151,9 @@ def get_receiving_address(owner: "ShopOwner") -> str | None:
 def submit_recharge(owner: "ShopOwner", *, tx_id: str) -> ShopRechargeRequest:
     from botcore.commerce.services import get_shop_account
 
-    if not isinstance(tx_id, str) or not TX_ID_PATTERN.fullmatch(tx_id.strip()):
+    tx_id = normalized_tx_id(tx_id.strip()) if isinstance(tx_id, str) else None
+    if not tx_id:
         raise RechargeError("请输入 64 位十六进制交易哈希。")
-    tx_id = tx_id.strip().lower()
     with transaction.atomic():
         account = get_shop_account(owner, lock=True)
         existing = account.recharges.filter(tx_id=tx_id).first()
@@ -193,7 +194,14 @@ def _redis_receipt(store: TronRedisStore, identifier: int, tx_id: str) -> Observ
     row = store.get("events", identifier)
     if row is None:
         raise RechargeError("扫块事件索引缺少对应记录，暂时无法审核该事件。")
-    return ObservedRechargeReceipt.from_redis(row, tx_id)
+    receipt = ObservedRechargeReceipt.from_redis(row, tx_id)
+    if "id" in row and (type(row["id"]) is not int or row["id"] != identifier):
+        raise RechargeError("扫块事件记录与索引不符，暂时无法审核该事件。")
+    for key in event_index_keys(row["tx_id"], receipt.event_index):
+        entry = store.get("event_index", key)
+        if entry is not None and (type(entry.get("id")) is not int or entry["id"] != identifier):
+            raise RechargeError("未找到唯一的扫块事件，请核对哈希和事件索引。")
+    return receipt
 
 
 def _redis_receipts_for_tx(store: TronRedisStore, tx_id: str) -> list[ObservedRechargeReceipt] | None:
@@ -203,7 +211,10 @@ def _redis_receipts_for_tx(store: TronRedisStore, tx_id: str) -> list[ObservedRe
     identifiers = indexed.get("event_ids")
     if not isinstance(identifiers, list) or not identifiers:
         raise RechargeError("扫块事件索引格式无效，暂时无法审核该交易。")
-    return [_redis_receipt(store, identifier, tx_id) for identifier in identifiers]
+    events = [_redis_receipt(store, identifier, tx_id) for identifier in identifiers]
+    if len({event.event_index for event in events}) != len(events):
+        raise RechargeError("未找到唯一的扫块事件，请核对哈希和事件索引。")
+    return events
 
 
 def recharge_receipt_options(recharge: ShopRechargeRequest) -> tuple[list[ObservedRechargeReceipt], bool]:
@@ -243,8 +254,8 @@ def _resolve_receipt(recharge: ShopRechargeRequest, event_index: int) -> Observe
             else:
                 # 旧版 Redis 尚无交易索引，可以通过原去重键定点读取。
                 identifiers = set()
-                for tx_id in (recharge.tx_id, recharge.tx_id.upper()):
-                    matching = store.get("event_index", f"{tx_id}:{event_index}")
+                for key in event_index_keys(recharge.tx_id, event_index):
+                    matching = store.get("event_index", key)
                     if matching is not None:
                         identifier = matching.get("id")
                         if type(identifier) is not int:

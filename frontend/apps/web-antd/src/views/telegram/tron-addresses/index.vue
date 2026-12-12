@@ -9,7 +9,7 @@ import type {
 } from '#/api/tron';
 import { useAuthStore } from '#/store';
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, shallowRef } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Plus, RotateCw } from '@vben/icons';
@@ -43,6 +43,7 @@ import {
   updateTronAddressApi,
 } from '#/api/tron';
 
+import { changedFields } from '../changed-fields';
 import ManagementPage from '../components/management-page.vue';
 import { formatTronBalance } from '../format-tron-balance';
 import { useLatestList } from '../use-latest-list';
@@ -66,7 +67,8 @@ function changeTab(tab: number | string) {
 const saving = ref(false);
 const checkingIds = reactive(new Set<number>());
 const modalOpen = ref(false);
-const editingId = ref<null | number>(null);
+const editingAddress =
+  shallowRef<Pick<TronAddress, 'enabled' | 'id' | 'label'>>();
 const keyword = ref('');
 const alertKeyword = ref('');
 const alertType = ref<TronAlertType | undefined>();
@@ -98,7 +100,7 @@ const form = reactive<TronAddressPayload>({
 });
 
 const modalTitle = computed(() =>
-  editingId.value ? '编辑监控地址' : '新增监控地址',
+  editingAddress.value ? '编辑监控地址' : '新增监控地址',
 );
 const columns: TableColumnsType<TronAddress> = [
   {
@@ -187,17 +189,21 @@ const alertTypeOptions = Object.entries(alertTypeMeta).map(([value, meta]) => ({
 }));
 
 function openCreate() {
-  if (!canOperate.value) return;
-  editingId.value = null;
+  if (!canOperate.value || saving.value) return;
+  editingAddress.value = undefined;
   Object.assign(form, { address: '', enabled: true, label: '' });
   modalOpen.value = true;
 }
 
 function openEdit(id: number) {
-  if (!canOperate.value) return;
+  if (!canOperate.value || saving.value) return;
   const record = items.value.find((item) => item.id === id);
   if (!record) return;
-  editingId.value = record.id;
+  editingAddress.value = {
+    id,
+    enabled: record.enabled,
+    label: record.label.trim(),
+  };
   Object.assign(form, {
     address: record.address,
     enabled: record.enabled,
@@ -207,22 +213,29 @@ function openEdit(id: number) {
 }
 
 async function saveAddress() {
-  if (!canOperate.value || saving.value) return;
+  if (!canOperate.value || !modalOpen.value || saving.value) return;
+  const target = editingAddress.value;
   saving.value = true;
   try {
     const payload = {
       enabled: form.enabled,
       label: form.label.trim(),
     };
-    await (editingId.value
-      ? updateTronAddressApi(editingId.value, payload)
-      : createTronAddressApi({ ...payload, address: form.address.trim() }));
-    message.success(editingId.value ? '监控地址已更新' : '监控地址已添加');
+    if (target) {
+      const changes = changedFields(target, payload);
+      if (Object.keys(changes).length) {
+        await updateTronAddressApi(target.id, changes);
+        message.success('监控地址已更新');
+      }
+    } else {
+      await createTronAddressApi({ ...payload, address: form.address.trim() });
+      message.success('监控地址已添加');
+    }
     modalOpen.value = false;
-    await loadData();
   } finally {
     saving.value = false;
   }
+  await loadData();
 }
 
 async function removeAddress(id: number) {
@@ -553,7 +566,7 @@ onMounted(() => {
         <FormItem label="TRON 地址" required>
           <Input
             v-model:value="form.address"
-            :disabled="Boolean(editingId)"
+            :disabled="Boolean(editingAddress)"
             placeholder="请输入以 T 开头的 Base58Check 地址"
           />
         </FormItem>

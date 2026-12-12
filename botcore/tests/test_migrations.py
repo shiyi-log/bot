@@ -145,6 +145,31 @@ class TelegramUpdateReceiptMigrationTests(TransactionTestCase):
 
 
 class TelegramBotSchemaCompatibilityTests(TransactionTestCase):
+    def test_private_seen_upgrade_marks_only_existing_relationships_and_preserves_counts(self):
+        previous = [("botcore", "0025_shop_accounts_orders_and_recharges")]
+        target = [("botcore", "0026_telegrambotuser_private_seen")]
+        self.addCleanup(TelegramUpdateReceiptMigrationTests.restore_latest_schema)
+        before = MigrationExecutor(connection).migrate(previous).apps
+        bot = before.get_model("botcore", "TelegramBot").objects.create(name="旧版机器人")
+        user = before.get_model("botcore", "TelegramUser").objects.create(telegram_id=42, message_count=8)
+        links = before.get_model("botcore", "TelegramBotUser").objects
+        existing = links.create(bot=bot, user=user, message_count=7)
+
+        after = MigrationExecutor(connection).migrate(target).apps
+        migrated = after.get_model("botcore", "TelegramBotUser").objects
+        self.assertTrue(migrated.get(pk=existing.pk).private_seen)
+        other = after.get_model("botcore", "TelegramBot").objects.create(name="新机器人")
+        new = migrated.create(bot=other, user_id=user.pk)
+        MigrationExecutor(connection).migrate(target)
+        self.assertFalse(migrated.get(pk=new.pk).private_seen)
+        self.assertEqual(migrated.get(pk=existing.pk).message_count, 7)
+
+        MigrationExecutor(connection).migrate(previous)
+        self.assertEqual(links.get(pk=existing.pk).message_count, 7)
+        self.assertEqual(links.get(pk=new.pk).message_count, 0)
+        user.refresh_from_db()
+        self.assertEqual(user.message_count, 8)
+
     def test_shop_rollback_protects_inventory_and_disables_new_buttons(self):
         previous = [("botcore", "0024_profile_and_subscription_preferences")]
         latest = [("botcore", "0025_shop_accounts_orders_and_recharges")]

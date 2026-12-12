@@ -9,7 +9,11 @@ export function useLatestList<T>(
     params: { page: number; page_size: number },
     signal?: AbortSignal,
   ) => Promise<DrfPaginatedResponse<T>>,
-  options: { onError?: (error: unknown) => void; retainOnError?: boolean } = {},
+  options: {
+    isInvalidPage?: (error: unknown) => boolean;
+    onError?: (error: unknown) => void;
+    retainOnError?: boolean;
+  } = {},
 ) {
   const failure = shallowRef<{ cause: unknown }>();
   const items = shallowRef<T[]>([]);
@@ -33,7 +37,7 @@ export function useLatestList<T>(
     loading.value = false;
   }
 
-  async function requestPage(background?: AbortController) {
+  async function requestPage(background?: AbortController): Promise<void> {
     const request = ++latestRequest;
     if (!background) loading.value = true;
     const params = {
@@ -51,6 +55,11 @@ export function useLatestList<T>(
       }
     } catch (error) {
       if (request === latestRequest && !background) {
+        // 列表收缩后页码可能失效。沿用当前筛选，仅在前台回到第一页重查一次。
+        if (params.page > 1 && options.isInvalidPage?.(error)) {
+          pagination.page = 1;
+          return requestPage();
+        }
         if (!options.retainOnError) clear();
         failure.value = { cause: error };
         options.onError?.(error);

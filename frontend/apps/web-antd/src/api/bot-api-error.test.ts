@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getTelegramBotApi } from './telegram-bots';
-import { getTelegramGroupApi } from './telegram-directory';
 import { startTelegramLoginApi } from './telegram-accounts';
+import {
+  getTelegramBotApi,
+  updateTelegramBotButtonApi,
+} from './telegram-bots';
+import { getTelegramGroupApi } from './telegram-directory';
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 
@@ -32,6 +35,34 @@ describe('Bot API errors', () => {
       timeout: 180_000,
       url: '/telegram-accounts/login/start/',
     });
+  });
+
+  it('按钮更新保留字段校验反馈和冲突状态，屏蔽无关字段', async () => {
+    const update = () =>
+      updateTelegramBotButtonApi(
+        23,
+        { text: '帮助' },
+        {
+          bot: 19,
+          expected_updated_at: '2026-12-13T11:55:22.012345+08:00',
+        },
+      );
+    request.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        data: { unrelated: ['无关字段'], text: ['键盘文字已存在。'] },
+        status: 400,
+      },
+    });
+    await expect(update()).rejects.toMatchObject({
+      detail: '键盘文字已存在。',
+      status: 400,
+    });
+    request.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 409 },
+    });
+    await expect(update()).rejects.toMatchObject({ status: 409 });
   });
 
   it('returns an exact bot outside the first page and reports a missing group', async () => {

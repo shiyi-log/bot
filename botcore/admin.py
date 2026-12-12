@@ -49,13 +49,21 @@ class TronTransferEventAdmin(ReadOnlyAdmin):
 
 @admin.register(TronAddress)
 class TronAddressAdmin(admin.ModelAdmin):
+    readonly_fields = (
+        "balance_sun", "usdt_balance_sun", "resource_snapshot", "resource_sampled_at",
+        "permission_snapshot", "last_transaction_id", "status", "last_error", "last_checked_at",
+    )
+
     def save_model(self, request, obj, form, change):
-        if change and "address" in form.changed_data:
-            values = {field: getattr(obj, field) for field in form.changed_data}
+        if not change:
+            return super().save_model(request, obj, form, change)
+        values = {
+            field: getattr(obj, field)
+            for field in ("address", "label", "enabled") if field in form.changed_data
+        }
+        if values:
             update_managed_address(obj, values)
-            obj.refresh_from_db()
-            return
-        super().save_model(request, obj, form, change)
+        obj.refresh_from_db()
 
     def delete_view(self, request, object_id, extra_context=None):
         if request.method != "POST" or connection.vendor != "sqlite":
