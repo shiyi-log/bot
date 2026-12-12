@@ -23,6 +23,8 @@ Telegram Bot、Telegram 个人账号和 TRON 网络开关默认关闭。需要�
 
 设置 `ENABLE_TRON_NETWORK=1` 后，托管容器自动启动 `scan_tron_blocks`。启用扫描需配置可用的 TRON API Key，并完成下方的 Redis 初始化。运行设置中的 Key 列表优先。该设置为空且环境变量名使用默认值时，Compose 会将 `.env` 中的 `TRONGRID_API_KEY` 传给容器，多个 Key 可用逗号分隔。更新 Compose 环境变量后需要重新创建容器。网络未开启时，托管进程会输出 `tron.scan_disabled` 并提示如何开启。资源巡检还需在运行设置中开启。
 
+使用包含新版监督进程的镜像时，启动后台任务后首次拉起的扫块进程可按启动时的 50 块阈值跳过积压。同一监督进程自动重启扫块任务时，直接从 Redis 游标续扫。旧镜像只更新应用版本时，仍会把扫块子进程自动重启视为一次启动。应用新的托管启动规则需要保留数据卷并重建镜像。 [扫块契约](backend-api.md#runtime-boundaries)
+
 如需缓存，在 Compose 的 `.env` 中设置容器可访问的 `REDIS_URL` 和该数据库专用的 `REDIS_CACHE_KEY_PREFIX`。新版监督进程在启动后台任务前预热 TRON 地址缓存。所选发行版提供 `warm_tron_address_cache` 时便可预热，TRON 网络开关可保持关闭。Redis 故障会记录警告，服务继续启动。使用旧镜像的实例需要保留数据卷并重建镜像，才能启用该启动步骤。
 
 TRON 私聊通知由 `deliver_tron_notifications` 发送。使用包含新版监督进程的镜像时，已启用 Telegram 网络且运行版本包含该命令，托管进程会自动启动发送器。已有旧镜像只切换应用版本时，需要保留数据卷并重建镜像，才能接管发送器。

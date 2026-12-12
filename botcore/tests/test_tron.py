@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from io import BytesIO, StringIO
 from queue import Queue
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from django.contrib import admin
 from django.core.management import call_command
@@ -783,6 +783,85 @@ class TronBlockScannerTests(TransactionTestCase):
         self.assertEqual(self.cursor()["last_scanned_block"], 132)
         self.assertEqual(self.cursor()["next_block"], 133)
 
+    def test_startup_skip_requires_more_than_fifty_eligible_blocks(self):
+        for latest, confirmations, expected_height, skipped in (
+            (150, 0, 101, 0), (151, 0, 151, 50), (151, 1, 101, 0), (152, 1, 151, 50),
+        ):
+            with self.subTest(latest=latest, confirmations=confirmations):
+                self.store = MemoryTronStore()
+                self.seed_cursor(101, 100)
+                provider = Mock()
+                provider.get_latest_block_number.return_value = latest
+                provider.get_block.return_value = {}
+
+                result = scan_blocks(provider, confirmations=confirmations, single_block=True, skip_startup_backlog=True)
+
+                provider.get_block.assert_called_once_with(expected_height)
+                self.assertEqual(result["latest"], latest)
+                self.assertEqual(result.get("skipped", 0), skipped)
+                self.assertEqual(result["scanned"], 1)
+                self.assertEqual(self.cursor()["next_block"], expected_height + 1)
+
+    def test_startup_skip_preserves_cursor_until_target_commits(self):
+        self.seed_cursor(101, 100)
+        initial = load_scan_cursor(self.store, 151)
+        provider = Mock()
+        provider.get_latest_block_number.return_value = 151
+        provider.get_block.side_effect = [TimeoutError("synthetic node timeout"), {}, {}]
+        progress = Mock()
+
+        with self.assertRaises(TimeoutError):
+            scan_blocks(provider, single_block=True, skip_startup_backlog=True, on_block_committed=progress)
+        self.assertEqual(self.cursor(), initial)
+        with patch.object(self.store, "_commit", side_effect=RuntimeError("synthetic Redis write failure")):
+            with self.assertRaisesMessage(RuntimeError, "synthetic Redis write failure"):
+                scan_blocks(provider, single_block=True, skip_startup_backlog=True, on_block_committed=progress)
+        self.assertEqual(self.cursor(), initial)
+        progress.assert_not_called()
+
+        result = scan_blocks(provider, single_block=True, skip_startup_backlog=True, on_block_committed=progress)
+
+        self.assertEqual(provider.get_block.call_args_list, [call(151)] * 3)
+        self.assertEqual(result["skipped"], 50)
+        progress.assert_called_once_with(151, 151)
+        self.assertEqual(self.cursor()["next_block"], 152)
+
+    def test_startup_skip_does_not_overwrite_a_concurrently_advanced_cursor(self):
+        self.seed_cursor(101, 100)
+        provider = Mock()
+        provider.get_latest_block_number.return_value = 151
+
+        def concurrently_advance(number):
+            self.seed_cursor(102, 101)
+            return {}
+
+        provider.get_block.side_effect = concurrently_advance
+        result = scan_blocks(provider, single_block=True, skip_startup_backlog=True)
+
+        provider.get_block.assert_called_once_with(151)
+        self.assertEqual(result["scanned"], 0)
+        self.assertNotIn("skipped", result)
+        self.assertEqual(result["last_scanned_block"], 101)
+        self.assertEqual(self.cursor()["next_block"], 102)
+
+    def test_current_height_distinguishes_uncommitted_start_from_scanned_genesis(self):
+        provider = Mock()
+        provider.get_latest_block_number.return_value = 1
+        provider.get_block.return_value = {}
+
+        pending = scan_blocks(provider, should_stop=lambda: True)
+
+        provider.get_block.assert_not_called()
+        self.assertEqual(self.cursor()["next_block"], 1)
+        self.assertIsNone(pending["last_scanned_block"])
+
+        provider.get_latest_block_number.return_value = 0
+        self.store = MemoryTronStore()
+        committed = scan_blocks(provider)
+
+        provider.get_block.assert_called_once_with(0)
+        self.assertEqual(committed["last_scanned_block"], 0)
+
     def test_parallel_fetch_commits_in_height_order_and_respects_block_limit(self):
         provider = Mock()
         provider.get_latest_block_number.return_value = 108
@@ -1091,7 +1170,6 @@ class TronBlockScannerTests(TransactionTestCase):
         self.assertEqual(monitored.permission_snapshot, {})
 
     def test_provider_reads_outside_transaction_and_commit_rechecks_the_cursor(self):
-        self.seed_cursor(100, 99)
         fetched = []
         test = self
 
@@ -1107,12 +1185,19 @@ class TronBlockScannerTests(TransactionTestCase):
                     test.seed_cursor(101, 100)
                 return {"transactions": []}
 
-        result = scan_blocks(ConcurrentBlockProvider(), confirmations=0, batch_size=1)
+        for single_block, expected_heights, scanned, current in (
+            (False, [100, 101], 1, 101), (True, [100], 0, 100),
+        ):
+            with self.subTest(single_block=single_block):
+                self.seed_cursor(100, 99)
+                fetched.clear()
+                result = scan_blocks(ConcurrentBlockProvider(), batch_size=1, single_block=single_block)
 
-        self.assertEqual(fetched, [100, 101])
-        self.assertEqual(result["scanned"], 1)
-        self.assertEqual(self.cursor()["next_block"], 102)
-        self.assertEqual(self.cursor()["last_scanned_block"], 101)
+                self.assertEqual(fetched, expected_heights)
+                self.assertEqual(result["scanned"], scanned)
+                self.assertEqual(result["last_scanned_block"], current)
+                self.assertEqual(self.cursor()["next_block"], current + 1)
+                self.assertEqual(self.cursor()["last_scanned_block"], current)
 
     def test_permission_baseline_resets_when_an_address_is_reselected(self):
         monitored = TronAddress.objects.create(address=VALID_ADDRESS)

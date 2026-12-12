@@ -15,10 +15,20 @@ _BEFORE_GENESIS = -1
 def is_scan_cursor_established(cursor: dict[str, Any]) -> bool:
     """判断持久游标是否已选定下一待扫高度。
 
-    next_block 大于零，或 last_scanned_block 为创世块前的哨兵 -1 时返回 True。
+    next_block 大于零，或 last_scanned_block 为尚未处理区块的哨兵 -1 时返回 True。
     旧版的全零默认游标返回 False。调用方提供包含这两个整数字段的记录。
     """
     return cursor["next_block"] > 0 or cursor["last_scanned_block"] == _BEFORE_GENESIS
+
+
+def last_committed_height(cursor: dict[str, Any] | None) -> int | None:
+    """读取已提交高度，忽略初始游标中代表尚未提交的值。"""
+    if cursor is None:
+        return None
+    height = cursor["last_scanned_block"]
+    if height > 0 or (height == 0 and cursor["next_block"] == 1):
+        return height
+    return None
 
 
 def verify_established_scan_cursor(
@@ -51,10 +61,10 @@ def load_scan_cursor(store: TronRedisStore, first_block: int) -> dict[str, Any]:
         current = verify_established_scan_cursor(txn, initialized)
         if current is not None:
             return current
-        # next_block 为 0 时，区分已选定的创世块与旧版默认游标。
+        # 高度 0 或 1 使用哨兵，以区分已选定的起点、旧全零游标和已处理的创世块。
         initial = {
             "next_block": first_block,
-            "last_scanned_block": _BEFORE_GENESIS if first_block == 0 else 0,
+            "last_scanned_block": _BEFORE_GENESIS if first_block <= 1 else 0,
             "updated_at": timezone.now().isoformat(),
         }
         txn.put("cursor", "mainnet", initial)

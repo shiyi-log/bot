@@ -47,7 +47,9 @@ _FIELD_LABELS = {
     "batch_size": "批次大小",
     "latest": "最新区块",
     "confirmed_height": "本轮扫描上限",
-    "last_scanned_block": "已扫高度",
+    "last_scanned_block": "当前区块",
+    "first_skipped_block": "首个跳过区块",
+    "last_skipped_block": "最后跳过区块",
     "scanned": "已扫描区块",
     "events": "转账事件",
     "matched": "匹配事件",
@@ -136,6 +138,8 @@ def format_runtime_event(
     if os.getenv("BOT_RUNTIME_LOG_FORMAT") == "structured":
         values = [f"{name}={_format_value(value)}" for name, value in fields.items()]
         return " ".join((timestamp, level, component, event, *values, message))
+    if event == "tron.scan_progress":
+        fields.pop("confirmed_height", None)
     level_label = _LEVEL_LABELS.get(level, level)
     component_label = _COMPONENT_LABELS.get(component, component)
     values = [_format_chinese_field(name, value) for name, value in fields.items()]
