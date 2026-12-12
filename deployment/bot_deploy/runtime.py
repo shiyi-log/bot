@@ -48,6 +48,7 @@ class Runtime:
         self.workers: dict[str, subprocess.Popen] = {}
         self.worker_retry_at: dict[str, float] = {}
         self.worker_commands: list[str] = []
+        self._tron_scanner_started = False
 
     def _worker_commands(self, release: Path) -> list[str]:
         commands = []
@@ -100,9 +101,12 @@ class Runtime:
         if operation != "rollback" and self.manage(release, "migrate", "--noinput"):
             raise RuntimeFailure("目标版本的数据库迁移失败。")
 
-    def spawn(self, release: Path, *args: str) -> subprocess.Popen:
+    def spawn(self, release: Path, *args: str, env_overrides: dict[str, str] | None = None) -> subprocess.Popen:
+        environment = self.environment(release)
+        if env_overrides is not None:
+            environment.update(env_overrides)
         return subprocess.Popen(
-            self.command(release, *args), cwd=release, env=self.environment(release), start_new_session=True,
+            self.command(release, *args), cwd=release, env=environment, start_new_session=True,
         )
 
     def start_web(self, release: Path) -> None:
@@ -149,7 +153,14 @@ class Runtime:
                 print(f"Bot 后台命令 {command} 已退出，将重试。", flush=True)
             if self.worker_retry_at.get(command, now) <= now:
                 try:
-                    self.workers[command] = self.spawn(self.worker_release, "manage.py", command)
+                    scanner = command == "scan_tron_blocks"
+                    spawn_options = {}
+                    if scanner and self._tron_scanner_started:
+                        # 托管进程重启子进程时，沿用这次项目启动的扫块进度。
+                        spawn_options["env_overrides"] = {"BOT_TRON_SCAN_RESUME_ONLY": "1"}
+                    self.workers[command] = self.spawn(self.worker_release, "manage.py", command, **spawn_options)
+                    if scanner:
+                        self._tron_scanner_started = True
                 except OSError:
                     self.worker_retry_at[command] = now + WORKER_RETRY_SECONDS
                     print(f"Bot 后台命令 {command} 启动失败，将重试。", flush=True)
@@ -176,3 +187,4 @@ class Runtime:
         self.worker_release = None
         self.workers.clear()
         self.worker_retry_at.clear()
+        self._tron_scanner_started = False

@@ -314,3 +314,47 @@ class RuntimeWorkerTests(unittest.TestCase):
             runtime.maintain_workers()
         self.assertEqual(spawn.call_count, 3)
         spawn.assert_called_with(release, "manage.py", "monitor_tron")
+
+    def test_scanner_respawn_resumes_cursor_until_worker_group_stops(self):
+        release = Path("/bot/releases/0.8.1")
+        monitor = Mock(pid=1)
+        monitor.poll.return_value = None
+        first_scanner = Mock(pid=2)
+        first_scanner.poll.return_value = 1
+        with (
+            patch.dict("os.environ", {"ENABLE_TRON_NETWORK": "1"}, clear=True),
+            patch("bot_deploy.runtime.subprocess.Popen", side_effect=[
+                monitor, OSError("synthetic spawn failure"), first_scanner, Mock(pid=3), Mock(pid=4), Mock(pid=5),
+            ]) as spawn,
+            patch("bot_deploy.runtime.os.killpg"),
+            patch("bot_deploy.runtime.monotonic", return_value=0) as clock,
+            redirect_stdout(StringIO()),
+        ):
+            runtime = Runtime(Path("/bot/data/db.sqlite3"))
+            runtime.start_workers(release)
+            runtime.maintain_workers()
+            self.assertEqual(spawn.call_count, 2)
+
+            clock.return_value = WORKER_RETRY_SECONDS
+            runtime.maintain_workers()
+            runtime.maintain_workers()
+            self.assertEqual(spawn.call_count, 3)
+
+            clock.return_value = WORKER_RETRY_SECONDS * 2
+            runtime.maintain_workers()
+            self.assertEqual(spawn.call_count, 4)
+
+            runtime.stop()
+            runtime.start_workers(release)
+
+        self.assertEqual([
+            (started.args[0][-1], started.kwargs["env"].get("BOT_TRON_SCAN_RESUME_ONLY"))
+            for started in spawn.call_args_list
+        ], [
+            ("monitor_tron", None),
+            ("scan_tron_blocks", None),
+            ("scan_tron_blocks", None),
+            ("scan_tron_blocks", "1"),
+            ("monitor_tron", None),
+            ("scan_tron_blocks", None),
+        ])

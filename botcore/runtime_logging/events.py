@@ -48,6 +48,8 @@ _FIELD_LABELS = {
     "latest": "最新区块",
     "confirmed_height": "本轮扫描上限",
     "last_scanned_block": "当前区块",
+    "first_skipped_block": "首个跳过区块",
+    "last_skipped_block": "最后跳过区块",
     "scanned": "已扫描区块",
     "events": "转账事件",
     "matched": "匹配事件",
