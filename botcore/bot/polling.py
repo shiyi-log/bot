@@ -1,5 +1,6 @@
 import threading
 import time
+from copy import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +27,15 @@ class BotPoller:
     token: str
     stop_event: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread = field(init=False)
+    username: str = field(init=False, default="")
+
+    def bot_for_update(self) -> TelegramBot:
+        """沿用最新配置，命令目标优先使用本线程已确认的公开身份。"""
+        bot = self.bot
+        if bot.username != self.username:
+            bot = copy(bot)
+            bot.username = self.username
+        return bot
 
 
 def enabled_bots(bot_ids: list[int] | None) -> list[TelegramBot]:
@@ -95,6 +105,8 @@ class BotPolling:
                 identity = transport.get_me()
             else:
                 bot, identity = startup_profile
+            # 同步入库可能晚于首批消息，或因配置正在变更而需要重试。
+            poller.username = identity.username or ""
             if poller.stop_event.is_set() or not save_bot_identity(bot, poller.token, identity):
                 return BOT_IDENTITY_RETRY_INTERVAL
         except Exception as exc:
@@ -154,7 +166,7 @@ class BotPolling:
                     for update in updates:
                         if stop_event.is_set():
                             return
-                        replies += self._process_update(update, transport, poller.bot)
+                        replies += self._process_update(update, transport, poller.bot_for_update())
                         offset = int(update["update_id"]) + 1
                     self._log_batch_result(poller.bot.id, len(updates), replies, started)
                 except Exception as exc:

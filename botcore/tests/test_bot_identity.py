@@ -54,6 +54,42 @@ class BotIdentitySyncTests(TransactionTestCase):
         self.assertEqual(self.bot.updated_at, saved_at)
         self.assertTrue(self.bot.enabled)
 
+    def test_first_batch_and_refresh_route_commands_by_live_identity_even_if_save_is_delayed(self):
+        self.bot.username = "old_bot"
+        self.bot.save(update_fields=["username"])
+        now = Mock(return_value=0)
+        self.transport.get_me.side_effect = [
+            TelegramBotIdentity(12345678901, "当前身份", "current_bot"),
+            TelegramBotIdentity(12345678901, "新身份", "renamed_bot"),
+        ]
+        batches = iter((("old_bot", "current_bot"), ("current_bot", "renamed_bot")))
+
+        def get_updates(**_kwargs):
+            targets = next(batches, None)
+            if targets is None:
+                return self.finish_poll()
+            now.return_value = 300
+            return [
+                {"update_id": self.transport.get_updates.call_count * 10 + index, "message": {
+                    "chat": {"id": -7, "type": "group"}, "from": {"id": index}, "text": f"/id@{target}",
+                }}
+                for index, target in enumerate(targets, start=1)
+            ]
+
+        self.transport.get_updates.side_effect = get_updates
+        with (
+            patch("botcore.bot.polling.save_bot_identity", return_value=False),
+            patch("botcore.bot.polling.time.monotonic", new=now),
+        ):
+            self.run_poller()
+
+        self.assertEqual(
+            [sent.kwargs["text"] for sent in self.transport.send_message.call_args_list],
+            ["用户 ID: 2", "用户 ID: 2"],
+        )
+        self.assertEqual(self.transport.get_me.call_count, 2)
+        self.assertEqual(self.bot.update_receipts.count(), 4)
+
     def test_periodic_refresh_retries_after_failure_while_processing_updates(self):
         now = Mock(return_value=0)
         next_times = iter((299, 300, 359, 360))

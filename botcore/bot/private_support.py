@@ -263,11 +263,11 @@ def private_message_replies(
     text = raw_text.strip() if isinstance(raw_text, str) else ""
     if text.startswith("/"):
         cancelled = False
-        if message.command == "/start" or message.text == "/cancel":
+        if message.command in {"/start", "/cancel"}:
             deleted, _ = SupportReplyDraft.objects.filter(
                 bot=bot, telegram_bot_id=telegram_bot_id, admin_chat_id=chat_id,
             ).delete()
-            cancelled = bool(deleted and message.text == "/cancel")
+            cancelled = bool(deleted and message.command == "/cancel")
         replies = subscription_message_replies(message, bot, telegram_bot_id, user)
         return _reply(chat_id, "已取消客服回复。") if replies is None and cancelled else replies
 

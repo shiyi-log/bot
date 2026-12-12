@@ -54,8 +54,8 @@ class CommerceMenuTests(TestCase):
         handle_update(update, self.transport, self.bot)
         return self.transport.send_message.call_args.kwargs
 
-    def choose(self, text, *, user_id=USER_ID):
-        rows = self.transport.send_message.call_args.kwargs["reply_markup"]["inline_keyboard"]
+    def choose(self, text, *, user_id=USER_ID, menu=None):
+        rows = (menu or self.transport.send_message.call_args.kwargs)["reply_markup"]["inline_keyboard"]
         controls = {button["text"]: button["callback_data"] for row in rows for button in row}
         self.assertIn(text, controls)
         return self.callback(controls[text], user_id=user_id)
@@ -119,8 +119,13 @@ class CommerceMenuTests(TestCase):
 
         self.button.placement = TelegramBotButton.Placement.KEYBOARD
         self.button.save(update_fields=["placement"])
-        self.assertIn("USDT 储值余额：0", self.process(self.message("商城"))["text"])
-        self.assertIn(self.product.name, self.process(self.choose("商品列表"))["text"])
+        self.transport.send_message.reset_mock()
+        self.process(self.message("商城"))
+        # 群里的 /start 不消耗首次私聊欢迎，商品入口保留在第一条回复里。
+        menu, welcome = self.transport.send_message.call_args_list
+        self.assertIn("USDT 储值余额：0", menu.kwargs["text"])
+        self.assertIn("欢迎", welcome.kwargs["text"])
+        self.assertIn(self.product.name, self.process(self.choose("商品列表", menu=menu.kwargs))["text"])
 
     def test_recharge_command_and_history_use_current_private_identity(self):
         tx_id = "ab" * 32

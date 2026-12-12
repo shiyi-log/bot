@@ -12,7 +12,7 @@ from botcore.bot.button_modules import MONITOR_MENU_ACTIONS, parse_button_callba
 from botcore.bot.private_support import parse_support_callback
 from botcore.bot.transport import is_valid_update_id
 from botcore.bot.tron_subscription_menu import KIND_LABELS, METRICS, STATUS_ACTIONS
-from botcore.middleware.commands import command_registry
+from botcore.middleware.commands import is_known_command
 from botcore.runtime_logging import RuntimeEventSink, elapsed_ms
 from botcore.tron.addresses import is_valid_tron_address
 
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 CHAT_LABELS = {"private": "私聊", "group": "群组", "supergroup": "超级群组", "channel": "频道"}
 COMMAND_LABELS = {
     "/start": "开始会话", "/id": "查询用户 ID", "/chatid": "查询会话 ID", "/monitor": "查询监听快照",
-    "/shop_recharge": "提交商城充值凭证",
+    "/shop_recharge": "提交商城充值凭证", "/cancel": "取消操作",
 }
 MESSAGE_LABELS = {
     "new_chat_members": "新成员加入", "left_chat_member": "成员离开", "photo": "图片消息", "video": "视频消息",
@@ -93,8 +93,6 @@ def _describe_message(message: dict[str, Any], command: str | None) -> str:
     raw_text = message.get("text")
     if isinstance(raw_text, str):
         text = raw_text.strip()
-        if text.split("@", 1)[0].strip().lower() == "/cancel":
-            return "命令 /cancel（取消操作）"
         if is_valid_tron_address(text):
             return "TRON 地址消息"
     return next((label for key, label in MESSAGE_LABELS.items() if key in message), "服务消息")
@@ -164,7 +162,7 @@ def log_processed_message(
     started = time.monotonic()
     result = next_handler(update, transport, bot=bot)
     if result.user_id is not None:
-        command = result.command if command_registry.get(result.command) is not None else None
+        command = result.command if is_known_command(result.command) else None
         duration_ms = elapsed_ms(started)
         emit(
             "INFO", "bot.message_processed", _processed_message_text(update, result, command, duration_ms), bot_id=bot.id,
