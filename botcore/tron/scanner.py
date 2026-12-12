@@ -8,7 +8,7 @@ from typing import Any
 
 from django.utils import timezone
 
-from botcore.commerce.chain_receipts import TX_ID_PATTERN, match_shop_receipts
+from botcore.commerce.chain_receipts import SHOP_USDT_CONTRACTS, TX_ID_PATTERN, match_shop_receipts
 from botcore.models import TronAddress, TronAlert, TronSubscription, TronTransferEvent
 from botcore.tron.block_transfers import (
     APPROVE_METHOD_ID,
@@ -41,6 +41,7 @@ def _block_timestamp(block: dict[str, Any]) -> datetime | None:
 
 def parse_block_transfers(
     block: dict[str, Any], block_number: int, usdt_contract: str = DEFAULT_USDT_CONTRACT,
+    *, extra_usdt_contracts: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """从区块的成功合约中解析 TRX 和指定合约的 USDT 转账。
 
@@ -48,10 +49,11 @@ def parse_block_transfers(
     区块时间缺失时 block_timestamp 为 None。没有可解析的转账时返回空列表。
     省略交易列表视为空列表，显式传入其他类型时抛出 ValueError。
     """
+    usdt_contracts = extra_usdt_contracts | {usdt_contract}
     block_time = _block_timestamp(block)
     events = []
     for tx_id, event_index, contract_type, value in iter_successful_contracts(block):
-        transfer = parse_transfer_contract(contract_type, value, usdt_contract)
+        transfer = parse_transfer_contract(contract_type, value, usdt_contracts)
         if transfer is not None:
             events.append({
                 "block_number": block_number,
@@ -184,11 +186,16 @@ def scan_blocks(
                         end = min(end, number + limit - result["scanned"])
                     pending = {height: executor.submit(provider.get_block, height) for height in range(number, end)}
                 block = pending.pop(number).result()
-            events = parse_block_transfers(block, number, getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT))
+            usdt_contract = getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT)
+            events = parse_block_transfers(block, number, usdt_contract, extra_usdt_contracts=SHOP_USDT_CONTRACTS)
+            # 原生 TRX 的合约地址为空。商城额外接受的主网合约不扩大普通监听范围。
+            monitored_contracts = {"", usdt_contract}
             alerts = parse_block_alerts(block, number)
             relevant_addresses = {alert["address_value"] for alert in alerts}
             transfer_addresses = set()
             for event in events:
+                if event["contract_address"] not in monitored_contracts:
+                    continue
                 addresses = (event["from_address"], event["to_address"])
                 relevant_addresses.update(addresses)
                 if event["block_timestamp"] is not None:
@@ -209,7 +216,7 @@ def scan_blocks(
                 updated_at = timezone.now().isoformat()
                 counts = _write_scanned_block(
                     txn, events, alerts, updated_at, monitored=monitored, subscriptions=subscriptions,
-                    shop_receipts=shop_receipts,
+                    monitored_contracts=monitored_contracts, shop_receipts=shop_receipts,
                 )
                 updated = {"next_block": number + 1, "last_scanned_block": number, "updated_at": updated_at}
                 txn.put("cursor", "mainnet", updated)
@@ -237,12 +244,14 @@ def scan_blocks(
 def _write_scanned_block(
     txn: TronRedisTransaction, events: list[dict[str, Any]], alerts: list[dict[str, Any]], created_at: str, *,
     monitored: dict[str, TronAddress], subscriptions: dict[str, list[TronSubscription]],
-    shop_receipts: set[tuple[str, int]],
+    monitored_contracts: set[str], shop_receipts: set[tuple[str, int]],
 ) -> tuple[int, int, int]:
     matched = 0
     notifications = 0
     for event in events:
-        monitored_transfer = event["from_address"] in monitored or event["to_address"] in monitored
+        monitored_transfer = event["contract_address"] in monitored_contracts and (
+            event["from_address"] in monitored or event["to_address"] in monitored
+        )
         if not monitored_transfer and (event["tx_id"], event["event_index"]) not in shop_receipts:
             continue
         matched += 1

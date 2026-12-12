@@ -65,9 +65,9 @@ def parse_trc20_call(data: Any, method_id: str) -> tuple[str, int] | None:
 
 
 def parse_transfer_contract(
-    contract_type: str, value: dict[str, Any], usdt_contract: str,
+    contract_type: str, value: dict[str, Any], usdt_contracts: frozenset[str],
 ) -> dict[str, Any] | None:
-    """从商城支持的两种转账合约取地址和精确最小单位。"""
+    """解析原生 TRX 和指定合约的转账，保留真实合约地址及精确最小单位。"""
     if contract_type == "TransferContract":
         currency = "TRX"
         contract_address = ""
@@ -78,7 +78,7 @@ def parse_transfer_contract(
     elif contract_type == "TriggerSmartContract":
         currency = "USDT"
         contract_address = parse_hex_address(value.get("contract_address"))
-        if not contract_address or contract_address != usdt_contract:
+        if not contract_address or contract_address not in usdt_contracts:
             return None
         call = parse_trc20_call(value.get("data"), TRANSFER_METHOD_ID)
         if call is None:
