@@ -1,5 +1,11 @@
 # 版本记录
 
+## v1.0.0 候选
+
+候选纳入生产后台会话与四角色授权、Telegram 标识精度修复、TRON 常驻单块扫描及启动积压策略。生产 API 调用方需使用有权限的 Django 会话，执行写入还需 CSRF。SQLite 和 MySQL 迁移图及 Redis 持久键沿用现有版本。
+
+正式发布需通过同一候选提交的离线回归、制品与托管验证，以及真实 Telegram Bot、Telethon 和 TRONGrid 命令入口联调。真实 Telegram 测试 Bot 和账号、使用专用 Key 的 TRONGrid 命令入口尚待验收。升级前备份 SQL 和 Redis。使用托管部署时重建镜像；回退至 v0.9.9 前先隔离公网入口。 [全量测试计划](test-plan.md) · [托管部署](managed-deployment.md#执行升级或回退)
+
 ## 未发布 — 正式后台四角色与隔离预发布
 
 正式后台以 Django 同源会话和 CSRF 执行超管、运营、只读、商城审核的权限矩阵。Vben 的菜单、页面和动作由服务端能力决定。运营写入同时校验方法和字段，商城审核员通过专用入口操作现有人工审核流程。Django 角色组在迁移后幂等创建，迁移图仍止于 `0025`。 [权限矩阵](access-control-matrix.md) · [接口契约](backend-api.md#backoffice-session-and-permissions)
