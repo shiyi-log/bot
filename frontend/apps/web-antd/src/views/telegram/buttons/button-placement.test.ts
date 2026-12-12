@@ -19,8 +19,9 @@ const api = vi.hoisted(() => ({
   updateTelegramBotApi: vi.fn(),
   updateTelegramBotButtonApi: vi.fn(),
 }));
+const can = vi.hoisted(() => vi.fn((_permission: string) => true));
 vi.mock('#/api/telegram-bots', () => api);
-vi.mock('#/store', () => ({ useAuthStore: () => ({ can: () => true }) }));
+vi.mock('#/store', () => ({ useAuthStore: () => ({ can }) }));
 
 let unmount: (() => void) | undefined;
 
@@ -78,6 +79,20 @@ const visibilityBot: Pick<
   inline_buttons_visible: true,
   name: '测试机器人',
   reply_keyboard_visible: true,
+};
+
+const keyboardButton: TelegramBotButton = {
+  bot: visibilityBot.id,
+  bot_name: visibilityBot.name,
+  created_at: '',
+  enabled: true,
+  id: 23,
+  placement: 'keyboard',
+  position: 1,
+  row: 1,
+  text: '打开帮助',
+  updated_at: '',
+  url: 'https://example.com/help',
 };
 
 function field(labelText: string) {
@@ -315,5 +330,137 @@ describe('Telegram 按钮显示开关', () => {
     );
     expect(document.querySelector('[role="switch"]')).toBeNull();
     expect(api.getTelegramBotButtonsApi).not.toHaveBeenCalled();
+  });
+});
+
+describe('Telegram 按钮文案快捷编辑', () => {
+  it('回显现有文案，显示服务端校验错误并只重试写入目标按钮的文案', async () => {
+    const duplicateError = '该机器人已启用相同文字的底部键盘按钮。';
+    let saved = keyboardButton;
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockImplementation(() =>
+      Promise.resolve(page([saved])),
+    );
+    api.updateTelegramBotButtonApi
+      .mockRejectedValueOnce({ text: [duplicateError] })
+      .mockImplementationOnce((_id: number, { text }: { text: string }) => {
+        saved = { ...saved, text };
+        return Promise.resolve(saved);
+      });
+    await mountSettings(visibilityBot.id);
+
+    await vi.waitFor(() => expect(button('编辑文案').disabled).toBe(false));
+    button('编辑文案').click();
+    await vi.waitFor(() =>
+      expect(field('按钮文字').querySelector('input')?.value).toBe(saved.text),
+    );
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      '编辑按钮文案',
+    );
+    expect(
+      document.querySelector('[role="dialog"]')?.textContent,
+    ).not.toContain('显示位置');
+
+    await enterText('按钮文字', ' 已占用名称 ');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(duplicateError),
+    );
+    expect(field('按钮文字').querySelector('input')?.value).toBe(
+      ' 已占用名称 ',
+    );
+    expect(api.updateTelegramBotButtonApi).toHaveBeenNthCalledWith(
+      1,
+      keyboardButton.id,
+      { text: '已占用名称' },
+      { bot: visibilityBot.id },
+    );
+
+    await enterText('按钮文字', '帮助中心');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('tbody')?.textContent).toContain(
+        '帮助中心',
+      ),
+    );
+    expect(api.updateTelegramBotButtonApi).toHaveBeenNthCalledWith(
+      2,
+      keyboardButton.id,
+      { text: '帮助中心' },
+      { bot: visibilityBot.id },
+    );
+  });
+
+  it('未获按钮管理权限时不显示编辑文案入口', async () => {
+    can.mockImplementation((permission) => permission !== 'buttons.manage');
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([keyboardButton]));
+    await mountSettings(visibilityBot.id);
+
+    await vi.waitFor(() =>
+      expect(document.querySelector('tbody')?.textContent).toContain(
+        keyboardButton.text,
+      ),
+    );
+    expect(document.querySelector('tbody')?.textContent).not.toContain(
+      '编辑文案',
+    );
+    expect(api.updateTelegramBotButtonApi).not.toHaveBeenCalled();
+  });
+
+  it('保存期间切换机器人，旧请求仍绑定原按钮且不刷新新列表', async () => {
+    const otherBot = { ...visibilityBot, id: 20, name: '另一个机器人' };
+    const otherButton = {
+      ...keyboardButton,
+      bot: otherBot.id,
+      bot_name: otherBot.name,
+      id: 31,
+      text: '联系我们',
+    };
+    const operation = Promise.withResolvers<TelegramBotButton>();
+    api.getTelegramBotApi.mockImplementation((id: number) =>
+      Promise.resolve(id === otherBot.id ? otherBot : visibilityBot),
+    );
+    api.getTelegramBotButtonsApi.mockImplementation(
+      ({ bot }: { bot: number }) =>
+        Promise.resolve(
+          page([bot === otherBot.id ? otherButton : keyboardButton]),
+        ),
+    );
+    api.updateTelegramBotButtonApi.mockReturnValue(operation.promise);
+    const router = await mountSettings(visibilityBot.id);
+
+    await vi.waitFor(() => expect(button('编辑文案').disabled).toBe(false));
+    button('编辑文案').click();
+    await vi.waitFor(() =>
+      expect(field('按钮文字').querySelector('input')?.value).toBe(
+        keyboardButton.text,
+      ),
+    );
+    await enterText('按钮文字', '帮助中心');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.updateTelegramBotButtonApi).toHaveBeenCalledWith(
+        keyboardButton.id,
+        { text: '帮助中心' },
+        { bot: visibilityBot.id },
+      ),
+    );
+
+    await router.replace({ query: { bot: String(otherBot.id) } });
+    await vi.waitFor(() =>
+      expect(document.querySelector('tbody')?.textContent).toContain(
+        otherButton.text,
+      ),
+    );
+    expect(button('编辑文案').disabled).toBe(true);
+    expect(api.getTelegramBotButtonsApi).toHaveBeenCalledTimes(2);
+
+    operation.resolve({ ...keyboardButton, text: '帮助中心' });
+    await vi.waitFor(() => expect(button('编辑文案').disabled).toBe(false));
+    expect(api.getTelegramBotButtonsApi).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('tbody')?.textContent).toContain(
+      otherButton.text,
+    );
   });
 });

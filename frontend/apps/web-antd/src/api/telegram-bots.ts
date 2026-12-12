@@ -163,12 +163,14 @@ export function createTelegramBotButtonApi(payload: TelegramBotButtonPayload) {
 
 export function updateTelegramBotButtonApi(
   id: number,
-  payload: TelegramBotButtonPayload,
+  payload: Partial<TelegramBotButtonPayload>,
+  params?: { bot: number },
 ) {
   return requestClient.request<TelegramBotButton>(`/bot-buttons/${id}/`, {
     ...buttonFormRequestOptions,
     data: payload,
     method: 'PATCH',
+    params,
   });
 }
 

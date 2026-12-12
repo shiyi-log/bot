@@ -116,6 +116,7 @@ const saving = ref(false);
 const changingBot = ref(false);
 const modalOpen = ref(false);
 const editingId = ref<null | number>(null);
+const editingTextOnly = ref(false);
 const originalBotId = ref<number>();
 const keyword = ref('');
 const formRef = ref<FormInstance>();
@@ -179,11 +180,14 @@ const { clear, items, load, loading, pagination } = useLatestList((params) =>
     search: keyword.value.trim(),
   }),
 );
-const modalTitle = computed(() => (editingId.value ? '编辑按钮' : '新增按钮'));
+const modalTitle = computed(() => {
+  if (editingTextOnly.value) return '编辑按钮文案';
+  return editingId.value ? '编辑按钮' : '新增按钮';
+});
 const selectedModule = computed(() => buttonModules[form.module]);
 const isKeyboard = computed(() => form.placement === 'keyboard');
 const textRules = computed<FormItemProps['rules']>(() => [
-  ...(form.module
+  ...(form.module && !editingTextOnly.value
     ? []
     : [{ required: true, whitespace: true, message: '请输入按钮文字' }]),
   ...(isKeyboard.value
@@ -209,7 +213,7 @@ const columns: TableColumnsType<TelegramBotButton> = [
   { title: '行', dataIndex: 'row', key: 'row', width: 80 },
   { title: '列', dataIndex: 'position', key: 'position', width: 80 },
   { title: '状态', dataIndex: 'enabled', key: 'enabled', width: 100 },
-  { title: '操作', key: 'actions', fixed: 'right', width: 150 },
+  { title: '操作', key: 'actions', fixed: 'right', width: 200 },
 ];
 
 function loadData() {
@@ -220,6 +224,7 @@ function loadData() {
 let routeRequest = 0;
 async function restoreBot() {
   const request = ++routeRequest;
+  if (editingTextOnly.value) modalOpen.value = false;
   visibilityBot.value = undefined;
   visibilityError.value = '';
   clear();
@@ -298,6 +303,7 @@ function openCreate() {
   const bot = selectedBot.value;
   if (!auth.can('buttons.manage') || !bot || changingBot.value || saving.value)
     return;
+  editingTextOnly.value = false;
   editingId.value = null;
   originalBotId.value = undefined;
   selectFormBot(bot);
@@ -307,7 +313,7 @@ function openCreate() {
   modalOpen.value = true;
 }
 
-function openEdit(id: number) {
+function openEdit(id: number, textOnly = false) {
   const record = items.value.find((item) => item.id === id);
   if (
     !auth.can('buttons.manage') ||
@@ -318,6 +324,7 @@ function openEdit(id: number) {
     saving.value
   )
     return;
+  editingTextOnly.value = textOnly;
   editingId.value = record.id;
   originalBotId.value = record.bot;
   selectFormBot(selectedBot.value);
@@ -361,6 +368,8 @@ async function saveButton() {
   const target = formBot.value;
   const id = editingId.value;
   const originalId = originalBotId.value;
+  const textOnly = editingTextOnly.value;
+  const scopeRequest = routeRequest;
   if (!auth.can('buttons.manage') || !target || !formRef.value || saving.value)
     return;
   saving.value = true;
@@ -373,25 +382,39 @@ async function saveButton() {
     if (!valid) {
       return;
     }
-    const payload: TelegramBotButtonPayload = {
-      bot: target.value,
-      enabled: form.enabled,
-      module: form.module,
-      placement: form.placement,
-      position: form.position,
-      row: form.row,
-      text: form.text.trim() || selectedModule.value.label,
-      url: form.module ? '' : form.url.trim(),
-    };
-    await (id
-      ? updateTelegramBotButtonApi(id, payload)
-      : createTelegramBotButtonApi(payload));
-    message.success(id ? '按钮已更新' : '按钮已创建');
+    const text = form.text.trim() || selectedModule.value.label;
+    if (textOnly) {
+      if (
+        id === null ||
+        !modalOpen.value ||
+        scopeRequest !== routeRequest ||
+        target.value !== selectedBot.value?.value
+      ) {
+        return;
+      }
+      await updateTelegramBotButtonApi(id, { text }, { bot: target.value });
+      message.success('按钮文案已更新');
+    } else {
+      const payload: TelegramBotButtonPayload = {
+        bot: target.value,
+        enabled: form.enabled,
+        module: form.module,
+        placement: form.placement,
+        position: form.position,
+        row: form.row,
+        text,
+        url: form.module ? '' : form.url.trim(),
+      };
+      await (id
+        ? updateTelegramBotButtonApi(id, payload)
+        : createTelegramBotButtonApi(payload));
+      message.success(id ? '按钮已更新' : '按钮已创建');
+    }
     modalOpen.value = false;
     const displayedBotId = selectedBot.value?.value;
     if (
       displayedBotId &&
-      (displayedBotId === payload.bot || displayedBotId === originalId)
+      (displayedBotId === target.value || displayedBotId === originalId)
     ) {
       await loadData();
     }
@@ -558,7 +581,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
           showTotal: (total: number) => `共 ${total} 条`,
         }"
         row-key="id"
-        :scroll="{ x: 1250 }"
+        :scroll="{ x: 1300 }"
         sticky
         @change="handleTableChange"
       >
@@ -597,6 +620,14 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
           </template>
           <template v-else-if="column.key === 'actions'">
             <Space v-if="auth.can('buttons.manage')">
+              <Button
+                size="small"
+                type="link"
+                :disabled="changingBot || loading || saving"
+                @click="openEdit(record.id, true)"
+              >
+                编辑文案
+              </Button>
               <Button size="small" type="link" @click="openEdit(record.id)">
                 编辑
               </Button>
@@ -630,7 +661,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
         type="error"
       />
       <Form ref="formRef" :disabled="saving" :model="form" layout="vertical">
-        <FormItem label="机器人" required>
+        <FormItem v-if="!editingTextOnly" label="机器人" required>
           <EntitySelect
             :disabled="saving"
             :has-more="moreFormBots"
@@ -643,7 +674,10 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
             @select="selectFormBot"
           />
         </FormItem>
-        <div class="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
+        <div
+          v-if="!editingTextOnly"
+          class="grid grid-cols-1 gap-x-4 sm:grid-cols-2"
+        >
           <FormItem label="显示位置" name="placement">
             <Select
               v-model:value="form.placement"
@@ -659,7 +693,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
           name="text"
           :extra="
             isKeyboard
-              ? '点击键盘项会发送这段文字。同一机器人下启用的键盘项文字须唯一。'
+              ? '同一机器人下启用的键盘项文字须唯一。用户发送 /start 可刷新底部键盘。'
               : undefined
           "
           :rules="textRules"
@@ -674,7 +708,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
           />
         </FormItem>
         <FormItem
-          v-if="!form.module"
+          v-if="!editingTextOnly && !form.module"
           label="链接"
           name="url"
           :extra="isKeyboard ? '点击后，机器人会回复此链接。' : undefined"
@@ -689,7 +723,10 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
             placeholder="https://example.com"
           />
         </FormItem>
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div
+          v-if="!editingTextOnly"
+          class="grid grid-cols-1 gap-4 sm:grid-cols-2"
+        >
           <FormItem
             label="行号"
             name="row"
@@ -715,7 +752,7 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
             />
           </FormItem>
         </div>
-        <FormItem label="启用按钮">
+        <FormItem v-if="!editingTextOnly" label="启用按钮">
           <Switch v-model:checked="form.enabled" />
         </FormItem>
       </Form>
