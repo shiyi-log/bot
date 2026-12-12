@@ -279,6 +279,34 @@ class TronNotificationDeliveryTests(TransactionTestCase):
         self.transport.send_message.assert_not_called()
         emit.assert_not_called()
 
+    def test_concurrent_identity_limits_keep_longest_deadline_in_either_order(self):
+        for first_delay, last_delay in ((10, 300), (300, 10)):
+            with self.subTest(first_delay=first_delay):
+                self.store = MemoryTronStore()
+                self.delivery = TronNotificationDelivery(self.factory, store=self.store)
+                first, second = self.enqueue(), self.enqueue(source_id=2)
+
+                def pending_lookup():
+                    # 第二个投递器在第一个身份请求返回前完成自己的查询。
+                    self.transport.get_me.side_effect = TelegramRateLimited(first_delay)
+                    self.assertEqual(self.deliver()["deferred"], 1)
+                    raise TelegramRateLimited(last_delay)
+
+                self.transport.get_me.side_effect = pending_lookup
+                self.deliver()
+                end = self.now + timedelta(seconds=300)
+                self.assertEqual(self.store.get("notification_bot_retry", self.bot.pk)["retry_at"], end.isoformat())
+                self.transport.get_me.reset_mock(side_effect=True)
+                for elapsed in (11, 288):
+                    self.now += timedelta(seconds=elapsed)
+                    self.assertEqual(self.deliver()["sent"], 0)
+                    self.transport.get_me.assert_not_called()
+                    for key in (first, second):
+                        self.assertEqual(self.notice(key)["attempts"], 0)
+                        self.assertIsNone(self.notice(key)["lease_id"])
+                self.now = end
+                self.assertEqual(self.deliver()["sent"], 2)
+
     def test_repeated_terminal_identity_failures_have_one_diagnostic_per_bot(self):
         self.enqueue()
         self.enqueue(source_id=2)
