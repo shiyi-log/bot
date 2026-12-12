@@ -541,13 +541,75 @@ class TronCommandLoggingTests(DjangoTestCase):
             latest = 105 if number <= 105 else 108
             self.assertIn(f"最新区块={latest} 当前区块={number} 已扫描区块=1", line)
 
+    @patch.dict(os.environ, {
+        "ENABLE_TRON_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured", "BOT_TRON_SCAN_RESUME_ONLY": "0",
+    })
+    @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
+    def test_continuous_scanner_skips_large_backlog_only_at_startup(self, configure):
+        provider = Mock(spec=TronBlockProvider)
+        provider.get_latest_block_number.side_effect = [151, 250, KeyboardInterrupt]
+        provider.get_block.return_value = {}
+        configure.return_value = provider, BotSettings.load()
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+            "next_block": 101, "last_scanned_block": 100,
+        }))
+        stderr = StringIO()
+
+        with self.assertRaises(KeyboardInterrupt):
+            call_command("scan_tron_blocks", stdout=StringIO(), stderr=stderr)
+
+        self.assertEqual(provider.get_block.call_args_list, [call(151), call(152)])
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 153)
+        self.assertIn(
+            "tron.scan_backlog_skipped latest=151 last_scanned_block=151 "
+            "first_skipped_block=101 last_skipped_block=150 skipped=50", stderr.getvalue(),
+        )
+        self.assertEqual(stderr.getvalue().count("tron.scan_backlog_skipped"), 1)
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_TRON_SCAN_RESUME_ONLY": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
+    def test_supervised_scanner_restart_resumes_backlog_from_cursor(self, configure):
+        provider = Mock(spec=TronBlockProvider)
+        provider.get_latest_block_number.side_effect = [151, KeyboardInterrupt]
+        provider.get_block.return_value = {}
+        configure.return_value = provider, BotSettings.load()
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+            "next_block": 101, "last_scanned_block": 100,
+        }))
+
+        with self.assertRaises(KeyboardInterrupt):
+            call_command("scan_tron_blocks", stdout=StringIO(), stderr=StringIO())
+
+        provider.get_block.assert_called_once_with(101)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 102)
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_TRON_SCAN_RESUME_ONLY": "0"})
+    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
+    def test_local_scanner_retries_startup_skip_until_a_commit_result_is_unknown(self, scan):
+        scan.side_effect = [TronRateLimited(25), TronRedisUnavailable(TronRedisDiagnostic.UNCONFIRMED), KeyboardInterrupt]
+        wait = Mock(return_value=False)
+
+        @contextmanager
+        def lock(worker, stop_event, on_wait):
+            with patch.object(stop_event, "wait", wait):
+                yield True
+
+        with (
+            patch("botcore.management.commands.scan_tron_blocks.local_database_process_lock", new=lock),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            call_command("scan_tron_blocks", "--local-launcher", stdout=StringIO(), stderr=StringIO())
+
+        self.assertEqual([item.kwargs["skip_startup_backlog"] for item in scan.call_args_list], [True, True, False])
+        self.assertEqual(wait.call_args_list, [call(25), call(15)])
+
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
     def test_continuous_scanner_reports_committed_progress_before_reaching_confirmed_tip(self, configure):
         stdout = StringIO()
         now = [100.0]
         provider = Mock(spec=TronBlockProvider)
-        provider.get_latest_block_number.return_value = 502
+        provider.get_latest_block_number.return_value = 152
         configure.return_value = provider, BotSettings.load()
         self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
             "next_block": 101, "last_scanned_block": 100,
@@ -569,7 +631,7 @@ class TronCommandLoggingTests(DjangoTestCase):
             line.split("TRON 扫块进行中。 ", 1)[1]
             for line in stdout.getvalue().splitlines() if "TRON 扫块进行中。" in line
         ]
-        self.assertEqual(progress, ["最新区块=502 当前区块=101", "最新区块=502 当前区块=103"])
+        self.assertEqual(progress, ["最新区块=152 当前区块=101", "最新区块=152 当前区块=103"])
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
@@ -601,6 +663,7 @@ class TronCommandLoggingTests(DjangoTestCase):
         self.assertEqual([item.kwargs["confirmations"] for item in scan.call_args_list], [0, 20])
         self.assertEqual([item.kwargs["fetch_workers"] for item in scan.call_args_list], [4, 1])
         self.assertEqual([item.kwargs["single_block"] for item in scan.call_args_list], [False, False])
+        self.assertEqual([item.kwargs["skip_startup_backlog"] for item in scan.call_args_list], [False, False])
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"})
     @patch("botcore.management.commands.scan_tron_blocks.time.sleep", side_effect=[None, KeyboardInterrupt])

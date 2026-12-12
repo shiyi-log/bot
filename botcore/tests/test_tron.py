@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from io import BytesIO, StringIO
 from queue import Queue
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from django.contrib import admin
 from django.core.management import call_command
@@ -782,6 +782,67 @@ class TronBlockScannerTests(TransactionTestCase):
         self.assertEqual(result["scanned"], 1)
         self.assertEqual(self.cursor()["last_scanned_block"], 132)
         self.assertEqual(self.cursor()["next_block"], 133)
+
+    def test_startup_skip_requires_more_than_fifty_eligible_blocks(self):
+        for latest, confirmations, expected_height, skipped in (
+            (150, 0, 101, 0), (151, 0, 151, 50), (151, 1, 101, 0), (152, 1, 151, 50),
+        ):
+            with self.subTest(latest=latest, confirmations=confirmations):
+                self.store = MemoryTronStore()
+                self.seed_cursor(101, 100)
+                provider = Mock()
+                provider.get_latest_block_number.return_value = latest
+                provider.get_block.return_value = {}
+
+                result = scan_blocks(provider, confirmations=confirmations, single_block=True, skip_startup_backlog=True)
+
+                provider.get_block.assert_called_once_with(expected_height)
+                self.assertEqual(result["latest"], latest)
+                self.assertEqual(result.get("skipped", 0), skipped)
+                self.assertEqual(result["scanned"], 1)
+                self.assertEqual(self.cursor()["next_block"], expected_height + 1)
+
+    def test_startup_skip_preserves_cursor_until_target_commits(self):
+        self.seed_cursor(101, 100)
+        initial = load_scan_cursor(self.store, 151)
+        provider = Mock()
+        provider.get_latest_block_number.return_value = 151
+        provider.get_block.side_effect = [TimeoutError("synthetic node timeout"), {}, {}]
+        progress = Mock()
+
+        with self.assertRaises(TimeoutError):
+            scan_blocks(provider, single_block=True, skip_startup_backlog=True, on_block_committed=progress)
+        self.assertEqual(self.cursor(), initial)
+        with patch.object(self.store, "_commit", side_effect=RuntimeError("synthetic Redis write failure")):
+            with self.assertRaisesMessage(RuntimeError, "synthetic Redis write failure"):
+                scan_blocks(provider, single_block=True, skip_startup_backlog=True, on_block_committed=progress)
+        self.assertEqual(self.cursor(), initial)
+        progress.assert_not_called()
+
+        result = scan_blocks(provider, single_block=True, skip_startup_backlog=True, on_block_committed=progress)
+
+        self.assertEqual(provider.get_block.call_args_list, [call(151)] * 3)
+        self.assertEqual(result["skipped"], 50)
+        progress.assert_called_once_with(151, 151)
+        self.assertEqual(self.cursor()["next_block"], 152)
+
+    def test_startup_skip_does_not_overwrite_a_concurrently_advanced_cursor(self):
+        self.seed_cursor(101, 100)
+        provider = Mock()
+        provider.get_latest_block_number.return_value = 151
+
+        def concurrently_advance(number):
+            self.seed_cursor(102, 101)
+            return {}
+
+        provider.get_block.side_effect = concurrently_advance
+        result = scan_blocks(provider, single_block=True, skip_startup_backlog=True)
+
+        provider.get_block.assert_called_once_with(151)
+        self.assertEqual(result["scanned"], 0)
+        self.assertNotIn("skipped", result)
+        self.assertEqual(result["last_scanned_block"], 101)
+        self.assertEqual(self.cursor()["next_block"], 102)
 
     def test_current_height_distinguishes_uncommitted_start_from_scanned_genesis(self):
         provider = Mock()

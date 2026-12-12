@@ -19,8 +19,8 @@ from botcore.runtime_logging import (
 from botcore.services.operation_logs import get_tron_scan_log_enabled
 from botcore.tron.address_cache import refresh_monitored_addresses
 from botcore.tron.providers import TronConfigurationError, TronGridProvider, TronRateLimited, configure_tron_provider
-from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
-from botcore.tron.scanner import DEFAULT_CONFIRMATIONS, MAX_FETCH_WORKERS, scan_blocks
+from botcore.tron.redis_store import TronRedisDiagnostic, TronRedisUnavailable, get_tron_store
+from botcore.tron.scanner import DEFAULT_CONFIRMATIONS, MAX_FETCH_WORKERS, STARTUP_BACKLOG_LIMIT, scan_blocks
 
 
 LOG_COMPONENT = "botcore.tron"
@@ -90,13 +90,15 @@ class Command(BaseCommand):
     def _run(self, options: dict, *, stop_event: threading.Event | None = None) -> None:
         once = options["once"]
         confirmations = options["confirmations"]
+        check_startup_backlog = not once and os.getenv("BOT_TRON_SCAN_RESUME_ONLY") != "1"
         provider = None
         announced = False
         warnings = RuntimeWarningLimiter()
         next_progress_at = float("-inf")
 
         def log_progress(last_scanned_block: int, target_height: int) -> None:
-            nonlocal next_progress_at
+            nonlocal check_startup_backlog, next_progress_at
+            check_startup_backlog = False
             now = time.monotonic()
             if now < next_progress_at:
                 return
@@ -145,11 +147,15 @@ class Command(BaseCommand):
                         batch_size=options["batch_size"] if once else None,
                         fetch_workers=options["fetch_workers"] if once else 1,
                         single_block=not once,
+                        skip_startup_backlog=check_startup_backlog,
                         should_stop=stop_event.is_set if stop_event is not None else None,
                         store=store, on_block_committed=None if once else log_progress,
                     )
                 except Exception as error:
                     diagnostic = error.diagnostic if isinstance(error, TronRedisUnavailable) else None
+                    if diagnostic is TronRedisDiagnostic.UNCONFIRMED:
+                        # 提交可能已生效，重试只按持久游标继续，避免重复跳过积压。
+                        check_startup_backlog = False
                     detail = diagnostic.value if diagnostic else ""
                     # 其他在途请求可能已触发或延长退避，优先读取最终截止时间。
                     rate_limit = None
@@ -190,6 +196,17 @@ class Command(BaseCommand):
                     provider = None
                     stop_event.wait(RETRY_SECONDS)
                     continue
+                check_startup_backlog = False
+                skipped = result.pop("skipped", None)
+                last_scanned_block = result.get("last_scanned_block")
+                if skipped and last_scanned_block is not None:
+                    write_runtime_event(
+                        self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_backlog_skipped",
+                        f"TRON 启动积压超过 {STARTUP_BACKLOG_LIMIT} 块，已跳至本轮最新可扫区块。",
+                        latest=result.get("latest"), last_scanned_block=last_scanned_block,
+                        first_skipped_block=last_scanned_block - skipped, last_skipped_block=last_scanned_block - 1,
+                        skipped=skipped,
+                    )
                 if result["scanned"] or options["verbosity"] >= 2 or once:
                     self._event(
                         "INFO" if result["scanned"] or once else "DEBUG",

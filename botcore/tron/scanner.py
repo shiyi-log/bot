@@ -31,6 +31,7 @@ from botcore.tron.subscriptions import eligible_addresses
 
 DEFAULT_CONFIRMATIONS = 0
 MAX_FETCH_WORKERS = 4
+STARTUP_BACKLOG_LIMIT = 50
 
 
 def _block_timestamp(block: dict[str, Any]) -> datetime | None:
@@ -121,7 +122,8 @@ def _permission_update_state(value: dict[str, Any]) -> dict[str, Any] | None:
 
 def scan_blocks(
     provider: TronBlockProvider, *, confirmations: int = DEFAULT_CONFIRMATIONS, batch_size: int | None = None,
-    fetch_workers: int = 1, single_block: bool = False, should_stop: Callable[[], bool] | None = None,
+    fetch_workers: int = 1, single_block: bool = False, skip_startup_backlog: bool = False,
+    should_stop: Callable[[], bool] | None = None,
     store: TronRedisStore | None = None,
     on_block_committed: Callable[[int, int], None] | None = None,
 ) -> dict[str, int | None]:
@@ -131,6 +133,7 @@ def scan_blocks(
     已有游标时从 next_block 续扫，首次扫描从目标高度开始。省略 store 时使用配置的 TRON Redis 持久存储。
     batch_size 限制本次成功提交的区块数，整数值最低为一，None 表示只受目标高度和停止信号约束。
     single_block 每轮最多请求一个待扫高度，游标被其他进程推进时也在本轮结束。
+    skip_startup_backlog 允许首轮在待扫超过 50 块时直接处理本轮目标块，成功提交后报告跳过数。
     should_stop 返回真时停止取下一块。on_block_committed 在每块提交后接收该区块高度和本次目标高度。
 
     fetch_workers 仅用于可并发调用的 provider。每个请求读取一个高度，区块仍按高度逐块提交。
@@ -152,6 +155,7 @@ def scan_blocks(
         return {"latest": latest, "last_scanned_block": last_committed_height(cursor), **result}
 
     cursor = load_scan_cursor(store, target)
+    jump_to_target = skip_startup_backlog and target - cursor["next_block"] + 1 > STARTUP_BACKLOG_LIMIT
     limit = 1 if single_block else batch_size
     if limit is not None:
         limit = max(limit, 1)
@@ -165,7 +169,8 @@ def scan_blocks(
         while limit is None or result["scanned"] < limit:
             if should_stop is not None and should_stop():
                 break
-            number = cursor["next_block"]
+            expected_next_block = cursor["next_block"]
+            number = target if jump_to_target else expected_next_block
             if number > target:
                 break
             if executor is None:
@@ -199,7 +204,7 @@ def scan_blocks(
                 current = txn.get("cursor", "mainnet")
                 if current is None or not is_scan_cursor_established(current):
                     raise TronRedisUnavailable(CURSOR_LOST)
-                if number != current["next_block"]:
+                if expected_next_block != current["next_block"]:
                     return current, None
                 updated_at = timezone.now().isoformat()
                 counts = _write_scanned_block(
@@ -212,9 +217,12 @@ def scan_blocks(
 
             cursor, counts = store.atomic(commit)
             if counts is None:
-                if single_block:
+                if single_block or jump_to_target:
                     break
                 continue
+            if jump_to_target:
+                result["skipped"] = number - expected_next_block
+                jump_to_target = False
             matched, created_alerts, notifications = counts
             result["scanned"] += 1
             result["events"] += len(events)
