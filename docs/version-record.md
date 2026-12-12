@@ -2,7 +2,7 @@
 
 ## v1.0.0 候选
 
-候选纳入生产后台会话与四角色授权、Telegram 标识精度修复、TRON 常驻单块扫描及启动积压策略。生产 API 调用方需使用有权限的 Django 会话，执行写入还需 CSRF。SQLite 和 MySQL 迁移图及 Redis 持久键沿用现有版本。
+候选纳入生产后台会话与四角色授权、Telegram 标识精度修复、TRON 常驻单块扫描及启动积压策略。生产 API 调用方需使用有权限的 Django 会话，执行写入还需 CSRF。SQLite 和 MySQL 迁移图及 Redis 持久键沿用现有版本。角色组在迁移后原子初始化，组名和专用权限标记同时匹配才授权。遇到同名旧组须保留原组和成员并更名，重新初始化后由超管确认分配。
 
 正式发布需通过同一候选提交的离线回归、制品与托管验证，以及真实 Telegram Bot、Telethon 和 TRONGrid 命令入口联调。真实 Telegram 测试 Bot 和账号、使用专用 Key 的 TRONGrid 命令入口尚待验收。升级前备份 SQL 和 Redis。使用托管部署时重建镜像；回退至 v0.9.9 前先隔离公网入口。 [全量测试计划](test-plan.md) · [托管部署](managed-deployment.md#执行升级或回退)
 

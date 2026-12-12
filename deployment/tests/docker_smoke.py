@@ -127,22 +127,25 @@ def candidate_release(
 
 def fixture_release(
     temporary: Path, fixture: Path, frontend_dist: Path, version: str, repository: Path, revision: str,
+    *, mark_index: bool = True,
 ) -> dict:
-    version_dist = temporary / f"frontend-{version}"
-    shutil.copytree(frontend_dist, version_dist, symlinks=True)
-    index = version_dist / "index.html"
-    if index.is_symlink():
-        raise RuntimeError("Frontend index cannot be a symbolic link.")
-    # 各归档共用本次 Vben 构建，用标记确认静态首页随运行版本切换。
-    html = index.read_text(encoding="utf-8")
-    index.write_text(f'<!-- bot-smoke-release:{version} -->\n{html}', encoding="utf-8")
+    if mark_index:
+        version_dist = temporary / f"frontend-{version}"
+        shutil.copytree(frontend_dist, version_dist, symlinks=True)
+        index = version_dist / "index.html"
+        if index.is_symlink():
+            raise RuntimeError("Frontend index cannot be a symbolic link.")
+        # 历史及故障样本用标记验证静态首页随运行版本切换。
+        html = index.read_text(encoding="utf-8")
+        index.write_text(f'<!-- bot-smoke-release:{version} -->\n{html}', encoding="utf-8")
+        frontend_dist = version_dist
     destination = fixture / version
     manifest = build_release(
         repository=repository,
         version=version,
         revision=revision,
         output=destination,
-        frontend_dist=version_dist,
+        frontend_dist=frontend_dist,
     )
     manifest["assets"]["python"] = asset = manifest["assets"]["python"][0]
     prefix = f"releases/bot/v{version}"
@@ -160,6 +163,21 @@ def fixture_release(
         "manifestKey": f"{prefix}/manifest.json",
         "manifestSha256": hashlib.sha256(payload).hexdigest(),
     }
+
+
+def smoke_candidate(temporary: Path, fixture: Path, frontend_dist: Path, env: dict[str, str]) -> dict:
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    project = subprocess.check_output(["git", "show", f"{revision}:pyproject.toml"], cwd=ROOT, text=True)
+    version = tomllib.loads(project)["project"]["version"]
+    if version != CANDIDATE:
+        return candidate_release(temporary, fixture, frontend_dist, CANDIDATE)
+    # 候选提交已声明发行版本时，安装与发行流程一致的原始归档。
+    env["BOT_SMOKE_CANDIDATE_INDEX_SHA256"] = hashlib.sha256((frontend_dist / "index.html").read_bytes()).hexdigest()
+    release = fixture_release(temporary, fixture, frontend_dist, CANDIDATE, ROOT, revision, mark_index=False)
+    archive = fixture / CANDIDATE / f"bot-python-{CANDIDATE}.tar.gz"
+    with archive.open("rb") as bundle:
+        print(f"候选制品 SHA256 {hashlib.file_digest(bundle, 'sha256').hexdigest()}", flush=True)
+    return release
 
 
 def write_broken_migration(directory: Path) -> None:
@@ -231,6 +249,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         "BOT_SECRET_KEY": secrets.token_urlsafe(48),
         "BOT_ALLOWED_HOSTS": "",
         "BOT_SMOKE_RECORD": RECORD,
+        "BOT_SMOKE_CANDIDATE_INDEX_SHA256": "",
         "CONFIG_ENCRYPTION_KEY": secrets.token_urlsafe(48),
         "DJANGO_SUPERUSER_USERNAME": "smoke-admin",
         "DJANGO_SUPERUSER_EMAIL": "smoke@example.invalid",
@@ -262,7 +281,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         fixture.mkdir(parents=True)
         baseline = tagged_release(temporary, fixture, frontend_dist, BASELINE)
         incompatible = tagged_release(temporary, fixture, frontend_dist, INCOMPATIBLE)
-        candidate = candidate_release(temporary, fixture, frontend_dist, CANDIDATE)
+        candidate = smoke_candidate(temporary, fixture, frontend_dist, env)
         corrupt = candidate_release(temporary, fixture, frontend_dist, CORRUPT)
         broken = candidate_release(
             temporary, fixture, frontend_dist, BROKEN, broken_migration=True

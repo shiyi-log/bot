@@ -285,7 +285,7 @@ pnpm --filter @vben/web-antd build
 
 Bot 正式版通过 GitHub Actions 打包，随后由 Fuwu 导入和托管。版本准备、制品校验和同步步骤见 [Fuwu 发行说明](docs/fuwu-release.md)。
 
-正式后台用 Django 会话登录，按超管、运营、只读和商城审核权限处理。部署前用 `createsuperuser` 建立首个管理员，运行迁移初始化三个普通角色组，再由超管分配角色。HTTPS 入口的完整 origin 配置到 `CSRF_TRUSTED_ORIGINS`。 [权限矩阵](docs/access-control-matrix.md) · [后端 API 契约](docs/backend-api.md)
+正式后台用 Django 会话登录，按超管、运营、只读和商城审核权限处理。首次部署时先运行迁移初始化角色组，再用 `createsuperuser` 建立首个管理员并分配角色。升级旧库前，检查并重命名同名的旧组 `Bot 只读`、`Bot 运营` 和 `Bot 商城审核`，保留原组的成员和权限。HTTPS 入口的完整 origin 配置到 `CSRF_TRUSTED_ORIGINS`。 [权限矩阵](docs/access-control-matrix.md) · [后端 API 契约](docs/backend-api.md)
 
 群组成员采集只处理群组或超级群组中的普通内容消息。入群事件、私聊、频道消息和匿名管理员消息不创建成员记录。
 

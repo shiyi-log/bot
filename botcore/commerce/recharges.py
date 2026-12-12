@@ -10,7 +10,7 @@ from django.db import models, transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
 
-from botcore.api.operator_access import COMMERCE_REVIEWER_GROUP, can_review_commerce
+from botcore.api.operator_access import can_review_commerce
 from botcore.db_fields import ExactCharField
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.block_transfers import TRON_TX_ID_PATTERN
@@ -169,14 +169,9 @@ def submit_recharge(owner: "ShopOwner", *, tx_id: str) -> ShopRechargeRequest:
 def _review_target(recharge_id: int, reviewed_by) -> ShopRechargeRequest:
     requests = ShopRechargeRequest.objects.filter(pk=recharge_id)
     reserve_sqlite_write(requests.filter(pk__isnull=True), "status")
-    # 审核事务使用数据库中的当前身份，锁住审核员和组成员关系至交易提交。
+    # 审核事务锁住当前审核员、组成员关系及所用角色标记至交易提交。
     reviewer = get_user_model().objects.select_for_update().filter(pk=reviewed_by.pk, is_active=True).first()
-    if reviewer is None or (
-        not reviewer.is_superuser and (
-            not reviewer.groups.select_for_update().filter(name=COMMERCE_REVIEWER_GROUP).exists()
-            or not can_review_commerce(reviewer)
-        )
-    ):
+    if reviewer is None or (not reviewer.is_superuser and not can_review_commerce(reviewer, lock=True)):
         raise RechargeError("只有启用的超级管理员或商城审核员可以审核充值。")
     recharge = requests.select_for_update().first()
     if recharge is None:

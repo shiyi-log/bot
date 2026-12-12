@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -28,8 +29,14 @@ async function verifyApplication(page, expectedVersion) {
     'The SQLite record must survive the version switch.');
   const index = await page.request.get('/');
   assert.equal(index.status(), 200);
-  const html = await index.text();
-  assert.ok(html.includes(`<!-- bot-smoke-release:${expectedVersion} -->`));
+  const indexBytes = await index.body();
+  const html = indexBytes.toString('utf8');
+  const candidateDigest = process.env.BOT_SMOKE_CANDIDATE_INDEX_SHA256;
+  if (scenario === 'switch' && expectedVersion === target && candidateDigest) {
+    assert.equal(createHash('sha256').update(indexBytes).digest('hex'), candidateDigest);
+  } else {
+    assert.ok(html.includes(`<!-- bot-smoke-release:${expectedVersion} -->`));
+  }
   const entry = await page.evaluate((html) => {
     const document = new DOMParser().parseFromString(html, 'text/html');
     return document.querySelector('script[type=module][src]')?.getAttribute('src');

@@ -5,10 +5,12 @@ from django.db.models.signals import post_migrate
 
 
 def create_backoffice_groups(sender, *, using, apps=django_apps, **kwargs):
-    from botcore.api.operator_access import COMMERCE_REVIEWER_GROUP, OPERATOR_GROUP, READ_ONLY_GROUP
+    from botcore.api.operator_access import BACKOFFICE_ROLE_PERMISSIONS
 
     try:
         group = apps.get_model("auth", "Group")
+        permission = apps.get_model("auth", "Permission")
+        content_type = apps.get_model("contenttypes", "ContentType")
     except LookupError:
         return
     if not router.allow_migrate_model(using, group):
@@ -16,10 +18,18 @@ def create_backoffice_groups(sender, *, using, apps=django_apps, **kwargs):
 
     groups = group.objects.using(using)
     with transaction.atomic(using=using):
-        for name in (READ_ONLY_GROUP, OPERATOR_GROUP, COMMERCE_REVIEWER_GROUP):
-            role, _ = groups.get_or_create(name=name)
-            if role.name != name:
-                raise CommandError(f"后台角色组 {name!r} 与已有组名冲突，请先核对已有组及其成员。")
+        group_type, _ = content_type.objects.using(using).get_or_create(app_label="auth", model="group")
+        for name, codename in BACKOFFICE_ROLE_PERMISSIONS.items():
+            marker, _ = permission.objects.using(using).get_or_create(
+                content_type=group_type, codename=codename, defaults={"name": f"Bot 角色标记 · {name}"},
+            )
+            if marker.codename != codename:
+                raise CommandError(f"后台角色权限代号 {codename!r} 与已有配置冲突。")
+            role, created = groups.select_for_update().get_or_create(name=name)
+            if role.name != name or (not created and not role.permissions.filter(pk=marker.pk).exists()):
+                raise CommandError(f"后台角色组 {name!r} 与已有配置冲突，请核对并重命名冲突组后重试。")
+            if created:
+                role.permissions.add(marker)
 
 
 class BotCoreConfig(AppConfig):

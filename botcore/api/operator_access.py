@@ -12,6 +12,11 @@ from django.http import HttpRequest
 READ_ONLY_GROUP = "Bot 只读"
 OPERATOR_GROUP = "Bot 运营"
 COMMERCE_REVIEWER_GROUP = "Bot 商城审核"
+BACKOFFICE_ROLE_PERMISSIONS = {
+    READ_ONLY_GROUP: "telegram_tron_bot_read_only_role",
+    OPERATOR_GROUP: "telegram_tron_bot_operator_role",
+    COMMERCE_REVIEWER_GROUP: "telegram_tron_bot_commerce_reviewer_role",
+}
 
 _READ_ONLY_CAPABILITIES = frozenset({"dashboard.read", "tron.read", "logs.read"})
 _OPERATOR_CAPABILITIES = _READ_ONLY_CAPABILITIES | {
@@ -71,13 +76,30 @@ def is_local_backoffice_request(request: HttpRequest) -> bool:
     return (settings.DEBUG or settings.BOT_LOCAL_SUPPORT_SETTINGS) and _is_direct_loopback_request(request)
 
 
+def _backoffice_group_names(user, permissions, *, lock: bool = False):
+    groups = user.groups.filter(
+        name__in=permissions,
+        permissions__content_type__app_label="auth",
+        permissions__content_type__model="group",
+        permissions__codename__in=permissions.values(),
+    )
+    if lock:
+        groups = groups.select_for_update()
+    # 再核对精确组名和标记，避免数据库排序规则将不同大小写视为同名。
+    return {
+        name
+        for name, codename in groups.values_list("name", "permissions__codename")
+        if permissions.get(name) == codename
+    }
+
+
 def backoffice_user_capabilities(user) -> frozenset[str]:
     if not user.is_authenticated or not user.is_active:
         return frozenset()
     if user.is_superuser:
         return _ALL_CAPABILITIES
-    groups = user.groups.filter(name__in=_GROUP_CAPABILITIES).values_list("name", flat=True)
-    capabilities = frozenset().union(*(_GROUP_CAPABILITIES.get(name, ()) for name in groups))
+    groups = _backoffice_group_names(user, BACKOFFICE_ROLE_PERMISSIONS)
+    capabilities = frozenset().union(*(_GROUP_CAPABILITIES[name] for name in groups))
     return capabilities if user.is_staff else capabilities - {"commerce.review"}
 
 
@@ -90,12 +112,13 @@ def backoffice_request_capabilities(request: HttpRequest) -> frozenset[str]:
     return request._bot_backoffice_capabilities
 
 
-def has_backoffice_capability(user, capability: str) -> bool:
-    return capability in backoffice_user_capabilities(user)
-
-
-def can_review_commerce(user) -> bool:
-    return user.is_staff and has_backoffice_capability(user, "commerce.review")
+def can_review_commerce(user, *, lock: bool = False) -> bool:
+    if not user.is_active or not user.is_staff:
+        return False
+    if user.is_superuser:
+        return True
+    role = {COMMERCE_REVIEWER_GROUP: BACKOFFICE_ROLE_PERMISSIONS[COMMERCE_REVIEWER_GROUP]}
+    return COMMERCE_REVIEWER_GROUP in _backoffice_group_names(user, role, lock=lock)
 
 
 def has_superuser_session(request: HttpRequest) -> bool:

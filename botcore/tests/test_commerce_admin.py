@@ -10,7 +10,7 @@ from django.db import OperationalError, connections
 from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 
-from botcore.api.operator_access import COMMERCE_REVIEWER_GROUP
+from botcore.api.operator_access import BACKOFFICE_ROLE_PERMISSIONS, COMMERCE_REVIEWER_GROUP
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.recharges import (
     RechargeError,
@@ -147,6 +147,20 @@ class CommerceAdminTests(TestCase):
             confirm_recharge(self.recharge.pk, event_index=4, reviewed_by=self.reviewer, verified=True)
         with self.assertRaises(RechargeError):
             reject_recharge(self.recharge.pk, reviewed_by=self.reviewer)
+        self.recharge.refresh_from_db()
+        self.assertEqual(self.recharge.status, ShopRechargeRequest.Status.PENDING)
+        self.assertFalse(ShopLedgerEntry.objects.exists())
+
+    def test_removing_role_marker_denies_review_even_if_group_membership_remains(self):
+        self.client.force_login(self.reviewer)
+        self.assertEqual(self.client.get(self.review_url).status_code, 200)
+        marker = self.reviewer_group.permissions.get(codename=BACKOFFICE_ROLE_PERMISSIONS[COMMERCE_REVIEWER_GROUP])
+        self.reviewer_group.permissions.remove(marker)
+        self.reviewer.user_permissions.add(marker)
+
+        self.assertEqual(self.client.get(self.review_url).status_code, 403)
+        with self.assertRaises(RechargeError):
+            confirm_recharge(self.recharge.pk, event_index=4, reviewed_by=self.reviewer, verified=True)
         self.recharge.refresh_from_db()
         self.assertEqual(self.recharge.status, ShopRechargeRequest.Status.PENDING)
         self.assertFalse(ShopLedgerEntry.objects.exists())
