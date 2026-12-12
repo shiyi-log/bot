@@ -51,6 +51,8 @@ class SnapshotValidationTests(TestCase):
         self.assertEqual(self.address.resource_snapshot["energy_available"], 160)
         for error in (
             {"account": {"success": False, "data": [], "message": "private"}},
+            {"account": {"data": [{"trc20": [{DEFAULT_USDT_CONTRACT: "2500000"}, {DEFAULT_USDT_CONTRACT: "0"}]}]}},
+            {"account": {"data": [{"trc20": [{DEFAULT_USDT_CONTRACT: "0"}, {DEFAULT_USDT_CONTRACT: "2500000"}]}]}},
             {"transactions": {"error": "private", "data": []}},
             {"resources": {"Error": "private"}},
             {"resources": {"assetNetUsed": [{"key": "1000001", "value": -1}]}},

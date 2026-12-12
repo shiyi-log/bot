@@ -335,11 +335,13 @@ class TronGridProvider:
         tokens = account_data.get("trc20", [])
         if not isinstance(tokens, list):
             raise ValueError("无效的 TRON 代币余额列表。")
-        usdt_balance = 0
+        usdt_balance = None
         for token in tokens:
             if not isinstance(token, dict) or not token:
                 raise ValueError("无效的 TRON 代币余额记录。")
             if self.usdt_contract in token:
+                if usdt_balance is not None:
+                    raise ValueError("重复的 TRON 代币余额记录。")
                 usdt_balance = snapshot_integer(token[self.usdt_contract])
         transactions = self._get(
             f"/v1/accounts/{address}/transactions",
@@ -354,7 +356,7 @@ class TronGridProvider:
         )
         return TronSnapshot(
             balance_sun=balance,
-            usdt_balance_sun=usdt_balance,
+            usdt_balance_sun=0 if usdt_balance is None else usdt_balance,
             latest_transaction_id=transaction_id,
             resource_state=normalize_tron_resource_state(resources, strict=True),
             permission_state=normalize_account_permission_state(account_data),
