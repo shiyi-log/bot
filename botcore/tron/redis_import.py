@@ -8,9 +8,9 @@ from django.db import transaction
 from django.utils import timezone
 
 from botcore.models import TronAddress, TronAlert, TronBlockCursor, TronNotification, TronTransferEvent
-from botcore.tron.block_transfers import TRON_TX_ID_PATTERN
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable
 from botcore.tron.scan_cursor import CURSOR_ESTABLISHED, is_scan_cursor_established, verify_established_scan_cursor
+from botcore.tron.transaction_indexes import alert_index_keys, event_index_keys, normalized_tx_id
 
 
 _COLLECTIONS = (
@@ -74,9 +74,11 @@ def import_legacy_tron_records(store: TronRedisStore) -> dict[str, int] | None:
         for event in records["events"]:
             identifier = event["id"]
             txn.put("events", identifier, _json_record(event))
-            txn.put("event_index", f'{event["tx_id"]}:{event["event_index"]}', {"id": identifier})
-            if TRON_TX_ID_PATTERN.fullmatch(event["tx_id"]):
-                event_ids_by_tx[event["tx_id"].lower()].append(identifier)
+            key = event_index_keys(event["tx_id"], event["event_index"])[0]
+            txn.put("event_index", key, {"id": identifier})
+            # 保留全部历史编号，审核时不能将同一合约的冲突记录视为唯一凭证。
+            if tx_id := normalized_tx_id(event["tx_id"]):
+                event_ids_by_tx[tx_id].append(identifier)
             txn.reserve_id("events", identifier)
         for tx_id, identifiers in event_ids_by_tx.items():
             txn.put("events_by_tx", tx_id, {"event_ids": identifiers})
@@ -89,7 +91,7 @@ def import_legacy_tron_records(store: TronRedisStore) -> dict[str, int] | None:
             alert["address_label"] = alert.pop("address__label")
             txn.put("alerts", identifier, _json_record(alert))
             if alert["tx_id"]:
-                key = f'{address_id}:{alert["alert_type"]}:{alert["tx_id"]}:{alert["event_index"]}'
+                key = alert_index_keys(address_id, alert)[0]
                 txn.put("alert_index", key, {"id": identifier})
             txn.reserve_id("alerts", identifier)
         for notice in records["notifications"]:

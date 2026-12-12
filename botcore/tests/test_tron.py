@@ -1327,7 +1327,7 @@ class TronBlockScannerTests(TransactionTestCase):
         events = self.store.records("events")
         self.assertEqual([(event["tx_id"], event["event_index"]) for event in events], [(tx_id, 0), (tx_id, 1)])
         self.assertEqual(self.store.get("events_by_tx", tx_id.lower()), {"event_ids": [event["id"] for event in events]})
-        self.assertEqual(self.store.get("event_index", f"{tx_id}:0"), {"id": events[0]["id"]})
+        self.assertEqual(self.store.get("event_index", f"{tx_id.lower()}:0"), {"id": events[0]["id"]})
         self.assertFalse(self.store.records("alerts"))
         self.assertFalse(TronTransferEvent.objects.exists())
         self.assertFalse(TronAlert.objects.exists())
