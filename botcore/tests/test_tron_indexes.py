@@ -208,6 +208,65 @@ class TronIndexTests(TestCase):
             confirm_recharge(pending.pk, event_index=0, reviewed_by=self.admin, verified=True)
         self.assertFalse(ShopLedgerEntry.objects.exists())
 
+    def test_malformed_receipt_skips_whole_transaction_with_or_without_pending_request(self):
+        def seed(txn):
+            txn.put("events", 3, {**self.event, "id": 3})
+            invalid = {**self.event, "id": 4, "tx_id": TX.upper(), "event_index": 1}
+            del invalid["amount_sun"]
+            txn.put("events", 4, invalid)
+            txn.put("events_by_tx", TX.lower(), {"event_ids": [3]})
+
+        self.store.atomic(seed)
+        before = deepcopy(self.store._rows)
+        for has_pending in (False, True):
+            pending = submit_recharge(self.owner, tx_id=TX) if has_pending else None
+            for apply in (False, True):
+                with self.subTest(has_pending=has_pending, apply=apply):
+                    output = self.repair(apply=apply)
+                    self.assertIn("事件 #4 的凭证格式无效", output)
+                    self.assertIn("跳过整笔交易", output)
+                    self.assertIn("补 0 个索引字段", output)
+                    self.assertNotIn(TX.lower(), output.lower())
+                    self.assertEqual(self.store._rows, before)
+                    if pending:
+                        self.assertNotIn(f"申请 #{pending.pk} 缺少", output)
+                        with patch("botcore.commerce.recharges.get_tron_store", return_value=self.store):
+                            receipts, legacy = recharge_receipt_options(pending)
+                        self.assertFalse(legacy)
+                        self.assertEqual([receipt.event_index for receipt in receipts], [0])
+
+    def test_bad_identity_cannot_make_another_source_appear_unique(self):
+        def seed(txn):
+            txn.put("events", 4, {**self.event, "id": 9})
+            txn.put("events", 3, {**self.event, "id": 3})
+            txn.put("events", 5, {**self.event, "id": 5, "tx_id": "ef" * 32})
+
+        self.store.atomic(seed)
+        self.assertIn("跳过整笔交易", self.repair(apply=True))
+        self.assertIsNone(self.store.get("event_index", f"{TX.lower()}:0"))
+        self.assertIsNone(self.store.get("events_by_tx", TX.lower()))
+        self.assertEqual(self.store.get("events_by_tx", "ef" * 32), {"event_ids": [5]})
+        self.assertIn("已补 0", self.repair(apply=True))
+
+    def test_retry_revalidates_receipt_before_adding_any_index_for_transaction(self):
+        self.store.atomic(lambda txn: txn.put("events", 1, {**self.event, "id": 1}))
+        original = self.store.atomic
+
+        def replay(callback):
+            def retry(txn):
+                with self.assertNumQueries(0):
+                    callback(deepcopy(txn))
+                    txn.put("events", 1, {**self.event, "id": 1, "amount_sun": None})
+                    return callback(txn)
+            return original(retry)
+
+        with patch.object(self.store, "atomic", side_effect=replay):
+            output = self.repair(apply=True)
+        self.assertIn("事件 #1 的凭证格式无效", output)
+        self.assertIn("已补 0", output)
+        self.assertFalse(self.store.records("event_index"))
+        self.assertFalse(self.store.records("events_by_tx"))
+
     def test_existing_conflicting_pointer_is_never_replaced_or_used_to_approve(self):
         pending = submit_recharge(self.owner, tx_id=TX)
 

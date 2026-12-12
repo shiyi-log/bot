@@ -64,6 +64,12 @@ def _check_batch(
             if row is None or _group(collection, str(pk), row) != group:
                 issues.append(f"{collection} 来源已变化，记录编号 {pk}。")
                 break
+            if collection == "events":
+                try:
+                    ObservedRechargeReceipt.from_redis(row, group)
+                except RechargeError:
+                    issues.append(f"事件 #{pk} 的凭证格式无效，跳过整笔交易。")
+                    break
             rows[pk] = row
         if len(rows) != len(ids):
             continue
@@ -107,26 +113,36 @@ def repair_tron_indexes(store: TronRedisStore, *, apply: bool, report: Callable[
     changes = Counter()
     for collection in ("events", "alerts"):
         groups = defaultdict(set)
+        invalid_transactions = set()
         for field, row in store.scan_records(collection, count=_BATCH_SIZE):
-            if not normalized_tx_id(row.get("tx_id")):
+            tx_id = normalized_tx_id(row.get("tx_id"))
+            if not tx_id:
                 # 资源提醒没有 TXID；旧版的非哈希标识保留区分大小写的原索引。
                 continue
             group = _group(collection, field, row)
             if group is None:
-                report(f"{collection} 来源格式无效，跳过该记录。")
+                if collection == "events":
+                    invalid_transactions.add(tx_id)
+                    report("events 来源格式无效，跳过整笔交易。")
+                else:
+                    report("alerts 来源格式无效，跳过该记录。")
                 continue
-            groups[group].add(row["id"])
-            if collection == "events" and pending:
+            if collection == "events":
                 try:
                     receipt = ObservedRechargeReceipt.from_redis(row, group)
                 except RechargeError:
-                    report(f"事件 #{row['id']} 的凭证格式无效。")
+                    invalid_transactions.add(group)
+                    report(f"事件 #{row['id']} 的凭证格式无效，跳过整笔交易。")
                     continue
-                if is_shop_receipt(
+                if pending and is_shop_receipt(
                     receipt.currency, receipt.contract_address, receipt.amount_sun, receipt.from_address, receipt.to_address,
                 ):
                     pending.pop((group, receipt.to_address), None)
+            groups[group].add(row["id"])
 
+        # 同笔交易的来源可能分布在不同扫描页，不能把剩下的有效记录误当成唯一来源。
+        for tx_id in invalid_transactions:
+            groups.pop(tx_id, None)
         candidates = iter(groups.items())
         while batch := list(islice(candidates, _BATCH_SIZE)):
             counts, issues = store.atomic(lambda txn: _check_batch(txn, collection, batch, apply=apply))
