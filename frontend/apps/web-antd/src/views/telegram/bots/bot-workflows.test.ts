@@ -43,21 +43,60 @@ const valid = () => Promise.resolve();
 describe('bot editor', () => {
   beforeEach(() => vi.resetAllMocks());
 
-  it('omits the credential and unchanged identity fields when editing other settings', async () => {
+  it('只改名称时不覆盖另一页刚关闭的欢迎和克隆开关', async () => {
     const onSaved = vi.fn().mockResolvedValue(undefined);
     const editor = useBotEditor(onSaved);
-    editor.openEditor(bot);
+    const saved = { ...bot };
+    editor.openEditor(saved);
+    saved.welcome_enabled = false;
+    saved.clone_enabled = false;
+    editor.form.name = ' 新名称 ';
     editor.tokenInput.value = '  ';
     await editor.saveBot(valid);
 
     expect(api.update).toHaveBeenCalledExactlyOnceWith(bot.id, {
-      clone_enabled: bot.clone_enabled,
-      name: bot.name,
-      welcome_enabled: bot.welcome_enabled,
-      welcome_message: bot.welcome_message,
+      name: '新名称',
     });
     expect(editor.modalOpen.value).toBe(false);
     expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it('未改动和恢复原值时不提交更改，单独关闭开关时保留 false', async () => {
+    const editor = useBotEditor(vi.fn().mockResolvedValue(undefined));
+    editor.openEditor(bot);
+    editor.form.username = ` @${bot.username} `;
+    editor.form.name = ` ${bot.name} `;
+    editor.form.welcome_enabled = false;
+    editor.form.welcome_enabled = true;
+    await editor.saveBot(valid);
+    expect(api.update).not.toHaveBeenCalled();
+
+    editor.openEditor(bot);
+    editor.form.welcome_enabled = false;
+    editor.form.clone_enabled = false;
+    await editor.saveBot(valid);
+    expect(api.update).toHaveBeenCalledExactlyOnceWith(bot.id, {
+      clone_enabled: false,
+      welcome_enabled: false,
+    });
+  });
+
+  it('新建时仍提交完整配置和录入的令牌', async () => {
+    const editor = useBotEditor(vi.fn().mockResolvedValue(undefined));
+    editor.openEditor();
+    editor.form.name = '新机器人';
+    editor.tokenInput.value = ' synthetic-token ';
+    await editor.saveBot(valid);
+    expect(api.create).toHaveBeenCalledExactlyOnceWith({
+      clone_enabled: true,
+      enabled: false,
+      name: '新机器人',
+      telegram_id: null,
+      token: 'synthetic-token',
+      username: '',
+      welcome_enabled: true,
+      welcome_message: '欢迎 {first_name} 加入 {group_title}！',
+    });
   });
 
   it('sends explicitly edited Telegram identities without losing 64-bit precision', async () => {
@@ -67,13 +106,10 @@ describe('bot editor', () => {
     editor.form.username = ' @updated_bot ';
     await editor.saveBot(valid);
 
-    expect(api.update).toHaveBeenCalledWith(
-      bot.id,
-      expect.objectContaining({
-        telegram_id: '9007199254740995',
-        username: 'updated_bot',
-      }),
-    );
+    expect(api.update).toHaveBeenCalledExactlyOnceWith(bot.id, {
+      telegram_id: '9007199254740995',
+      username: 'updated_bot',
+    });
   });
 
   it('运营只能提交获准的字段且不能创建机器人', async () => {
@@ -96,8 +132,6 @@ describe('bot editor', () => {
     expect(api.update).toHaveBeenCalledExactlyOnceWith(bot.id, {
       enabled: !bot.enabled,
       name: '运营修改',
-      welcome_enabled: bot.welcome_enabled,
-      welcome_message: bot.welcome_message,
     });
   });
 
@@ -117,23 +151,17 @@ describe('bot editor', () => {
     expect(editor.saveError.value).toBe('保存机器人失败，请重试');
 
     await editor.saveBot(valid);
-    expect(api.update).toHaveBeenLastCalledWith(
-      bot.id,
-      expect.objectContaining({
-        enabled: true,
-        token: 'synthetic-replacement',
-      }),
-    );
+    expect(api.update).toHaveBeenLastCalledWith(bot.id, {
+      enabled: true,
+      token: 'synthetic-replacement',
+    });
     expect(editor.tokenInput.value).toBe('');
     expect(editor.saveError.value).toBe('');
 
     editor.openEditor(bot);
     editor.clearStoredToken.value = true;
     await editor.saveBot(valid);
-    expect(api.update).toHaveBeenLastCalledWith(
-      bot.id,
-      expect.objectContaining({ token: '' }),
-    );
+    expect(api.update).toHaveBeenLastCalledWith(bot.id, { token: '' });
   });
 });
 

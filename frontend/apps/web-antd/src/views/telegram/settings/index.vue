@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { BotSettings, BotSettingsUpdate } from '#/api/bot-settings';
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, shallowRef } from 'vue';
 
 import { KeyRound, Settings2 } from '@vben/icons';
 
@@ -19,6 +19,7 @@ import {
 
 import { getBotSettingsApi, updateBotSettingsApi } from '#/api/bot-settings';
 
+import { changedFields } from '../changed-fields';
 import ManagementPage from '../components/management-page.vue';
 import RuntimeConnections from './runtime-connections.vue';
 
@@ -29,11 +30,10 @@ interface BotSettingsForm extends BotSettings {
 
 const loading = ref(false);
 const saving = ref(false);
-const loaded = ref(false);
+const loaded = shallowRef<ReturnType<typeof editableSettings>>();
 const loadError = ref(false);
 const saveStatus = ref<'error' | 'saved'>();
-const apiIdDirty = ref(false);
-const telegramApiHashDirty = ref(false);
+const telegramApiHashDirty = shallowRef(false);
 const form = reactive<BotSettingsForm>({
   telegram_api_hash_configured: false,
   telegram_api_hash_preview: '',
@@ -59,13 +59,6 @@ const apiKeyStatus = computed(() => {
   }
   return '未配置 TRON API Key';
 });
-const telegramApiIdInput = computed({
-  get: () => form.telegram_api_id,
-  set: (value: string) => {
-    form.telegram_api_id = value;
-    apiIdDirty.value = true;
-  },
-});
 const telegramApiHashInput = computed({
   get: () => form.telegram_api_hash ?? '',
   set: (value: string) => {
@@ -74,18 +67,47 @@ const telegramApiHashInput = computed({
   },
 });
 
+function editableSettings(settings: BotSettings) {
+  return {
+    telegram_api_id: settings.telegram_api_id.trim(),
+    tron_api_key_env_var: settings.tron_api_key_env_var.trim(),
+    tron_api_url: settings.tron_api_url.trim().replace(/\/+$/, ''),
+    tron_monitor_enabled: settings.tron_monitor_enabled,
+    tron_poll_interval: settings.tron_poll_interval,
+  };
+}
+
+function applySettings(settings: BotSettings) {
+  loaded.value = editableSettings(settings);
+  Object.assign(form, settings, {
+    telegram_api_hash: '',
+    tron_api_key_append: '',
+  });
+  telegramApiHashDirty.value = false;
+}
+
+const changes = computed<BotSettingsUpdate>(() => {
+  if (!loaded.value) return {};
+  const payload: BotSettingsUpdate = changedFields(
+    loaded.value,
+    editableSettings(form),
+  );
+  const newApiKeys = form.tron_api_key_append.trim();
+  if (newApiKeys) payload.tron_api_key_append = newApiKeys;
+  if (telegramApiHashDirty.value) {
+    payload.telegram_api_hash = form.telegram_api_hash;
+  }
+  return payload;
+});
+const hasChanges = computed(() => Object.keys(changes.value).length > 0);
+
 async function loadSettings() {
   if (loading.value || saving.value) return;
   loading.value = true;
   loadError.value = false;
   saveStatus.value = undefined;
   try {
-    Object.assign(form, await getBotSettingsApi());
-    form.telegram_api_hash = '';
-    form.tron_api_key_append = '';
-    apiIdDirty.value = false;
-    telegramApiHashDirty.value = false;
-    loaded.value = true;
+    applySettings(await getBotSettingsApi());
   } catch {
     loadError.value = true;
   } finally {
@@ -94,31 +116,11 @@ async function loadSettings() {
 }
 
 async function saveSettings() {
-  if (!loaded.value || loading.value || saving.value) return;
+  if (!hasChanges.value || loading.value || saving.value) return;
   saving.value = true;
   saveStatus.value = undefined;
   try {
-    const payload: BotSettingsUpdate = {
-      tron_api_key_env_var: form.tron_api_key_env_var.trim(),
-      tron_api_url: form.tron_api_url.trim().replace(/\/$/, ''),
-      tron_monitor_enabled: form.tron_monitor_enabled,
-      tron_poll_interval: form.tron_poll_interval,
-    };
-    const newApiKeys = form.tron_api_key_append.trim();
-    if (newApiKeys) {
-      payload.tron_api_key_append = newApiKeys;
-    }
-    if (telegramApiHashDirty.value) {
-      payload.telegram_api_hash = form.telegram_api_hash;
-    }
-    if (apiIdDirty.value) {
-      payload.telegram_api_id = form.telegram_api_id.trim();
-    }
-    Object.assign(form, await updateBotSettingsApi(payload));
-    form.telegram_api_hash = '';
-    form.tron_api_key_append = '';
-    apiIdDirty.value = false;
-    telegramApiHashDirty.value = false;
+    applySettings(await updateBotSettingsApi(changes.value));
     saveStatus.value = 'saved';
   } catch {
     saveStatus.value = 'error';
@@ -176,7 +178,7 @@ onMounted(loadSettings);
             ]"
           >
             <Input
-              v-model:value="telegramApiIdInput"
+              v-model:value="form.telegram_api_id"
               inputmode="numeric"
               placeholder="留空时使用 TELEGRAM_API_ID"
             />
@@ -302,7 +304,7 @@ onMounted(loadSettings);
           type="error"
         />
         <p
-          v-else-if="saveStatus === 'saved'"
+          v-else-if="saveStatus === 'saved' && !hasChanges"
           class="settings-save-success"
           role="status"
         >
@@ -310,7 +312,12 @@ onMounted(loadSettings);
         </p>
         <Space v-if="!loadError" class="settings-action-buttons" wrap>
           <Button :disabled="saving" @click="loadSettings">重新加载</Button>
-          <Button html-type="submit" type="primary" :loading="saving">
+          <Button
+            html-type="submit"
+            type="primary"
+            :disabled="!hasChanges"
+            :loading="saving"
+          >
             保存设置
           </Button>
         </Space>

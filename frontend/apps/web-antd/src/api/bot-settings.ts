@@ -20,10 +20,10 @@ export interface BotSettingsUpdate {
   telegram_api_id?: string;
   tron_api_key?: string;
   tron_api_key_append?: string;
-  tron_api_key_env_var: string;
-  tron_api_url: string;
-  tron_monitor_enabled: boolean;
-  tron_poll_interval: number;
+  tron_api_key_env_var?: string;
+  tron_api_url?: string;
+  tron_monitor_enabled?: boolean;
+  tron_poll_interval?: number;
 }
 
 export function getBotSettingsApi() {
