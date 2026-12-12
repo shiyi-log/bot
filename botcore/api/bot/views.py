@@ -2,21 +2,25 @@ import logging
 import re
 
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, F
 from django.db.models.deletion import ProtectedError
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound
 from rest_framework.parsers import JSONParser
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
 from botcore.api.backoffice_permissions import require_backoffice_fields
 from botcore.api.bot.serializers import (
+    TelegramBotButtonConflict,
     TelegramBotButtonSerializer,
+    TelegramBotButtonWriteQuery,
     TelegramBotSerializer,
     TelegramGroupMemberSerializer,
     TelegramGroupSerializer,
     TelegramUserSerializer,
+    update_current_button,
 )
 from botcore.api.operator_access import backoffice_request_capabilities
 from botcore.bot.admin_operations import clone_bot
@@ -134,6 +138,33 @@ class TelegramBotButtonViewSet(viewsets.ModelViewSet):
     filterset_fields = ["bot", "enabled", "placement"]
     search_fields = ["text", "url", "bot__name"]
     ordering_fields = ["row", "position", "created_at", "updated_at"]
+
+    def get_object(self):
+        if self.action not in {"update", "partial_update", "destroy"}:
+            return super().get_object()
+
+        params = self.request.query_params
+        conditions = TelegramBotButtonWriteQuery(data=params.dict())
+        for field in conditions.fields:
+            if len(params.getlist(field)) > 1:
+                raise serializers.ValidationError({field: "请只传入一个值。"})
+        conditions.is_valid(raise_exception=True)
+        expected = conditions.validated_data
+
+        # 写入按原归属比对。原机器人已删除时也应返回 404，避免筛选器先校验外键。
+        self.filterset_fields = ["enabled", "placement"]
+        button = super().get_object()
+        if "bot" in expected and button.bot_id != expected["bot"]:
+            raise NotFound()
+        if "expected_updated_at" in expected and button.updated_at != expected["expected_updated_at"]:
+            raise TelegramBotButtonConflict()
+        return button
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        # 条件更新取得写锁，确保 SQLite 也能在同一事务内安全删除已匹配的记录。
+        update_current_button(instance, updated_at=F("updated_at"))
+        super().perform_destroy(instance)
 
 
 class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):

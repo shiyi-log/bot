@@ -14,8 +14,8 @@ import type {
   TelegramBotButtonModule,
   TelegramBotButtonPayload,
   TelegramBotButtonPlacement,
+  TelegramBotButtonVersion,
 } from '#/api/telegram-bots';
-import { useAuthStore } from '#/store';
 
 import {
   computed,
@@ -47,7 +47,7 @@ import {
   Tag,
 } from 'ant-design-vue';
 
-import { botApiErrorMessage } from '#/api/bot-api-error';
+import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import {
   createTelegramBotButtonApi,
   deleteTelegramBotButtonApi,
@@ -57,6 +57,7 @@ import {
   updateTelegramBotApi,
   updateTelegramBotButtonApi,
 } from '#/api/telegram-bots';
+import { useAuthStore } from '#/store';
 
 import ListSearchToolbar from '../components/list-search-toolbar.vue';
 import ManagementPage from '../components/management-page.vue';
@@ -115,10 +116,11 @@ const router = useRouter();
 const saving = ref(false);
 const changingBot = ref(false);
 const modalOpen = ref(false);
-const editingId = ref<null | number>(null);
+const editingButton = shallowRef<TelegramBotButton>();
 const editingTextOnly = ref(false);
-const originalBotId = ref<number>();
 const keyword = ref('');
+const appliedKeyword = shallowRef('');
+const deleteError = shallowRef('');
 const formRef = ref<FormInstance>();
 const saveError = ref('');
 const visibilityBot = shallowRef<TelegramBot>();
@@ -173,16 +175,21 @@ const {
   label: (bot) => bot.name,
   list: getTelegramBotsApi,
 });
-const { clear, items, load, loading, pagination } = useLatestList((params) =>
-  getTelegramBotButtonsApi({
-    ...params,
-    bot: selectedBot.value?.value,
-    search: keyword.value.trim(),
-  }),
+const { clear, failure, items, load, loading, pagination } = useLatestList(
+  (params) =>
+    getTelegramBotButtonsApi({
+      ...params,
+      bot: selectedBot.value?.value,
+      search: appliedKeyword.value,
+    }),
+  {
+    isInvalidPage: (error) =>
+      error instanceof BotApiError && error.status === 404,
+  },
 );
 const modalTitle = computed(() => {
   if (editingTextOnly.value) return '编辑按钮文案';
-  return editingId.value ? '编辑按钮' : '新增按钮';
+  return editingButton.value ? '编辑按钮' : '新增按钮';
 });
 const selectedModule = computed(() => buttonModules[form.module]);
 const isKeyboard = computed(() => form.placement === 'keyboard');
@@ -217,6 +224,7 @@ const columns: TableColumnsType<TelegramBotButton> = [
 ];
 
 function loadData() {
+  deleteError.value = '';
   if (selectedBot.value) return load();
   clear();
 }
@@ -224,14 +232,14 @@ function loadData() {
 let routeRequest = 0;
 async function restoreBot() {
   const request = ++routeRequest;
-  if (editingTextOnly.value) modalOpen.value = false;
+  modalOpen.value = false;
+  deleteError.value = '';
   visibilityBot.value = undefined;
   visibilityError.value = '';
   clear();
   pagination.page = 1;
   if (route.name !== 'TelegramBotButtons') {
     selectBot(undefined);
-    modalOpen.value = false;
     return;
   }
   // 读回同一机器人时保留进行中的保存，避免用较早的查询结果覆盖已保存的状态。
@@ -304,8 +312,7 @@ function openCreate() {
   if (!auth.can('buttons.manage') || !bot || changingBot.value || saving.value)
     return;
   editingTextOnly.value = false;
-  editingId.value = null;
-  originalBotId.value = undefined;
+  editingButton.value = undefined;
   selectFormBot(bot);
   Object.assign(form, buttonDefaults);
   saveError.value = '';
@@ -325,8 +332,7 @@ function openEdit(id: number, textOnly = false) {
   )
     return;
   editingTextOnly.value = textOnly;
-  editingId.value = record.id;
-  originalBotId.value = record.bot;
+  editingButton.value = record;
   selectFormBot(selectedBot.value);
   Object.assign(form, {
     enabled: record.enabled,
@@ -342,32 +348,23 @@ function openEdit(id: number, textOnly = false) {
   modalOpen.value = true;
 }
 
-function buttonSaveError(error: unknown): string {
-  const fallback = '保存按钮失败，请重试。';
-  if (!error || typeof error !== 'object') {
-    return fallback;
+function buttonVersion(record: TelegramBotButton): TelegramBotButtonVersion {
+  // 保留原始时间字符串的微秒精度，移交按钮时也必须校验原来的归属。
+  if (!record.updated_at) throw new BotApiError(409, '');
+  return { bot: record.bot, expected_updated_at: record.updated_at };
+}
+
+function buttonMutationError(error: unknown, fallback: string) {
+  if (error instanceof BotApiError) {
+    if (error.status === 404) return '按钮已删除或移交，请刷新列表。';
+    if (error.status === 409) return '按钮配置已变更，请刷新列表后重试。';
   }
-  if ('detail' in error && typeof error.detail === 'string' && error.detail) {
-    return error.detail;
-  }
-  for (const [field, errors] of Object.entries(error)) {
-    if (
-      (field === 'non_field_errors' ||
-        field === 'bot' ||
-        Object.hasOwn(buttonDefaults, field)) &&
-      Array.isArray(errors) &&
-      typeof errors[0] === 'string'
-    ) {
-      return errors[0];
-    }
-  }
-  return fallback;
+  return botApiErrorMessage(error, fallback);
 }
 
 async function saveButton() {
   const target = formBot.value;
-  const id = editingId.value;
-  const originalId = originalBotId.value;
+  const original = editingButton.value;
   const textOnly = editingTextOnly.value;
   const scopeRequest = routeRequest;
   if (!auth.can('buttons.manage') || !target || !formRef.value || saving.value)
@@ -379,21 +376,15 @@ async function saveButton() {
       () => true,
       () => false,
     );
-    if (!valid) {
-      return;
-    }
+    if (!valid || !modalOpen.value || scopeRequest !== routeRequest) return;
     const text = form.text.trim() || selectedModule.value.label;
     if (textOnly) {
-      if (
-        id === null ||
-        !modalOpen.value ||
-        scopeRequest !== routeRequest ||
-        target.value !== selectedBot.value?.value
-      ) {
-        return;
-      }
-      await updateTelegramBotButtonApi(id, { text }, { bot: target.value });
-      message.success('按钮文案已更新');
+      if (!original || original.bot !== selectedBot.value?.value) return;
+      await updateTelegramBotButtonApi(
+        original.id,
+        { text },
+        buttonVersion(original),
+      );
     } else {
       const payload: TelegramBotButtonPayload = {
         bot: target.value,
@@ -405,28 +396,31 @@ async function saveButton() {
         text,
         url: form.module ? '' : form.url.trim(),
       };
-      await (id
-        ? updateTelegramBotButtonApi(id, payload)
+      await (original
+        ? updateTelegramBotButtonApi(
+            original.id,
+            payload,
+            buttonVersion(original),
+          )
         : createTelegramBotButtonApi(payload));
-      message.success(id ? '按钮已更新' : '按钮已创建');
     }
+    if (scopeRequest !== routeRequest) return;
+    message.success(
+      textOnly ? '按钮文案已更新' : (original ? '按钮已更新' : '按钮已创建'),
+    );
     modalOpen.value = false;
-    const displayedBotId = selectedBot.value?.value;
-    if (
-      displayedBotId &&
-      (displayedBotId === target.value || displayedBotId === originalId)
-    ) {
-      await loadData();
-    }
+    if (original || selectedBot.value?.value === target.value) await loadData();
   } catch (error) {
-    saveError.value = buttonSaveError(error);
+    if (scopeRequest === routeRequest) {
+      saveError.value = buttonMutationError(error, '保存按钮失败，请重试。');
+    }
   } finally {
     saving.value = false;
   }
 }
 
 async function removeButton(id: number) {
-  if (!auth.can('buttons.manage')) return;
+  if (!auth.can('buttons.manage') || saving.value) return;
   const record = items.value.find((item) => item.id === id);
   if (
     !record ||
@@ -435,30 +429,41 @@ async function removeButton(id: number) {
     loading.value
   )
     return;
+  const scopeRequest = routeRequest;
   const page = pagination.page;
-  await deleteTelegramBotButtonApi(record.id);
-  message.success('按钮已删除');
-  if (record.bot !== selectedBot.value?.value) return;
-  if (
-    page > 1 &&
-    pagination.page === page &&
-    items.value.length === 1 &&
-    items.value[0]?.id === record.id
-  ) {
-    pagination.page -= 1;
+  saving.value = true;
+  deleteError.value = '';
+  try {
+    await deleteTelegramBotButtonApi(record.id, buttonVersion(record));
+    if (scopeRequest !== routeRequest) return;
+    message.success('按钮已删除');
+    if (
+      page > 1 &&
+      pagination.page === page &&
+      items.value.length === 1 &&
+      items.value[0]?.id === record.id
+    ) {
+      pagination.page -= 1;
+    }
+    await loadData();
+  } catch (error) {
+    if (scopeRequest === routeRequest) {
+      deleteError.value = buttonMutationError(error, '删除按钮失败，请重试。');
+    }
+  } finally {
+    saving.value = false;
   }
-  await loadData();
 }
 
 function search() {
+  appliedKeyword.value = keyword.value.trim();
   pagination.page = 1;
   loadData();
 }
 
 function resetSearch() {
   keyword.value = '';
-  pagination.page = 1;
-  loadData();
+  search();
 }
 
 function handleTableChange(next: TablePaginationConfig) {
@@ -562,14 +567,29 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
           </ListSearchToolbar>
         </div>
       </template>
+      <Alert
+        v-if="deleteError"
+        :message="deleteError"
+        class="mb-4"
+        show-icon
+        type="error"
+      />
+      <Alert
+        v-if="failure"
+        :description="botApiErrorMessage(failure.cause, '请刷新后重试。')"
+        message="加载按钮列表失败"
+        show-icon
+        type="error"
+      />
       <Table
+        v-else
         :columns="columns"
         :data-source="items"
         :loading="loading || resolvingBot"
         :locale="{
           emptyText: !selectedBot
             ? '选择机器人后查看按钮'
-            : keyword.trim()
+            : appliedKeyword
               ? '未找到符合条件的按钮'
               : '该机器人暂无按钮',
         }"
@@ -628,14 +648,28 @@ watch([() => route.name, () => route.query.bot], restoreBot, {
               >
                 编辑文案
               </Button>
-              <Button size="small" type="link" @click="openEdit(record.id)">
+              <Button
+                size="small"
+                type="link"
+                :disabled="changingBot || loading || saving"
+                @click="openEdit(record.id)"
+              >
                 编辑
               </Button>
               <Popconfirm
+                :key="record.updated_at"
+                :disabled="changingBot || loading || saving"
                 title="确认删除这个按钮？"
                 @confirm="removeButton(record.id)"
               >
-                <Button danger size="small" type="link">删除</Button>
+                <Button
+                  danger
+                  size="small"
+                  type="link"
+                  :disabled="changingBot || loading || saving"
+                >
+                  删除
+                </Button>
               </Popconfirm>
             </Space>
           </template>

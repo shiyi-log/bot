@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { requestClient } from './request';
-import { updateTelegramBotApi } from './telegram-bots';
+import {
+  deleteTelegramBotButtonApi,
+  updateTelegramBotApi,
+  updateTelegramBotButtonApi,
+} from './telegram-bots';
 
 vi.mock('@vben/hooks', () => ({ useAppConfig: () => ({ apiURL: '/api' }) }));
 vi.mock('@vben/preferences', () => ({
@@ -83,6 +87,26 @@ describe('Vben 机器人请求的 Django CSRF', () => {
       expect(request.withCredentials).toBe(true);
       expect(request.headers.get('X-CSRFToken')).toBe('synthetic-csrf');
       expect(request.headers.has('Authorization')).toBe(false);
+    }
+  });
+
+  it('编辑与删除携带原归属和微秒精度版本，移交目标只写入请求体', async () => {
+    const params = {
+      bot: 19,
+      expected_updated_at: '2026-12-13T11:55:22.012345+08:00',
+    };
+    await updateTelegramBotButtonApi(23, { bot: 20 }, params);
+    await deleteTelegramBotButtonApi(23, params);
+
+    expect(requests.map(({ method }) => method)).toEqual(['PATCH', 'DELETE']);
+    expect(JSON.parse(requests[0]!.body)).toEqual({ bot: 20 });
+    for (const { headers, url } of requests) {
+      expect(url.pathname).toBe('/api/bot-buttons/23/');
+      expect(url.searchParams.get('bot')).toBe('19');
+      expect(url.searchParams.get('expected_updated_at')).toBe(
+        params.expected_updated_at,
+      );
+      expect(headers.get('X-CSRFToken')).toBe('synthetic-csrf');
     }
   });
 
