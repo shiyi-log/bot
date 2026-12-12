@@ -29,12 +29,12 @@ from build_fuwu_release import (
     validate_path,
 )
 
-BASELINE = "0.9.9"
+BASELINE = "1.0.0"
 INCOMPATIBLE = "0.8.1"
-CANDIDATE = "1.0.0"
-COMPATIBLE = "1.0.1"
-CORRUPT = "1.0.2"
-BROKEN = "1.0.3"
+CANDIDATE = "1.0.1"
+COMPATIBLE = "1.0.2"
+CORRUPT = "1.0.3"
+BROKEN = "1.0.4"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000

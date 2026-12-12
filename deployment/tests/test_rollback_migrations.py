@@ -21,7 +21,7 @@ class RollbackMigrationTests(TestCase):
         load_disk = MigrationLoader.load_disk
 
         def load_baseline(loader):
-            # 用项目保留的 0025 及更早迁移模拟 v0.9.9，离线测试无需历史 Git 标签。
+            # 用项目保留的 0025 及更早迁移模拟 v1.0.0，离线测试无需历史 Git 标签。
             load_disk(loader)
             for app, name in list(loader.disk_migrations):
                 if app == "botcore" and name >= "0026":
@@ -71,10 +71,10 @@ class SmokeScenarioTests(SimpleTestCase):
             docker_smoke.smoke(2002, Path("dist"), "")
 
         self.assertEqual(versions, [
-            ("0.9.9", "1.0.0", "upgrade"),
-            ("1.0.0", "1.0.1", "switch"),
-            ("1.0.0", "0.9.9", "incompatible"),
-            ("1.0.0", "0.8.1", "incompatible"),
-            ("1.0.0", "1.0.2", "corrupt"),
-            ("1.0.0", "1.0.3", "migration"),
+            ("1.0.0", "1.0.1", "upgrade"),
+            ("1.0.1", "1.0.2", "switch"),
+            ("1.0.1", "1.0.0", "incompatible"),
+            ("1.0.1", "0.8.1", "incompatible"),
+            ("1.0.1", "1.0.3", "corrupt"),
+            ("1.0.1", "1.0.4", "migration"),
         ])
