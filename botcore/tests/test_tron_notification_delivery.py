@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from uuid import uuid4
 
+from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test import TestCase, TransactionTestCase
@@ -191,6 +192,21 @@ class TronNotificationDeliveryTests(TransactionTestCase):
 
         self.assertEqual(self.deliver()["cancelled"], 1)
         self.assertEqual(self.notice(notification)["status"], TronNotification.Status.CANCELLED)
+        self.transport.get_me.assert_not_called()
+
+    def test_admin_resume_cancels_both_kinds_of_pre_pause_notices(self):
+        self.client.force_login(get_user_model().objects.create_superuser("notice-admin"))
+        endpoint = f"/admin/botcore/tronaddress/{self.address.pk}/change/"
+        self.enqueue()
+        self.enqueue(kind=TronNotification.Kind.RESOURCE)
+        fields = {"address": self.address.address, "status": "pending", "balance_sun": 0, "usdt_balance_sun": 0}
+        self.assertEqual(self.client.post(endpoint, fields).status_code, 302)
+        self.now += timedelta(seconds=3)
+        self.assertEqual(self.client.post(endpoint, {**fields, "enabled": "on"}).status_code, 302)
+        self.subscription.refresh_from_db()
+        self.assertEqual(self.subscription.transfer_started_at, self.now)
+        self.assertEqual(self.subscription.resource_started_at, self.now)
+        self.assertEqual(self.deliver()["cancelled"], 2)
         self.transport.get_me.assert_not_called()
 
     def test_address_and_mode_start_cutoff_are_checked_again_after_profile_lookup(self):
