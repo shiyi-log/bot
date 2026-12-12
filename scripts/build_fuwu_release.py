@@ -123,7 +123,8 @@ def dist_files(directory: Path) -> dict[str, tuple[bytes, int]]:
 
 def write_archive(path: Path, root: str, files: dict[str, tuple[bytes, int]]) -> None:
     with path.open("wb") as output:
-        with gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as compressed:
+        # 固定发行归档的压缩级别，避免随解释器的默认值变化。
+        with gzip.GzipFile(filename="", fileobj=output, mode="wb", compresslevel=9, mtime=0) as compressed:
             with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
                 for name, (body, mode) in sorted(files.items()):
                     member = tarfile.TarInfo(f"{root}/{name}")

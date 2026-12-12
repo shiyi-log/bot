@@ -127,13 +127,15 @@ DATABASE_URL='' uv run --no-sync python manage.py shell -c 'from django.conf imp
 umask 077
 transfer_dir=$(mktemp -d)
 DATABASE_URL='' uv run --no-sync python manage.py migrate
+DATABASE_URL='' uv run --no-sync python manage.py dumpdata auth.Group --all --natural-foreign \
+  --natural-primary --output "$transfer_dir/groups.json"
 DATABASE_URL='' uv run --no-sync python manage.py dumpdata --all --natural-foreign \
-  --exclude contenttypes --exclude auth.permission --output "$transfer_dir/bot.json"
+  --exclude contenttypes --exclude auth.permission --exclude auth.group --output "$transfer_dir/bot.json"
 uv run --no-sync python manage.py migrate
-uv run --no-sync python manage.py loaddata "$transfer_dir/bot.json"
+uv run --no-sync python manage.py loaddata "$transfer_dir/groups.json" "$transfer_dir/bot.json"
 ```
 
-核对机器人、地址、订阅和原 Redis 游标后启动服务。确认备份可恢复后，按本地凭据文件的保管方式处理导出文件。
+组按名称与目标库预建的角色组合并，用户和业务记录保留原主键。核对组成员、角色、机器人、地址、订阅和原 Redis 游标后启动服务。确认备份可恢复后，按本地凭据文件的保管方式处理导出文件。
 
 ### Redis 存储与缓存
 
