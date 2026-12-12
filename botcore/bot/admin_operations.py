@@ -10,9 +10,13 @@ def clone_bot(
     source: TelegramBot, *, requested_name: str, requested_env_var: str,
 ) -> TelegramBot:
     """在同一事务内复制欢迎配置、消息按钮和底部键盘。"""
+    if not requested_name:
+        suffix = " 副本"
+        name_limit = TelegramBot._meta.get_field("name").max_length
+        requested_name = source.name[:name_limit - len(suffix)] + suffix
     with transaction.atomic():
         clone = TelegramBot.objects.create(
-            name=requested_name or f"{source.name} 副本",
+            name=requested_name,
             username="",
             telegram_id=None,
             token_env_var=requested_env_var or _next_clone_env_var(source),
