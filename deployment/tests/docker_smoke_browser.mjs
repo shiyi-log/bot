@@ -25,15 +25,16 @@ async function verifyApplication(page, expectedVersion) {
     'The SQLite record must survive the version switch.');
   const index = await page.request.get('/');
   assert.equal(index.status(), 200);
+  const html = await index.text();
+  assert.ok(html.includes(`<!-- bot-smoke-release:${expectedVersion} -->`));
   const entry = await page.evaluate((html) => {
     const document = new DOMParser().parseFromString(html, 'text/html');
     return document.querySelector('script[type=module][src]')?.getAttribute('src');
-  }, await index.text());
+  }, html);
   assert.ok(entry, 'The installed Vben build must supply a JavaScript entry point.');
   const asset = await page.request.get(entry);
   assert.equal(asset.status(), 200);
   assert.match(asset.headers()['content-type'], /javascript/);
-  return entry;
 }
 
 async function stayInModule(page, operation) {
@@ -115,13 +116,19 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage({ baseURL: base });
   await openStableModule(page);
+  assert.equal((await page.request.get(deploymentJobsPath)).status(), 401);
   await login(page);
   if (scenario === 'switch') {
-    const originalAsset = await verifyApplication(page, original);
+    await verifyApplication(page, original);
     await changeVersion(page, 'upgrade', target, 'succeeded');
     await waitForCurrentVersion(page, target);
-    const updatedAsset = await verifyApplication(page, target);
-    assert.notEqual(updatedAsset, originalAsset);
+    await verifyApplication(page, target);
+    const reviewPath = process.env.BOT_SMOKE_REVIEW_PATH;
+    assert.equal((await page.goto(reviewPath)).status(), 200);
+    await page.getByLabel('扫块转账记录').selectOption('4');
+    await page.getByLabel('我已核验链上实际到账及申请人归属').check();
+    await page.getByRole('button', { name: '确认到账并记账', exact: true }).click();
+    await page.getByText('已确认到账并记入储值余额。', { exact: true }).waitFor({ state: 'visible' });
     await page.goto('/#/admin/overview');
     const releaseMenu = page.getByRole('menuitem', { name: '版本管理', exact: true });
     await releaseMenu.click();
@@ -129,20 +136,23 @@ try {
     await waitForCurrentVersion(page, target);
     await changeVersion(page, 'rollback', original, 'succeeded');
     await waitForCurrentVersion(page, original);
-    assert.equal(await verifyApplication(page, original), originalAsset);
+    await verifyApplication(page, original);
     await openStableModule(page);
     await waitForCurrentVersion(page, original);
     await page.getByTestId('upgrade-version').filter({ hasText: target }).waitFor({ state: 'visible' });
     await page.getByRole('button', { name: '在线升级', exact: true }).waitFor({ state: 'visible' });
     console.log(`Vben completed inline upgrade to ${target} and rollback to ${original} without leaving the module, with data and session retained.`);
   } else {
-    assert.ok(['corrupt', 'migration'].includes(scenario));
-    await changeVersion(page, 'upgrade', target, 'failed');
+    assert.ok(['corrupt', 'incompatible', 'migration'].includes(scenario));
+    await changeVersion(page, scenario === 'incompatible' ? 'rollback' : 'upgrade', target, 'failed');
     await waitForCurrentVersion(page, original);
     await verifyApplication(page, original);
     if (scenario === 'migration') {
       assert.match(await page.getByTestId('release-job').textContent(), /原版本已恢复运行/);
       console.log(`Browser verified a partial ${target} migration restored ${original} and the original SQLite data.`);
+    } else if (scenario === 'incompatible') {
+      assert.match(await page.getByTestId('release-job').textContent(), /迁移.*不兼容/);
+      console.log(`Browser verified that ${target} cannot roll back the current schema.`);
     } else {
       console.log(`Browser verified a corrupt ${target} download left ${original} healthy with unchanged data.`);
     }

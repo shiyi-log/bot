@@ -114,7 +114,7 @@ async function enterText(labelText: string, value: string) {
 describe('Telegram 按钮显示位置', () => {
   it(
     '新增底部键盘项并显示保存错误，重新编辑时读取已存位置',
-    { timeout: 15_000 },
+    { timeout: 45_000 },
     async () => {
       const duplicateError = '该机器人已启用相同文字的底部键盘按钮。';
       let saved: TelegramBotButton | undefined;

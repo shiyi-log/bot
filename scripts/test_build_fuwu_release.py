@@ -15,6 +15,7 @@ from scripts import build_fuwu_release as builder
 
 VERSION = "0.7.1"
 ASSET = f"bot-python-{VERSION}.tar.gz"
+RECHARGE_REVIEW_TEMPLATE = "botcore/templates/admin/botcore/shoprechargerequest/review.html"
 
 
 class BuildFuwuReleaseTests(unittest.TestCase):
@@ -36,6 +37,7 @@ class BuildFuwuReleaseTests(unittest.TestCase):
             "manage.py", "LICENSE", "README.md", "uv.lock", "frontend/LICENSE", "botcore/__init__.py",
             "botcore/migrations/__init__.py", "botcore/migrations/0001_initial.py", "config/__init__.py",
             "config/settings.py", "botcore/tests/test_example.py", "scripts/start-dev.sh", "run.py", ".env.example",
+            RECHARGE_REVIEW_TEMPLATE,
         ):
             self.write_source(name, f"committed {name}\n")
         self.write_source("pyproject.toml", f'[project]\nname = "bot"\nversion = "{VERSION}"\n')
@@ -99,12 +101,17 @@ class BuildFuwuReleaseTests(unittest.TestCase):
                     "manage.py", "LICENSE", "README.md", "pyproject.toml", "uv.lock", "botcore/__init__.py",
                     "botcore/migrations/__init__.py", "botcore/migrations/0001_initial.py", "config/__init__.py",
                     "config/settings.py", "frontend-dist/LICENSE", "frontend-dist/app.js", "frontend-dist/index.html",
+                    RECHARGE_REVIEW_TEMPLATE,
                 )
             })
             settings = archive.extractfile(prefix + "config/settings.py").read()
             frontend_license = archive.extractfile(prefix + "frontend-dist/LICENSE").read()
             self.assertEqual(settings, b"committed config/settings.py\n")
             self.assertEqual(frontend_license, b"committed frontend/LICENSE\n")
+            self.assertEqual(
+                archive.extractfile(prefix + RECHARGE_REVIEW_TEMPLATE).read(),
+                f"committed {RECHARGE_REVIEW_TEMPLATE}\n".encode(),
+            )
 
     def test_repeated_builds_are_byte_identical_and_preserve_existing_output(self):
         self.build("first")

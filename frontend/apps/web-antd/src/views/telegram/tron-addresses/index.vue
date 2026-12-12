@@ -43,6 +43,7 @@ import {
 } from '#/api/tron';
 
 import ManagementPage from '../components/management-page.vue';
+import { formatTronBalance } from '../format-tron-balance';
 import { useLatestList } from '../use-latest-list';
 
 const route = useRoute();
@@ -386,18 +387,10 @@ onMounted(() => {
                 <code class="address-code">{{ record.address }}</code>
               </template>
               <template v-else-if="column.key === 'balance_sun'">
-                {{
-                  (Number(record.balance_sun || 0) / 1_000_000).toLocaleString()
-                }}
-                TRX
+                {{ formatTronBalance(record.balance_sun) }} TRX
               </template>
               <template v-else-if="column.key === 'usdt_balance_sun'">
-                {{
-                  (
-                    Number(record.usdt_balance_sun || 0) / 1_000_000
-                  ).toLocaleString()
-                }}
-                USDT
+                {{ formatTronBalance(record.usdt_balance_sun) }} USDT
               </template>
               <template v-else-if="column.key === 'enabled'">
                 <Tag :color="record.enabled ? 'success' : 'default'">

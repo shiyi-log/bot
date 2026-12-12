@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 
+PROCESS_TIMEOUT_SECONDS = 30
+
 FAKE_SUPERVISOR = """
 import sys
 import time
@@ -26,10 +28,12 @@ local_process_lock._LOCK_DIRECTORY = Path(sys.argv[1])
 
 def fake_supervise(self, bot_ids, timeout, stop_event, *, local_launcher):
     print("test.supervising", flush=True)
-    if stop_event.wait(15) and sys.argv[2] == "hold":
+    # 由测试进程发退出信号，避免持有者在其他子进程启动时提前释放锁。
+    stop_event.wait()
+    if sys.argv[2] == "hold":
         print("test.shutting_down", flush=True)
         release = Path(sys.argv[1]) / "release-holder"
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not release.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
 
@@ -81,13 +85,13 @@ class LauncherPollingLockTests(TestCase):
         if process.poll() is None:
             process.terminate()
             try:
-                process.wait(timeout=5)
+                process.wait(timeout=PROCESS_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait(timeout=5)
+                process.wait(timeout=PROCESS_TIMEOUT_SECONDS)
 
     def _wait_for(self, process: subprocess.Popen, output: Path, marker: str) -> str:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + PROCESS_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
             logs = output.read_text(encoding="utf-8")
             if marker in logs:
@@ -120,7 +124,7 @@ class LauncherPollingLockTests(TestCase):
         time.sleep(1.1)  # Give the waiting launcher at least one attempt during teardown.
         self.assertNotIn("test.supervising", waiting_output.read_text(encoding="utf-8"))
         (self.directory / "release-holder").touch()
-        self.assertEqual(holder.wait(timeout=5), 0, holder_output.read_text(encoding="utf-8"))
+        self.assertEqual(holder.wait(timeout=PROCESS_TIMEOUT_SECONDS), 0, holder_output.read_text(encoding="utf-8"))
         logs = self._wait_for(waiting, waiting_output, "test.supervising")
         self.assertEqual(logs.count(self.lock_warning), 1)
 

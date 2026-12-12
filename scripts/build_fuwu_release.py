@@ -28,6 +28,7 @@ SENSITIVE_NAME_RE = re.compile(r"(?:secrets?|credentials?|private[-_]key|id_rsa|
 PRIVATE_SUFFIXES = {".env", ".key", ".pem", ".p12", ".pfx", ".db", ".sqlite", ".sqlite3", ".session"}
 PRIVATE_DIRECTORIES = {"__pycache__", "node_modules", "logs", "media"}
 RUNTIME_ROOTS = {"botcore", "config"}
+RUNTIME_TEMPLATES = {"botcore/templates/admin/botcore/shoprechargerequest/review.html"}
 REQUIRED_FILES = {"manage.py", "pyproject.toml", "uv.lock", "README.md", "LICENSE", "frontend/LICENSE"}
 REQUIRED_MODULES = {"botcore/__init__.py", "botcore/migrations/__init__.py", "config/__init__.py", "config/settings.py"}
 DIST_SUFFIXES = {
@@ -84,7 +85,9 @@ def source_files(repository: Path, revision: str) -> dict[str, tuple[bytes, int]
         validate_path(path)
         if mode not in {"100644", "100755"} or kind != "blob":
             raise BuildError("Runtime sources cannot include symbolic links or special files.")
-        if path.as_posix() in REQUIRED_FILES or (path.parts[0] in RUNTIME_ROOTS and path.suffix == ".py"):
+        if path.as_posix() in REQUIRED_FILES | RUNTIME_TEMPLATES or (
+            path.parts[0] in RUNTIME_ROOTS and path.suffix == ".py"
+        ):
             files[path.as_posix()] = (git(repository, "cat-file", "blob", object_id), int(mode[-3:], 8))
     if (REQUIRED_FILES | REQUIRED_MODULES) - files.keys():
         raise BuildError("The commit is missing required Bot runtime files.")

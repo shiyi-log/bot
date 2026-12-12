@@ -33,6 +33,7 @@ MAX_MEMBERS = 4096
 CHUNK_BYTES = 1024 * 1024
 RELEASE_ROOT_FILES = {"manage.py", "pyproject.toml", "uv.lock", "README.md", "LICENSE"}
 PYTHON_ROOTS = {"botcore", "config"}
+RUNTIME_TEMPLATES = {"botcore/templates/admin/botcore/shoprechargerequest/review.html"}
 REQUIRED_FILES = RELEASE_ROOT_FILES | {
     "botcore/__init__.py",
     "botcore/migrations/__init__.py",
@@ -310,6 +311,8 @@ def _member_path(member: tarfile.TarInfo, version: str) -> tuple[str, ...]:
     if len(parts) == 1 and parts[0] in RELEASE_ROOT_FILES:
         return tuple(parts)
     if len(parts) > 1 and parts[0] in PYTHON_ROOTS and parts[-1].endswith(".py"):
+        return tuple(parts)
+    if "/".join(parts) in RUNTIME_TEMPLATES:
         return tuple(parts)
     if parts[0] == "frontend-dist" and (
         parts[1:] == ["LICENSE"] or Path(parts[-1]).suffix.lower() in FRONTEND_SUFFIXES

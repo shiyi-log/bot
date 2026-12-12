@@ -19,6 +19,8 @@ import { Alert, Button } from 'ant-design-vue';
 
 import { getBotDashboardSummaryApi } from '#/api/bot-dashboard';
 
+import { formatTronBalance } from '../format-tron-balance';
+
 const headingId = useId();
 const telegramHeadingId = useId();
 const tronHeadingId = useId();
@@ -80,18 +82,9 @@ const tronErrorShare = computed(() => {
   return summary.value.tron_errors / summary.value.active_tron_addresses;
 });
 
-const trxBalance = computed(() => {
-  const balanceSun = summary.value?.total_balance_sun;
-  if (balanceSun === undefined) return '—';
-  if (!Number.isSafeInteger(balanceSun)) return '超出显示精度';
-  const sun = Math.abs(balanceSun);
-  const sunPerTrx = 1_000_000;
-  const remainder = sun % sunPerTrx;
-  const fraction = String(remainder).padStart(6, '0').replace(/0+$/, '');
-  const sign = balanceSun < 0 ? '-' : '';
-  const whole = `${sign}${numberFormat.format((sun - remainder) / sunPerTrx)}`;
-  return fraction ? `${whole}.${fraction}` : whole;
-});
+const trxBalance = computed(() =>
+  formatTronBalance(summary.value?.total_balance_sun),
+);
 
 function formatCount(count: number | undefined) {
   return count === undefined ? '—' : numberFormat.format(count);

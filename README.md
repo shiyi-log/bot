@@ -255,6 +255,8 @@ Docker 部署及版本切换见 [在线升级与版本回退](docs/managed-deplo
 
 ## 验证
 
+离线回归、浏览器验收、数据恢复和对外发布门槛见 [全量测试计划](docs/test-plan.md)。
+
 ```bash
 uv run python manage.py test botcore.tests
 uv run python manage.py check
@@ -271,14 +273,15 @@ pnpm --filter @vben/web-antd build
 
 ## 持续集成
 
-`.github/workflows/ci.yml` 在向 `main` 推送、提交拉取请求或手动触发时运行两个独立任务，并使用 GitHub 托管的 `ubuntu-latest` Runner：
+`.github/workflows/ci.yml` 在向 `main` 推送、提交拉取请求或手动触发时使用 GitHub 托管的 `ubuntu-latest` Runner 运行三项检查。
 
-- Django：Python 3.12、`uv sync --locked`、`botcore.tests`、系统检查和迁移漂移检查。
-- Vben：仓库指定的 Node 22.22.0 和 pnpm 10.33.0、冻结锁文件安装、`@vben/web-antd` 类型检查、管理流程定向测试及生产构建。
+- Django SQLite 检查使用 Python 3.12，执行 `botcore.tests`、发行工具测试、托管部署测试、系统检查和迁移漂移检查。
+- Django MySQL 检查使用 MySQL 8.4，执行迁移、数据库系统检查和 `botcore.tests`。
+- Vben 检查使用仓库指定的 Node 22.22.0 和 pnpm 10.33.0，执行冻结锁文件安装、类型检查、管理流程和表单定向测试及生产构建。
 
 工作流只请求只读仓库权限，不注入业务密钥；Telegram Bot、Telegram 个人账号和 TRON 网络开关均显式关闭。CI 仅执行无真实凭据的离线逻辑与构建，不等于真实 Telegram、TRON、浏览器或生产验收。公开仓库的外部 PR 使用 GitHub 托管 Runner，避免不受信任代码接触长期复用的自托管主机。当前默认分支为 `main`。
 
-`.github/workflows/self-hosted-acceptance.yml` 仅允许在仓库 `main` 分支手动触发，要求标签为 `self-hosted`、`macOS`、`ARM64`、`repo-bot-acceptance` 的 Runner，并在单个作业中执行全部后端和前端检查。公开仓库验收使用一次性 ephemeral Runner，作业完成后自动注销；该工作流不接受 Pull Request 自动触发，也不加载业务密钥。
+`.github/workflows/self-hosted-acceptance.yml` 仅允许在仓库 `main` 分支手动触发，要求标签为 `self-hosted`、`macOS`、`ARM64`、`repo-bot-acceptance` 的 Runner。该作业覆盖 macOS 上的 SQLite 后端检查、Vben 定向测试、类型检查和构建。公开仓库验收使用一次性 ephemeral Runner，作业完成后自动注销。该工作流仅手动触发，业务网络开关保持关闭。
 
 Bot 正式版通过 GitHub Actions 打包，随后由 Fuwu 导入和托管。版本准备、制品校验和同步步骤见 [Fuwu 发行说明](docs/fuwu-release.md)。
 
