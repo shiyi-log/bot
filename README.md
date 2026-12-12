@@ -132,10 +132,30 @@ DATABASE_URL='' uv run --no-sync python manage.py dumpdata auth.Group --all --na
 DATABASE_URL='' uv run --no-sync python manage.py dumpdata --all --natural-foreign \
   --exclude contenttypes --exclude auth.permission --exclude auth.group --output "$transfer_dir/bot.json"
 uv run --no-sync python manage.py migrate
-uv run --no-sync python manage.py loaddata "$transfer_dir/groups.json" "$transfer_dir/bot.json"
+BOT_GROUPS_FIXTURE="$transfer_dir/groups.json" BOT_DATA_FIXTURE="$transfer_dir/bot.json" \
+  uv run --no-sync python manage.py shell <<'PY'
+import json
+import os
+from pathlib import Path
+
+from django.contrib.auth.models import Group
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import transaction
+
+groups_fixture = Path(os.environ["BOT_GROUPS_FIXTURE"])
+group_names = {row["fields"]["name"] for row in json.loads(groups_fixture.read_text(encoding="utf-8"))}
+with transaction.atomic():
+    group_names.update(Group.objects.values_list("name", flat=True))
+    call_command("loaddata", str(groups_fixture))
+    missing = group_names - set(Group.objects.values_list("name", flat=True))
+    if missing:
+        raise CommandError(f"MySQL 无法区分这些组名 {sorted(missing)!r}，请在 SQLite 副本中重命名后重新导出。")
+    call_command("loaddata", os.environ["BOT_DATA_FIXTURE"])
+PY
 ```
 
-组按名称与目标库预建的角色组合并，用户和业务记录保留原主键。核对组成员、角色、机器人、地址、订阅和原 Redis 游标后启动服务。确认备份可恢复后，按本地凭据文件的保管方式处理导出文件。
+组按名称与目标库预建的角色组合并，用户和业务记录保留原主键。遇到 MySQL 排序规则下等同的不同组名时，本次导入会回滚。核对组成员、角色、机器人、地址、订阅和原 Redis 游标后启动服务。确认备份可恢复后，按本地凭据文件的保管方式处理导出文件。
 
 ### Redis 存储与缓存
 
