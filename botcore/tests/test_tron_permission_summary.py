@@ -11,6 +11,16 @@ def signer(number: int, weight: int = 1) -> dict:
 
 
 class PermissionSummaryTests(SimpleTestCase):
+    def test_missing_signers_in_either_snapshot_do_not_imply_removal_or_addition(self):
+        complete = normalize_permission_state({"owner": {"threshold": 1, "keys": [signer(1)]}})
+        for role in ({"threshold": 2}, {"threshold": 2, "keys": []}):
+            partial = normalize_permission_state({"owner": role})
+            for previous, current, threshold in ((complete, partial, "1 → 2"), (partial, complete, "2 → 1")):
+                with self.subTest(role=role, threshold=threshold):
+                    self.assertCountEqual(permission_summary(previous, current), [
+                        ("所有者阈值", threshold), ("所有者", "签名信息不完整，无法比较签名人"),
+                    ])
+
     def test_owner_changes_distinguish_address_weight_and_threshold(self):
         before = normalize_permission_state({"owner": {"threshold": 1, "keys": [signer(1), signer(2)]}})
         after = normalize_permission_state({"owner": {"threshold": 2, "keys": [signer(1, 2), signer(3)]}})

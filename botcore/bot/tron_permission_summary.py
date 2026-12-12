@@ -55,6 +55,23 @@ def _roles(snapshot: object) -> dict[str, _Permission]:
     return roles
 
 
+def _signer_changes(label: str, old: _Permission | None, role: _Permission, first: bool) -> Iterator[tuple[str, str]]:
+    # 旧快照可能只保存阈值。名单一端缺失时，不能推断所有签名人都被移除或重新加入。
+    if old and bool(old.weights) != bool(role.weights):
+        yield label, "签名信息不完整，无法比较签名人"
+        return
+    weights = old.weights if old else {}
+    for address, weight in role.weights.items():
+        if address not in weights:
+            action = "签名地址" if first else "新增签名"
+            yield f"{label}{action}", f"{address}（权重 {weight}）"
+        elif weight != weights[address]:
+            yield f"{label}签名权重", f"{address}（{weights[address]} → {weight}）"
+    for address, weight in weights.items():
+        if address not in role.weights:
+            yield f"{label}移除签名", f"{address}（权重 {weight}）"
+
+
 def _changes(before: dict[str, _Permission], after: dict[str, _Permission]) -> Iterator[tuple[str, str]]:
     if not before:
         yield "上次权限", "暂无快照"
@@ -66,16 +83,7 @@ def _changes(before: dict[str, _Permission], after: dict[str, _Permission]) -> I
             yield label, f"新增，阈值 {role.threshold}"
         elif old.threshold != role.threshold:
             yield f"{label}阈值", f"{old.threshold} → {role.threshold}"
-        weights = old.weights if old else {}
-        for address, weight in role.weights.items():
-            if address not in weights:
-                action = "新增签名" if before else "签名地址"
-                yield f"{label}{action}", f"{address}（权重 {weight}）"
-            elif weight != weights[address]:
-                yield f"{label}签名权重", f"{address}（{weights[address]} → {weight}）"
-        for address, weight in weights.items():
-            if address not in role.weights:
-                yield f"{label}移除签名", f"{address}（权重 {weight}）"
+        yield from _signer_changes(label, old, role, first=not before)
         if old and old.operations != role.operations:
             yield label, "操作范围已变更"
         if old and old.name != role.name:
