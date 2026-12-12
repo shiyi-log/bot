@@ -53,6 +53,7 @@ class SnapshotValidationTests(TestCase):
             {"account": {"success": False, "data": [], "message": "private"}},
             {"transactions": {"error": "private", "data": []}},
             {"resources": {"Error": "private"}},
+            {"resources": {"assetNetUsed": [{"key": "1000001", "value": -1}]}},
         ):
             with self.subTest(endpoint=next(iter(error))):
                 baseline = self.store.get("resource_baselines", self.address.pk)
@@ -73,6 +74,21 @@ class SnapshotValidationTests(TestCase):
                 self.assertEqual(self.store.records("alerts"), [])
                 self.assertEqual(self.store.records("notifications"), [])
 
+    def test_asset_bandwidth_accepts_http_entries_and_legacy_maps(self):
+        for limits, used in (
+            ([{"key": "1000001", "value": "40"}], [{"key": "1000001", "value": 0}]),
+            ({"1000001": 40}, {"1000001": "0"}),
+        ):
+            with self.subTest(limits=limits):
+                resources = {**RESOURCES, "assetNetLimit": limits, "assetNetUsed": used}
+                self.assertEqual(self.poll(resources=resources)["updated"], 1)
+                self.assertEqual(self.address.resource_snapshot["asset_net_limit"], {"1000001": 40})
+                self.assertEqual(self.address.resource_snapshot["asset_net_used"], {"1000001": 0})
+                self.assertEqual(self.address.resource_snapshot["energy_available"], 160)
+        self.assertEqual(self.poll(resources={"assetNetUsed": [], "assetNetLimit": []})["updated"], 1)
+        self.assertEqual(self.address.resource_snapshot["asset_net_used"], {})
+        self.assertEqual(self.address.resource_snapshot["asset_net_limit"], {})
+
     def test_malformed_snapshot_fields_never_create_a_baseline(self):
         for overrides in (
             {"account": {}}, {"account": {"data": [None]}}, {"account": {"data": [{"balance": False}]}},
@@ -87,6 +103,11 @@ class SnapshotValidationTests(TestCase):
             {"transactions": {"data": [{"txID": 3}]}}, {"transactions": {"data": [{"txID": "x" * 129}]}},
             {"resources": []}, {"resources": {"EnergyUsed": "bad"}}, {"resources": {"NetLimit": -1}},
             {"resources": {"assetNetLimit": {"2": None}}}, {"resources": {"statusCode": 500}},
+            {"resources": {"assetNetUsed": [None]}},
+            {"resources": {"assetNetUsed": [{"key": "2"}]}},
+            {"resources": {"assetNetUsed": [{"key": "", "value": 1}]}},
+            {"resources": {"assetNetUsed": [{"key": "2", "value": False}]}},
+            {"resources": {"assetNetLimit": [{"key": "2", "value": 1}, {"key": "2", "value": 2}]}},
             {"resources": {"code": "SERVER_BUSY", "message": "busy"}},
         ):
             with self.subTest(overrides=overrides):

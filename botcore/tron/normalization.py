@@ -34,6 +34,17 @@ def normalize_tron_resource_state(payload: dict[str, Any], *, strict: bool = Fal
     tron_power_used = number(payload.get("tronPowerUsed", 0))
 
     def normalize_asset_map(value: Any) -> dict[str, int]:
+        # java-tron 的 HTTP 接口将资产映射序列化为键值对数组，部分节点直接返回对象。
+        if isinstance(value, list):
+            entries = {}
+            for row in value:
+                key = row.get("key") if isinstance(row, dict) else None
+                if not isinstance(key, str) or not key.strip() or "value" not in row or key in entries:
+                    if strict:
+                        raise ValueError("无效的 TRON 资产资源条目。")
+                    continue
+                entries[key] = row["value"]
+            value = entries
         if not isinstance(value, dict):
             if strict:
                 raise ValueError("无效的 TRON 资产资源数据。")
