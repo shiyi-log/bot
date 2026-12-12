@@ -32,8 +32,9 @@ from build_fuwu_release import (
 BASELINE = "0.9.9"
 INCOMPATIBLE = "0.8.1"
 CANDIDATE = "1.0.0"
-CORRUPT = "1.0.1"
-BROKEN = "1.0.2"
+COMPATIBLE = "1.0.1"
+CORRUPT = "1.0.2"
+BROKEN = "1.0.3"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -249,6 +250,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         "BOT_SECRET_KEY": secrets.token_urlsafe(48),
         "BOT_ALLOWED_HOSTS": "",
         "BOT_SMOKE_RECORD": RECORD,
+        "BOT_SMOKE_CANDIDATE": CANDIDATE,
         "BOT_SMOKE_CANDIDATE_INDEX_SHA256": "",
         "CONFIG_ENCRYPTION_KEY": secrets.token_urlsafe(48),
         "DJANGO_SUPERUSER_USERNAME": "smoke-admin",
@@ -282,15 +284,17 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         baseline = tagged_release(temporary, fixture, frontend_dist, BASELINE)
         incompatible = tagged_release(temporary, fixture, frontend_dist, INCOMPATIBLE)
         candidate = smoke_candidate(temporary, fixture, frontend_dist, env)
+        compatible = candidate_release(temporary, fixture, frontend_dist, COMPATIBLE)
         corrupt = candidate_release(temporary, fixture, frontend_dist, CORRUPT)
         broken = candidate_release(
             temporary, fixture, frontend_dist, BROKEN, broken_migration=True
         )
-        for release in (baseline, incompatible, candidate, corrupt, broken):
+        for release in (baseline, incompatible, candidate, compatible, corrupt, broken):
             print(f"本地制品 {release['version']} revision={release['revision']}", flush=True)
         corrupted_bundle = fixture / CORRUPT / f"bot-python-{CORRUPT}.tar.gz"
         corrupted_bundle.write_bytes(b"invalid fixture")
-        publish_index(fixture, [candidate, baseline, incompatible])
+        releases = [candidate, baseline, incompatible]
+        publish_index(fixture, releases)
         override = temporary / "fixture.json"
         override.write_text(
             json.dumps(
@@ -353,11 +357,12 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                     from django.urls import reverse
                     from botcore.commerce.models import ShopAccount
                     from botcore.commerce.recharges import ShopRechargeRequest
-                    from botcore.models import TelegramBot, TelegramUser, TronTransferEvent
+                    from botcore.models import TelegramBot, TelegramBotUser, TelegramUser, TronTransferEvent
                     from botcore.tron.addresses import hex_to_address
 
                     bot = TelegramBot.objects.create(name={RECORD!r}, enabled=False, telegram_id=10001)
                     user = TelegramUser.objects.create(telegram_id=20002)
+                    TelegramBotUser.objects.create(bot=bot, user=user, message_count=8)
                     account = ShopAccount.objects.create(bot=bot, telegram_bot_id=10001, user=user)
                     tx_id = "ab" * 32
                     address = hex_to_address("41" + "00" * 19 + "01")
@@ -377,23 +382,40 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 "node",
                 str(Path(__file__).with_name("docker_smoke_browser.mjs")),
                 base,
-                BASELINE,
             ]
-            run([*browser, CANDIDATE, "switch"], timeout=240)
-            run([*browser, INCOMPATIBLE, "incompatible"], timeout=240)
-            publish_index(fixture, [corrupt, candidate, baseline, incompatible])
-            run([*browser, CORRUPT, "corrupt"], timeout=240)
-            publish_index(fixture, [broken, candidate, baseline, incompatible])
-            run([*browser, BROKEN, "migration"], timeout=240)
+            run([*browser, BASELINE, CANDIDATE, "upgrade"], timeout=240)
+            run([*shell, textwrap.dedent("""\
+                from botcore.models import TelegramBotUser, TelegramUser
+
+                old = TelegramBotUser.objects.get(user__telegram_id=20002)
+                assert old.private_seen and old.message_count == 8
+                user = TelegramUser.objects.create(telegram_id=20003)
+                new = TelegramBotUser.objects.create(bot=old.bot, user=user)
+                assert not new.private_seen
+            """)])
+            # 旧标签只包含 0025，兼容回退必须在两个包含 0026 的制品间进行。
+            releases.insert(0, compatible)
+            publish_index(fixture, releases)
+            run([*browser, CANDIDATE, COMPATIBLE, "switch"], timeout=240)
+            for target in (BASELINE, INCOMPATIBLE):
+                run([*browser, CANDIDATE, target, "incompatible"], timeout=240)
+            publish_index(fixture, [corrupt, *releases])
+            run([*browser, CANDIDATE, CORRUPT, "corrupt"], timeout=240)
+            publish_index(fixture, [broken, *releases])
+            run([*browser, CANDIDATE, BROKEN, "migration"], timeout=240)
             run([*shell, textwrap.dedent(f"""\
                 from botcore.commerce.models import ShopLedgerEntry
                 from botcore.commerce.recharges import ShopRechargeRequest
+                from botcore.models import TelegramBotUser
 
                 recharge = ShopRechargeRequest.objects.get()
                 assert recharge.status == ShopRechargeRequest.Status.CREDITED
                 assert recharge.account.trx_balance_sun == {RECEIPT_AMOUNT_SUN}
                 assert ShopLedgerEntry.objects.count() == 1
-                print("审核入账在回退和故障恢复后仍只保留一笔。")
+                old = TelegramBotUser.objects.get(user__telegram_id=20002)
+                assert old.private_seen and old.message_count == 8
+                assert not TelegramBotUser.objects.get(user__telegram_id=20003).private_seen
+                print("回退和故障恢复后，新旧用户首次私聊标记保留，审核入账仍只保留一笔。")
             """)])
         except (OSError, RuntimeError, subprocess.SubprocessError):
             run([*compose, "logs", "--tail", "100", "bot"], check=False)
