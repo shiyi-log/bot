@@ -70,9 +70,11 @@ is_loopback_host() {
   ((second <= 255 && third <= 255 && fourth <= 255))
 }
 
-# Django and HTTP URLs use brackets for IPv6. Vite expects a bare listen address.
+# Django 和 HTTP 地址中的 IPv6 需要方括号，Vite 监听参数使用裸地址。
 if [[ "${BACKEND_HOST}" == "::1" ]]; then BACKEND_HOST='[::1]'; fi
 if [[ "${FRONTEND_HOST}" == '[::1]' ]]; then FRONTEND_HOST='::1'; fi
+frontend_url_host="${FRONTEND_HOST}"
+if [[ "${frontend_url_host}" == "::1" ]]; then frontend_url_host='[::1]'; fi
 
 if ! valid_port "${PREFERRED_BACKEND_PORT}" || ! valid_port "${PREFERRED_FRONTEND_PORT}"; then
   runtime_log ERROR launcher.invalid_port 'BACKEND_PORT 和 FRONTEND_PORT 必须在允许的范围内。' \
@@ -138,11 +140,15 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 LOOPBACK_WEB=0
+loopback_hosts=""
 if is_loopback_host "${BACKEND_HOST}" && is_loopback_host "${FRONTEND_HOST}"; then
   LOOPBACK_WEB=1
+  # Vite 代理保留前端 Host，Django 还需要接受直接访问的后端地址。
+  loopback_hosts="${BACKEND_HOST},${frontend_url_host}"
 fi
 # 已保存的连接由下次整组启动读取，避免 Django 单独重载后与后台任务使用不同的连接。
-BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" --noreload &
+BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" BOT_DEV_LOOPBACK_HOSTS="${loopback_hosts}" \
+  "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" --noreload &
 pids+=("$!")
 services+=(Django)
 runtime_log INFO launcher.backend_starting 'Django 后端地址。' "port=${BACKEND_PORT}" \
@@ -162,8 +168,6 @@ esac
 ) &
 pids+=("$!")
 services+=(Vite)
-frontend_url_host="${FRONTEND_HOST}"
-if [[ "${frontend_url_host}" == "::1" ]]; then frontend_url_host='[::1]'; fi
 runtime_log INFO launcher.frontend_starting 'Vite 前端地址。' "port=${FRONTEND_PORT}" \
   "$(printf 'url=%q' "http://${frontend_url_host}:${FRONTEND_PORT}/")"
 debug_log launcher.child_started 'Vite 进程已创建。' 'service=Vite' "pid=${pids[1]}" \

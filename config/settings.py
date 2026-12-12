@@ -1,5 +1,6 @@
 import os
 from hashlib import sha256
+from ipaddress import ip_address
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -44,6 +45,14 @@ if not DEBUG and not CONFIG_ENCRYPTION_KEY.strip():
     raise ImproperlyConfigured("DEBUG=0 时必须设置 CONFIG_ENCRYPTION_KEY。")
 
 ALLOWED_HOSTS = [value.strip() for value in os.getenv("ALLOWED_HOSTS", "127.0.0.1,localhost").split(",") if value.strip()]
+if BOT_LOCAL_SUPPORT_SETTINGS and DJANGO_ENV != "production":
+    for _host in os.getenv("BOT_DEV_LOOPBACK_HOSTS", "").split(","):
+        try:
+            _address = ip_address(_host.strip("[]"))
+        except ValueError:
+            continue
+        if _address.is_loopback and _host not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(_host)
 
 INSTALLED_APPS = [
     "botcore.backoffice_admin.BackofficeAdminConfig",
