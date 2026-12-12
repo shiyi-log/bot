@@ -26,6 +26,11 @@ if DEBUG and DJANGO_ENV == "production":
     raise ImproperlyConfigured("DJANGO_ENV=production 时必须关闭 DEBUG。")
 BOT_LOCAL_SUPPORT_SETTINGS = os.getenv("BOT_LOCAL_SUPPORT_SETTINGS") == "1"
 BOT_BACKOFFICE_REQUIRE_AUTH = DJANGO_ENV == "production" or os.getenv("BOT_BACKOFFICE_REQUIRE_AUTH") == "1"
+_deploy_root = os.getenv("BOT_DEPLOY_ROOT")
+_login_limit_dir = Path(_deploy_root) / "data" if _deploy_root else BASE_DIR
+BOT_LOGIN_RATE_LIMIT_PATH = Path(
+    os.getenv("BOT_LOGIN_RATE_LIMIT_PATH") or _login_limit_dir / ".bot-login-attempts.sqlite3"
+)
 SESSION_COOKIE_SECURE = DJANGO_ENV == "production"
 CSRF_COOKIE_SECURE = DJANGO_ENV == "production"
 CSRF_TRUSTED_ORIGINS = [
@@ -57,6 +62,7 @@ MIDDLEWARE = [
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
+    "botcore.api.login_rate_limit.LoginRateLimitMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",

@@ -31,6 +31,12 @@ TRON 私聊通知由 `deliver_tron_notifications` 发送。使用包含新版监
 
 私聊客服和地址实时查询由 `process_private_messages` 处理。包含该进程接线的镜像会在启用 Telegram 网络且发行版提供命令时启动它。地址实时查询同时使用 TRON 网络开关。客服管理员在 Vben 的机器人管理中配置，使用 Django 超级管理员会话。
 
+## 后台登录限流
+
+正式模式下，Vben、Django Admin、私聊客服和托管版本管理的密码登录共用每分钟限额。每个账号 12 次，每个直接连接来源 30 次，每个实例 120 次。通过 CSRF 校验的登录请求先占用额度，再进行密码校验。超额时返回 `429` 和 `Retry-After`。来源以服务端的直接连接地址为准，经同一反代到达的请求共用该地址的限额。
+
+所有工作进程在同一专用 SQLite 文件里原子更新计数。文件权限为 `0600`，只记录摘要和短期计数，独立于业务数据库迁移和版本回退。托管容器默认使用 `/var/lib/bot/data/.bot-login-attempts.sqlite3`。独立部署默认使用项目目录中的同名文件，可用 `BOT_LOGIN_RATE_LIMIT_PATH` 指向服务账号可写的本地路径。多主机部署在共同的入口配置登录限流。计数文件不可用时，新密码登录返回 `503`，已有会话和注销仍可用。
+
 ## 首次切换 TRON 持久存储
 
 1. 在 Compose 的 `.env` 中设置容器可访问的 `TRON_REDIS_URL` 和该实例专用的 `TRON_REDIS_PREFIX`。使用有备份和持久卷的 Redis，启用磁盘持久化并配置 `noeviction`。同一 Redis 服务上的各托管实例需要不同的前缀。省略 `TRON_REDIS_URL` 会使用 `REDIS_URL`，该服务也需满足持久化要求。 [Redis 存储契约](backend-api.md#tron-redis-storage)

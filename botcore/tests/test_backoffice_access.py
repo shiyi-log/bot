@@ -1,3 +1,5 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -52,6 +54,8 @@ class BackofficeAccessTests(TestCase):
         cls.address = TronAddress.objects.create(address=_ADDRESS, label="初始地址")
 
     def setUp(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(override_settings(BOT_LOGIN_RATE_LIMIT_PATH=directory / "login-throttle.sqlite3"))
         self.client = APIClient(HTTP_HOST="127.0.0.1")
         self.session_url = reverse("backoffice-session")
         self.bot_url = reverse("telegram-bot-detail", args=[self.bot.pk])

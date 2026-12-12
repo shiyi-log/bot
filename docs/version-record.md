@@ -6,6 +6,8 @@
 
 正式发布需通过同一候选提交的离线回归、制品与托管验证，以及真实 Telegram Bot、Telethon 和 TRONGrid 命令入口联调。真实 Telegram 测试 Bot 和账号、使用专用 Key 的 TRONGrid 命令入口尚待验收。升级前备份 SQL 和 Redis。使用托管部署时重建镜像；回退至 v0.9.9 前先隔离公网入口。 [全量测试计划](test-plan.md) · [托管部署](managed-deployment.md#执行升级或回退)
 
+发布审查后补齐四个后台密码登录入口的共享限流。限额在独立 SQLite 文件中跨工作进程生效，保留 Django 会话认证和业务迁移图。v1.0.0 的真实联调豁免仅适用于本次发行，审批记录在发布 PR。 [后台登录限流](managed-deployment.md#后台登录限流)
+
 ## 未发布 — 正式后台四角色与隔离预发布
 
 正式后台以 Django 同源会话和 CSRF 执行超管、运营、只读、商城审核的权限矩阵。Vben 的菜单、页面和动作由服务端能力决定。运营写入同时校验方法和字段，商城审核员通过专用入口操作现有人工审核流程。Django 角色组在迁移后幂等创建，迁移图仍止于 `0025`。 [权限矩阵](access-control-matrix.md) · [接口契约](backend-api.md#backoffice-session-and-permissions)
