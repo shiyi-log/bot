@@ -78,19 +78,22 @@ def check_address(
     try:
         snapshot = provider.get_snapshot(monitored.address)
     except Exception as exc:
-        _record_snapshot_error(monitored, checked_at, exc, require_enabled=require_enabled)
-        raise TronSnapshotFetchError(rate_limited=isinstance(exc, TronRateLimited)) from None
+        rate_limited = isinstance(exc, TronRateLimited)
+        # 批量轮询被共享限流中断时不改地址状态和排队次序。手动检查仍记录节点错误。
+        if not (require_enabled and rate_limited):
+            _record_snapshot_error(monitored, checked_at, exc, require_enabled=require_enabled)
+        raise TronSnapshotFetchError(rate_limited=rate_limited) from None
     return apply_snapshot(monitored, snapshot, checked_at=checked_at, require_enabled=require_enabled, store=store)
 
 
 def poll_enabled_addresses(
     provider: TronProvider, *, should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
-    """优先建立资源基线，再按上次成功采样时间从早到晚轮询。"""
-    # 失败也会更新 last_checked_at，不能用它判断哪个地址最久没有成功采样。
+    """先检查从未尝试过的地址，再按上次检查时间从早到晚轮询。"""
+    # 普通错误也算一次检查，否则反复失败的地址可能耗尽每轮配额。
     monitored_addresses = list(
         eligible_addresses()
-        .order_by(F("resource_sampled_at").asc(nulls_first=True), "pk")
+        .order_by(F("last_checked_at").asc(nulls_first=True), "pk")
         .only("address", "monitoring_generation")
     )
     result = {"checked": 0, "updated": 0, "errors": 0}

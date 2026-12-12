@@ -120,11 +120,56 @@ class SnapshotValidationTests(TestCase):
                 addresses[2].refresh_from_db()
                 self.assertIsNone(addresses[2].last_checked_at)
                 self.assertEqual(addresses[2].status, TronAddress.Status.PENDING)
+        # 最后一轮轮到 addresses[0] 时已限流，第四轮的检查记录和基线应完整保留。
+        self.address.refresh_from_db()
+        self.assertEqual(self.address.status, TronAddress.Status.OK)
+        self.assertEqual(self.address.last_checked_at, start + timedelta(seconds=4))
+        self.assertEqual(self.address.resource_sampled_at, self.address.last_checked_at)
+        self.assertEqual(self.store.get("resource_baselines", self.address.pk)["value"], {"energy_available": 13})
         self.assertEqual(len(self.store.records("resource_baselines")), 3)
         self.assertCountEqual(
             [notice["subscription_id"] for notice in self.store.records("notifications")],
             TronSubscription.objects.values_list("pk", flat=True),
         )
+
+    def test_bad_snapshots_and_shared_limits_cannot_starve_other_addresses(self):
+        addresses = [
+            self.address,
+            TronAddress.objects.create(address=DEFAULT_USDT_CONTRACT),
+            TronAddress.objects.create(address=hex_to_address("41" + "02" * 20)),
+        ]
+        start = timezone.now()
+        first_requests = []
+
+        # 第一份响应可能无效，第二份总是限流。坏地址要重试，健康地址也要继续采样。
+        def fetch(address):
+            requests.append(address)
+            if len(requests) > 1:
+                raise TronRateLimited(1)
+            if address == self.address.address:
+                raise ValueError("invalid snapshot")
+            return TronSnapshot(balance_sun=0, resource_state={"energy_available": 10 + offset})
+
+        for offset in range(6):
+            requests = []
+            with (
+                patch("django.utils.timezone.now", return_value=start + timedelta(seconds=offset + 1)),
+                patch.object(self.provider, "get_snapshot", side_effect=fetch),
+            ):
+                result = poll_enabled_addresses(self.provider)
+            self.assertEqual(result["checked"], 2)
+            first_requests.append(requests[0])
+        self.assertEqual(first_requests, [address.address for address in addresses] * 2)
+        self.address.refresh_from_db()
+        self.assertEqual(self.address.last_checked_at, start + timedelta(seconds=4))
+        self.assertEqual(self.address.status, TronAddress.Status.ERROR)
+        self.assertIsNone(self.store.get("resource_baselines", self.address.pk))
+        for address in addresses[1:]:
+            address.refresh_from_db()
+            self.assertEqual(address.status, TronAddress.Status.OK)
+            self.assertEqual(address.resource_sampled_at, address.last_checked_at)
+        self.assertEqual(len(self.store.records("resource_baselines")), 2)
+        self.assertEqual(len(self.store.records("alerts")), 2)
 
     def test_shared_cooldown_skips_unrequested_addresses_and_resumes_after_expiry(self):
         other = TronAddress.objects.create(address=DEFAULT_USDT_CONTRACT)
@@ -135,6 +180,9 @@ class SnapshotValidationTests(TestCase):
             self.assertEqual(poll_enabled_addresses(self.provider), {"checked": 1, "updated": 0, "errors": 1})
             self.assertEqual(poll_enabled_addresses(self.provider), {"checked": 0, "updated": 0, "errors": 0})
             fetch.assert_called_once()
+        self.address.refresh_from_db()
+        self.assertIsNone(self.address.last_checked_at)
+        self.assertEqual(self.address.status, TronAddress.Status.PENDING)
         other.refresh_from_db()
         self.assertIsNone(other.last_checked_at)
         self.assertEqual(other.status, TronAddress.Status.PENDING)
@@ -250,6 +298,9 @@ class MonitorCommandTests(TestCase):
             response = self.client.post(f"/api/tron/addresses/{self.address.pk}/check/")
             self.assertEqual(response.status_code, 502)
             self.assertEqual(response.json()["detail"], "TRON address check failed.")
+            self.address.refresh_from_db()
+            self.assertIsNotNone(self.address.last_checked_at)
+            self.assertEqual(self.address.status, TronAddress.Status.ERROR)
             call_command("monitor_tron", "--once", stdout=StringIO(), stderr=stderr)
         self.assertEqual(fetch.call_count, 2)
         self.assertIn("部分 TRON 地址检查失败", stderr.getvalue())
