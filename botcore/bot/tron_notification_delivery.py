@@ -19,6 +19,7 @@ from botcore.bot.transport import (
     TelegramRateLimited,
     TelegramReplyRejected,
 )
+from botcore.bot.tron_transfer_message import notification_message
 from botcore.models import TelegramBot, TronNotification, TronSubscription
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, runtime_error_fields
 from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
@@ -39,7 +40,10 @@ REQUEST_ERRORS = (HTTPException, OSError, RuntimeError, ValueError)
 class NotificationTransport(Protocol):
     def get_me(self) -> TelegramBotIdentity: ...
 
-    def send_message(self, chat_id: int, text: str) -> None: ...
+    def send_message(
+        self, chat_id: int, text: str, *, reply_markup: dict[str, Any] | None = None,
+        entities: list[dict[str, Any]] | None = None,
+    ) -> None: ...
 
 
 def _telegram_transport(token: str) -> NotificationTransport:
@@ -77,6 +81,7 @@ class _Lease:
 class _ReadyNotice:
     record: dict[str, Any]
     subscription: TronSubscription
+    event: dict[str, Any] | None = None
 
 
 def _bot_retry_at(txn: TronRedisTransaction, bot: TelegramBot) -> datetime | None:
@@ -310,19 +315,20 @@ class TronNotificationDelivery:
                 return None, "cancelled"
             if stopping():
                 return None, "skipped"
+            event = None
+            if current["kind"] == TronNotification.Kind.TRANSFER and "daily_totals" in current:
+                event = txn.get("events", current["source_id"])
             # 发送前记录尝试次数，避免进程崩溃后无限重试结果未知的请求。
             lease.save(txn, current, lease_until=(now + LEASE_DURATION).isoformat(), attempts=current["attempts"] + 1)
-            return renewed, ""
+            return _ReadyNotice(current, cfg, event), ""
 
         reserved, outcome = store.atomic(reserve)
         if reserved is None:
             return outcome
         record, subscription = reserved.record, reserved.subscription
-        text = record["text"]
-        if subscription.remark:
-            text = f"{text}\n地址备注：{subscription.remark}"
+        text, options = notification_message(record, subscription, reserved.event)
         try:
-            transport.send_message(subscription.user.telegram_id, text)
+            transport.send_message(subscription.user.telegram_id, text, **options)
         except REQUEST_ERRORS as error:
             outcome = store.atomic(lambda txn: _handle_failure(
                 txn, lease, error, bot_id=subscription.bot_id, attempts_before_request=record["attempts"],

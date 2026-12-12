@@ -22,8 +22,16 @@ from botcore.bot.transport import (
 from botcore.bot.tron_notification_delivery import BATCH_SIZE, TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import TelegramBot, TelegramUser, TronAddress, TronNotification, TronSubscription
+from botcore.tests.test_tron_notification_events import (
+    SENDER_HEX,
+    FakeTransferBlockProvider,
+    native_transfer,
+    usdt_transfer,
+)
 from botcore.tests.tron_store_fake import MemoryTronStore
+from botcore.tron.addresses import hex_to_address
 from botcore.tron.redis_store import TronRedisDiagnostic, TronRedisUnavailable
+from botcore.tron.scanner import scan_blocks
 
 
 class TronNotificationDeliveryTests(TransactionTestCase):
@@ -78,6 +86,78 @@ class TronNotificationDeliveryTests(TransactionTestCase):
 
     def deliver(self):
         return self.delivery.deliver_batch(stopping=lambda: False)
+
+    def test_outgoing_message_shows_signed_amount_and_event_totals_across_retries(self):
+        self.now = datetime.fromisoformat("2026-12-13T00:21:18+08:00")
+        observed_at = self.now - timedelta(seconds=1)
+        TronSubscription.objects.filter(pk=self.subscription.pk).update(
+            transfer_started_at=self.now - timedelta(minutes=1),
+        )
+        TronAddress.objects.filter(pk=self.address.pk).update(
+            address=hex_to_address(SENDER_HEX), label="后台专用", status=TronAddress.Status.OK,
+            balance_sun=112_247_122, usdt_balance_sun=637_054_290, last_checked_at=observed_at,
+        )
+        first = {**usdt_transfer(amount=100_000_000), "txID": "ab" * 32}
+        block = FakeTransferBlockProvider(first, observed_at)
+        block.block["transactions"].append({**usdt_transfer(), "txID": "cd" * 32})
+        scan_blocks(block, store=self.store)
+        self.transport.send_message.side_effect = [TimeoutError(), None, None]
+        self.assertEqual(self.deliver()["retried"], 1)
+        first_attempt, second = self.transport.send_message.call_args_list
+        text = first_attempt.args[1]
+        self.assertTrue(text.startswith("🔴 支出 USDT 提醒    -100 USDT\n\n地址备注：未设置\n\n"))
+        self.assertNotIn("后台专用", text)
+        self.assertIn(
+            "交易时间：2026-12-13 00:21:17\n交易金额：-100 USDT\n"
+            "USDT余额：637.05429 USDT\nTRX余额：112.247122 TRX\n"
+            "余额快照：2026-12-13 00:21:17\n转账消耗：见交易详情\n\n"
+            "今日收入：0 USDT\n今日支出：100 USDT\n今日净额：-100 USDT", text,
+        )
+        self.assertIn("今日支出：101 USDT", second.args[1])
+
+        self.now += timedelta(days=1)
+        TronSubscription.objects.filter(pk=self.subscription.pk).update(remark="新备注")
+        TronAddress.objects.filter(pk=self.address.pk).update(status=TronAddress.Status.ERROR)
+        self.assertEqual(self.deliver()["sent"], 1)
+        retry = self.transport.send_message.call_args
+        self.assertIn("地址备注：新备注", retry.args[1])
+        self.assertIn("当日支出：100 USDT", retry.args[1])
+        self.assertIn("USDT余额：暂无快照\nTRX余额：暂无快照", retry.args[1])
+        self.assertNotIn("余额快照：", retry.args[1])
+        self.assertEqual(retry.kwargs["reply_markup"], first_attempt.kwargs["reply_markup"])
+
+    def test_self_transfer_with_nonstandard_id_has_no_link_or_signed_income(self):
+        TronAddress.objects.filter(pk=self.address.pk).update(address=hex_to_address(SENDER_HEX))
+        block = FakeTransferBlockProvider(native_transfer(SENDER_HEX, amount=1_000_001), self.now)
+        scan_blocks(block, store=self.store)
+        self.assertEqual(self.deliver()["sent"], 1)
+        message = self.transport.send_message.call_args
+        self.assertIn("🔄 自转账 TRX 提醒    1.000001 TRX", message.args[1])
+        self.assertIn("交易哈希：native-transfer", message.args[1])
+        self.assertIn("今日收入：0 TRX\n今日支出：0 TRX\n今日净额：0 TRX", message.args[1])
+        self.assertNotIn("reply_markup", message.kwargs)
+
+    def test_missing_or_mismatched_transfer_data_falls_back_without_blocking_the_batch(self):
+        TronSubscription.objects.filter(pk=self.subscription.pk).update(remark="最新备注")
+        TronAddress.objects.filter(pk=self.address.pk).update(address=hex_to_address(SENDER_HEX))
+        block = FakeTransferBlockProvider({**native_transfer(), "txID": "ab" * 32}, self.now)
+        block.block["transactions"].extend(
+            {**native_transfer(), "txID": f"{number:064x}"} for number in range(2, 5)
+        )
+        scan_blocks(block, store=self.store)
+
+        def change(txn):
+            txn.put("events", 1, {})
+            txn.put("events", 2, {**txn.get("events", 2), "from_address": self.address.address})
+            txn.put("notifications", 3, {**txn.get("notifications", 3), "daily_totals": {"income_sun": False}})
+
+        self.store.atomic(change)
+        self.assertEqual(self.deliver()["sent"], 4)
+        calls = self.transport.send_message.call_args_list
+        for index, sent in enumerate(calls[:3], start=1):
+            self.assertEqual(sent.args[1], self.notice(index)["text"] + "\n地址备注：最新备注")
+            self.assertEqual(sent.kwargs, {})
+        self.assertIn("🔴 支出 TRX 提醒", calls[-1].args[1])
 
     def test_only_one_verified_profile_per_batch_and_no_repeat_after_success(self):
         first = self.enqueue()

@@ -8,6 +8,7 @@ from django.db import connection
 from django.utils import timezone
 
 from botcore.models import TronAlert, TronNotification, TronSubscription, TronTransferEvent
+from botcore.tron.redis_store import TronRedisTransaction, TronRedisUnavailable
 
 
 def _notice(
@@ -49,41 +50,79 @@ def load_transfer_subscriptions(address_ids: list[int]) -> dict[str, list[TronSu
     return subscriptions_by_address
 
 
+def transfer_direction(address: str, sender: str, recipient: str) -> str:
+    if sender == recipient:
+        return "自转账"
+    return "收入" if address == recipient else "支出"
+
+
+def valid_daily_totals(totals: object) -> bool:
+    return isinstance(totals, dict) and all(
+        type(totals.get(field)) is int and totals[field] >= 0 for field in ("income_sun", "expense_sun")
+    )
+
+
+def _record_daily_totals(
+    transaction: TronRedisTransaction, subscription: TronSubscription, event: TronTransferEvent, direction: str,
+) -> dict[str, int]:
+    """同一订阅每个币种只保留最近一个监测日，转账去重后与游标一并提交。"""
+    key = f"{subscription.pk}:{event.currency}"
+    period = {
+        "day": timezone.localdate(event.block_timestamp).isoformat(),
+        "started_at": subscription.transfer_started_at.isoformat(),
+        "contract": event.contract_address,
+    }
+    previous = transaction.get("transfer_daily", key)
+    if previous is not None and (
+        not isinstance(previous.get("period"), dict) or not valid_daily_totals(previous.get("totals"))
+    ):
+        raise TronRedisUnavailable("TRON 转账日统计记录格式无效。")
+    if previous and previous["period"] == period:
+        totals = previous["totals"]
+    else:
+        totals = {"income_sun": 0, "expense_sun": 0}
+    if direction != "自转账":
+        field = "income_sun" if direction == "收入" else "expense_sun"
+        totals[field] += event.amount_sun
+        transaction.put("transfer_daily", key, {"period": period, "totals": totals})
+    return totals
+
+
 def build_transfer_notifications(
-    event: TronTransferEvent, subscriptions_by_address: Mapping[str, Iterable[TronSubscription]],
+    transaction: TronRedisTransaction, event: TronTransferEvent,
+    subscriptions_by_address: Mapping[str, Iterable[TronSubscription]],
 ) -> list[dict]:
-    """构造将与转账事件一起提交的提醒。"""
+    """仅对新入库的转账累计收支，再按订阅方向和阈值生成提醒。"""
     if event.block_timestamp is None:
         return []
 
     threshold_field = "usdt_threshold_sun" if event.currency == "USDT" else "trx_threshold_sun"
     subscriptions = list(subscriptions_by_address.get(event.to_address, ()))
     if event.from_address != event.to_address:
-        subscriptions.extend(
-            subscription for subscription in subscriptions_by_address.get(event.from_address, ())
-            if not subscription.incoming_only
-        )
+        subscriptions.extend(subscriptions_by_address.get(event.from_address, ()))
     amount = Decimal(event.amount_sun).scaleb(-6).normalize()
     formatted_time = timezone.localtime(event.block_timestamp).strftime("%Y-%m-%d %H:%M:%S %z")
     notifications = []
     for subscription in subscriptions:
+        if subscription.transfer_started_at is None or subscription.transfer_started_at >= event.block_timestamp:
+            continue
+        address = subscription.address.address
+        direction = transfer_direction(address, event.from_address, event.to_address)
+        totals = _record_daily_totals(transaction, subscription, event, direction)
         if (
-            subscription.transfer_started_at is None or subscription.transfer_started_at >= event.block_timestamp
+            (subscription.incoming_only and direction == "支出")
             or getattr(subscription, threshold_field) > event.amount_sun
         ):
             continue
-        address = subscription.address.address
-        if event.from_address == event.to_address:
-            direction = "自转账"
-        else:
-            direction = "收入" if address == event.to_address else "支出"
-        notifications.append(_notice(
+        # 保留旧版投递进程可直接发送的纯文本。私有备注和余额只在投递时读取。
+        notice = _notice(
             subscription.pk, TronNotification.Kind.TRANSFER, event.pk, event.block_timestamp, (
                 f"TRON 转账提醒\n{direction} {amount:f} {event.currency}\n"
                 f"监听地址：{address}\n付款地址：{event.from_address}\n收款地址：{event.to_address}\n"
                 f"区块时间：{formatted_time}\n交易哈希：{event.tx_id}"
             ),
-        ))
+        )
+        notifications.append({**notice, "daily_totals": totals})
     return notifications
 
 

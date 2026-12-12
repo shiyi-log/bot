@@ -298,7 +298,7 @@ def _write_scanned_block(
             event_ids.append(event_id)
             txn.put("events_by_tx", tx_id, {"event_ids": event_ids})
         if monitored_transfer:
-            notices = build_transfer_notifications(TronTransferEvent(id=event_id, **event), subscriptions)
+            notices = build_transfer_notifications(txn, TronTransferEvent(id=event_id, **event), subscriptions)
             notifications += queue_notifications(txn, notices)
 
     created_alerts = 0

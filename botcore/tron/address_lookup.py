@@ -141,7 +141,8 @@ def _frozen_trx(account: dict[str, Any]) -> int:
     return stake_v2 + stake_v1_bandwidth + (_unsigned_integer(stake_v1_energy.get("frozen_balance")) or 0)
 
 
-def _text_length(text: str) -> int:
+def telegram_text_length(text: str) -> int:
+    """Telegram 实体的起点与长度均按 UTF-16 代码单元计算。"""
     return len(text.encode("utf-16-le")) // 2
 
 
@@ -153,13 +154,13 @@ def _permission_section(title: str, permission: dict[str, Any], budget: int) -> 
     title = f"{title} · {name}" if name else title
     lines = [f"{title}（阈值 {threshold}）"]
     keys = permission["keys"]
-    used = _text_length(lines[0])
-    omitted_budget = _text_length(f"\n另有 {len(keys)} 个密钥未显示")
+    used = telegram_text_length(lines[0])
+    omitted_budget = telegram_text_length(f"\n另有 {len(keys)} 个密钥未显示")
     for index, key in enumerate(keys):
         address = _canonical_address(key["address"]) or "未知地址"
         weight = _unsigned_integer(key["weight"]) or 0
         line = f"{address}（权重 {weight}）"
-        line_size = _text_length(line) + 1
+        line_size = telegram_text_length(line) + 1
         remaining_budget = omitted_budget if index + 1 < len(keys) else 0
         if used + line_size + remaining_budget > budget:
             lines.append(f"另有 {len(keys) - index} 个密钥未显示")
@@ -227,7 +228,7 @@ def _format_reply(address: str, contract: str, details: TronAddressDetails) -> A
     history_text = "\n".join(history)
     permissions = normalize_account_permission_state(account)
     active_permissions = permissions.get("active_permissions") or []
-    budget = (TELEGRAM_TEXT_LIMIT - _text_length(overview) - _text_length(history_text) - 6) // 2
+    budget = (TELEGRAM_TEXT_LIMIT - telegram_text_length(overview) - telegram_text_length(history_text) - 6) // 2
     owner_text = _permission_section("拥有者权限 (Owner)", permissions.get("owner_permission") or {}, budget)
     active_text = _permission_section("活跃权限 (Active)", active_permissions[0] if active_permissions else {}, budget)
     return {
