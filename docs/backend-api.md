@@ -2,7 +2,17 @@
 
 Base path: `/api/`. JSON is used for request and response bodies. The router, domain views, serializers and pagination live in `botcore/api/`.
 
-This starter currently uses DRF's `AllowAny` permission so a newly generated Vben frontend can be integrated immediately. A production deployment must replace it with the project's authentication and authorization policy.
+Telegram IDs in bot, account, user, group, and member responses use JSON integers within the JavaScript safe integer range. IDs outside `[-9007199254740991, 9007199254740991]` are formatted as decimal strings. This also applies to `group_telegram_id` and `telegram_user_id`. Database record IDs and foreign-key IDs are unaffected. The bot write API accepts an integer or a decimal string for `telegram_id` and stores a signed 64-bit integer. Clients sending an ID outside the safe integer range should send it as a string. Null values remain null.
+
+## Backoffice session and permissions
+
+`GET /api/backoffice/session/` returns `authenticated`, `local_access`, `user`, `capabilities`, and `csrf_token` with caching disabled. The authenticated profile contains `id`, `username`, and `name`. `POST` accepts JSON with `username` and `password` and returns the refreshed status. `DELETE` signs out and rotates the CSRF token. Send the same-origin session cookie and `X-CSRFToken` on writes, including login and logout.
+
+`POST` password login shares its rate limits with Django Admin, private support, and managed deployment. In formal mode the server returns `429` with `Retry-After` when a limit is exceeded, or `503` when the rate-limit store is unavailable. The application rejects these requests before checking credentials. Session lookup, existing sessions, and logout remain available. [Limits and storage](managed-deployment.md#后台登录限流)
+
+`DJANGO_ENV=production` enables the session gate and secure cookies. `BOT_BACKOFFICE_REQUIRE_AUTH=1` enables the same permission checks on loopback HTTP for acceptance testing. Eligible loopback development requests can bootstrap a local identity. Forwarded requests must authenticate. Business APIs return `401` without an effective session, `403` for forbidden roles, fields or CSRF, and retain endpoint validation statuses after authorization. The server derives capabilities from the current account and its role groups. Each role group must have its exact name and its own role permission marker. A legacy group name or a direct user permission conveys no role. [Role matrix](access-control-matrix.md)
+
+Operators can patch the documented bot display and lifecycle fields, but edits containing credential or identity fields are rejected as a whole. Operator bot responses and search omit the credential environment variable name. Operators can create TRON monitor addresses, update their label or enabled state, and run a manual read-only check. Settings, credentials, account login, runtime connections and version switching remain superuser operations. Commerce reviewers use the dedicated Django Admin recharge view and its approval or rejection action.
 
 ## Managed Docker deployment
 

@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('#/api/request', () => ({ requestClient: {} }));
 vi.mock('#/api/telegram-bots', () => api);
+vi.mock('#/store', () => ({ useAuthStore: () => ({ can: () => true }) }));
 
 it('首次加载失败时显示页内错误，通过刷新恢复列表', async () => {
   api.getTelegramBotsApi

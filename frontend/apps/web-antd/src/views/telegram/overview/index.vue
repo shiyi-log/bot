@@ -18,8 +18,12 @@ import {
 import { Alert, Button } from 'ant-design-vue';
 
 import { getBotDashboardSummaryApi } from '#/api/bot-dashboard';
+import { useAuthStore } from '#/store';
+
+import { formatTronBalance } from '../format-tron-balance';
 
 const headingId = useId();
+const auth = useAuthStore();
 const telegramHeadingId = useId();
 const tronHeadingId = useId();
 const settingsHeadingId = useId();
@@ -41,18 +45,21 @@ const snapshotTime = computed(() => {
 
 const telegramMetrics = computed(() => [
   {
+    authority: 'directory.read',
     count: summary.value?.telegram_users,
     icon: Users,
     label: '已记录用户',
     route: 'TelegramUsers',
   },
   {
+    authority: 'directory.read',
     count: summary.value?.telegram_groups,
     icon: MessageCircle,
     label: '已记录群组',
     route: 'TelegramGroups',
   },
   {
+    authority: 'bots.read',
     count: summary.value?.telegram_bots,
     icon: MessageSquareCode,
     label: '机器人',
@@ -62,12 +69,14 @@ const telegramMetrics = computed(() => [
 
 const runSettings = computed(() => [
   {
+    authority: 'bots.read',
     enabled: summary.value?.bot_enabled,
     icon: MessageSquareCode,
     label: 'Telegram 机器人',
     route: 'TelegramBots',
   },
   {
+    authority: 'settings.manage',
     enabled: summary.value?.tron_monitor_enabled,
     icon: Settings2,
     label: 'TRON 定时监控',
@@ -80,18 +89,9 @@ const tronErrorShare = computed(() => {
   return summary.value.tron_errors / summary.value.active_tron_addresses;
 });
 
-const trxBalance = computed(() => {
-  const balanceSun = summary.value?.total_balance_sun;
-  if (balanceSun === undefined) return '—';
-  if (!Number.isSafeInteger(balanceSun)) return '超出显示精度';
-  const sun = Math.abs(balanceSun);
-  const sunPerTrx = 1_000_000;
-  const remainder = sun % sunPerTrx;
-  const fraction = String(remainder).padStart(6, '0').replace(/0+$/, '');
-  const sign = balanceSun < 0 ? '-' : '';
-  const whole = `${sign}${numberFormat.format((sun - remainder) / sunPerTrx)}`;
-  return fraction ? `${whole}.${fraction}` : whole;
-});
+const trxBalance = computed(() =>
+  formatTronBalance(summary.value?.total_balance_sun),
+);
 
 function formatCount(count: number | undefined) {
   return count === undefined ? '—' : numberFormat.format(count);
@@ -168,10 +168,13 @@ onMounted(loadSummary);
             <h2 :id="telegramHeadingId" class="panel-title">Telegram 采集</h2>
           </header>
           <div class="telegram-metrics">
-            <RouterLink
+            <component
               v-for="metric in telegramMetrics"
               :key="metric.route"
-              :to="{ name: metric.route }"
+              :is="auth.can(metric.authority) ? RouterLink : 'div'"
+              :to="
+                auth.can(metric.authority) ? { name: metric.route } : undefined
+              "
               class="telegram-metric"
             >
               <span class="metric-label">
@@ -182,11 +185,18 @@ onMounted(loadSummary);
                 <strong class="metric-number">{{
                   formatCount(metric.count)
                 }}</strong>
-                <ChevronRight aria-hidden="true" />
+                <ChevronRight
+                  v-if="auth.can(metric.authority)"
+                  aria-hidden="true"
+                />
               </span>
-            </RouterLink>
+            </component>
           </div>
-          <RouterLink :to="{ name: 'TelegramAccounts' }" class="panel-link">
+          <RouterLink
+            v-if="auth.can('accounts.manage')"
+            :to="{ name: 'TelegramAccounts' }"
+            class="panel-link"
+          >
             <MonitorSmartphone aria-hidden="true" />
             管理 Telegram 账号
           </RouterLink>
@@ -233,6 +243,7 @@ onMounted(loadSummary);
             class="tron-meter"
           ></div>
           <RouterLink
+            v-if="auth.can('tron.read')"
             :to="{ name: 'TronAddresses', query: { tab: 'alerts' } }"
             class="panel-link"
           >
@@ -250,12 +261,24 @@ onMounted(loadSummary);
           <h2 :id="settingsHeadingId" class="panel-title">运行配置</h2>
           <p class="settings-description">
             <CircleAlert aria-hidden="true" />
-            此处显示配置开关。进程状态请查看运行日志。
+            {{
+              auth.can('logs.read')
+                ? '此处显示配置开关。进程状态请查看运行日志。'
+                : '此处显示配置开关。'
+            }}
           </p>
         </header>
         <ul class="settings-list">
           <li v-for="setting in runSettings" :key="setting.route">
-            <RouterLink :to="{ name: setting.route }" class="settings-link">
+            <component
+              :is="auth.can(setting.authority) ? RouterLink : 'div'"
+              :to="
+                auth.can(setting.authority)
+                  ? { name: setting.route }
+                  : undefined
+              "
+              class="settings-link"
+            >
               <span class="setting-name">
                 <component :is="setting.icon" aria-hidden="true" />
                 {{ setting.label }}
@@ -267,9 +290,12 @@ onMounted(loadSummary);
                 >
                   {{ formatSetting(setting.enabled) }}
                 </span>
-                <ChevronRight aria-hidden="true" />
+                <ChevronRight
+                  v-if="auth.can(setting.authority)"
+                  aria-hidden="true"
+                />
               </span>
-            </RouterLink>
+            </component>
           </li>
         </ul>
       </section>

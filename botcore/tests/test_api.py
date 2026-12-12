@@ -347,6 +347,38 @@ class ApiContractTests(TestCase):
         groups = self.client.get("/api/groups/")
         self.assertEqual(groups.data["results"][0]["member_count"], 1)
 
+    def test_large_telegram_ids_keep_precision_in_directory_responses_and_filters(self):
+        user = TelegramUser.objects.create(telegram_id=9007199254740993, username="large_user")
+        group = TelegramGroup.objects.create(
+            telegram_id=-9223372036854775808, title="Large group", group_type="supergroup",
+        )
+        safe_user = TelegramUser.objects.create(telegram_id=9007199254740991, username="safe_user")
+        bot = TelegramBot.objects.create(name="Directory bot")
+        member = TelegramGroupMember.objects.create(bot=bot, group=group, user=user)
+
+        for endpoint, object_id, expected in (
+            ("users", user.pk, str(user.telegram_id)),
+            ("users", safe_user.pk, safe_user.telegram_id),
+            ("groups", group.pk, str(group.telegram_id)),
+        ):
+            with self.subTest(endpoint=endpoint, object_id=object_id):
+                response = self.client.get(f"/api/{endpoint}/{object_id}/")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["telegram_id"], expected)
+
+        response = self.client.get("/api/members/", {
+            "user__telegram_id": str(user.telegram_id),
+            "group__telegram_id": str(group.telegram_id),
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 1)
+        result = response.json()["results"][0]
+        self.assertEqual(result["id"], member.pk)
+        self.assertEqual(result["group"], group.pk)
+        self.assertEqual(result["user"], user.pk)
+        self.assertEqual(result["group_telegram_id"], str(group.telegram_id))
+        self.assertEqual(result["telegram_user_id"], str(user.telegram_id))
+
     def test_bot_and_button_crud_do_not_expose_token_values(self):
         created = self.client.post("/api/bots/", {
             "name": "Support",
@@ -388,7 +420,7 @@ class ApiContractTests(TestCase):
                 profile = response.data["results"][0]
                 self.assertEqual(profile["id"], bot.pk)
                 self.assertEqual(profile["telegram_name"], "Public profile")
-                self.assertEqual(profile["telegram_id"], 9007199254740993)
+                self.assertEqual(profile["telegram_id"], "9007199254740993")
 
         detail_url = f"/api/bots/{bot.pk}/"
         response = self.client.patch(detail_url, {
@@ -399,6 +431,29 @@ class ApiContractTests(TestCase):
         self.assertEqual(response.data["telegram_name"], "Public profile")
         self.assertEqual(response.data["username"], "public_bot")
         get_me.assert_not_called()
+
+    def test_bot_large_id_round_trip_preserves_validation_and_null(self):
+        telegram_id = "9223372036854775807"
+        payload = {"name": "Large ID bot", "telegram_id": telegram_id}
+        created = self.client.post("/api/bots/", payload, format="json")
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["telegram_id"], telegram_id)
+        bot = TelegramBot.objects.get(pk=created.json()["id"])
+        self.assertEqual(bot.telegram_id, int(telegram_id))
+
+        duplicate = self.client.post("/api/bots/", {**payload, "name": "Duplicate ID"}, format="json")
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertIn("telegram_id", duplicate.json())
+
+        url = f"/api/bots/{bot.pk}/"
+        overflow = self.client.patch(url, {"telegram_id": "9223372036854775808"}, format="json")
+        self.assertEqual(overflow.status_code, 400)
+        self.assertIn("telegram_id", overflow.json())
+        self.assertEqual(self.client.get(url).json()["telegram_id"], telegram_id)
+
+        cleared = self.client.patch(url, {"telegram_id": None}, format="json")
+        self.assertEqual(cleared.status_code, 200)
+        self.assertIsNone(cleared.json()["telegram_id"])
 
     @override_settings(DEBUG=False)
     def test_bot_start_and_stop_configuration_logs_at_info_after_commit(self):

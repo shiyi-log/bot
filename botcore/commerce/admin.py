@@ -1,4 +1,4 @@
-"""通过 Django 超级管理员管理商品和核对商城记录。"""
+"""在 Django 后台管理商城，以及按专用权限审核到账申请。"""
 
 from django import forms
 from django.contrib import admin, messages
@@ -12,6 +12,7 @@ from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.html import format_html
 
+from botcore.api.operator_access import can_review_commerce
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.recharges import (
     MAX_EVENT_INDEX,
@@ -218,6 +219,12 @@ class ShopRechargeRequestAdmin(ShopReadOnlyAdmin):
     list_select_related = ("account__bot", "account__user")
     search_fields = ("=tx_id", "=account__user__telegram_id")
     readonly_fields = ("review_link",)
+
+    def has_module_permission(self, request):
+        return can_review_commerce(request.user)
+
+    def has_view_permission(self, request, obj=None):
+        return can_review_commerce(request.user)
 
     @admin.display(description="审核")
     def review_link(self, obj):

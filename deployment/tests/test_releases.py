@@ -20,6 +20,7 @@ VERSION = "0.8.1"
 REVISION = "d" * 40
 SOURCE = "heyue-release-storage"
 NAME = f"bot-python-{VERSION}.tar.gz"
+RECHARGE_REVIEW_TEMPLATE = "botcore/templates/admin/botcore/shoprechargerequest/review.html"
 
 
 def digest(body):
@@ -30,7 +31,7 @@ def encode(document):
     return json.dumps(document).encode()
 
 
-def create_archive(*, project_version=VERSION, extra_entries=()):
+def create_archive(*, project_version=VERSION, extra_entries=(), extra_files=None):
     files = {
         "LICENSE": b"bot",
         "README.md": b"bot",
@@ -44,6 +45,7 @@ def create_archive(*, project_version=VERSION, extra_entries=()):
         "frontend-dist/LICENSE": b"frontend",
         "frontend-dist/index.html": b"<html></html>",
     }
+    files.update(extra_files or {})
     result = io.BytesIO()
     with tarfile.open(fileobj=result, mode="w:gz") as archive:
         for name, body in files.items():
@@ -163,6 +165,14 @@ class ReleaseSourceTests(unittest.TestCase):
                     self.source.materialize(self.source.latest(), self.target)
                 self.assertEqual(list(self.workspace.iterdir()), [])
 
+    def test_recharge_review_template_is_available_in_installed_release(self):
+        template = b'{% extends "admin/base_site.html" %}'
+        self.install_fixture(fuwu_documents(create_archive(extra_files={RECHARGE_REVIEW_TEMPLATE: template})))
+
+        self.source.materialize(self.source.latest(), self.target)
+
+        self.assertEqual((self.target / RECHARGE_REVIEW_TEMPLATE).read_bytes(), template)
+
     def test_expanded_archive_limit_cleans_pending_runtime(self):
         self.install_fixture(fuwu_documents(create_archive()))
         with patch("bot_deploy.releases.MAX_TAR_BYTES", 4096), self.assertRaises(ReleaseError):
@@ -190,6 +200,7 @@ class ReleaseSourceTests(unittest.TestCase):
             create_archive(extra_entries=(symlink,)),
             create_archive(extra_entries=(duplicate,)),
             create_archive(extra_entries=(wrong_root,)),
+            create_archive(extra_files={"botcore/templates/unexpected.html": b"<html></html>"}),
         ):
             with self.subTest(body_size=len(body)):
                 self.install_fixture(fuwu_documents(body))

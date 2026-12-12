@@ -1,127 +1,132 @@
-import type { Recordable, UserInfo } from '@vben/types';
+import type {
+  BackofficeCredentials,
+  BackofficeSession,
+} from '#/api/backoffice-session';
 
-import { ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, shallowRef } from 'vue';
 
-import { LOGIN_PATH } from '@vben/constants';
-import { preferences } from '@vben/preferences';
-import { resetAllStores, useAccessStore, useUserStore } from '@vben/stores';
+import { useAccessStore, useUserStore } from '@vben/stores';
 
-import { notification } from 'ant-design-vue';
 import { defineStore } from 'pinia';
 
-import { getAccessCodesApi, getUserInfoApi, loginApi, logoutApi } from '#/api';
-import { $t } from '#/locales';
+import {
+  getBackofficeSession,
+  loginBackoffice,
+  logoutBackoffice,
+} from '#/api/backoffice-session';
 
 export const useAuthStore = defineStore('auth', () => {
   const accessStore = useAccessStore();
   const userStore = useUserStore();
-  const router = useRouter();
+  const session = shallowRef<BackofficeSession | null>(null);
+  const loginLoading = shallowRef(false);
+  const logoutLoading = shallowRef(false);
+  const sessionError = shallowRef('');
+  const canEnter = computed(() =>
+    Boolean(session.value?.authenticated || session.value?.local_access),
+  );
+  const capabilities = computed(() => session.value?.capabilities ?? []);
+  let sessionRequest: Promise<BackofficeSession | null> | undefined;
+  let sessionRevision = 0;
 
-  const loginLoading = ref(false);
+  if (accessStore.accessToken || accessStore.refreshToken) {
+    accessStore.unlockScreen();
+  }
+  accessStore.setAccessToken(null);
+  accessStore.setRefreshToken(null);
+  accessStore.setAccessCodes([]);
+  userStore.setUserInfo(null);
 
-  /**
-   * 异步处理登录操作
-   * Asynchronously handle the login process
-   * @param params 登录表单数据
-   */
-  async function authLogin(
-    params: Recordable<any>,
-    onSuccess?: () => Promise<void> | void,
-  ) {
-    // 异步处理用户登录操作并获取 accessToken
-    let userInfo: null | UserInfo = null;
+  function can(capability: string) {
+    return canEnter.value && capabilities.value.includes(capability);
+  }
+
+  function applySession(value: BackofficeSession | null) {
+    session.value = value;
+    accessStore.setLoginExpired(false);
+    accessStore.setAccessCodes(canEnter.value ? capabilities.value : []);
+    const user = value?.authenticated ? value.user : null;
+    userStore.setUserInfo(
+      user
+        ? {
+            avatar: '',
+            realName: user.name || user.username,
+            roles: capabilities.value,
+            userId: user.id,
+            username: user.username,
+          }
+        : null,
+    );
+    if (!canEnter.value) accessStore.unlockScreen();
+  }
+
+  function refreshSession() {
+    if (sessionRequest) return sessionRequest;
+    const revision = sessionRevision;
+    sessionRequest = getBackofficeSession()
+      .then((value) => {
+        if (revision === sessionRevision) {
+          sessionError.value = '';
+          applySession(value);
+        }
+        return session.value;
+      })
+      .catch((error: unknown) => {
+        if (revision === sessionRevision) {
+          sessionError.value = '无法读取后台会话，请重试。';
+          applySession(null);
+        }
+        throw error;
+      })
+      .finally(() => {
+        sessionRequest = undefined;
+      });
+    return sessionRequest;
+  }
+
+  async function authLogin(credentials: BackofficeCredentials) {
+    if (loginLoading.value || logoutLoading.value) return;
+    loginLoading.value = true;
     try {
-      loginLoading.value = true;
-      const { accessToken } = await loginApi(params);
-
-      // 如果成功获取到 accessToken
-      if (accessToken) {
-        accessStore.setAccessToken(accessToken);
-
-        let fetchUserInfoResult: UserInfo;
-        let accessCodes: string[];
-        try {
-          // 获取用户信息并存储到 accessStore 中
-          [fetchUserInfoResult, accessCodes] = await Promise.all([
-            fetchUserInfo(),
-            getAccessCodesApi(),
-          ]);
-        } catch (error) {
-          accessStore.setAccessToken(null);
-          accessStore.setAccessCodes([]);
-          accessStore.setIsAccessChecked(false);
-          userStore.setUserInfo(null);
-          throw error;
-        }
-
-        userInfo = fetchUserInfoResult;
-
-        userStore.setUserInfo(userInfo);
-        accessStore.setAccessCodes(accessCodes);
-
-        if (accessStore.loginExpired) {
-          accessStore.setLoginExpired(false);
-        } else {
-          onSuccess
-            ? await onSuccess?.()
-            : await router.push(
-                userInfo.homePath || preferences.app.defaultHomePath,
-              );
-        }
-
-        if (userInfo?.realName) {
-          notification.success({
-            description: `${$t('authentication.loginSuccessDesc')}:${userInfo?.realName}`,
-            duration: 3,
-            message: $t('authentication.loginSuccess'),
-          });
-        }
-      }
+      const current = session.value ?? (await refreshSession());
+      if (!current) throw new Error('无法读取后台会话，请重试。');
+      sessionRevision += 1;
+      const value = await loginBackoffice(credentials, current.csrf_token);
+      if (!value.authenticated) throw new Error('登录失败，请重试。');
+      sessionRevision += 1;
+      sessionError.value = '';
+      applySession(value);
     } finally {
       loginLoading.value = false;
     }
-
-    return {
-      userInfo,
-    };
   }
 
-  async function logout(redirect: boolean = true) {
+  async function logout() {
+    if (loginLoading.value || logoutLoading.value || !session.value) return;
+    logoutLoading.value = true;
     try {
-      await logoutApi();
-    } catch {
-      // 不做任何处理
+      const current = await refreshSession();
+      if (!current) throw new Error('无法读取后台会话，请重试。');
+      sessionRevision += 1;
+      const value = await logoutBackoffice(current.csrf_token);
+      sessionRevision += 1;
+      applySession(value);
+      sessionError.value = '';
+    } finally {
+      logoutLoading.value = false;
     }
-    resetAllStores();
-    accessStore.setLoginExpired(false);
-
-    // 回登录页带上当前路由地址
-    await router.replace({
-      path: LOGIN_PATH,
-      query: redirect
-        ? {
-            redirect: encodeURIComponent(router.currentRoute.value.fullPath),
-          }
-        : {},
-    });
-  }
-
-  async function fetchUserInfo() {
-    const userInfo = await getUserInfoApi();
-    userStore.setUserInfo(userInfo);
-    return userInfo;
-  }
-
-  function $reset() {
-    loginLoading.value = false;
   }
 
   return {
-    $reset,
     authLogin,
-    fetchUserInfo,
+    can,
+    canEnter,
+    capabilities,
     loginLoading,
     logout,
+    logoutLoading,
+    refreshSession,
+    session,
+    sessionError,
   };
 });

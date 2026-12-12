@@ -16,7 +16,16 @@ from botcore.admin import TronAddressAdmin
 from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.bot.updates import handle_update
-from botcore.models import TelegramBot, TelegramBotButton, TelegramUser, TronAddress, TronNotification, TronSubscription
+from botcore.models import (
+    TelegramBot,
+    TelegramBotButton,
+    TelegramUpdateReceipt,
+    TelegramUser,
+    TronAddress,
+    TronNotification,
+    TronSubscription,
+    TronSubscriptionDraft,
+)
 from botcore.tests.test_tron_notification_events import FakeTransferBlockProvider, RECIPIENT_HEX, native_transfer
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
@@ -310,7 +319,9 @@ class TronSubscriptionConcurrencyTests(TransactionTestCase):
                 barrier.wait()
                 for attempt in range(10):
                     try:
-                        return handle_update(update, transport, bot).replies_sent
+                        handle_update(update, transport, bot)
+                        # 已确认回复的更新重放时可能返回零，按同一假传输记录的实际发送验证。
+                        return transport.send_message.call_args_list
                     except OperationalError as error:
                         # SQLite 测试库可能先报告锁冲突，模拟轮询对同一更新的续跑。
                         if "locked" not in str(error) or attempt == 9:
@@ -320,8 +331,18 @@ class TronSubscriptionConcurrencyTests(TransactionTestCase):
                 connections.close_all()
 
         with ThreadPoolExecutor(max_workers=2) as executor:
-            replies = list(executor.map(submit, (2, 3)))
+            replies = [reply for calls in executor.map(submit, (2, 3)) for reply in calls]
 
-        self.assertEqual(sum(replies), 1)
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0].kwargs["chat_id"], user.telegram_id)
         self.assertEqual(TronSubscription.objects.count(), 10)
-        self.assertEqual(TronSubscription.objects.filter(transfer_started_at__isnull=False).count(), 1)
+        active_subscriptions = TronSubscription.objects.filter(transfer_started_at__isnull=False)
+        self.assertEqual(active_subscriptions.count(), 1)
+        self.assertIn(active_subscriptions.get().address.address, replies[0].kwargs["text"])
+        self.assertFalse(TronSubscriptionDraft.objects.filter(
+            bot=bot, telegram_bot_id=456, telegram_user_id=user.telegram_id,
+        ).exists())
+        self.assertCountEqual(
+            TelegramUpdateReceipt.objects.filter(bot=bot, update_id__in=(2, 3)).values_list("pending_replies", flat=True),
+            [[], []],
+        )

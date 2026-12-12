@@ -10,6 +10,7 @@ from rest_framework.parsers import JSONParser
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
+from botcore.api.backoffice_permissions import require_backoffice_fields
 from botcore.api.bot.serializers import (
     TelegramBotButtonSerializer,
     TelegramBotSerializer,
@@ -17,6 +18,7 @@ from botcore.api.bot.serializers import (
     TelegramGroupSerializer,
     TelegramUserSerializer,
 )
+from botcore.api.operator_access import backoffice_request_capabilities
 from botcore.bot.admin_operations import clone_bot
 from botcore.models import (
     TelegramBot,
@@ -29,15 +31,42 @@ from botcore.models import (
 # Preserve the component name used by the existing runtime event.
 logger = logging.getLogger("botcore.views")
 
+_OPERATOR_BOT_UPDATE_FIELDS = frozenset({
+    "name", "enabled", "welcome_enabled", "welcome_message", "reply_keyboard_visible", "inline_buttons_visible",
+})
+
+
+class _OperatorTelegramBotSerializer(TelegramBotSerializer):
+    class Meta(TelegramBotSerializer.Meta):
+        fields = tuple(field for field in TelegramBotSerializer.Meta.fields if field not in {"token", "token_env_var"})
+
 
 class TelegramBotViewSet(viewsets.ModelViewSet):
+    backoffice_permissions = {
+        "list": "bots.read", "retrieve": "bots.read", "partial_update": "bots.operate",
+        "create": "bots.manage", "update": "bots.manage", "destroy": "bots.manage", "clone": "bots.manage",
+    }
     queryset = TelegramBot.objects.annotate(button_count=Count("buttons")).order_by("name", "id")
     serializer_class = TelegramBotSerializer
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
     filterset_fields = ["enabled"]
-    search_fields = ["name", "telegram_name", "username", "telegram_id", "token_env_var"]
+    search_fields = ["name", "telegram_name", "username", "telegram_id"]
     ordering_fields = ["name", "created_at", "updated_at"]
+
+    def get_serializer_class(self):
+        if "bots.manage" in backoffice_request_capabilities(self.request._request):
+            return self.serializer_class
+        return _OperatorTelegramBotSerializer
+
+    def filter_queryset(self, queryset):
+        if "bots.manage" in backoffice_request_capabilities(self.request._request):
+            self.search_fields = [*type(self).search_fields, "token_env_var"]
+        return super().filter_queryset(queryset)
+
+    def partial_update(self, request, *args, **kwargs):
+        require_backoffice_fields(request, "bots.manage", _OPERATOR_BOT_UPDATE_FIELDS)
+        return super().partial_update(request, *args, **kwargs)
 
     def perform_update(self, serializer: TelegramBotSerializer) -> None:
         enabled = serializer.validated_data.get("enabled")
@@ -96,6 +125,10 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
 
 
 class TelegramBotButtonViewSet(viewsets.ModelViewSet):
+    backoffice_permissions = {
+        "list": "buttons.read", "retrieve": "buttons.read", "create": "buttons.manage",
+        "update": "buttons.manage", "partial_update": "buttons.manage", "destroy": "buttons.manage",
+    }
     queryset = TelegramBotButton.objects.select_related("bot")
     serializer_class = TelegramBotButtonSerializer
     filterset_fields = ["bot", "enabled", "placement"]
@@ -104,6 +137,7 @@ class TelegramBotButtonViewSet(viewsets.ModelViewSet):
 
 
 class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
+    backoffice_permissions = "directory.read"
     queryset = TelegramUser.objects.all()
     serializer_class = TelegramUserSerializer
     filterset_fields = ["is_active", "is_bot", "language_code"]
@@ -112,6 +146,7 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class TelegramGroupViewSet(viewsets.ReadOnlyModelViewSet):
+    backoffice_permissions = "directory.read"
     queryset = TelegramGroup.objects.annotate(
         member_count=Count("members__user", distinct=True),
     ).order_by("-last_seen_at")
@@ -122,6 +157,7 @@ class TelegramGroupViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class TelegramGroupMemberViewSet(viewsets.ReadOnlyModelViewSet):
+    backoffice_permissions = "directory.read"
     queryset = TelegramGroupMember.objects.select_related("bot", "group", "user")
     serializer_class = TelegramGroupMemberSerializer
     filterset_fields = {

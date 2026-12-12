@@ -1,7 +1,8 @@
 from django.urls import include, path
-from rest_framework.routers import DefaultRouter
+from rest_framework.routers import APIRootView, DefaultRouter
 
 from botcore.api.accounts.views import TelegramLoginAccountViewSet
+from botcore.api.backoffice_session import backoffice_session
 from botcore.api.bot.views import (
     TelegramBotButtonViewSet,
     TelegramBotViewSet,
@@ -19,7 +20,15 @@ from botcore.api.system.views import (
 )
 from botcore.api.tron.views import TronAddressViewSet, TronAlertViewSet, TronTransferEventViewSet
 
-router = DefaultRouter()
+class _BackofficeAPIRootView(APIRootView):
+    backoffice_permissions = "settings.manage"
+
+
+class _BackofficeRouter(DefaultRouter):
+    APIRootView = _BackofficeAPIRootView
+
+
+router = _BackofficeRouter()
 router.register("bots", TelegramBotViewSet, basename="telegram-bot")
 router.register("bot-buttons", TelegramBotButtonViewSet, basename="telegram-bot-button")
 router.register("users", TelegramUserViewSet, basename="telegram-user")
@@ -31,6 +40,7 @@ router.register("tron/events", TronTransferEventViewSet, basename="tron-transfer
 router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")
 
 urlpatterns = [
+    path("backoffice/session/", backoffice_session, name="backoffice-session"),
     path("dashboard/summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("settings/", BotSettingsView.as_view(), name="bot-settings"),
     path("runtime-connections/", runtime_connections, name="runtime-connections"),

@@ -127,13 +127,35 @@ DATABASE_URL='' uv run --no-sync python manage.py shell -c 'from django.conf imp
 umask 077
 transfer_dir=$(mktemp -d)
 DATABASE_URL='' uv run --no-sync python manage.py migrate
+DATABASE_URL='' uv run --no-sync python manage.py dumpdata auth.Group --all --natural-foreign \
+  --natural-primary --output "$transfer_dir/groups.json"
 DATABASE_URL='' uv run --no-sync python manage.py dumpdata --all --natural-foreign \
-  --exclude contenttypes --exclude auth.permission --output "$transfer_dir/bot.json"
+  --exclude contenttypes --exclude auth.permission --exclude auth.group --output "$transfer_dir/bot.json"
 uv run --no-sync python manage.py migrate
-uv run --no-sync python manage.py loaddata "$transfer_dir/bot.json"
+BOT_GROUPS_FIXTURE="$transfer_dir/groups.json" BOT_DATA_FIXTURE="$transfer_dir/bot.json" \
+  uv run --no-sync python manage.py shell <<'PY'
+import json
+import os
+from pathlib import Path
+
+from django.contrib.auth.models import Group
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import transaction
+
+groups_fixture = Path(os.environ["BOT_GROUPS_FIXTURE"])
+group_names = {row["fields"]["name"] for row in json.loads(groups_fixture.read_text(encoding="utf-8"))}
+with transaction.atomic():
+    group_names.update(Group.objects.values_list("name", flat=True))
+    call_command("loaddata", str(groups_fixture))
+    missing = group_names - set(Group.objects.values_list("name", flat=True))
+    if missing:
+        raise CommandError(f"MySQL 无法区分这些组名 {sorted(missing)!r}，请在 SQLite 副本中重命名后重新导出。")
+    call_command("loaddata", os.environ["BOT_DATA_FIXTURE"])
+PY
 ```
 
-核对机器人、地址、订阅和原 Redis 游标后启动服务。确认备份可恢复后，按本地凭据文件的保管方式处理导出文件。
+组按名称与目标库预建的角色组合并，用户和业务记录保留原主键。遇到 MySQL 排序规则下等同的不同组名时，本次导入会回滚。核对组成员、角色、机器人、地址、订阅和原 Redis 游标后启动服务。确认备份可恢复后，按本地凭据文件的保管方式处理导出文件。
 
 ### Redis 存储与缓存
 
@@ -255,6 +277,8 @@ Docker 部署及版本切换见 [在线升级与版本回退](docs/managed-deplo
 
 ## 验证
 
+离线回归、浏览器验收、数据恢复和对外发布门槛见 [全量测试计划](docs/test-plan.md)。
+
 ```bash
 uv run python manage.py test botcore.tests
 uv run python manage.py check
@@ -271,18 +295,21 @@ pnpm --filter @vben/web-antd build
 
 ## 持续集成
 
-`.github/workflows/ci.yml` 在向 `main` 推送、提交拉取请求或手动触发时运行两个独立任务，并使用 GitHub 托管的 `ubuntu-latest` Runner：
+`.github/workflows/ci.yml` 在向 `main` 推送、提交拉取请求或手动触发时使用 GitHub 托管的 `ubuntu-latest` Runner 运行三项检查。
 
-- Django：Python 3.12、`uv sync --locked`、`botcore.tests`、系统检查和迁移漂移检查。
-- Vben：仓库指定的 Node 22.22.0 和 pnpm 10.33.0、冻结锁文件安装、`@vben/web-antd` 类型检查、管理流程定向测试及生产构建。
+- Django SQLite 检查使用 Python 3.12，执行 `botcore.tests`、发行工具测试、托管部署测试、系统检查和迁移漂移检查。
+- Django MySQL 检查使用 MySQL 8.4，执行迁移、数据库系统检查和 `botcore.tests`。
+- Vben 检查使用仓库指定的 Node 22.22.0 和 pnpm 10.33.0，执行冻结锁文件安装、类型检查、管理流程和表单定向测试及生产构建。
 
 工作流只请求只读仓库权限，不注入业务密钥；Telegram Bot、Telegram 个人账号和 TRON 网络开关均显式关闭。CI 仅执行无真实凭据的离线逻辑与构建，不等于真实 Telegram、TRON、浏览器或生产验收。公开仓库的外部 PR 使用 GitHub 托管 Runner，避免不受信任代码接触长期复用的自托管主机。当前默认分支为 `main`。
 
-`.github/workflows/self-hosted-acceptance.yml` 仅允许在仓库 `main` 分支手动触发，要求标签为 `self-hosted`、`macOS`、`ARM64`、`repo-bot-acceptance` 的 Runner，并在单个作业中执行全部后端和前端检查。公开仓库验收使用一次性 ephemeral Runner，作业完成后自动注销；该工作流不接受 Pull Request 自动触发，也不加载业务密钥。
+`.github/workflows/self-hosted-acceptance.yml` 仅允许在仓库 `main` 分支手动触发，要求标签为 `self-hosted`、`macOS`、`ARM64`、`repo-bot-acceptance` 的 Runner。该作业覆盖 macOS 上的 SQLite 后端检查、Vben 定向测试、类型检查和构建。公开仓库验收使用一次性 ephemeral Runner，作业完成后自动注销。该工作流仅手动触发，业务网络开关保持关闭。
 
 Bot 正式版通过 GitHub Actions 打包，随后由 Fuwu 导入和托管。版本准备、制品校验和同步步骤见 [Fuwu 发行说明](docs/fuwu-release.md)。
 
-接口契约见 `docs/backend-api.md`。群组成员采集只处理群组或超级群组中的普通内容消息；入群事件、私聊、频道消息和匿名管理员消息不会创建成员记录。当前前端使用本地开放身份、API 使用 `AllowAny` 以便模板直接运行；部署生产环境前必须同时替换为正式认证与权限策略。
+正式后台用 Django 会话登录，按超管、运营、只读和商城审核权限处理。首次部署时先运行迁移初始化角色组，再用 `createsuperuser` 建立首个管理员并分配角色。升级旧库前，检查并重命名同名的旧组 `Bot 只读`、`Bot 运营` 和 `Bot 商城审核`，保留原组的成员和权限。HTTPS 入口的完整 origin 配置到 `CSRF_TRUSTED_ORIGINS`。 [权限矩阵](docs/access-control-matrix.md) · [后端 API 契约](docs/backend-api.md)
+
+群组成员采集只处理群组或超级群组中的普通内容消息。入群事件、私聊、频道消息和匿名管理员消息不创建成员记录。
 
 重装系统前的代码备份、机密数据分离及重装后恢复步骤见 [`docs/reinstall-recovery.md`](docs/reinstall-recovery.md)。GitHub 和 Git bundle 不包含本地 `.env` 或数据库，重装前须另行校验独立介质上的备份。
 

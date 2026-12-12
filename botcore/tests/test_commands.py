@@ -20,6 +20,9 @@ from botcore.management.commands.run_bot import Command
 from botcore.models import TelegramBot, TelegramBotButton, TelegramBotUser
 
 
+POLL_SYNC_TIMEOUT_SECONDS = 30
+
+
 class FailClosedCommandTests(TestCase):
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}, clear=False)
@@ -279,6 +282,7 @@ class PendingPoll:
     def __init__(self, updates=(), *, initial_updates=None):
         self.started = threading.Event()
         self.release = threading.Event()
+        self.release_timed_out = False
         self.thread = None
         self.updates = updates
         self.initial_updates = initial_updates
@@ -295,11 +299,23 @@ class PendingPoll:
             return updates
         self.thread = threading.current_thread()
         self.started.set()
-        self.release.wait(5)
+        # 假长轮询由测试放行，安全期限只用于阻止失败的测试挂住线程。
+        if not self.release.wait(2 * POLL_SYNC_TIMEOUT_SECONDS):
+            self.release_timed_out = True
+            raise TimeoutError("测试未放行假长轮询请求。")
         return self.updates
 
 
 class TelegramBotSupervisorTests(TransactionTestCase):
+    def assert_poll_started(self, poll, stdout, stderr, phase):
+        if not poll.started.wait(POLL_SYNC_TIMEOUT_SECONDS):
+            self.fail(f"{phase}未进入假长轮询。\n{stdout.getvalue()}{stderr.getvalue()}")
+
+    def assert_poll_stopped(self, poll, stdout, stderr):
+        logs = stdout.getvalue() + stderr.getvalue()
+        self.assertFalse(poll.thread.is_alive(), f"假长轮询线程未停止。\n{logs}")
+        self.assertFalse(poll.release_timed_out, f"假长轮询未由测试放行。\n{logs}")
+
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_local_polling_waits_for_api_enable_then_handles_message_and_stop(self, transport_class):
         bot = TelegramBot.objects.create(
@@ -329,7 +345,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             self.assertEqual(response.status_code, 200)
             yield
 
-            self.assertTrue(poll.started.wait(3))
+            self.assert_poll_started(poll, stdout, stderr, "API 启用后")
             transport_class.assert_called_once_with("1:fake-local-polling-token")
             self.assertEqual(poll.identity_checks, 1)
             self.assertEqual(poll.get_updates.call_args_list, [
@@ -351,7 +367,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         def advance_refresh(_interval):
             try:
                 next(steps)
-            except Exception:
+            except BaseException:
                 poll.release.set()
                 raise
             return stop.is_set()
@@ -360,7 +376,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             command.polling.supervise(None, timeout=1, stop_event=stop, local_launcher=True)
 
         logs = stdout.getvalue()
-        self.assertFalse(poll.thread.is_alive())
+        self.assert_poll_stopped(poll, stdout, stderr)
         self.assertIn(f"信息 [Telegram] 机器人启动成功，已进入轮询。 机器人编号={bot.pk}", logs)
         self.assertIn('Telegram 机器人 ID=12345678901 用户名=@pending_bot 名称="Pending bot"', logs)
         self.assertIn(f"机器人编号={bot.pk} 命令=/id 回复数=1", logs)
@@ -399,7 +415,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
                 idle = reconcile(pollers, bot_ids, timeout)
                 try:
                     if active_bot is not None:
-                        self.assertTrue(poll.started.wait(3))
+                        self.assert_poll_started(poll, stdout, stderr, "本地命令恢复配置后")
                 finally:
                     stop_handler = register_signal.call_args_list[0].args[1]
                     stop_handler(signal.SIGTERM, None)
@@ -418,6 +434,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
                 self.assertIn("警告 [Telegram] 当前没有可轮询的机器人，正在等待配置。", stderr.getvalue())
             else:
                 transport_class.assert_called_once_with(active_token)
+                self.assert_poll_stopped(poll, stdout, stderr)
                 self.assertIn(f"信息 [Telegram] 机器人启动成功，已进入轮询。 机器人编号={active_bot.pk}", logs)
                 self.assertIn(f"信息 [Telegram] 机器人轮询已停止。 机器人编号={active_bot.pk}", logs)
             self.assertEqual(
@@ -554,8 +571,8 @@ class TelegramBotSupervisorTests(TransactionTestCase):
 
         def finish_poll(poll):
             poll.release.set()
-            poll.thread.join(3)
-            self.assertFalse(poll.thread.is_alive())
+            poll.thread.join(POLL_SYNC_TIMEOUT_SECONDS)
+            self.assert_poll_stopped(poll, stdout, stderr)
 
         def exercise_controls():
             transport_class.assert_not_called()
@@ -564,7 +581,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             self.assertTrue(patch_bot(enabled=True)["enabled"])
             yield
 
-            self.assertTrue(first.started.wait(3))
+            self.assert_poll_started(first, stdout, stderr, "首次启用后")
             transport_class.assert_called_once_with(initial_token)
             self.assertFalse(patch_bot(enabled=False)["enabled"])
             yield
@@ -577,7 +594,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             self.assertTrue(patch_bot(enabled=True)["enabled"])
             yield
 
-            self.assertTrue(restarted.started.wait(3))
+            self.assert_poll_started(restarted, stdout, stderr, "再次启用后")
             self.assertEqual(transport_class.call_args_list, [call(initial_token)] * 2)
             patch_bot(token=replacement_token)
             yield
@@ -586,7 +603,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             finish_poll(restarted)
             yield
 
-            self.assertTrue(rotated.started.wait(3))
+            self.assert_poll_started(rotated, stdout, stderr, "令牌替换后")
             self.assertEqual(
                 transport_class.call_args_list,
                 [call(initial_token), call(initial_token), call(replacement_token)],
@@ -601,7 +618,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             # Run edits between supervisor reads while the fake long polls are held.
             try:
                 next(steps)
-            except Exception:
+            except BaseException:
                 for poll in polls:
                     poll.release.set()
                 raise
@@ -611,7 +628,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             command.polling.supervise([bot.pk], timeout=1, stop_event=stop)
 
         self.assertTrue(stop.is_set())
-        self.assertFalse(rotated.thread.is_alive())
+        self.assert_poll_stopped(rotated, stdout, stderr)
         self.assertEqual([poll.identity_checks for poll in polls], [1, 1, 1])
         handle_update.assert_called_once_with(initial_update, first, bot=bot)
         expected_messages = (

@@ -8,6 +8,7 @@ import { Alert, Button, Card, Empty, Table, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getOperationLogsApi } from '#/api/operation-logs';
+import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
 import { useLatestList } from '../use-latest-list';
@@ -52,6 +53,7 @@ const actionLabels = new Map([
 ]);
 
 const route = useRoute();
+const auth = useAuthStore();
 const hasListError = shallowRef(false);
 const { items, load, loading, pagination } = useLatestList(
   getOperationLogsApi,
@@ -108,7 +110,7 @@ onMounted(loadPage);
 
 <template>
   <ManagementPage title="日志管理">
-    <OperationLogSettings />
+    <OperationLogSettings v-if="auth.can('logs.manage')" />
     <Card>
       <template #title>
         <div class="management-toolbar">

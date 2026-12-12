@@ -25,7 +25,10 @@ const newBot: BotDraft = {
   welcome_message: '欢迎 {first_name} 加入 {group_title}！',
 };
 
-export function useBotEditor(onSaved: () => Promise<void>) {
+export function useBotEditor(
+  onSaved: () => Promise<void>,
+  canManage: () => boolean = () => true,
+) {
   const editingBot = shallowRef<TelegramBot>();
   const form = reactive<BotDraft>({ ...newBot });
   const tokenInput = shallowRef('');
@@ -40,7 +43,7 @@ export function useBotEditor(onSaved: () => Promise<void>) {
   }
 
   function openEditor(bot?: TelegramBot) {
-    if (saving.value) {
+    if (saving.value || (!bot && !canManage())) {
       return;
     }
     resetTokenForm();
@@ -84,37 +87,47 @@ export function useBotEditor(onSaved: () => Promise<void>) {
     }
 
     const target = editingBot.value;
+    const manage = canManage();
     const telegramId = String(form.telegram_id ?? '').trim();
     const token = tokenInput.value.trim();
-    const payload: Omit<TelegramBotPayload, 'enabled'> = {
-      clone_enabled: form.clone_enabled,
+    const operation = {
       name: form.name.trim(),
-      telegram_id: telegramId || null,
-      username: form.username.trim().replace(/^@/, ''),
       welcome_enabled: form.welcome_enabled,
       welcome_message: form.welcome_message.trim(),
     };
-    if (clearStoredToken.value) {
-      payload.token = '';
-    } else if (token) {
-      payload.token = token;
-    }
+    const username = form.username.trim().replace(/^@/, '');
+    const management = {
+      clone_enabled: form.clone_enabled,
+      ...(token || clearStoredToken.value
+        ? { token: clearStoredToken.value ? '' : token }
+        : {}),
+    };
 
     try {
       if (target) {
-        const { telegram_id, username, ...settings } = payload;
         await updateTelegramBotApi(target.id, {
-          ...settings,
-          ...(telegramId !== String(target.telegram_id ?? '') && {
-            telegram_id,
-          }),
-          ...(username !== target.username.trim().replace(/^@/, '') && {
-            username,
-          }),
+          ...operation,
           ...(form.enabled !== target.enabled && { enabled: form.enabled }),
+          ...(manage && {
+            ...management,
+            ...(telegramId !== String(target.telegram_id ?? '') && {
+              telegram_id: telegramId || null,
+            }),
+            ...(username !== target.username.trim().replace(/^@/, '') && {
+              username,
+            }),
+          }),
+        });
+      } else if (manage) {
+        await createTelegramBotApi({
+          ...operation,
+          ...management,
+          enabled: form.enabled,
+          telegram_id: telegramId || null,
+          username,
         });
       } else {
-        await createTelegramBotApi({ ...payload, enabled: form.enabled });
+        return;
       }
     } catch (error) {
       saveError.value = botApiErrorMessage(error, '保存机器人失败，请重试');

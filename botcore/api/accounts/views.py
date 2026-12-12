@@ -19,6 +19,7 @@ class TelegramLoginAccountViewSet(
     mixins.DestroyModelMixin,
     viewsets.GenericViewSet,
 ):
+    backoffice_permissions = "accounts.manage"
     queryset = TelegramLoginAccount.objects.all()
     serializer_class = TelegramLoginAccountSerializer
     search_fields = [

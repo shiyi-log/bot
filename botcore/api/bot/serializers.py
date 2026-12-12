@@ -1,10 +1,11 @@
 import re
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import APIException
 
+from botcore.api.telegram_ids import TelegramIdField
 from botcore.crypto import encrypt_text
 from botcore.models import (
     TelegramBot,
@@ -16,6 +17,10 @@ from botcore.models import (
 
 
 class TelegramBotSerializer(serializers.ModelSerializer):
+    serializer_field_mapping = {
+        **serializers.ModelSerializer.serializer_field_mapping,
+        models.BigIntegerField: TelegramIdField,
+    }
     token = serializers.CharField(
         source="token_ciphertext", write_only=True, required=False, allow_blank=True,
         max_length=256,
@@ -152,6 +157,7 @@ class TelegramBotButtonSerializer(serializers.ModelSerializer):
 
 
 class TelegramUserSerializer(serializers.ModelSerializer):
+    telegram_id = TelegramIdField(read_only=True)
     display_name = serializers.SerializerMethodField()
 
     class Meta:
@@ -167,6 +173,7 @@ class TelegramUserSerializer(serializers.ModelSerializer):
 
 
 class TelegramGroupSerializer(serializers.ModelSerializer):
+    telegram_id = TelegramIdField(read_only=True)
     member_count = serializers.IntegerField(read_only=True)
 
     class Meta:
@@ -180,9 +187,9 @@ class TelegramGroupSerializer(serializers.ModelSerializer):
 
 class TelegramGroupMemberSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True, default="")
-    group_telegram_id = serializers.IntegerField(source="group.telegram_id", read_only=True)
+    group_telegram_id = TelegramIdField(source="group.telegram_id", read_only=True)
     group_title = serializers.CharField(source="group.title", read_only=True)
-    telegram_user_id = serializers.IntegerField(source="user.telegram_id", read_only=True)
+    telegram_user_id = TelegramIdField(source="user.telegram_id", read_only=True)
 
     class Meta:
         model = TelegramGroupMember

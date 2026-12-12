@@ -2,11 +2,13 @@ from collections.abc import Mapping
 
 from rest_framework import serializers
 
+from botcore.api.telegram_ids import TelegramIdField
 from botcore.models import TelegramLoginAccount
 from botcore.services.telegram_accounts import normalize_phone
 
 
 class TelegramLoginAccountSerializer(serializers.ModelSerializer):
+    telegram_id = TelegramIdField(read_only=True)
     has_session = serializers.SerializerMethodField()
     last_error = serializers.SerializerMethodField()
 

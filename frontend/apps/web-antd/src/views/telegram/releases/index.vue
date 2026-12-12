@@ -10,11 +10,21 @@ import {
   useId,
   watch,
 } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+
+import { LOGIN_PATH } from '@vben/constants';
 
 import { Alert, Button, Card, Input, Modal, Spin, Tag } from 'ant-design-vue';
 
+import { isEmbeddedReleaseConsole } from '#/router/access';
+import { useAuthStore } from '#/store';
+
 import ManagementPage from '../components/management-page.vue';
 import { useDeployment } from './use-deployment';
+
+const auth = useAuthStore();
+const router = useRouter();
+const route = useRoute();
 
 const {
   actionError,
@@ -69,6 +79,27 @@ watch(rollbackVersions, (versions) => {
 onMounted(activate);
 onActivated(activate);
 onDeactivated(deactivate);
+
+async function checkBackofficeSession() {
+  await auth.refreshSession().catch(() => null);
+  if (!auth.canEnter) {
+    await router.replace({
+      path: LOGIN_PATH,
+      query: { redirect: route.fullPath },
+    });
+  } else if (!auth.can('deployment.manage')) {
+    await router.replace({ name: 'BackofficeForbidden' });
+  }
+}
+
+watch(
+  () => overview.value?.authenticated,
+  (authenticated) => {
+    if (!isEmbeddedReleaseConsole && authenticated === false) {
+      void checkBackofficeSession();
+    }
+  },
+);
 
 function signIn(): void {
   const credentials = {
@@ -136,7 +167,9 @@ function confirmOperation(): void {
 
       <Spin v-if="loading && !overview" tip="正在加载版本信息…" />
       <Card
-        v-else-if="overview && !overview.authenticated"
+        v-else-if="
+          isEmbeddedReleaseConsole && overview && !overview.authenticated
+        "
         title="版本管理登录"
       >
         <form class="login-form" @submit.prevent="signIn">
@@ -170,6 +203,13 @@ function confirmOperation(): void {
         </form>
       </Card>
 
+      <Alert
+        v-else-if="overview && !overview.authenticated"
+        show-icon
+        type="warning"
+        message="版本管理需要 Django 超级管理员会话。"
+      />
+
       <template v-else-if="overview?.authenticated">
         <Card>
           <div class="version-summary">
@@ -192,6 +232,7 @@ function confirmOperation(): void {
                 >刷新版本</Button
               >
               <Button
+                v-if="isEmbeddedReleaseConsole"
                 :disabled="isBusy"
                 :loading="mutation === 'logout'"
                 @click="logout"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Vben version management with a public release and isolated Fuwu fixtures."""
+"""使用本地标签和隔离 Fuwu 制品验证 Vben 版本切换。"""
 
 from __future__ import annotations
 
@@ -17,53 +17,35 @@ import time
 import tomllib
 from functools import partial
 from pathlib import Path, PurePosixPath
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from build_fuwu_release import (
     REQUIRED_FILES,
     RUNTIME_ROOTS,
+    RUNTIME_TEMPLATES,
     build_release,
     validate_path,
 )
 
-OFFICIAL = "0.8.1"
-CANDIDATE = "0.8.2"
-CORRUPT = "0.8.3"
-BROKEN = "0.8.4"
-PUBLIC_SOURCE = "https://fuwu.1213.cc/api/downloads/bot"
+BASELINE = "0.9.9"
+INCOMPATIBLE = "0.8.1"
+CANDIDATE = "1.0.0"
+CORRUPT = "1.0.1"
+BROKEN = "1.0.2"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
+RECEIPT_AMOUNT_SUN = 1_200_000
 
 
-def read_public(path: str) -> bytes:
-    request = Request(
-        f"{PUBLIC_SOURCE}/{path}", headers={"User-Agent": "Telegram-TRON-Bot-Smoke"}
-    )
-    with urlopen(request, timeout=15) as response:
-        return response.read()
-
-
-def published_release(fixture: Path) -> dict:
-    index = json.loads(read_public("versions.json"))
-    entry = next(item for item in index["versions"] if item["version"] == OFFICIAL)
-    destination = fixture / OFFICIAL
-    destination.mkdir()
-    payload = read_public(f"{OFFICIAL}/manifest.json")
-    if hashlib.sha256(payload).hexdigest() != entry["manifestSha256"]:
-        raise RuntimeError(
-            "Official manifest digest differs from the public version listing."
-        )
-    (destination / "manifest.json").write_bytes(payload)
-    manifest = json.loads(payload)
-    asset = manifest["assets"]["python"]
-    for item in (asset, manifest["checksums"]):
-        body = read_public(f"{OFFICIAL}/{item['name']}")
-        if hashlib.sha256(body).hexdigest() != item["sha256"]:
-            raise RuntimeError("Official file digest differs from the manifest.")
-        (destination / item["name"]).write_bytes(body)
-    return entry
+def tagged_release(temporary: Path, fixture: Path, frontend_dist: Path, version: str) -> dict:
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "--verify", f"refs/tags/v{version}^{{commit}}"],
+        cwd=ROOT,
+        text=True,
+    ).strip()
+    return fixture_release(temporary, fixture, frontend_dist, version, ROOT, revision)
 
 
 def candidate_release(
@@ -86,7 +68,7 @@ def candidate_release(
     )
     for relative in sorted(set(filter(None, tracked_paths))):
         path = PurePosixPath(relative)
-        included = relative in REQUIRED_FILES or (
+        included = relative in REQUIRED_FILES | RUNTIME_TEMPLATES or (
             path.parts[0] in RUNTIME_ROOTS and path.suffix == ".py"
         )
         if not included or "tests" in path.parts or path.name.startswith("test_"):
@@ -135,14 +117,31 @@ def candidate_release(
             "commit.gpgSign=false",
             "commit",
             "-qm",
-            "Build isolated smoke fixture",
+            "构建隔离版本验收制品",
         ],
         check=True,
     )
     revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    return fixture_release(temporary, fixture, frontend_dist, version, source, revision)
+
+
+def fixture_release(
+    temporary: Path, fixture: Path, frontend_dist: Path, version: str, repository: Path, revision: str,
+    *, mark_index: bool = True,
+) -> dict:
+    if mark_index:
+        version_dist = temporary / f"frontend-{version}"
+        shutil.copytree(frontend_dist, version_dist, symlinks=True)
+        index = version_dist / "index.html"
+        if index.is_symlink():
+            raise RuntimeError("Frontend index cannot be a symbolic link.")
+        # 历史及故障样本用标记验证静态首页随运行版本切换。
+        html = index.read_text(encoding="utf-8")
+        index.write_text(f'<!-- bot-smoke-release:{version} -->\n{html}', encoding="utf-8")
+        frontend_dist = version_dist
     destination = fixture / version
     manifest = build_release(
-        repository=source,
+        repository=repository,
         version=version,
         revision=revision,
         output=destination,
@@ -164,6 +163,21 @@ def candidate_release(
         "manifestKey": f"{prefix}/manifest.json",
         "manifestSha256": hashlib.sha256(payload).hexdigest(),
     }
+
+
+def smoke_candidate(temporary: Path, fixture: Path, frontend_dist: Path, env: dict[str, str]) -> dict:
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    project = subprocess.check_output(["git", "show", f"{revision}:pyproject.toml"], cwd=ROOT, text=True)
+    version = tomllib.loads(project)["project"]["version"]
+    if version != CANDIDATE:
+        return candidate_release(temporary, fixture, frontend_dist, CANDIDATE)
+    # 候选提交已声明发行版本时，安装与发行流程一致的原始归档。
+    env["BOT_SMOKE_CANDIDATE_INDEX_SHA256"] = hashlib.sha256((frontend_dist / "index.html").read_bytes()).hexdigest()
+    release = fixture_release(temporary, fixture, frontend_dist, CANDIDATE, ROOT, revision, mark_index=False)
+    archive = fixture / CANDIDATE / f"bot-python-{CANDIDATE}.tar.gz"
+    with archive.open("rb") as bundle:
+        print(f"候选制品 SHA256 {hashlib.file_digest(bundle, 'sha256').hexdigest()}", flush=True)
+    return release
 
 
 def write_broken_migration(directory: Path) -> None:
@@ -230,11 +244,12 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
     env = {
         **os.environ,
         "BOT_HTTP_PORT": str(port),
-        "BOT_INITIAL_VERSION": OFFICIAL,
-        "BOT_RELEASE_URL": PUBLIC_SOURCE,
+        "BOT_INITIAL_VERSION": BASELINE,
+        "BOT_RELEASE_URL": FIXTURE_SOURCE,
         "BOT_SECRET_KEY": secrets.token_urlsafe(48),
         "BOT_ALLOWED_HOSTS": "",
         "BOT_SMOKE_RECORD": RECORD,
+        "BOT_SMOKE_CANDIDATE_INDEX_SHA256": "",
         "CONFIG_ENCRYPTION_KEY": secrets.token_urlsafe(48),
         "DJANGO_SUPERUSER_USERNAME": "smoke-admin",
         "DJANGO_SUPERUSER_EMAIL": "smoke@example.invalid",
@@ -242,6 +257,10 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         "ENABLE_TELEGRAM_NETWORK": "0",
         "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0",
         "ENABLE_TRON_NETWORK": "0",
+        "DATABASE_URL": "",
+        "REDIS_URL": "",
+        "TRON_REDIS_URL": "",
+        "TRONGRID_API_KEY": "",
         "BOT_SMOKE_CHROME": chrome,
     }
     run = partial(subprocess.run, cwd=ROOT, env=env, check=True)
@@ -260,15 +279,18 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         served = temporary / "www"
         fixture = served / "api/downloads/bot"
         fixture.mkdir(parents=True)
-        published = published_release(fixture)
-        candidate = candidate_release(temporary, fixture, frontend_dist, CANDIDATE)
+        baseline = tagged_release(temporary, fixture, frontend_dist, BASELINE)
+        incompatible = tagged_release(temporary, fixture, frontend_dist, INCOMPATIBLE)
+        candidate = smoke_candidate(temporary, fixture, frontend_dist, env)
         corrupt = candidate_release(temporary, fixture, frontend_dist, CORRUPT)
         broken = candidate_release(
             temporary, fixture, frontend_dist, BROKEN, broken_migration=True
         )
+        for release in (baseline, incompatible, candidate, corrupt, broken):
+            print(f"本地制品 {release['version']} revision={release['revision']}", flush=True)
         corrupted_bundle = fixture / CORRUPT / f"bot-python-{CORRUPT}.tar.gz"
         corrupted_bundle.write_bytes(b"invalid fixture")
-        publish_index(fixture, [candidate, published])
+        publish_index(fixture, [candidate, baseline, incompatible])
         override = temporary / "fixture.json"
         override.write_text(
             json.dumps(
@@ -285,18 +307,28 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                                 "/www",
                             ],
                             "volumes": [f"{served}:/www:ro"],
-                        }
+                            "healthcheck": {
+                                "test": [
+                                    "CMD", "python", "-c",
+                                    "from urllib.request import urlopen; "
+                                    "urlopen('http://127.0.0.1:2000/api/downloads/bot/versions.json', timeout=2).close()",
+                                ],
+                                "interval": "1s",
+                                "timeout": "3s",
+                                "retries": 10,
+                            },
+                        },
+                        "bot": {"depends_on": {"fixture": {"condition": "service_healthy"}}},
                     }
                 }
             )
         )
         compose = [*command, "-f", str(override)]
         try:
-            # The first installation fetches the actual immutable public archive.
-            run([*command, "up", "-d", "--build", "bot"])
-            wait_for_version(base, OFFICIAL)
-            print(f"Official Fuwu v{OFFICIAL} is running.", flush=True)
-            manage = [*command, "exec", "-T"]
+            run([*compose, "up", "-d", "--build", "--wait", "--wait-timeout", "300", "bot"])
+            wait_for_version(base, BASELINE)
+            print(f"本地 Fuwu 制品 v{BASELINE} 已启动。", flush=True)
+            manage = [*compose, "exec", "-T"]
             run(
                 [
                     *manage,
@@ -315,34 +347,54 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                     "--noinput",
                 ],
             )
-            run(
-                [
-                    *manage,
-                    "bot",
-                    "python",
-                    "-m",
-                    "bot_deploy",
-                    "manage",
-                    "shell",
-                    "-c",
-                    f"from botcore.models import TelegramBot; TelegramBot.objects.create(name={RECORD!r}, enabled=False)",
-                ],
-            )
-            # Recreate the service against the private fixture, retaining the installed volume.
-            env["BOT_RELEASE_URL"] = FIXTURE_SOURCE
-            run([*compose, "up", "-d", "--no-build", "fixture", "bot"])
-            wait_for_version(base, OFFICIAL)
+            shell = [*manage, "bot", "python", "-m", "bot_deploy", "manage", "shell", "-v0", "-c"]
+            receipt_path = run(
+                [*shell, textwrap.dedent(f"""\
+                    from django.urls import reverse
+                    from botcore.commerce.models import ShopAccount
+                    from botcore.commerce.recharges import ShopRechargeRequest
+                    from botcore.models import TelegramBot, TelegramUser, TronTransferEvent
+                    from botcore.tron.addresses import hex_to_address
+
+                    bot = TelegramBot.objects.create(name={RECORD!r}, enabled=False, telegram_id=10001)
+                    user = TelegramUser.objects.create(telegram_id=20002)
+                    account = ShopAccount.objects.create(bot=bot, telegram_bot_id=10001, user=user)
+                    tx_id = "ab" * 32
+                    address = hex_to_address("41" + "00" * 19 + "01")
+                    recharge = ShopRechargeRequest.objects.create(account=account, tx_id=tx_id, receiving_address=address)
+                    TronTransferEvent.objects.create(
+                        tx_id=tx_id, event_index=4, block_number=100, currency="TRX",
+                        from_address=hex_to_address("41" + "00" * 20), to_address=address,
+                        amount_sun={RECEIPT_AMOUNT_SUN},
+                    )
+                    print(reverse("admin:botcore_shoprechargerequest_review", args=[recharge.pk]))
+                """)], capture_output=True, text=True,
+            ).stdout.strip()
+            if not receipt_path.startswith("/admin/botcore/shoprechargerequest/"):
+                raise RuntimeError("未能生成商城到账申请审核地址。")
+            env["BOT_SMOKE_REVIEW_PATH"] = receipt_path
             browser = [
                 "node",
                 str(Path(__file__).with_name("docker_smoke_browser.mjs")),
                 base,
-                OFFICIAL,
+                BASELINE,
             ]
             run([*browser, CANDIDATE, "switch"], timeout=240)
-            publish_index(fixture, [corrupt, candidate, published])
+            run([*browser, INCOMPATIBLE, "incompatible"], timeout=240)
+            publish_index(fixture, [corrupt, candidate, baseline, incompatible])
             run([*browser, CORRUPT, "corrupt"], timeout=240)
-            publish_index(fixture, [broken, candidate, published])
+            publish_index(fixture, [broken, candidate, baseline, incompatible])
             run([*browser, BROKEN, "migration"], timeout=240)
+            run([*shell, textwrap.dedent(f"""\
+                from botcore.commerce.models import ShopLedgerEntry
+                from botcore.commerce.recharges import ShopRechargeRequest
+
+                recharge = ShopRechargeRequest.objects.get()
+                assert recharge.status == ShopRechargeRequest.Status.CREDITED
+                assert recharge.account.trx_balance_sun == {RECEIPT_AMOUNT_SUN}
+                assert ShopLedgerEntry.objects.count() == 1
+                print("审核入账在回退和故障恢复后仍只保留一笔。")
+            """)])
         except (OSError, RuntimeError, subprocess.SubprocessError):
             run([*compose, "logs", "--tail", "100", "bot"], check=False)
             raise

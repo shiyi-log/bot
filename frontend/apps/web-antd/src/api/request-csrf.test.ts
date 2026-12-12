@@ -5,13 +5,8 @@ import { updateTelegramBotApi } from './telegram-bots';
 
 vi.mock('@vben/hooks', () => ({ useAppConfig: () => ({ apiURL: '/api' }) }));
 vi.mock('@vben/preferences', () => ({
-  preferences: { app: { enableRefreshToken: false, locale: 'zh-CN' } },
+  preferences: { app: { locale: 'zh-CN' } },
 }));
-vi.mock('@vben/stores', () => ({
-  useAccessStore: () => ({ accessToken: null }),
-}));
-vi.mock('#/store', () => ({ useAuthStore: vi.fn() }));
-vi.mock('./core', () => ({ refreshTokenApi: vi.fn() }));
 
 type SentRequest = {
   body: string;
@@ -87,6 +82,7 @@ describe('Vben 机器人请求的 Django CSRF', () => {
       expect(request.url.href).toBe(`${window.location.origin}/api/bots/19/`);
       expect(request.withCredentials).toBe(true);
       expect(request.headers.get('X-CSRFToken')).toBe('synthetic-csrf');
+      expect(request.headers.has('Authorization')).toBe(false);
     }
   });
 

@@ -28,6 +28,7 @@ import {
   deleteTelegramBotApi,
   getTelegramBotsApi,
 } from '#/api/telegram-bots';
+import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
 import { useLatestList } from '../use-latest-list';
@@ -38,6 +39,7 @@ import { useBotEnabled } from './use-bot-enabled';
 import { useBotListAutoRefresh } from './use-bot-list-auto-refresh';
 
 const router = useRouter();
+const auth = useAuthStore();
 const editorModal = useTemplateRef('editorModal');
 const privateSupportModal = useTemplateRef('privateSupportModal');
 const keyword = shallowRef('');
@@ -197,14 +199,22 @@ useBotListAutoRefresh(refresh, cancelRefresh);
 
 <template>
   <ManagementPage
-    description="管理机器人令牌、欢迎消息和启用状态。"
+    :description="
+      auth.can('bots.manage')
+        ? '管理机器人令牌、欢迎消息和启用状态。'
+        : '管理机器人名称、欢迎消息和启用状态。'
+    "
     title="机器人管理"
   >
     <Card class="bot-directory">
       <template #title>
         <div class="management-toolbar">
           <h2 class="text-base font-semibold">机器人列表</h2>
-          <Button type="primary" @click="editorModal?.open()">
+          <Button
+            v-if="auth.can('bots.manage')"
+            type="primary"
+            @click="editorModal?.open()"
+          >
             <template #icon><Plus :size="15" aria-hidden="true" /></template>
             新增机器人
           </Button>
@@ -322,9 +332,15 @@ useBotListAutoRefresh(refresh, cancelRefresh);
             </Tag>
           </template>
           <template v-else-if="column.key === 'button_count'">
-            <Button size="small" type="link" @click="openButtons(record.id)">
+            <Button
+              v-if="auth.can('buttons.read')"
+              size="small"
+              type="link"
+              @click="openButtons(record.id)"
+            >
               {{ record.button_count }}
             </Button>
+            <span v-else>{{ record.button_count }}</span>
           </template>
           <template v-else-if="column.key === 'updated_at'">
             <time class="bot-id" :datetime="record.updated_at">
@@ -334,6 +350,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
           <template v-else-if="column.key === 'actions'">
             <Space :size="0">
               <Button
+                v-if="auth.can('bots.operate')"
                 :danger="record.enabled"
                 :loading="updatingEnabledIds.has(record.id)"
                 size="small"
@@ -343,6 +360,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
                 {{ record.enabled ? '停止' : '启动' }}
               </Button>
               <Button
+                v-if="auth.can('bots.operate')"
                 size="small"
                 type="link"
                 @click="editorModal?.open(asTelegramBot(record))"
@@ -350,16 +368,22 @@ useBotListAutoRefresh(refresh, cancelRefresh);
                 编辑
               </Button>
               <Popconfirm
-                v-if="record.clone_enabled"
+                v-if="auth.can('bots.manage') && record.clone_enabled"
                 title="复制欢迎配置和按钮并创建一个停用机器人？"
                 @confirm="cloneBot(record.id)"
               >
                 <Button size="small" type="link">克隆</Button>
               </Popconfirm>
-              <Button size="small" type="link" @click="openButtons(record.id)">
+              <Button
+                v-if="auth.can('buttons.read')"
+                size="small"
+                type="link"
+                @click="openButtons(record.id)"
+              >
                 按钮
               </Button>
               <Button
+                v-if="auth.can('support.manage')"
                 size="small"
                 type="link"
                 @click="privateSupportModal?.open(asTelegramBot(record))"
@@ -367,6 +391,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
                 客服设置
               </Button>
               <Popconfirm
+                v-if="auth.can('bots.manage')"
                 title="删除机器人会同时删除它的按钮配置，确认继续？"
                 @confirm="removeBot(record.id)"
               >
@@ -386,8 +411,16 @@ useBotListAutoRefresh(refresh, cancelRefresh);
       </p>
     </details>
 
-    <BotEditorModal ref="editorModal" :on-saved="loadData" />
-    <PrivateSupportModal ref="privateSupportModal" />
+    <BotEditorModal
+      v-if="auth.can('bots.operate')"
+      ref="editorModal"
+      :can-manage="auth.can('bots.manage')"
+      :on-saved="loadData"
+    />
+    <PrivateSupportModal
+      v-if="auth.can('support.manage')"
+      ref="privateSupportModal"
+    />
   </ManagementPage>
 </template>
 

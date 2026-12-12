@@ -9,6 +9,7 @@ from rest_framework.exceptions import APIException, NotFound
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.response import Response
 
+from botcore.api.backoffice_permissions import require_backoffice_fields
 from botcore.api.tron.serializers import TronAddressSerializer, TronAlertSerializer, TronTransferEventSerializer
 from botcore.models import TronAddress, TronAlert, TronTransferEvent
 from botcore.tron.monitoring import TronAddressChanged, TronSnapshotFetchError, check_address
@@ -18,11 +19,24 @@ from botcore.tron.subscriptions import delete_managed_addresses
 
 
 class TronAddressViewSet(viewsets.ModelViewSet):
+    backoffice_permissions = {
+        "list": "tron.read", "retrieve": "tron.read", "create": "tron.operate",
+        "partial_update": "tron.operate", "check": "tron.operate",
+        "update": "tron.manage", "destroy": "tron.manage",
+    }
     queryset = TronAddress.objects.all()
     serializer_class = TronAddressSerializer
     filterset_fields = ["enabled", "status"]
     search_fields = ["address", "label"]
     ordering_fields = ["created_at", "updated_at", "last_checked_at", "balance_sun"]
+
+    def create(self, request, *args, **kwargs):
+        require_backoffice_fields(request, "tron.manage", frozenset({"address", "label", "enabled"}))
+        return super().create(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        require_backoffice_fields(request, "tron.manage", frozenset({"label", "enabled"}))
+        return super().partial_update(request, *args, **kwargs)
 
     def perform_destroy(self, instance: TronAddress) -> None:
         delete_managed_addresses(self.get_queryset().filter(pk=instance.pk))
@@ -63,6 +77,8 @@ def _ordering_key(instance, field: str):
 
 class _TronHistoryViewSet(viewsets.ReadOnlyModelViewSet):
     """使用原有筛选器、分页器和序列化器呈现 Redis 历史记录。"""
+
+    backoffice_permissions = "tron.read"
 
     @property
     def uses_redis(self) -> bool:

@@ -104,6 +104,24 @@ class OperatorWebTests(TestCase):
                 self.assertEqual(response.json(), {"detail": "账号或密码无效，或账号没有版本管理权限。"})
                 self.assertFalse(browser.get(DEPLOYMENT_URL).json()["authenticated"])
 
+    def test_managed_login_shares_the_backoffice_attempt_budget(self):
+        browser = Client(enforce_csrf_checks=True)
+        credentials = {"username": "release-admin", "password": "synthetic-test-password"}
+        with override_settings(
+            BOT_BACKOFFICE_REQUIRE_AUTH=True, BOT_LOGIN_RATE_LIMIT_PATH=self.state.root / "login-throttle.sqlite3",
+        ), patch("botcore.api.login_rate_limit.ACCOUNT_LIMIT", 1), patch(
+            "botcore.api.login_rate_limit.time", return_value=60,
+        ), patch("django.contrib.auth.forms.authenticate", return_value=None) as authenticate:
+            token = browser.get(DEPLOYMENT_URL).json()["csrf_token"]
+            self.assertEqual(browser.post(
+                "/api/backoffice/session/", credentials, content_type=JSON, HTTP_X_CSRFTOKEN=token,
+            ).status_code, 403)
+            blocked = browser.post(SESSION_URL, credentials, content_type=JSON, HTTP_X_CSRFTOKEN=token)
+            self.assertEqual(blocked.status_code, 429)
+            self.assertEqual(blocked["Retry-After"], "60")
+            self.assertFalse(browser.get(DEPLOYMENT_URL).json()["authenticated"])
+            authenticate.assert_called_once()
+
     def test_operators_receive_installed_version_and_release_options(self):
         self.client.force_login(self.operator)
         page = self.client.get(DEPLOYMENT_URL).json()

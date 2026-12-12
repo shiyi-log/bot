@@ -1,42 +1,41 @@
-import type {
-  ComponentRecordType,
-  GenerateMenuAndRoutesOptions,
-} from '@vben/types';
+import type { Router, RouteRecordRaw } from 'vue-router';
 
-import { generateAccessible } from '@vben/access';
-import { preferences } from '@vben/preferences';
+import { generateMenus } from '@vben/utils';
 
-import { message } from 'ant-design-vue';
+export const isEmbeddedReleaseConsole =
+  import.meta.env.BASE_URL === '/version-management/';
 
-import { getAllMenusApi } from '#/api';
-import { BasicLayout, IFrameView } from '#/layouts';
-import { $t } from '#/locales';
+export function hasRouteAuthority(
+  authority: readonly string[] | undefined,
+  capabilities: readonly string[],
+) {
+  return !authority || authority.some((code) => capabilities.includes(code));
+}
 
-const forbiddenComponent = () => import('#/views/_core/fallback/forbidden.vue');
-
-async function generateAccess(options: GenerateMenuAndRoutesOptions) {
-  const pageMap: ComponentRecordType = import.meta.glob('../views/**/*.vue');
-
-  const layoutMap: ComponentRecordType = {
-    BasicLayout,
-    IFrameView,
-  };
-
-  return await generateAccessible(preferences.app.accessMode, {
-    ...options,
-    fetchMenuListAsync: async () => {
-      message.loading({
-        content: `${$t('common.loadingMenu')}...`,
-        duration: 1.5,
-      });
-      return await getAllMenusApi();
-    },
-    // 可以指定没有权限跳转403页面
-    forbiddenComponent,
-    // 如果 route.meta.menuVisibleWithForbidden = true
-    layoutMap,
-    pageMap,
+function accessibleRoutes(
+  routes: RouteRecordRaw[],
+  capabilities: readonly string[],
+): RouteRecordRaw[] {
+  return routes.flatMap<RouteRecordRaw>((route) => {
+    if (!hasRouteAuthority(route.meta?.authority, capabilities)) return [];
+    if (!route.children) return [route];
+    const children = accessibleRoutes(route.children, capabilities);
+    return children.length === 0 ? [] : [{ ...route, children }];
   });
 }
 
-export { generateAccess };
+export function createAccessMenus(
+  routes: RouteRecordRaw[],
+  router: Router,
+  capabilities: readonly string[],
+) {
+  return generateMenus(accessibleRoutes(routes, capabilities), router);
+}
+
+export function loginDestination(redirect: unknown) {
+  return typeof redirect === 'string' &&
+    redirect.startsWith('/admin/') &&
+    !redirect.includes('\\')
+    ? redirect
+    : '/admin/overview';
+}

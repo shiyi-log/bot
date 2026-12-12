@@ -7,7 +7,12 @@ const routes: RouteRecordRaw[] = [
     name: 'BotReleases',
     path: '/admin/releases',
     component: () => import('#/views/telegram/releases/index.vue'),
-    meta: { icon: PackageSearch, order: 50, title: '版本管理' },
+    meta: {
+      authority: ['deployment.manage'],
+      icon: PackageSearch,
+      order: 50,
+      title: '版本管理',
+    },
   },
 ];
 
