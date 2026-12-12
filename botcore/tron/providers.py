@@ -145,6 +145,7 @@ def _address_lookup_object(payload: Any) -> dict[str, Any]:
     if (
         not isinstance(payload, dict) or payload.get("success", True) is not True
         or "Error" in payload or "error" in payload or payload.get("statusCode", 200) not in (200, "200")
+        or str(payload.get("code", 0)) not in ("0", "200", "SUCCESS")
         or ("message" in payload and "success" not in payload)
     ):
         raise ValueError("Invalid TRON address lookup response")

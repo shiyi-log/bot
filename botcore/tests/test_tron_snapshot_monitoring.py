@@ -54,6 +54,7 @@ class SnapshotValidationTests(TestCase):
             {"transactions": {"error": "private", "data": []}},
             {"resources": {"Error": "private"}},
             {"resources": {"assetNetUsed": [{"key": "1000001", "value": -1}]}},
+            {"resources": {"code": "SERVER_BUSY"}},
         ):
             with self.subTest(endpoint=next(iter(error))):
                 baseline = self.store.get("resource_baselines", self.address.pk)
@@ -73,6 +74,12 @@ class SnapshotValidationTests(TestCase):
                 self.assertEqual(self.address.last_error, "")
                 self.assertEqual(self.store.records("alerts"), [])
                 self.assertEqual(self.store.records("notifications"), [])
+
+    def test_success_codes_allow_normal_snapshot_updates(self):
+        for code in (0, "0", 200, "200", "SUCCESS"):
+            with self.subTest(code=code):
+                self.assertEqual(self.poll(resources={**RESOURCES, "code": code})["updated"], 1)
+                self.assertEqual(self.address.resource_snapshot["energy_available"], 160)
 
     def test_asset_bandwidth_accepts_http_entries_and_legacy_maps(self):
         for limits, used in (
@@ -109,6 +116,8 @@ class SnapshotValidationTests(TestCase):
             {"resources": {"assetNetUsed": [{"key": "2", "value": False}]}},
             {"resources": {"assetNetLimit": [{"key": "2", "value": 1}, {"key": "2", "value": 2}]}},
             {"resources": {"code": "SERVER_BUSY", "message": "busy"}},
+            {"resources": {"code": 503}},
+            {"resources": {"code": False}},
         ):
             with self.subTest(overrides=overrides):
                 self.assertEqual(self.poll(**overrides)["errors"], 1)
