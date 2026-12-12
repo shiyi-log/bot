@@ -25,7 +25,7 @@ from botcore.tron.notification_events import (
 )
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable, get_tron_store
-from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, load_scan_cursor
+from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, last_committed_height, load_scan_cursor
 from botcore.tron.subscriptions import eligible_addresses
 
 
@@ -121,22 +121,24 @@ def _permission_update_state(value: dict[str, Any]) -> dict[str, Any] | None:
 
 def scan_blocks(
     provider: TronBlockProvider, *, confirmations: int = DEFAULT_CONFIRMATIONS, batch_size: int | None = None,
-    fetch_workers: int = 1, should_stop: Callable[[], bool] | None = None,
+    fetch_workers: int = 1, single_block: bool = False, should_stop: Callable[[], bool] | None = None,
     store: TronRedisStore | None = None,
     on_block_committed: Callable[[int, int], None] | None = None,
-) -> dict[str, int]:
+) -> dict[str, int | None]:
     """使用 provider 读取链头和区块，扫到本次链头减去 confirmations 的高度（含）。
 
     confirmations 默认和最小值均为零，直接扫到本次链头。目标高度为负时返回链头及全零计数。
     已有游标时从 next_block 续扫，首次扫描从目标高度开始。省略 store 时使用配置的 TRON Redis 持久存储。
     batch_size 限制本次成功提交的区块数，整数值最低为一，None 表示只受目标高度和停止信号约束。
+    single_block 每轮最多请求一个待扫高度，游标被其他进程推进时也在本轮结束。
     should_stop 返回真时停止取下一块。on_block_committed 在每块提交后接收该区块高度和本次目标高度。
 
     fetch_workers 仅用于可并发调用的 provider。每个请求读取一个高度，区块仍按高度逐块提交。
     事务外取块并读取配置。SQL 查询失败会中止当前区块并保留其待扫高度。
     提交时复核游标，将区块结果和游标原子写入。事件以交易哈希和合约索引去重。
 
-    latest 是本次读取的链头高度，scanned 是本次成功提交的区块数，events 是这些区块中解析出的全部转账数。
+    latest 是本次读取的链头高度，last_scanned_block 是游标记录的最近已提交高度，未知时为 None。
+    scanned 是本次成功提交的区块数，events 是这些区块中解析出的全部转账数。
     matched 是命中监控地址或商城收款条件的转账数，包含已去重的匹配。alerts 和 notifications 分别是
     本次新增的告警与待发送通知数。
     """
@@ -144,12 +146,15 @@ def scan_blocks(
         store = get_tron_store()
     latest = provider.get_latest_block_number()
     target = latest - max(confirmations, 0)
-    result = {"latest": latest, "scanned": 0, "events": 0, "matched": 0, "alerts": 0, "notifications": 0}
+    result = {"scanned": 0, "events": 0, "matched": 0, "alerts": 0, "notifications": 0}
     if target < 0:
-        return result
+        cursor = store.get("cursor", "mainnet")
+        return {"latest": latest, "last_scanned_block": last_committed_height(cursor), **result}
 
     cursor = load_scan_cursor(store, target)
-    limit = None if batch_size is None else max(batch_size, 1)
+    limit = 1 if single_block else batch_size
+    if limit is not None:
+        limit = max(limit, 1)
     workers = min(max(1, fetch_workers), MAX_FETCH_WORKERS)
     pending: dict[int, Future[dict[str, Any]]] = {}
     with ExitStack() as stack:
@@ -207,6 +212,8 @@ def scan_blocks(
 
             cursor, counts = store.atomic(commit)
             if counts is None:
+                if single_block:
+                    break
                 continue
             matched, created_alerts, notifications = counts
             result["scanned"] += 1
@@ -216,7 +223,7 @@ def scan_blocks(
             result["notifications"] += notifications
             if on_block_committed is not None:
                 on_block_committed(number, target)
-    return result
+    return {"latest": latest, "last_scanned_block": last_committed_height(cursor), **result}
 
 
 def _write_scanned_block(

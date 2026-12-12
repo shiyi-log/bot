@@ -783,6 +783,24 @@ class TronBlockScannerTests(TransactionTestCase):
         self.assertEqual(self.cursor()["last_scanned_block"], 132)
         self.assertEqual(self.cursor()["next_block"], 133)
 
+    def test_current_height_distinguishes_uncommitted_start_from_scanned_genesis(self):
+        provider = Mock()
+        provider.get_latest_block_number.return_value = 1
+        provider.get_block.return_value = {}
+
+        pending = scan_blocks(provider, should_stop=lambda: True)
+
+        provider.get_block.assert_not_called()
+        self.assertEqual(self.cursor()["next_block"], 1)
+        self.assertIsNone(pending["last_scanned_block"])
+
+        provider.get_latest_block_number.return_value = 0
+        self.store = MemoryTronStore()
+        committed = scan_blocks(provider)
+
+        provider.get_block.assert_called_once_with(0)
+        self.assertEqual(committed["last_scanned_block"], 0)
+
     def test_parallel_fetch_commits_in_height_order_and_respects_block_limit(self):
         provider = Mock()
         provider.get_latest_block_number.return_value = 108
@@ -1091,7 +1109,6 @@ class TronBlockScannerTests(TransactionTestCase):
         self.assertEqual(monitored.permission_snapshot, {})
 
     def test_provider_reads_outside_transaction_and_commit_rechecks_the_cursor(self):
-        self.seed_cursor(100, 99)
         fetched = []
         test = self
 
@@ -1107,12 +1124,19 @@ class TronBlockScannerTests(TransactionTestCase):
                     test.seed_cursor(101, 100)
                 return {"transactions": []}
 
-        result = scan_blocks(ConcurrentBlockProvider(), confirmations=0, batch_size=1)
+        for single_block, expected_heights, scanned, current in (
+            (False, [100, 101], 1, 101), (True, [100], 0, 100),
+        ):
+            with self.subTest(single_block=single_block):
+                self.seed_cursor(100, 99)
+                fetched.clear()
+                result = scan_blocks(ConcurrentBlockProvider(), batch_size=1, single_block=single_block)
 
-        self.assertEqual(fetched, [100, 101])
-        self.assertEqual(result["scanned"], 1)
-        self.assertEqual(self.cursor()["next_block"], 102)
-        self.assertEqual(self.cursor()["last_scanned_block"], 101)
+                self.assertEqual(fetched, expected_heights)
+                self.assertEqual(result["scanned"], scanned)
+                self.assertEqual(result["last_scanned_block"], current)
+                self.assertEqual(self.cursor()["next_block"], current + 1)
+                self.assertEqual(self.cursor()["last_scanned_block"], current)
 
     def test_permission_baseline_resets_when_an_address_is_reselected(self):
         monitored = TronAddress.objects.create(address=VALID_ADDRESS)

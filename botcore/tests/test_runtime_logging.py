@@ -51,6 +51,15 @@ class RuntimeEventTests(TestCase):
             "retry_in_s=5 duration_ms=85502 error_type=URLError 机器人操作失败，将重试。",
         )
 
+    @patch.dict(os.environ, {"BOT_RUNTIME_LOG_FORMAT": "structured"})
+    def test_structured_tron_progress_keeps_confirmed_height(self):
+        event = format_runtime_event(
+            "botcore.tron", "INFO", "tron.scan_progress", "TRON 扫块进行中。",
+            latest=502, last_scanned_block=101, confirmed_height=500,
+        )
+
+        self.assertIn("tron.scan_progress latest=502 last_scanned_block=101 confirmed_height=500", event)
+
     def test_tron_retry_displays_timeout_and_wait_with_chinese_units(self):
         event = format_runtime_event(
             "botcore.tron", "WARNING", "tron.scan_retry_scheduled", "TRON 扫块失败，将重试。",
@@ -377,7 +386,10 @@ class TronCommandLoggingTests(DjangoTestCase):
 
         scan.side_effect = [
             HTTPError("https://example.test/secret", 429, "private", None, None),
-            {"latest": 88777318, "scanned": 20, "events": 7047, "matched": 0, "alerts": 0, "notifications": 0},
+            {
+                "latest": 88777318, "last_scanned_block": 88777317,
+                "scanned": 1, "events": 120, "matched": 0, "alerts": 0, "notifications": 0,
+            },
             {"latest": 88777319, "scanned": 0},
         ]
         stdout, stderr = StringIO(), StringIO()
@@ -400,8 +412,8 @@ class TronCommandLoggingTests(DjangoTestCase):
         started, finished, stopped = stdout.getvalue().splitlines()
         self.assertIn("信息 [TRON] TRON 扫块已启动。", started)
         self.assertRegex(
-            finished, r"信息 \[TRON\] TRON 扫块完成。 耗时=\d+ 毫秒 最新区块=88777318 已扫描区块=20 "
-            r"转账事件=7047 匹配事件=0 新增提醒=0 新增通知任务=0$",
+            finished, r"信息 \[TRON\] TRON 扫块完成。 耗时=\d+ 毫秒 最新区块=88777318 当前区块=88777317 "
+            r"已扫描区块=1 转账事件=120 匹配事件=0 新增提醒=0 新增通知任务=0$",
         )
         self.assertIn("信息 [TRON] TRON 扫块已停止。", stopped)
 
@@ -496,7 +508,7 @@ class TronCommandLoggingTests(DjangoTestCase):
         settings = BotSettings.load()
         settings.tron_poll_interval = 3600
         provider = Mock(spec=TronBlockProvider)
-        provider.get_latest_block_number.side_effect = [150, 160, 160, 162, 162]
+        provider.get_latest_block_number.side_effect = [105] * 6 + [108] * 4
         provider.get_block.return_value = {}
         configure.return_value = provider, settings
         self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
@@ -513,40 +525,68 @@ class TronCommandLoggingTests(DjangoTestCase):
         sleep.side_effect = wait
         stdout = StringIO()
         with self.assertRaises(KeyboardInterrupt):
-            call_command("scan_tron_blocks", "--batch-size", "20", stdout=stdout)
+            call_command("scan_tron_blocks", "--batch-size", "20", "--fetch-workers", "4", stdout=stdout)
 
-        self.assertCountEqual(provider.get_block.call_args_list, [call(number) for number in range(101, 163)])
-        self.assertEqual(provider.get_latest_block_number.call_count, 5)
-        self.assertEqual(idle_cursors, [160, 162])
-        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 163)
-        self.assertIn("最新区块=150 已扫描区块=50", stdout.getvalue())
-        self.assertIn("最新区块=160 已扫描区块=10", stdout.getvalue())
+        expected_calls = [call.get_latest_block_number()]
+        for number in range(101, 109):
+            if number == 106:
+                expected_calls.append(call.get_latest_block_number())
+            expected_calls.extend((call.get_block(number), call.get_latest_block_number()))
+        self.assertEqual(provider.mock_calls, expected_calls)
+        self.assertEqual(idle_cursors, [105, 108])
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 109)
+        finished = [line for line in stdout.getvalue().splitlines() if "TRON 扫块完成。" in line]
+        self.assertEqual(len(finished), 8)
+        for number, line in enumerate(finished, start=101):
+            latest = 105 if number <= 105 else 108
+            self.assertIn(f"最新区块={latest} 当前区块={number} 已扫描区块=1", line)
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
-    @patch("botcore.management.commands.scan_tron_blocks.scan_blocks")
-    def test_continuous_scanner_reports_committed_progress_before_reaching_confirmed_tip(self, scan):
+    @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
+    def test_continuous_scanner_reports_committed_progress_before_reaching_confirmed_tip(self, configure):
         stdout = StringIO()
         now = [100.0]
+        provider = Mock(spec=TronBlockProvider)
+        provider.get_latest_block_number.return_value = 502
+        configure.return_value = provider, BotSettings.load()
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+            "next_block": 101, "last_scanned_block": 100,
+        }))
 
-        def drain(*args, on_block_committed, **kwargs):
-            on_block_committed(101, 500)
-            self.assertIn("TRON 扫块进行中。 已扫高度=101 本轮扫描上限=500", stdout.getvalue())
-            now[0] = 109.0
-            on_block_committed(102, 500)
-            self.assertEqual(stdout.getvalue().count("TRON 扫块进行中。"), 1)
-            now[0] = 110.0
-            on_block_committed(103, 500)
-            self.assertEqual(stdout.getvalue().count("TRON 扫块进行中。"), 2)
-            self._set_scanner_output(False)
-            now[0] = 120.0
-            on_block_committed(104, 500)
-            self.assertEqual(stdout.getvalue().count("TRON 扫块进行中。"), 2)
-            raise KeyboardInterrupt
+        def get_block(number):
+            if number == 105:
+                raise KeyboardInterrupt
+            if number == 104:
+                self._set_scanner_output(False)
+            now[0] = {101: 100.0, 102: 109.0, 103: 110.0, 104: 120.0}[number]
+            return {}
 
-        scan.side_effect = drain
+        provider.get_block.side_effect = get_block
         with patch("botcore.management.commands.scan_tron_blocks.time.monotonic", side_effect=lambda: now[0]):
             with self.assertRaises(KeyboardInterrupt):
-                call_command("scan_tron_blocks", stdout=stdout)
+                call_command("scan_tron_blocks", "--confirmations", "2", stdout=stdout)
+        progress = [
+            line.split("TRON 扫块进行中。 ", 1)[1]
+            for line in stdout.getvalue().splitlines() if "TRON 扫块进行中。" in line
+        ]
+        self.assertEqual(progress, ["最新区块=502 当前区块=101", "最新区块=502 当前区块=103"])
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
+    def test_one_shot_completion_reports_saved_height_when_no_block_is_ready(self, configure):
+        provider = Mock(spec=TronBlockProvider)
+        provider.get_latest_block_number.return_value = 102
+        configure.return_value = provider, BotSettings.load()
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+            "next_block": 101, "last_scanned_block": 100,
+        }))
+        for confirmations in (2, 103):
+            with self.subTest(confirmations=confirmations):
+                stdout = StringIO()
+                call_command("scan_tron_blocks", "--once", "--confirmations", str(confirmations), stdout=stdout)
+                self.assertIn("最新区块=102 当前区块=100 已扫描区块=0", stdout.getvalue())
+
+        provider.get_block.assert_not_called()
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     @patch("botcore.management.commands.scan_tron_blocks.scan_blocks", return_value={"scanned": 1})
@@ -560,6 +600,7 @@ class TronCommandLoggingTests(DjangoTestCase):
         self.assertEqual([item.kwargs["batch_size"] for item in scan.call_args_list], [None, 3])
         self.assertEqual([item.kwargs["confirmations"] for item in scan.call_args_list], [0, 20])
         self.assertEqual([item.kwargs["fetch_workers"] for item in scan.call_args_list], [4, 1])
+        self.assertEqual([item.kwargs["single_block"] for item in scan.call_args_list], [False, False])
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"})
     @patch("botcore.management.commands.scan_tron_blocks.time.sleep", side_effect=[None, KeyboardInterrupt])
