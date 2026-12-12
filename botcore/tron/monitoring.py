@@ -149,6 +149,8 @@ def _record_resources(
             "event_index": 0,
             "previous_value": previous,
             "current_value": resources,
+            "previous_sampled_at": previous_at.isoformat() if previous_at else None,
+            "sampled_at": sampled_at.isoformat(),
             "created_at": timezone.now().isoformat(),
         })
         if not current.enabled:

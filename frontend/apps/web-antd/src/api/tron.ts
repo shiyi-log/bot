@@ -27,7 +27,8 @@ export interface TronAddressPayload {
 export type TronAlertType =
   | 'authorization_changed'
   | 'permission_changed'
-  | 'resource_changed';
+  | 'resource_changed'
+  | 'trc10_transfer';
 
 export interface TronAlert {
   address: number;

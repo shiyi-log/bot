@@ -10,17 +10,20 @@ from django.utils import timezone
 
 from botcore.commerce.chain_receipts import SHOP_USDT_CONTRACTS, match_shop_receipts
 from botcore.models import TronAddress, TronAlert, TronSubscription, TronTransferEvent
+from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.block_transfers import (
     APPROVE_METHOD_ID,
     iter_successful_contracts,
     parse_hex_address,
     parse_transfer_contract,
+    parse_trc10_transfer,
     parse_trc20_call,
 )
-from botcore.tron.normalization import normalize_permission_state
+from botcore.tron.normalization import normalize_permission_state, snapshot_integer
 from botcore.tron.notification_events import (
+    build_chain_notifications,
     build_transfer_notifications,
-    load_transfer_subscriptions,
+    load_block_subscriptions,
     queue_notifications,
 )
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
@@ -70,12 +73,20 @@ def parse_block_alerts(block: dict[str, Any], block_number: int) -> list[dict[st
     block_time = _block_timestamp(block)
     alerts: list[dict[str, Any]] = []
     for tx_id, event_index, contract_type, value in iter_successful_contracts(block):
-        if contract_type not in {"TriggerSmartContract", "AccountPermissionUpdateContract"}:
+        if contract_type not in {"TriggerSmartContract", "AccountPermissionUpdateContract", "TransferAssetContract"}:
             continue
         owner_address = parse_hex_address(value.get("owner_address"))
         if not owner_address:
             continue
-        if contract_type == "TriggerSmartContract":
+        addresses = [owner_address]
+        if contract_type == "TransferAssetContract":
+            alert_type = TronAlert.Type.TRC10_TRANSFER
+            state = parse_trc10_transfer(owner_address, value)
+            if state is None:
+                continue
+            if state["to_address"] != owner_address:
+                addresses.append(state["to_address"])
+        elif contract_type == "TriggerSmartContract":
             contract_address = parse_hex_address(value.get("contract_address"))
             call = parse_trc20_call(value.get("data"), APPROVE_METHOD_ID)
             if call is None or not contract_address:
@@ -93,33 +104,44 @@ def parse_block_alerts(block: dict[str, Any], block_number: int) -> list[dict[st
             state = _permission_update_state(value)
             if state is None:
                 continue
-        alerts.append({
-            "alert_type": alert_type,
-            "address_value": owner_address,
-            "block_number": block_number,
-            "block_timestamp": block_time,
-            "tx_id": tx_id,
-            "event_index": event_index,
-            "current_value": state,
-        })
+        for address in addresses:
+            alerts.append({
+                "alert_type": alert_type,
+                "address_value": address,
+                "block_number": block_number,
+                "block_timestamp": block_time,
+                "tx_id": tx_id,
+                "event_index": event_index,
+                "current_value": state,
+            })
     return alerts
 
 
 def _permission_update_state(value: dict[str, Any]) -> dict[str, Any] | None:
-    actives = value.get("actives")
-    if actives is not None and not isinstance(actives, list):
+    actives = value.get("actives", [])
+    if not isinstance(actives, list):
         return None
-    for permission in [value.get("owner"), value.get("witness"), *(actives or [])]:
-        if permission is None:
-            continue
-        if not isinstance(permission, dict):
-            return None
-        keys = permission.get("keys")
-        if keys is not None and (not isinstance(keys, list) or any(not isinstance(key, dict) for key in keys)):
-            return None
+    roles = [value.get("owner"), *actives]
+    if value.get("witness") is not None:
+        roles.append(value["witness"])
     try:
+        # 先校验原始数据，避免宽松的展示归一化把布尔值、小数或缺失字段变成有效权限。
+        for role in roles:
+            if not isinstance(role, dict) or snapshot_integer(role.get("threshold")) == 0:
+                return None
+            for field in ("id", "parent_id"):
+                snapshot_integer(role.get(field, 0))
+            keys = role.get("keys", [])
+            if not isinstance(keys, list):
+                return None
+            for key in keys:
+                if not isinstance(key, dict) or snapshot_integer(key.get("weight")) == 0:
+                    return None
+                address = key.get("address")
+                if not isinstance(address, str) or not (parse_hex_address(address) or is_valid_tron_address(address)):
+                    return None
         return normalize_permission_state(value)
-    except OverflowError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -193,6 +215,7 @@ def scan_blocks(
             monitored_contracts = {"", usdt_contract}
             alerts = parse_block_alerts(block, number)
             relevant_addresses = {alert["address_value"] for alert in alerts}
+            resource_addresses = {alert["address_value"] for alert in alerts if alert["block_timestamp"] is not None}
             transfer_addresses = set()
             for event in events:
                 if event["contract_address"] not in monitored_contracts:
@@ -203,9 +226,10 @@ def scan_blocks(
                     transfer_addresses.update(addresses)
             # SQL 配置在 WATCH 前求值，同一次区块提交的乐观重试共用该快照。
             monitored = eligible_addresses().in_bulk(sorted(relevant_addresses), field_name="address")
-            subscriptions = load_transfer_subscriptions([
-                address.pk for value, address in monitored.items() if value in transfer_addresses
-            ])
+            subscriptions = load_block_subscriptions(
+                {address.pk for value, address in monitored.items() if value in transfer_addresses},
+                {address.pk for value, address in monitored.items() if value in resource_addresses},
+            )
             shop_receipts = match_shop_receipts(events)
 
             def commit(txn: TronRedisTransaction):
@@ -331,6 +355,8 @@ def _write_scanned_block(
             "block_timestamp": _serialize_timestamp(alert["block_timestamp"]), "previous_value": previous,
         })
         txn.put("alert_index", keys[0], {"id": alert_id})
+        notices = build_chain_notifications(alert_id, alert, subscriptions.get(address.address, ()))
+        notifications += queue_notifications(txn, notices)
         created_alerts += 1
     return matched, created_alerts, notifications
 

@@ -1,0 +1,203 @@
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+from django.test import TestCase
+
+from botcore.models import TelegramBot, TelegramUser, TronAddress, TronAlert, TronNotification, TronSubscription
+from botcore.tests.test_tron_block_transfers import OWNER, RECIPIENT, TOKEN, call, native, transaction, trigger
+from botcore.tests.test_tron_notification_events import FakeTransferBlockProvider
+from botcore.tests.tron_store_fake import MemoryTronStore
+from botcore.tron.addresses import hex_to_address
+from botcore.tron.notification_events import authorization_title, trc10_direction
+from botcore.tron.scan_cursor import load_scan_cursor
+from botcore.tron.scanner import scan_blocks
+
+
+def permission_update():
+    return {"type": "AccountPermissionUpdateContract", "parameter": {"value": {
+        "owner_address": OWNER, "owner": {"threshold": 2, "keys": [{"address": RECIPIENT, "weight": 2}]},
+    }}}
+
+
+def trc10_transfer(asset_name="31303030303838", amount=42, recipient=RECIPIENT):
+    return {"type": "TransferAssetContract", "parameter": {"value": {
+        "owner_address": OWNER, "to_address": recipient, "asset_name": asset_name, "amount": amount,
+    }}}
+
+
+class TronChainNotificationTests(TestCase):
+    def setUp(self):
+        self.store = MemoryTronStore()
+        self.observed_at = datetime(2026, 12, 13, 8, tzinfo=UTC)
+        self.started_at = self.observed_at - timedelta(seconds=1)
+        self.bot = TelegramBot.objects.create(name="测试机器人", telegram_id=101, enabled=True)
+        self.address = TronAddress.objects.create(address=hex_to_address(OWNER), admin_managed=False, label="后台标签")
+
+    def subscribe(self, user_id, *, address=None, **fields):
+        return TronSubscription.objects.create(
+            bot=self.bot, telegram_bot_id=self.bot.telegram_id, address=address or self.address,
+            user=TelegramUser.objects.create(telegram_id=user_id), remark="个人备注", **fields,
+        )
+
+    def test_permission_approval_and_revocation_use_resource_start_without_numeric_thresholds(self):
+        subscribed = self.subscribe(
+            1, resource_started_at=self.started_at, energy_threshold=10_000, bandwidth_threshold=10_000,
+        )
+        self.subscribe(2, transfer_started_at=self.started_at)
+        self.subscribe(3, resource_started_at=self.observed_at)
+        self.subscribe(4, resource_started_at=None)
+        block = FakeTransferBlockProvider(transaction(
+            permission_update(), trigger(call("095ea7b3", 2**256 - 1)), trigger(call("095ea7b3", 0)),
+            tx_id="Ab" * 32,
+        ), self.observed_at)
+
+        result = scan_blocks(block, store=self.store)
+        self.assertEqual((result["alerts"], result["notifications"]), (3, 3))
+        notices = self.store.records("notifications")
+        self.assertEqual([notice["alert_type"] for notice in notices], [
+            TronAlert.Type.PERMISSION_CHANGED, TronAlert.Type.AUTHORIZATION_CHANGED, TronAlert.Type.AUTHORIZATION_CHANGED,
+        ])
+        for notice, title in zip(notices, ["账户权限变动提醒", "合约授权提醒", "取消合约授权提醒"], strict=True):
+            self.assertEqual(notice["kind"], TronNotification.Kind.RESOURCE)
+            self.assertEqual(notice["subscription_id"], subscribed.pk)
+            self.assertEqual(datetime.fromisoformat(notice["observed_at"]), self.observed_at)
+            self.assertIn(title, notice["text"])
+            self.assertNotIn("后台标签", str(notice))
+            self.assertNotIn("个人备注", str(notice))
+            alert = self.store.get("alerts", notice["source_id"])
+            self.assertEqual(alert["alert_type"], notice["alert_type"])
+            self.assertEqual(alert["block_timestamp"], notice["observed_at"])
+
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 100, "last_scanned_block": 99}))
+        block.block["transactions"][0]["txID"] = "ab" * 32
+        replay = scan_blocks(block, store=self.store)
+        self.assertEqual((replay["alerts"], replay["notifications"]), (0, 0))
+        self.assertEqual(self.store.records("notifications"), notices)
+
+    def test_no_delivery_for_undated_failed_or_malformed_contracts(self):
+        self.subscribe(1, resource_started_at=self.started_at)
+        undated = FakeTransferBlockProvider(transaction(permission_update()), None)
+        first = scan_blocks(undated, store=self.store)
+        self.assertEqual((first["alerts"], first["notifications"]), (1, 0))
+        malformed = FakeTransferBlockProvider(transaction(
+            trigger(call("095ea7b3", 0)[:-2]), trigger(call("095ea7b3", 1), contract="invalid"),
+            trigger("095ea7b3" + "ff" * 64),
+        ), self.observed_at, height=101)
+        malformed.block["transactions"].append(transaction(permission_update(), status="REVERT", tx_id="failed"))
+        second = scan_blocks(malformed, store=self.store)
+        self.assertEqual((second["alerts"], second["notifications"]), (0, 0))
+        self.assertFalse(self.store.records("notifications"))
+
+    def test_invalid_allowance_or_address_never_implies_revocation(self):
+        state = {
+            "owner_address": self.address.address, "contract_address": hex_to_address(TOKEN),
+            "spender_address": hex_to_address(RECIPIENT), "amount_raw": "0",
+        }
+        for amount in (0, False, None, "", "00", "０", "-1", "0.0", str(2**256), "9" * 79):
+            with self.subTest(amount=amount):
+                self.assertIsNone(authorization_title({**state, "amount_raw": amount}, self.address.address))
+        for field in ("owner_address", "contract_address", "spender_address"):
+            with self.subTest(field=field):
+                self.assertIsNone(authorization_title({**state, field: "invalid"}, self.address.address))
+        self.assertIsNone(authorization_title(state, hex_to_address(RECIPIENT)))
+
+    def test_invalid_permissions_do_not_replace_the_last_valid_state_or_generate_notifications(self):
+        self.subscribe(1, resource_started_at=self.started_at)
+        malformed = []
+        for fields in (
+            {}, {"owner": {"threshold": True}}, {"owner": {"threshold": 2.4}},
+            {"owner": {"threshold": "invalid"}}, {"owner": {"threshold": 0}},
+            {"owner": {"threshold": 1, "keys": [{"address": RECIPIENT, "weight": False}]}},
+            {"owner": {"threshold": 1}, "actives": [{"threshold": 1, "id": -1}]},
+        ):
+            contract = permission_update()
+            contract["parameter"]["value"] = {"owner_address": OWNER, **fields}
+            malformed.append(contract)
+        block = FakeTransferBlockProvider(transaction(permission_update(), *malformed), self.observed_at)
+        result = scan_blocks(block, store=self.store)
+        self.assertEqual((result["alerts"], result["notifications"]), (1, 1))
+        snapshot = self.store.get("permissions", self.address.pk)["snapshot"]
+        self.assertEqual(snapshot["owner_permission"]["threshold"], 2)
+
+    def test_trc10_notifies_both_ends_and_self_once_without_creating_payment_events(self):
+        sender = self.subscribe(1, resource_started_at=self.started_at, incoming_only=True)
+        recipient = TronAddress.objects.create(address=hex_to_address(RECIPIENT), admin_managed=False)
+        receiver = self.subscribe(2, address=recipient, resource_started_at=self.started_at)
+        self.subscribe(3, address=recipient, transfer_started_at=self.started_at)
+        self.subscribe(4, resource_started_at=self.observed_at)
+        block = FakeTransferBlockProvider(transaction(
+            trc10_transfer(amount=2**63 - 1), trc10_transfer("1000088", "42", OWNER), tx_id="Ab" * 32,
+        ), self.observed_at)
+        result = scan_blocks(block, store=self.store)
+        self.assertEqual((result["events"], result["matched"], result["alerts"], result["notifications"]), (0, 0, 3, 3))
+        self.assertFalse(self.store.records("events"))
+        self.assertFalse(self.store.records("transfer_daily"))
+        alerts = self.store.records("alerts")
+        self.assertEqual([a["address"] for a in alerts], [self.address.pk, recipient.pk, self.address.pk])
+        self.assertEqual([a["event_index"] for a in alerts], [0, 0, 1])
+        self.assertEqual(alerts[0]["current_value"], {
+            "from_address": self.address.address, "to_address": recipient.address,
+            "token_id": "1000088", "amount_raw": str(2**63 - 1),
+        })
+        self.assertEqual(alerts[1]["current_value"], alerts[0]["current_value"])
+        self.assertIsNone(trc10_direction(alerts[0]["current_value"], hex_to_address(TOKEN)))
+        self.assertIsNone(trc10_direction({**alerts[0]["current_value"], "amount_raw": 42}, self.address.address))
+        self.assertEqual(alerts[2]["current_value"]["token_id"], "1000088")
+        self.assertEqual(alerts[2]["current_value"]["amount_raw"], "42")
+        notices = self.store.records("notifications")
+        self.assertEqual([n["subscription_id"] for n in notices], [sender.pk, receiver.pk, sender.pk])
+        for notice, direction in zip(notices, ["支出", "收入", "自转账"], strict=True):
+            self.assertEqual(notice["kind"], TronNotification.Kind.RESOURCE)
+            self.assertEqual(notice["alert_type"], TronAlert.Type.TRC10_TRANSFER)
+            self.assertIn(direction, notice["text"])
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 100, "last_scanned_block": 99}))
+        block.block["transactions"][0]["txID"] = "AB" * 32
+        replay = scan_blocks(block, store=self.store)
+        self.assertEqual((replay["alerts"], replay["notifications"]), (0, 0))
+
+    def test_trc10_rejects_malformed_ids_amounts_and_addresses_without_losing_valid_alert(self):
+        self.subscribe(1, resource_started_at=self.started_at)
+        invalid = [
+            trc10_transfer(asset_name=value) for value in (
+                "", None, True, "BTT", "１０００８８８", "0000001", "313030303038", "3130303030383",
+                "3130303030383f", "31303030303800", "ffffffffffffff", str(2**63).encode().hex(),
+            )
+        ] + [
+            trc10_transfer(amount=value) for value in (True, False, 0, -1, 1.5, 2**63, "", "0", "1.5", "9" * 20)
+        ] + [trc10_transfer(recipient="bad")]
+        block = FakeTransferBlockProvider(transaction(*invalid, trc10_transfer()), self.observed_at)
+        block.block["transactions"].append(transaction(trc10_transfer(), tx_id="failed", status="REVERT"))
+        result = scan_blocks(block, store=self.store)
+        self.assertEqual((result["alerts"], result["notifications"]), (1, 1))
+        alert, = self.store.records("alerts")
+        self.assertEqual(alert["event_index"], len(invalid))
+
+    def test_mixed_block_retries_without_sql_or_duplicate_notices(self):
+        both = self.subscribe(1, resource_started_at=self.started_at, transfer_started_at=self.started_at)
+        resources = self.subscribe(2, resource_started_at=self.started_at)
+        block = FakeTransferBlockProvider(transaction(native(1_000_000), permission_update()), self.observed_at)
+        load_scan_cursor(self.store, 100)
+        with patch.object(self.store, "_commit", side_effect=RuntimeError("模拟提交失败")):
+            with self.assertRaisesRegex(RuntimeError, "模拟提交失败"):
+                scan_blocks(block, store=self.store)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+        for collection in ("notifications", "notification_index", "permissions", "alerts", "alert_index"):
+            self.assertFalse(self.store.records(collection))
+
+        def replay(callback):
+            def twice(txn):
+                with self.assertNumQueries(0):
+                    callback(deepcopy(txn))
+                    return callback(txn)
+
+            return MemoryTronStore.atomic(self.store, twice)
+
+        with patch.object(self.store, "atomic", side_effect=replay), self.assertNumQueries(2):
+            result = scan_blocks(block, store=self.store)
+        self.assertEqual(result["notifications"], 3)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 101)
+        self.assertCountEqual(
+            [(n["subscription_id"], n["kind"]) for n in self.store.records("notifications")],
+            [(both.pk, "transfer"), (both.pk, "resource"), (resources.pk, "resource")],
+        )

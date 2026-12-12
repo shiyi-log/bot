@@ -115,6 +115,33 @@ it('编辑地址备注时不恢复其他人停用的监控，新增地址仍提�
   );
 });
 
+it('变动提醒展示 TRC10 转账并原样保留代币编号和大额数量', async () => {
+  tronApi.getTronAddressesApi.mockResolvedValue({ count: 0, results: [] });
+  tronApi.getTronAlertsApi.mockResolvedValue({
+    count: 1,
+    results: [
+      {
+        alert_type: 'trc10_transfer',
+        current_value: { amount_raw: '9007199254740993', token_id: '1000088' },
+        id: 8,
+        previous_value: {},
+      },
+    ],
+  });
+  await mountPage(TronAddresses);
+  const tab = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+    (item) => item.textContent?.trim() === '变动提醒',
+  );
+  expect(tab).toBeDefined();
+  tab?.click();
+  await vi.waitFor(() => {
+    const body = document.querySelector('.ant-tabs-tabpane-active tbody');
+    expect(body?.textContent).toContain('TRC10 转账');
+    expect(body?.textContent).toContain('1000088');
+    expect(body?.textContent).toContain('9007199254740993');
+  });
+});
+
 const settings: BotSettings = {
   telegram_api_hash_configured: true,
   telegram_api_hash_preview: '***',

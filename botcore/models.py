@@ -586,6 +586,7 @@ class TronAlert(models.Model):
         RESOURCE_CHANGED = "resource_changed", "Resource changed"
         AUTHORIZATION_CHANGED = "authorization_changed", "Authorization changed"
         PERMISSION_CHANGED = "permission_changed", "Permission changed"
+        TRC10_TRANSFER = "trc10_transfer", "TRC10 transfer"
 
     address = models.ForeignKey(TronAddress, on_delete=models.CASCADE, related_name="alerts")
     alert_type = models.CharField(max_length=32, choices=Type.choices, db_index=True)

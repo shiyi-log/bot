@@ -257,8 +257,20 @@ class TronSubscriptionDeliveryWorkflowTests(TestCase):
         self.assertIn(("bold", text.splitlines()[0]), spans)
         self.assertIn(("bold", "收款地址："), spans)
         self.assertIn(("code", address_value), spans)
-        self.assertIn("可用能量：20 → 18（-2）", messages[1].args[1])
-        self.assertEqual(messages[1].kwargs, {})
+        resource = messages[1].args[1]
+        self.assertTrue(resource.startswith("🔴 能量减少提醒    -2\n\n地址备注：备用💡 <b>钱包</b>\n\n"))
+        self.assertIn(f"监听地址：{address_value}", resource)
+        self.assertIn(f"本次采样：{snapshot_time:%Y-%m-%d %H:%M:%S}", resource)
+        self.assertIn("可用能量：20 → 18（-2）", resource)
+        self.assertNotIn("可用带宽", resource)
+        self.assertIn("USDT余额：0 USDT\nTRX余额：0 TRX", resource)
+        self.assertEqual(messages[1].kwargs["reply_markup"], {"inline_keyboard": [[{
+            "text": "🔍 查看地址详情", "url": f"https://tronscan.org/#/address/{address_value}",
+        }]]})
+        address_span, = [span for span in messages[1].kwargs["entities"] if span["type"] == "code"]
+        offset = 2 * address_span["offset"]
+        address_bytes = resource.encode("utf-16-le")[offset:offset + 2 * address_span["length"]]
+        self.assertEqual(address_bytes.decode("utf-16-le"), address_value)
 
 
 class TronSubscriptionConcurrencyTests(TransactionTestCase):

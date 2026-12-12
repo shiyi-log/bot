@@ -17,6 +17,7 @@ from botcore.bot.commerce_menu import ShopCallback, parse_shop_callback, shop_me
 from botcore.bot.profile import profile_text
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
 from botcore.bot.tron_subscription_menu import (
+    RESOURCE_SCOPE,
     SubscriptionCallback,
     parse_subscription_callback,
     subscription_callback_replies,
@@ -38,7 +39,7 @@ MONITOR_PROMPT = "发送 /monitor TRON地址，查询这个地址已保存的监
 TRON_ADDRESS_PROMPT = "请输入要监听的 TRON 地址。"
 MONITOR_MENU_ACTIONS = {
     "transfer": ("转账监听", TRON_ADDRESS_PROMPT),
-    "resource": ("资源监听", TRON_ADDRESS_PROMPT),
+    "resource": ("资源监听", f"{RESOURCE_SCOPE}\n{TRON_ADDRESS_PROMPT}"),
     "gram": ("gram地址监听", "请输入要监听的地址。"),
     "price_888": ("888价格监听", "请输入要监听的 888 号码。"),
     "threshold": ("监听阈值设置", "请输入要设置的监听阈值。"),

@@ -19,7 +19,7 @@ from botcore.bot.transport import (
     TelegramRateLimited,
     TelegramReplyRejected,
 )
-from botcore.bot.tron_transfer_message import notification_message
+from botcore.bot.tron_notification_messages import notification_message
 from botcore.models import TelegramBot, TronNotification, TronSubscription
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, runtime_error_fields
 from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
@@ -81,7 +81,7 @@ class _Lease:
 class _ReadyNotice:
     record: dict[str, Any]
     subscription: TronSubscription
-    event: dict[str, Any] | None = None
+    source: dict[str, Any] | None = None
 
 
 def _bot_retry_at(txn: TronRedisTransaction, bot: TelegramBot) -> datetime | None:
@@ -315,18 +315,20 @@ class TronNotificationDelivery:
                 return None, "cancelled"
             if stopping():
                 return None, "skipped"
-            event = None
+            source = None
             if current["kind"] == TronNotification.Kind.TRANSFER and "daily_totals" in current:
-                event = txn.get("events", current["source_id"])
+                source = txn.get("events", current["source_id"])
+            elif current["kind"] == TronNotification.Kind.RESOURCE and "alert_type" in current:
+                source = txn.get("alerts", current["source_id"])
             # 发送前记录尝试次数，避免进程崩溃后无限重试结果未知的请求。
             lease.save(txn, current, lease_until=(now + LEASE_DURATION).isoformat(), attempts=current["attempts"] + 1)
-            return _ReadyNotice(current, cfg, event), ""
+            return _ReadyNotice(current, cfg, source), ""
 
         reserved, outcome = store.atomic(reserve)
         if reserved is None:
             return outcome
         record, subscription = reserved.record, reserved.subscription
-        text, options = notification_message(record, subscription, reserved.event)
+        text, options = notification_message(record, subscription, reserved.source)
         try:
             transport.send_message(subscription.user.telegram_id, text, **options)
         except REQUEST_ERRORS as error:
