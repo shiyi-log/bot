@@ -1,7 +1,7 @@
 """根据链上事件生成当前订阅的 Redis 待发送提醒。"""
 
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -74,6 +74,23 @@ def valid_daily_totals(totals: object) -> bool:
     )
 
 
+def _valid_daily_period(period: object, currency: str) -> bool:
+    """只允许写入时生成的周期格式，避免误把损坏的记录当作新的一天。"""
+    if not isinstance(period, dict) or period.keys() != {"day", "started_at", "contract"}:
+        return False
+    try:
+        day = date.fromisoformat(period["day"])
+        started = datetime.fromisoformat(period["started_at"])
+    except (TypeError, ValueError):
+        return False
+    if day.isoformat() != period["day"] or timezone.is_naive(started) or started.isoformat() != period["started_at"]:
+        return False
+    contract = period["contract"]
+    if currency == "TRX":
+        return contract == ""
+    return currency == "USDT" and isinstance(contract, str) and is_valid_tron_address(contract)
+
+
 def _record_daily_totals(
     transaction: TronRedisTransaction, subscription: TronSubscription, event: TronTransferEvent, direction: str,
 ) -> dict[str, int]:
@@ -86,7 +103,8 @@ def _record_daily_totals(
     }
     previous = transaction.get("transfer_daily", key)
     if previous is not None and (
-        not isinstance(previous.get("period"), dict) or not valid_daily_totals(previous.get("totals"))
+        not _valid_daily_period(previous.get("period"), event.currency)
+        or not valid_daily_totals(previous.get("totals"))
     ):
         raise TronRedisUnavailable("TRON 转账日统计记录格式无效。")
     if previous and previous["period"] == period:

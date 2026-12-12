@@ -204,13 +204,60 @@ class TronNotificationEventTests(TestCase):
     def test_invalid_daily_totals_leave_the_new_block_pending(self):
         subscription = self.subscribe(transfer_started_at=self.started_at)
         self.store.atomic(lambda txn: txn.put("transfer_daily", f"{subscription.pk}:TRX", {
-            "period": {}, "totals": {"income_sun": False, "expense_sun": 0},
+            "period": {"day": "2026-12-11", "started_at": self.started_at.isoformat(), "contract": ""},
+            "totals": {"income_sun": False, "expense_sun": 0},
         }))
         with self.assertRaisesMessage(TronRedisUnavailable, "转账日统计记录格式无效"):
             scan_blocks(FakeTransferBlockProvider(native_transfer(), self.block_time), store=self.store)
         self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
         self.assertFalse(self.store.records("events"))
         self.assertFalse(self.store.records("notifications"))
+
+    def test_invalid_daily_period_preserves_block_and_retries_without_resetting_totals(self):
+        subscription = self.subscribe(transfer_started_at=self.started_at)
+        key = f"{subscription.pk}:TRX"
+        scan_blocks(FakeTransferBlockProvider(native_transfer(), self.block_time), store=self.store)
+        saved = self.store.get("transfer_daily", key)
+        period = saved["period"]
+        second = FakeTransferBlockProvider({**native_transfer(), "txID": "second"}, self.block_time, height=101)
+        for invalid in (
+            {"day": period["day"], "started_at": period["started_at"]},
+            {**period, "day": "2026-02-30"},
+            {**period, "day": "20261211"},
+            {**period, "started_at": "2026-12-11T00:59:00"},
+            {**period, "started_at": None},
+            {**period, "contract": hex_to_address(MAINNET_USDT_HEX)},
+        ):
+            with self.subTest(period=invalid):
+                broken = {**saved, "period": invalid}
+                self.store.atomic(lambda txn: txn.put("transfer_daily", key, broken))
+                with self.assertRaisesMessage(TronRedisUnavailable, "转账日统计记录格式无效"):
+                    scan_blocks(second, store=self.store)
+                self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 101)
+                self.assertEqual(self.store.get("transfer_daily", key), broken)
+                self.assertEqual(len(self.store.records("events")), 1)
+                self.assertEqual(len(self.store.records("notifications")), 1)
+
+        self.store.atomic(lambda txn: txn.put("transfer_daily", key, saved))
+        self.assertEqual(scan_blocks(second, store=self.store)["notifications"], 1)
+        self.assertEqual(scan_blocks(second, store=self.store)["notifications"], 0)
+        self.assertEqual(self.store.get("transfer_daily", key)["totals"]["income_sun"], 2_000_000)
+        self.assertEqual(self.store.records("notifications")[-1]["daily_totals"]["income_sun"], 2_000_000)
+
+    def test_daily_usdt_totals_reject_missing_or_invalid_token_addresses(self):
+        subscription = self.subscribe(transfer_started_at=self.started_at)
+        key = f"{subscription.pk}:USDT"
+        for contract in ("", None, "T" * 34):
+            with self.subTest(contract=contract):
+                self.store.atomic(lambda txn: txn.put("transfer_daily", key, {
+                    "period": {"day": "2026-12-11", "started_at": self.started_at.isoformat(), "contract": contract},
+                    "totals": {"income_sun": 1_000_000, "expense_sun": 0},
+                }))
+                with self.assertRaisesMessage(TronRedisUnavailable, "转账日统计记录格式无效"):
+                    scan_blocks(FakeTransferBlockProvider(usdt_transfer(), self.block_time), store=self.store)
+                self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+                self.assertFalse(self.store.records("events"))
+                self.assertFalse(self.store.records("notifications"))
 
     def test_transfer_with_missing_block_time_does_not_notify(self):
         self.subscribe(transfer_started_at=self.started_at, trx_threshold_sun=1)
