@@ -585,7 +585,9 @@ class TronProviderTests(SimpleTestCase):
 
         jitter.assert_called_once_with(15, 30)
 
-    def test_structured_rate_limit_response_pauses_all_keys(self):
+    # 该时刻加 36 秒再相减会得到 36.000000000000014，直接向上取整会多等一秒。
+    @patch("botcore.tron.providers.monotonic", return_value=100.002)
+    def test_structured_rate_limit_response_pauses_all_keys(self, clock):
         provider = TronGridProvider("https://example.test", "first,second")
         response = BytesIO(b'{"success":false,"statusCode":429,"error":"synthetic"}')
         response.headers = {"Retry-After": "36"}
@@ -593,8 +595,13 @@ class TronProviderTests(SimpleTestCase):
             with self.assertRaises(TronRateLimited) as limited:
                 provider.get_block(7)
             self.assertEqual(limited.exception.retry_after, 36)
-            with self.assertRaises(TronRateLimited):
+            with self.assertRaises(TronRateLimited) as waiting:
                 provider.get_block(8)
+            self.assertEqual(waiting.exception.retry_after, 36)
+            clock.return_value += 0.5
+            self.assertEqual(provider.active_rate_limit().retry_after, 36)
+            clock.return_value += 35.5
+            self.assertIsNone(provider.active_rate_limit())
         opened.assert_called_once()
 
     def test_api_key_is_sent_on_initial_request_and_omitted_on_redirects(self):

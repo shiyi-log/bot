@@ -11,7 +11,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import UTC
 from email.utils import parsedate_to_datetime
-from math import ceil, isfinite
+from math import isfinite
 from random import randint
 from threading import Lock
 from time import monotonic, time
@@ -232,8 +232,11 @@ class TronGridProvider:
 
     def _rate_limit_error(self, now: float) -> TronRateLimited:
         # 调用方持锁。单次等待设上限，服务端冷却截止时间仍完整保留。
-        seconds = min(self._rate_limited_until - now, _MAX_RETRY_SLEEP_SECONDS)
-        return TronRateLimited(max(1, ceil(seconds)), status=self._rate_limit_status)
+        # 用截止时间判断是否还差不足一秒，避免浮点相减后把整秒误进位。
+        seconds = int(self._rate_limited_until - now)
+        if now + seconds < self._rate_limited_until:
+            seconds += 1
+        return TronRateLimited(max(1, min(seconds, _MAX_RETRY_SLEEP_SECONDS)), status=self._rate_limit_status)
 
     def active_rate_limit(self) -> TronRateLimited | None:
         """返回客户端当前的退避剩余时间。"""
