@@ -106,6 +106,45 @@ class RuntimeEventTests(TestCase):
             self.assertTrue(limiter.permits("poll", 1, 429))
 
 
+class PrivateSupportWorkerLockTests(TestCase):
+    def test_waiting_worker_does_not_claim_tasks_and_only_reports_start_after_takeover(self):
+        for acquired in (False, True):
+            with self.subTest(acquired=acquired):
+                @contextmanager
+                def wait_for_lock(worker, stop, report):
+                    self.assertEqual(worker, "private-support")
+                    report()
+                    if not acquired:
+                        stop.set()
+                    yield acquired
+
+                stdout, stderr = StringIO(), StringIO()
+                with (
+                    patch.dict(os.environ, {"ENABLE_TELEGRAM_NETWORK": "1", "BOT_DEPLOY_ROOT": ""}),
+                    patch("botcore.local_process_lock.fcntl", object()),
+                    patch("botcore.local_process_lock.local_database_process_lock", wait_for_lock),
+                    patch("botcore.management.commands.process_private_messages.Command._supervise") as supervise,
+                ):
+                    call_command("process_private_messages", stdout=stdout, stderr=stderr)
+                self.assertIn("正在等待接管", stderr.getvalue())
+                self.assertEqual("私聊任务进程已启动" in stdout.getvalue(), acquired)
+                self.assertEqual(supervise.call_count, int(acquired))
+
+    def test_managed_worker_and_once_do_not_wait_for_local_lock(self):
+        with (
+            patch.dict(os.environ, {"ENABLE_TELEGRAM_NETWORK": "1", "BOT_DEPLOY_ROOT": "/managed"}),
+            patch("botcore.local_process_lock.local_database_process_lock") as lock,
+            patch("botcore.management.commands.process_private_messages.Command._supervise") as supervise,
+            patch("botcore.management.commands.process_private_messages.Command._tick") as tick,
+        ):
+            call_command("process_private_messages", stdout=StringIO())
+            os.environ.pop("BOT_DEPLOY_ROOT")
+            call_command("process_private_messages", "--once", stdout=StringIO())
+        lock.assert_not_called()
+        supervise.assert_called_once()
+        self.assertEqual(tick.call_count, 2)
+
+
 class LauncherLoggingTests(TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()

@@ -58,15 +58,17 @@ def _telegram_transport(token: str) -> SupportTransport:
     return TelegramBotAPITransport(token, send_timeout=10)
 
 
-def _ready_bots(now: datetime) -> Q:
-    return Q(bot__enabled=True) & (
-        Q(bot__private_support_retry_at__isnull=True) | Q(bot__private_support_retry_at__lte=now)
+def _ready_bots(now: datetime) -> QuerySet[TelegramBot]:
+    # 关联条件留在 EXISTS 内，避免 MySQL 将跨表更新拆成先查主键再无条件覆盖租约。
+    return TelegramBot.objects.filter(
+        Q(private_support_retry_at__isnull=True) | Q(private_support_retry_at__lte=now),
+        pk=OuterRef("bot_id"), enabled=True,
     )
 
 
 def _due(now: datetime) -> QuerySet[PrivateSupportTask]:
     return PrivateSupportTask.objects.filter(
-        _ready_bots(now), Q(lease_until__isnull=True) | Q(lease_until__lte=now),
+        Exists(_ready_bots(now)), Q(lease_until__isnull=True) | Q(lease_until__lte=now),
         status=Status.PENDING, next_attempt_at__lte=now,
     )
 
@@ -193,7 +195,7 @@ def _context(
     owned: QuerySet[PrivateSupportTask], token: str | None = None, identity: int | None = None,
 ) -> tuple[PrivateSupportTask, list[object] | None] | str:
     now = timezone.now()
-    current = owned.filter(_ready_bots(now), lease_until__gt=now)
+    current = owned.filter(Exists(_ready_bots(now)), lease_until__gt=now)
     task = current.select_related("bot").first()
     if task is None:
         return "skipped"
@@ -217,16 +219,16 @@ def _reserve(
     new_attempt: bool,
 ) -> bool:
     now = timezone.now()
-    guarded = owned.filter(
-        _ready_bots(now), lease_until__gt=now, attempts=task.attempts,
-        bot__token_ciphertext=task.bot.token_ciphertext, bot__token_env_var=task.bot.token_env_var,
+    ready = _ready_bots(now).filter(
+        token_ciphertext=task.bot.token_ciphertext, token_env_var=task.bot.token_env_var,
     )
     if admin_allowlist is not None:
         # 名单和机器人身份必须在最后一次写入时仍有效。写入后已开始的外部请求可以完成。
-        guarded = guarded.filter(
-            bot__support_settings__telegram_bot_id=task.telegram_bot_id,
-            bot__support_settings__admin_chat_ids=admin_allowlist,
+        ready = ready.filter(
+            support_settings__telegram_bot_id=task.telegram_bot_id,
+            support_settings__admin_chat_ids=admin_allowlist,
         )
+    guarded = owned.filter(Exists(ready), lease_until__gt=now, attempts=task.attempts)
     fields: dict[str, Any] = {"lease_until": now + LEASE_DURATION}
     if new_attempt:
         fields["attempts"] = F("attempts") + 1

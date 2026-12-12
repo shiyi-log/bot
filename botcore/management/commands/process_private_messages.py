@@ -2,12 +2,14 @@ import os
 import signal
 import threading
 from argparse import ArgumentParser
+from contextlib import nullcontext
 from queue import Empty, SimpleQueue
 from time import monotonic
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connections
 
+from botcore import local_process_lock
 from botcore.bot.private_support_delivery import (
     PrivateSupportDelivery,
     cleanup_expired_reply_links,
@@ -53,15 +55,30 @@ class Command(BaseCommand):
         if threading.current_thread() is threading.main_thread():
             for signum in (signal.SIGINT, signal.SIGTERM):
                 previous_handlers[signum] = signal.signal(signum, lambda *_: stop.set())
-        self._event("INFO", "support.worker_started", "Telegram 私聊任务进程已启动。")
+
+        def report_lock_wait():
+            self._event("WARNING", "support.lock_waiting", "同一个数据库已有私聊任务进程，正在等待接管。")
+
+        # 本机启动器和独立常驻命令共享锁。跨主机和单次任务仍由数据库租约协调。
+        local_worker = not once and not os.getenv("BOT_DEPLOY_ROOT") and local_process_lock.fcntl is not None
+        lock = (
+            local_process_lock.local_database_process_lock("private-support", stop, report_lock_wait)
+            if local_worker else nullcontext(True)
+        )
         try:
-            if once:
-                for lane in LANES:
-                    if stop.is_set():
-                        break
-                    self._tick(PrivateSupportDelivery(), lane, stop, show_empty=True, once=True, cleanup=lane == "relay")
-            else:
-                self._supervise(stop, verbosity >= 2)
+            with lock as acquired:
+                if not acquired:
+                    return
+                self._event("INFO", "support.worker_started", "Telegram 私聊任务进程已启动。")
+                if once:
+                    for lane in LANES:
+                        if stop.is_set():
+                            break
+                        self._tick(
+                            PrivateSupportDelivery(), lane, stop, show_empty=True, once=True, cleanup=lane == "relay",
+                        )
+                else:
+                    self._supervise(stop, verbosity >= 2)
         except CommandError:
             raise
         except Exception as error:
