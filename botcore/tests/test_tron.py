@@ -88,7 +88,8 @@ class TronMonitorTests(TestCase):
             patch.object(provider, "get_snapshot") as fetch,
             patch("botcore.tron.monitoring.get_tron_store", side_effect=TronRedisUnavailable),
         ):
-            self.assertEqual(poll_enabled_addresses(provider), {"checked": 1, "updated": 0, "errors": 1})
+            with self.assertRaises(TronRedisUnavailable):
+                poll_enabled_addresses(provider)
 
         fetch.assert_not_called()
         monitored.refresh_from_db()
@@ -253,6 +254,9 @@ class TronMonitorTests(TestCase):
 
 
 class TronConfigurationTests(APITestCase):
+    def setUp(self):
+        self.enterContext(patch("botcore.tron.monitoring.get_tron_store", return_value=MemoryTronStore()))
+
     def test_configuration_prefers_database_keys_and_uses_environment_fallback(self):
         settings = BotSettings.load()
         settings.tron_api_url = "https://example.test/tron/"

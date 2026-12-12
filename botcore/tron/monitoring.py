@@ -12,7 +12,7 @@ from botcore.models import TronAddress, TronAlert, TronSubscription
 from botcore.tron.notification_events import build_resource_notifications, queue_notifications
 from botcore.tron.persistence import reserve_sqlite_write
 from botcore.tron.providers import TronProvider, TronSnapshot
-from botcore.tron.redis_store import TronRedisStore, TronRedisUnavailable, get_tron_store
+from botcore.tron.redis_store import TronRedisStore, get_tron_store
 from botcore.tron.subscriptions import eligible_addresses
 
 
@@ -54,13 +54,20 @@ def _record_snapshot_error(
         current.save(update_fields=["status", "last_error", "last_checked_at", "updated_at"])
 
 
+def _snapshot_store(provider: TronProvider) -> TronRedisStore | None:
+    # 余额专用的提供者可独立运行。包含资源的快照必须先确认持久存储就绪。
+    if settings.TRON_REDIS_URL or getattr(provider, "includes_resources", False):
+        return get_tron_store()
+    return None
+
+
 def check_address(
     monitored: TronAddress, provider: TronProvider, *, require_enabled: bool = False,
     store: TronRedisStore | None = None,
 ) -> TronAddress:
     """Fetch an address once and record its result using the shared snapshot writer."""
-    if store is None and settings.TRON_REDIS_URL:
-        store = get_tron_store()
+    if store is None:
+        store = _snapshot_store(provider)
     checked_at = timezone.now()
     try:
         snapshot = provider.get_snapshot(monitored.address)
@@ -75,19 +82,14 @@ def poll_enabled_addresses(provider: TronProvider) -> dict[str, int]:
     # Finish the database read before calling the provider or acquiring write locks.
     monitored_addresses = list(eligible_addresses().only("address", "monitoring_generation"))
     result = {"checked": len(monitored_addresses), "updated": 0, "errors": 0}
-    store = None
-    if monitored_addresses and settings.TRON_REDIS_URL:
-        try:
-            store = get_tron_store()
-        except TronRedisUnavailable:
-            result["errors"] = result["checked"]
-            return result
+    # 持久存储故障影响整批，直接交给命令处理，避免继续消耗节点配额。
+    store = _snapshot_store(provider) if monitored_addresses else None
     for monitored in monitored_addresses:
         try:
             check_address(monitored, provider, require_enabled=True, store=store)
         except TronAddressChanged:
             continue
-        except (TronSnapshotFetchError, TronRedisUnavailable):
+        except TronSnapshotFetchError:
             result["errors"] += 1
         else:
             result["updated"] += 1
