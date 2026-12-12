@@ -185,10 +185,23 @@ else
   runtime_log INFO launcher.bot_disabled '自动轮询要求两个 Web 服务均使用回环 IP。运行 python3 run.py --with-bot 可明确启动。'
 fi
 
+if ((WITH_BOT)); then
+  runtime_log INFO launcher.support_starting '正在启动 Telegram 私聊任务，将处理待发客服消息和实时查链。'
+  ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py process_private_messages --verbosity "${verbosity}" &
+  pids+=("$!")
+  services+=(Telegram私聊)
+  debug_log launcher.child_started 'Telegram 私聊任务进程已创建。' 'service=Telegram私聊' "pid=$!"
+fi
+
 "${PYTHON[@]}" -u manage.py scan_tron_blocks --local-launcher --verbosity "${verbosity}" &
 pids+=("$!")
 services+=(TRON)
 debug_log launcher.child_started 'TRON 扫块进程已创建。' 'service=TRON' "pid=$!"
+
+"${PYTHON[@]}" -u manage.py monitor_tron --local-launcher --verbosity "${verbosity}" &
+pids+=("$!")
+services+=(TRON采样)
+debug_log launcher.child_started 'TRON 资源采样进程已创建。' 'service=TRON采样' "pid=$!"
 
 if ((WITH_TRON_NOTIFICATIONS)); then
   runtime_log INFO launcher.tron_delivery_starting '正在启动 TRON 通知投递，将处理已到期提醒。'
@@ -211,6 +224,18 @@ while true; do
         if ((status)); then
           runtime_log WARNING launcher.tron_scan_exited 'TRON 扫块进程异常退出。' "exit_code=${status}" >&2
         fi
+        unset 'pids[i]'
+        continue
+      fi
+      if [[ "${services[i]}" == TRON采样 ]]; then
+        if ((status)); then
+          runtime_log WARNING launcher.tron_monitor_exited 'TRON 资源采样进程异常退出。' "exit_code=${status}" >&2
+        fi
+        unset 'pids[i]'
+        continue
+      fi
+      if [[ "${services[i]}" == Telegram私聊 ]]; then
+        runtime_log WARNING launcher.support_exited 'Telegram 私聊任务进程已退出。' "exit_code=${status}" >&2
         unset 'pids[i]'
         continue
       fi

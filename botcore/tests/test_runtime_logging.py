@@ -142,7 +142,9 @@ printf 'native Vite proxy=%s %s\n' "$BOT_DEV_BACKEND_URL" "$*"
 for i in {1..30}; do
   if [[ -f "$CLEANUP_TRACE.ready" ]] &&
     { [[ "${EXPECT_BOT:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.bot-ready" ]]; } &&
+    { [[ "${EXPECT_SUPPORT:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.support-ready" ]]; } &&
     { [[ "${EXPECT_SCANNER:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.scanner-ready" ]]; } &&
+    { [[ "${EXPECT_MONITOR:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.monitor-ready" ]]; } &&
     { [[ "${EXPECT_DELIVERY:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.delivery-ready" ]]; }; then
     break
   fi
@@ -185,12 +187,27 @@ PY
     touch "$CLEANUP_TRACE.bot-ready"
     for i in {1..70}; do sleep 0.1; done
     ;;
+  process_private_messages)
+    printf 'native private support network=%s %s\n' "$ENABLE_TELEGRAM_NETWORK" "$*"
+    trap 'touch "$CLEANUP_TRACE.support-stopped"; exit' TERM
+    touch "$CLEANUP_TRACE.support-ready"
+    if [[ -n "${SUPPORT_STATUS:-}" ]]; then exit "$SUPPORT_STATUS"; fi
+    for i in {1..70}; do sleep 0.1; done
+    ;;
   scan_tron_blocks)
     [[ "$ENABLE_TRON_NETWORK" == 1 ]] || exit 0
     printf 'native TRON scanner %s\n' "$*"
     trap 'touch "$CLEANUP_TRACE.scanner-stopped"; exit' TERM
     touch "$CLEANUP_TRACE.scanner-ready"
     if [[ -n "${SCANNER_STATUS:-}" ]]; then exit "$SCANNER_STATUS"; fi
+    for i in {1..70}; do sleep 0.1; done
+    ;;
+  monitor_tron)
+    [[ "$ENABLE_TRON_NETWORK" == 1 ]] || exit 0
+    printf 'native TRON monitor %s\n' "$*"
+    trap 'touch "$CLEANUP_TRACE.monitor-stopped"; exit' TERM
+    touch "$CLEANUP_TRACE.monitor-ready"
+    if [[ -n "${MONITOR_STATUS:-}" ]]; then exit "$MONITOR_STATUS"; fi
     for i in {1..70}; do sleep 0.1; done
     ;;
   deliver_tron_notifications)
@@ -257,7 +274,7 @@ esac
         self.assertIn("+0800 ERROR launcher launcher.migration_failed exit_code=5 数据库迁移失败。", result.stderr)
 
     def test_with_bot_streams_polling_to_the_console_without_debug(self):
-        self.env["EXPECT_BOT"] = "1"
+        self.env.update(EXPECT_BOT="1", EXPECT_SUPPORT="1")
         result = self._launch("--with-bot")
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
@@ -267,6 +284,8 @@ esac
             result.stdout.splitlines(),
         )
         self.assertNotIn("调试 [启动器]", result.stdout + result.stderr)
+        self.assertIn("native private support network=1 -u manage.py process_private_messages --verbosity 1", result.stdout)
+        self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.support-stopped").is_file())
         self.assertNotIn("native TRON delivery", result.stdout)
 
     def test_python_run_starts_and_cleans_up_explicit_notification_delivery(self):
@@ -276,6 +295,7 @@ esac
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
         self.assertIn("native TRON delivery network=1 -u manage.py deliver_tron_notifications --verbosity 2", result.stdout)
         self.assertNotIn("native Telegram network=", result.stdout)
+        self.assertNotIn("native private support", result.stdout)
         self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.delivery-stopped").is_file())
 
     def test_failed_notification_delivery_does_not_stop_the_web_services(self):
@@ -297,6 +317,8 @@ esac
         self.assertIn("native Django launch option=--noreload", result.stdout)
         self.assertIn("native TRON address cache warmup", result.stdout)
         self.assertNotIn("native TRON scanner", result.stdout)
+        self.assertNotIn("native TRON monitor", result.stdout)
+        self.assertNotIn("native private support", result.stdout)
         self.assertNotIn("native TRON delivery", result.stdout)
         self.assertIn(
             "native Telegram network=1 -u manage.py run_bot --local-launcher --verbosity 1",
@@ -306,7 +328,7 @@ esac
         self.assertNotIn("调试 [启动器]", result.stdout + result.stderr)
 
     def test_python_run_prewarms_addresses_before_starting_and_cleans_up_the_scanner(self):
-        self.env.update(ENABLE_TRON_NETWORK="1", EXPECT_SCANNER="1")
+        self.env.update(ENABLE_TRON_NETWORK="1", EXPECT_SCANNER="1", EXPECT_MONITOR="1")
         result = self._launch("--debug", through_python=True)
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
@@ -321,7 +343,25 @@ esac
             result.stdout.splitlines(),
         )
         self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.scanner-stopped").is_file())
+        self.assertIn("native TRON monitor -u manage.py monitor_tron --local-launcher --verbosity 2", result.stdout)
+        self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.monitor-stopped").is_file())
+        self.assertNotIn("native private support", result.stdout)
         self.assertNotIn("native Telegram", result.stdout)
+
+    def test_monitor_and_support_failures_leave_web_scanner_and_delivery_running(self):
+        self.env.update(
+            ENABLE_TRON_NETWORK="1", EXPECT_SCANNER="1", EXPECT_MONITOR="1", EXPECT_DELIVERY="1",
+            EXPECT_BOT="1", EXPECT_SUPPORT="1", SUPPORT_STATUS="6", MONITOR_STATUS="7", VITE_EXIT_DELAY="1.5",
+        )
+        result = self._launch("--with-bot", "--with-tron-notifications", "--debug", through_python=True)
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("native private support network=1 -u manage.py process_private_messages --verbosity 2", result.stdout)
+        self.assertIn("TRON 资源采样进程异常退出。 退出码=7", result.stderr)
+        self.assertIn("Telegram 私聊任务进程已退出。 退出码=6", result.stderr)
+        self.assertIn("服务=Vite 退出码=7", result.stderr)
+        for worker in ("bot", "scanner", "delivery"):
+            self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.{worker}-stopped").is_file())
 
     def test_cache_warmup_failure_and_scanner_exit_do_not_stop_web_services(self):
         self.env.update(

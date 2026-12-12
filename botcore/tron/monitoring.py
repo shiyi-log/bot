@@ -2,16 +2,18 @@
 
 import logging
 import urllib.error
+from collections.abc import Callable
 from datetime import datetime
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from botcore.models import TronAddress, TronAlert, TronSubscription
 from botcore.tron.notification_events import build_resource_notifications, queue_notifications
 from botcore.tron.persistence import reserve_sqlite_write
-from botcore.tron.providers import TronProvider, TronSnapshot
+from botcore.tron.providers import TronProvider, TronRateLimited, TronSnapshot
 from botcore.tron.redis_store import TronRedisStore, get_tron_store
 from botcore.tron.subscriptions import eligible_addresses
 
@@ -24,7 +26,11 @@ class TronAddressChanged(Exception):
 
 
 class TronSnapshotFetchError(Exception):
-    """The provider failed to return a snapshot."""
+    """快照读取失败。共享限流只影响本轮调度，不向调用方返回节点详情。"""
+
+    def __init__(self, message: str = "TRON address check failed.", *, rate_limited: bool = False) -> None:
+        super().__init__(message)
+        self.rate_limited = rate_limited
 
 
 def _current_address(monitored: TronAddress, *, require_enabled: bool) -> TronAddress:
@@ -71,26 +77,41 @@ def check_address(
     checked_at = timezone.now()
     try:
         snapshot = provider.get_snapshot(monitored.address)
-    except Exception as exc:  # provider failures are isolated per address
+    except Exception as exc:
         _record_snapshot_error(monitored, checked_at, exc, require_enabled=require_enabled)
-        raise TronSnapshotFetchError("TRON address check failed.") from None
+        raise TronSnapshotFetchError(rate_limited=isinstance(exc, TronRateLimited)) from None
     return apply_snapshot(monitored, snapshot, checked_at=checked_at, require_enabled=require_enabled, store=store)
 
 
-def poll_enabled_addresses(provider: TronProvider) -> dict[str, int]:
-    """Refresh enabled addresses and report independently handled outcomes."""
-    # Finish the database read before calling the provider or acquiring write locks.
-    monitored_addresses = list(eligible_addresses().only("address", "monitoring_generation"))
-    result = {"checked": len(monitored_addresses), "updated": 0, "errors": 0}
+def poll_enabled_addresses(
+    provider: TronProvider, *, should_stop: Callable[[], bool] | None = None,
+) -> dict[str, int]:
+    """优先建立资源基线，再按上次成功采样时间从早到晚轮询。"""
+    # 失败也会更新 last_checked_at，不能用它判断哪个地址最久没有成功采样。
+    monitored_addresses = list(
+        eligible_addresses()
+        .order_by(F("resource_sampled_at").asc(nulls_first=True), "pk")
+        .only("address", "monitoring_generation")
+    )
+    result = {"checked": 0, "updated": 0, "errors": 0}
     # 持久存储故障影响整批，直接交给命令处理，避免继续消耗节点配额。
     store = _snapshot_store(provider) if monitored_addresses else None
+    active_rate_limit = getattr(provider, "active_rate_limit", None)
     for monitored in monitored_addresses:
+        if should_stop is not None and should_stop():
+            break
+        # 复用客户端时上一轮的冷却期可能尚未结束，未请求的地址保持原状态。
+        if callable(active_rate_limit) and isinstance(active_rate_limit(), TronRateLimited):
+            break
+        result["checked"] += 1
         try:
             check_address(monitored, provider, require_enabled=True, store=store)
         except TronAddressChanged:
             continue
-        except TronSnapshotFetchError:
+        except TronSnapshotFetchError as exc:
             result["errors"] += 1
+            if exc.rate_limited:
+                break
         else:
             result["updated"] += 1
     return result
