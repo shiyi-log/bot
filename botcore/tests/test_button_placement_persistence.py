@@ -116,6 +116,27 @@ class ButtonPlacementPersistenceTests(TestCase):
         button.refresh_from_db()
         self.assertEqual((button.text, button.row, button.placement), ("地址查询", 1, "keyboard"))
 
+    def test_button_text_patch_is_scoped_to_the_selected_bot(self):
+        button = self.bot.buttons.create(
+            text="旧文案", module="tron_monitor", placement="keyboard", row=2, position=3, enabled=False,
+        )
+        path = f"/api/bot-buttons/{button.pk}/?bot={self.bot.pk}"
+        updated = self.client.patch(path, {"text": "  新文案  "}, format="json")
+        self.assertEqual(updated.status_code, 200)
+        button.refresh_from_db()
+        self.assertEqual(button.text, "新文案")
+        self.assertEqual(
+            (button.bot_id, button.module, button.placement, button.row, button.position, button.enabled),
+            (self.bot.pk, "tron_monitor", "keyboard", 2, 3, False),
+        )
+
+        button.bot = TelegramBot.objects.create(name="另一个机器人")
+        button.save(update_fields=["bot", "updated_at"])
+        stale = self.client.patch(path, {"text": "过期编辑"}, format="json")
+        self.assertEqual(stale.status_code, 404)
+        button.refresh_from_db()
+        self.assertEqual(button.text, "新文案")
+
     def test_clone_preserves_each_placement_and_destination(self):
         self.assertEqual(self.post_button().status_code, 201)
         self.assertEqual(self.post_button(placement="keyboard", module="welcome", url="").status_code, 201)
