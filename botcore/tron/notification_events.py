@@ -1,13 +1,18 @@
 """根据链上事件生成当前订阅的 Redis 待发送提醒。"""
 
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 from django.db import connection
+from django.db.models import Q
 from django.utils import timezone
 
 from botcore.models import TronAlert, TronNotification, TronSubscription, TronTransferEvent
+from botcore.tron.addresses import is_valid_tron_address
+from botcore.tron.block_transfers import valid_trc10_numbers
+from botcore.tron.redis_store import TronRedisTransaction, TronRedisUnavailable
 
 
 def _notice(
@@ -28,63 +33,209 @@ def _notice(
     }
 
 
-def load_transfer_subscriptions(address_ids: list[int]) -> dict[str, list[TronSubscription]]:
-    """在 Redis 事务前分批按地址主键读取当前转账订阅。
+def load_block_subscriptions(
+    transfer_address_ids: set[int], resource_address_ids: set[int],
+) -> dict[str, list[TronSubscription]]:
+    """在 Redis 事务前按地址主键分批读取本块涉及的转账和资源订阅。
 
-    结果以链上地址字符串分组，只包括已启用地址且设置转账开始时间的订阅。
+    同一地址的两类订阅共用一次查询，按链上地址分组，各事件再核对对应模式的开始时间。
     空输入或无匹配时返回空字典。SQL 查询失败会向上传播，阻止本区块提交。
     """
     subscriptions_by_address: dict[str, list[TronSubscription]] = {}
+    address_ids = sorted(transfer_address_ids | resource_address_ids)
     batch_size = connection.features.max_query_params or 1000
+    if transfer_address_ids and resource_address_ids:
+        # 同一地址可能同时出现在两个 IN 条件中。
+        batch_size = max(1, batch_size // 2)
     for offset in range(0, len(address_ids), batch_size):
+        batch = set(address_ids[offset:offset + batch_size])
         subscriptions = TronSubscription.objects.filter(
-            address_id__in=address_ids[offset:offset + batch_size],
+            Q(address_id__in=batch & transfer_address_ids, transfer_started_at__isnull=False)
+            | Q(address_id__in=batch & resource_address_ids, resource_started_at__isnull=False),
             address__enabled=True,
-            transfer_started_at__isnull=False,
         ).select_related("address").only(
-            "address__address", "transfer_started_at", "incoming_only", "trx_threshold_sun", "usdt_threshold_sun",
+            "address__address", "transfer_started_at", "resource_started_at",
+            "incoming_only", "trx_threshold_sun", "usdt_threshold_sun",
         )
         for subscription in subscriptions:
             subscriptions_by_address.setdefault(subscription.address.address, []).append(subscription)
     return subscriptions_by_address
 
 
+def transfer_direction(address: str, sender: str, recipient: str) -> str:
+    if sender == recipient:
+        return "自转账"
+    return "收入" if address == recipient else "支出"
+
+
+def valid_daily_totals(totals: object) -> bool:
+    return isinstance(totals, dict) and all(
+        type(totals.get(field)) is int and totals[field] >= 0 for field in ("income_sun", "expense_sun")
+    )
+
+
+def _valid_daily_period(period: object, currency: str) -> bool:
+    """只允许写入时生成的周期格式，避免误把损坏的记录当作新的一天。"""
+    if not isinstance(period, dict) or period.keys() != {"day", "started_at", "contract"}:
+        return False
+    try:
+        day = date.fromisoformat(period["day"])
+        started = datetime.fromisoformat(period["started_at"])
+    except (TypeError, ValueError):
+        return False
+    if day.isoformat() != period["day"] or timezone.is_naive(started) or started.isoformat() != period["started_at"]:
+        return False
+    contract = period["contract"]
+    if currency == "TRX":
+        return contract == ""
+    return currency == "USDT" and isinstance(contract, str) and is_valid_tron_address(contract)
+
+
+def _record_daily_totals(
+    transaction: TronRedisTransaction, subscription: TronSubscription, event: TronTransferEvent, direction: str,
+) -> dict[str, int]:
+    """同一订阅每个币种只保留最近一个监测日，转账去重后与游标一并提交。"""
+    key = f"{subscription.pk}:{event.currency}"
+    period = {
+        "day": timezone.localdate(event.block_timestamp).isoformat(),
+        "started_at": subscription.transfer_started_at.isoformat(),
+        "contract": event.contract_address,
+    }
+    previous = transaction.get("transfer_daily", key)
+    if previous is not None and (
+        not _valid_daily_period(previous.get("period"), event.currency)
+        or not valid_daily_totals(previous.get("totals"))
+    ):
+        raise TronRedisUnavailable("TRON 转账日统计记录格式无效。")
+    if previous and previous["period"] == period:
+        totals = previous["totals"]
+    else:
+        totals = {"income_sun": 0, "expense_sun": 0}
+    if direction != "自转账":
+        field = "income_sun" if direction == "收入" else "expense_sun"
+        totals[field] += event.amount_sun
+        transaction.put("transfer_daily", key, {"period": period, "totals": totals})
+    return totals
+
+
 def build_transfer_notifications(
-    event: TronTransferEvent, subscriptions_by_address: Mapping[str, Iterable[TronSubscription]],
+    transaction: TronRedisTransaction, event: TronTransferEvent,
+    subscriptions_by_address: Mapping[str, Iterable[TronSubscription]],
 ) -> list[dict]:
-    """构造将与转账事件一起提交的提醒。"""
+    """仅对新入库的转账累计收支，再按订阅方向和阈值生成提醒。"""
     if event.block_timestamp is None:
         return []
 
     threshold_field = "usdt_threshold_sun" if event.currency == "USDT" else "trx_threshold_sun"
     subscriptions = list(subscriptions_by_address.get(event.to_address, ()))
     if event.from_address != event.to_address:
-        subscriptions.extend(
-            subscription for subscription in subscriptions_by_address.get(event.from_address, ())
-            if not subscription.incoming_only
-        )
+        subscriptions.extend(subscriptions_by_address.get(event.from_address, ()))
     amount = Decimal(event.amount_sun).scaleb(-6).normalize()
     formatted_time = timezone.localtime(event.block_timestamp).strftime("%Y-%m-%d %H:%M:%S %z")
     notifications = []
     for subscription in subscriptions:
+        if subscription.transfer_started_at is None or subscription.transfer_started_at >= event.block_timestamp:
+            continue
+        address = subscription.address.address
+        direction = transfer_direction(address, event.from_address, event.to_address)
+        totals = _record_daily_totals(transaction, subscription, event, direction)
         if (
-            subscription.transfer_started_at is None or subscription.transfer_started_at >= event.block_timestamp
+            (subscription.incoming_only and direction == "支出")
             or getattr(subscription, threshold_field) > event.amount_sun
         ):
             continue
-        address = subscription.address.address
-        if event.from_address == event.to_address:
-            direction = "自转账"
-        else:
-            direction = "收入" if address == event.to_address else "支出"
-        notifications.append(_notice(
+        # 保留旧版投递进程可直接发送的纯文本。私有备注和余额只在投递时读取。
+        notice = _notice(
             subscription.pk, TronNotification.Kind.TRANSFER, event.pk, event.block_timestamp, (
                 f"TRON 转账提醒\n{direction} {amount:f} {event.currency}\n"
                 f"监听地址：{address}\n付款地址：{event.from_address}\n收款地址：{event.to_address}\n"
                 f"区块时间：{formatted_time}\n交易哈希：{event.tx_id}"
             ),
-        ))
+        )
+        notifications.append({**notice, "daily_totals": totals})
     return notifications
+
+
+def authorization_title(state: object, address: str) -> str | None:
+    """仅凭有效的标准授权调用区分设置额度与清零，不把缺失额度当作取消。"""
+    if not isinstance(state, dict) or state.get("owner_address") != address:
+        return None
+    for field in ("owner_address", "contract_address", "spender_address"):
+        value = state.get(field)
+        if not isinstance(value, str) or not is_valid_tron_address(value):
+            return None
+    amount = state.get("amount_raw")
+    if not isinstance(amount, str) or len(amount) > 78 or not amount.isascii() or not amount.isdecimal():
+        return None
+    raw = int(amount)
+    if raw >= 1 << 256 or str(raw) != amount:
+        return None
+    return "取消合约授权提醒" if raw == 0 else "合约授权提醒"
+
+
+def trc10_direction(state: object, address: str) -> str | None:
+    """入队和投递时都核对当前地址确为这笔 TRC10 转账的一端。"""
+    if not isinstance(state, dict) or not valid_trc10_numbers(state.get("token_id"), state.get("amount_raw")):
+        return None
+    sender = state.get("from_address")
+    recipient = state.get("to_address")
+    if address not in (sender, recipient) or not all(
+        isinstance(value, str) and is_valid_tron_address(value) for value in (sender, recipient)
+    ):
+        return None
+    return transfer_direction(address, sender, recipient)
+
+
+def build_chain_notifications(
+    alert_id: int, alert: Mapping[str, Any], subscriptions: Iterable[TronSubscription],
+) -> list[dict]:
+    """账户权限、合约授权和 TRC10 转账随资源监听生效，独立于转账和资源阈值。"""
+    observed_at = alert["block_timestamp"]
+    if observed_at is None:
+        return []
+    address = alert["address_value"]
+    kind = alert["alert_type"]
+    if kind == TronAlert.Type.PERMISSION_CHANGED:
+        title = "账户权限变动提醒"
+    elif kind == TronAlert.Type.AUTHORIZATION_CHANGED:
+        title = authorization_title(alert["current_value"], address)
+        if title is None:
+            return []
+    elif kind == TronAlert.Type.TRC10_TRANSFER:
+        direction = trc10_direction(alert["current_value"], address)
+        if direction is None:
+            return []
+        title = f"TRC10 {direction}提醒"
+    else:
+        return []
+    text = (
+        f"TRON {title}\n监听地址：{address}\n"
+        f"区块时间：{timezone.localtime(observed_at):%Y-%m-%d %H:%M:%S %z}\n交易哈希：{alert['tx_id']}"
+    )
+    notices = []
+    for subscription in subscriptions:
+        if subscription.resource_started_at is not None and subscription.resource_started_at < observed_at:
+            notice = _notice(subscription.pk, TronNotification.Kind.RESOURCE, alert_id, observed_at, text)
+            notices.append({**notice, "alert_type": kind})
+    return notices
+
+
+RESOURCE_METRICS = {
+    "energy_available": ("能量", "energy_threshold"),
+    "bandwidth_available": ("带宽", "bandwidth_threshold"),
+}
+
+
+def resource_changes(previous: object, current: object) -> dict[str, tuple[int, int]]:
+    """仅比较两次都已采集且有效的指标，缺失或错误值不能当作零。"""
+    if not isinstance(previous, dict) or not isinstance(current, dict):
+        return {}
+    changes = {}
+    for field in RESOURCE_METRICS:
+        before, after = previous.get(field), current.get(field)
+        if type(before) is int and type(after) is int and min(before, after) >= 0 and before != after:
+            changes[field] = (before, after)
+    return changes
 
 
 def build_resource_notifications(
@@ -95,15 +246,7 @@ def build_resource_notifications(
     if previous_sampled_at is None:
         return []
 
-    changes = []
-    for field, label, threshold_field in (
-        ("energy_available", "可用能量", "energy_threshold"),
-        ("bandwidth_available", "可用带宽", "bandwidth_threshold"),
-    ):
-        previous = alert.previous_value.get(field)
-        current = alert.current_value.get(field)
-        if type(previous) is int and type(current) is int and previous != current:
-            changes.append((label, threshold_field, previous, current, current - previous))
+    changes = resource_changes(alert.previous_value, alert.current_value)
     if not changes:
         return []
 
@@ -113,18 +256,18 @@ def build_resource_notifications(
     for subscription in subscriptions:
         if subscription.resource_started_at is None or subscription.resource_started_at > previous_sampled_at:
             continue
-        lines = [
-            f"{label}：{previous} → {current}（{delta:+d}）"
-            for label, threshold_field, previous, current, delta in changes
-            if abs(delta) >= getattr(subscription, threshold_field)
-        ]
+        # 固定入队时实际命中的指标，避免等待发送期间修改阈值影响旧提醒。
+        lines = {}
+        for field, (before, after) in changes.items():
+            label, threshold = RESOURCE_METRICS[field]
+            if abs(after - before) >= getattr(subscription, threshold):
+                lines[field] = f"可用{label}：{before} → {after}（{after - before:+d}）"
         if lines:
             text = "\n".join([
-                "TRON 资源变动提醒", f"监听地址：{address}", *lines, f"检查时间：{formatted_time}",
+                "TRON 资源变动提醒", f"监听地址：{address}", *lines.values(), f"检查时间：{formatted_time}",
             ])
-            notifications.append(_notice(
-                subscription.pk, TronNotification.Kind.RESOURCE, alert.pk, sampled_at, text,
-            ))
+            notice = _notice(subscription.pk, TronNotification.Kind.RESOURCE, alert.pk, sampled_at, text)
+            notifications.append({**notice, "alert_type": alert.alert_type, "resource_fields": list(lines)})
     return notifications
 
 
@@ -132,7 +275,7 @@ def queue_notifications(transaction, notices: list[dict]) -> int:
     """在调用方持有的 Redis 事务内去重并加入待发队列。"""
     count = 0
     for notice in notices:
-        # 沿用持久索引的编码：数字订阅和来源编号夹着固定的 transfer 或 resource 类型。
+        # 资源采样和链上告警共用 alerts 编号，同一订阅下可以沿用 resource 去重键。
         key = f"{notice['subscription_id']}:{notice['kind']}:{notice['source_id']}"
         if transaction.get("notification_index", key) is not None:
             continue

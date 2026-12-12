@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.core.management import CommandError, call_command
+from django.db import connection
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
@@ -101,6 +102,51 @@ class PrivateSupportDeliveryTests(TestCase):
         self.assertEqual(self.batch()["sent"], 1)
         self.transport.send_message_with_id.assert_called_once()
         self.assertEqual(SupportReplyLink.objects.count(), 2)
+
+    def test_mysql_stale_claim_cannot_replace_an_active_lease_during_send(self):
+        task = self.enqueue(kind=Kind.NOTICE, payload={"text": "联调通知"})
+        competing = PrivateSupportDelivery(self.factory, self.lookup)
+        interleaved = False
+
+        def race(execute, sql, params, many, context):
+            nonlocal interleaved
+            if interleaved or not sql.startswith("UPDATE"):
+                return execute(sql, params, many, context)
+            interleaved = True
+
+            # 另一进程先领到任务，在其发送期间执行本进程已编译的领取语句。
+            def send(*args):
+                self.transport.send_message.side_effect = None
+                execute(sql, params, many, context)
+
+            self.transport.send_message.side_effect = send
+            competing.deliver_batch(lookup_lane=False, stopping=lambda: False)
+
+        with patch.object(connection.features, "update_can_self_select", False), connection.execute_wrapper(race):
+            result = self.batch()
+        self.assertTrue(interleaved)
+        self.transport.send_message.assert_called_once_with(6021, "联调通知")
+        self.assertEqual(result["skipped"], 1)
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.lease_id), (Status.SENT, 1, None))
+
+    def test_mysql_final_reservation_checks_admin_at_write_time(self):
+        self.enqueue()
+        revoked = False
+
+        def revoke(execute, sql, params, many, context):
+            nonlocal revoked
+            if not revoked and self.transport.get_me.called and sql.startswith("UPDATE"):
+                revoked = True
+                BotSupportSettings.objects.filter(pk=self.settings.pk).update(admin_chat_ids=["6022"])
+            return execute(sql, params, many, context)
+
+        with patch.object(connection.features, "update_can_self_select", False), connection.execute_wrapper(revoke):
+            result = self.batch()
+        self.assertTrue(revoked)
+        self.transport.send_message_with_id.assert_not_called()
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(self.batch()["cancelled"], 1)
 
     def test_failure_notice_waits_until_all_forward_destinations_fail(self):
         first = self.enqueue()

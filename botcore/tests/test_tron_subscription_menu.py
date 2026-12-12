@@ -146,6 +146,30 @@ class TronSubscriptionMenuTests(TestCase):
         self.assertIsNotNone(subscription.resource_started_at)
         self.assertFalse(TronSubscriptionDraft.objects.exists())
 
+    def test_resource_scope_shares_one_switch_without_changing_transfers(self):
+        subscription = self.subscription(self.ADDRESS)
+        transfer_started_at = subscription.transfer_started_at
+        scope = "能量和带宽变化、账户权限变动、TRC20 合约授权及取消授权、TRC10 代币转入和转出"
+        self.process(self.action("resource"))
+        self.process(self.message(self.ADDRESS))
+        self.assertIn("已开启资源监听", self.last_reply()["text"])
+        self.assertIn(scope, self.last_reply()["text"])
+
+        self.process(self.choose("管理这个地址"))
+        self.assertIn("资源监听：开启", self.last_reply()["text"])
+        self.assertIn(scope, self.last_reply()["text"])
+        self.assertIn("暂停或恢复资源监听对以上各项同时生效", self.last_reply()["text"])
+        self.process(self.choose("暂停资源监听"))
+        subscription.refresh_from_db()
+        self.assertIsNone(subscription.resource_started_at)
+        self.assertIn("资源监听：暂停", self.last_reply()["text"])
+        self.assertIn(scope, self.last_reply()["text"])
+        self.process(self.choose("恢复资源监听"))
+        subscription.refresh_from_db()
+        self.assertIsNotNone(subscription.resource_started_at)
+        self.assertEqual(subscription.transfer_started_at, transfer_started_at)
+        self.assertEqual(TronSubscription.objects.count(), 1)
+
     def test_draft_isolated_by_user_chat_and_telegram_bot_identity(self):
         self.process(self.action("transfer"))
         source_draft = self.draft()

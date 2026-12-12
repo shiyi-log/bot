@@ -1,4 +1,4 @@
-"""适配商城扫块器的 TRX 和标准 TRC20 转账解析。"""
+"""解析扫块器的 TRX、标准 TRC20 转账和独立的 TRC10 资源告警。"""
 
 import re
 from collections.abc import Iterator
@@ -13,7 +13,7 @@ TRON_TX_ID_PATTERN = re.compile(r"[0-9A-Fa-f]{64}", re.ASCII)
 _ADDRESS_PADDING = {"0" * 24, "0" * 22 + "41"}
 _HEX = re.compile(r"[0-9a-fA-F]+")
 _DECIMAL_AMOUNT = re.compile(r"[0-9]{1,19}")
-_MAX_STORED_AMOUNT_SUN = (1 << 63) - 1
+_MAX_INT64 = (1 << 63) - 1
 
 
 def iter_successful_contracts(block: dict[str, Any]) -> Iterator[tuple[str, int, str, dict[str, Any]]]:
@@ -49,6 +49,41 @@ def iter_successful_contracts(block: dict[str, Any]) -> Iterator[tuple[str, int,
 
 def parse_hex_address(value: Any) -> str:
     return hex_to_address(value) if isinstance(value, str) else ""
+
+
+def valid_trc10_numbers(token_id: object, amount_raw: object) -> bool:
+    """TRC10 编号和原始数量都保留为十进制文本，不套用 TRX 或 USDT 的精度。"""
+    if not isinstance(token_id, str) or len(token_id) < 7:
+        return False
+    return all(
+        isinstance(value, str) and _DECIMAL_AMOUNT.fullmatch(value)
+        and not value.startswith("0") and int(value) <= _MAX_INT64
+        for value in (token_id, amount_raw)
+    )
+
+
+def parse_trc10_transfer(sender: str, value: dict[str, Any]) -> dict[str, str] | None:
+    """解析直接的 TransferAssetContract，结果仅供告警，不生成商城转账凭证。"""
+    name = value.get("asset_name")
+    if not isinstance(name, str):
+        return None
+    if len(name) == 7:
+        token_id = name
+    else:
+        # 默认区块响应将编号按 ASCII 字节转为十六进制。损坏或截断的编码不能当明文编号。
+        if not 14 <= len(name) <= 38 or len(name) % 2 or not _HEX.fullmatch(name):
+            return None
+        try:
+            token_id = bytes.fromhex(name).decode("ascii")
+        except UnicodeDecodeError:
+            return None
+    amount = value.get("amount")
+    if type(amount) is int and 0 < amount <= _MAX_INT64:
+        amount = str(amount)
+    recipient = parse_hex_address(value.get("to_address"))
+    if not recipient or not valid_trc10_numbers(token_id, amount):
+        return None
+    return {"from_address": sender, "to_address": recipient, "token_id": token_id, "amount_raw": amount}
 
 
 def parse_trc20_call(data: Any, method_id: str) -> tuple[str, int] | None:
@@ -88,7 +123,7 @@ def parse_transfer_contract(
         return None
 
     from_address = parse_hex_address(value.get("owner_address"))
-    if not from_address or not to_address or type(amount) is not int or not 0 <= amount <= _MAX_STORED_AMOUNT_SUN:
+    if not from_address or not to_address or type(amount) is not int or not 0 <= amount <= _MAX_INT64:
         return None
     return {
         "currency": currency,

@@ -52,6 +52,8 @@ class TelegramTransport(Protocol):
         chat_id: int,
         text: str,
         reply_markup: dict[str, Any] | None = None,
+        *,
+        entities: list[dict[str, Any]] | None = None,
     ) -> None: ...
 
     def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]: ...
@@ -122,8 +124,10 @@ class TelegramBotAPITransport:
         chat_id: int,
         text: str,
         reply_markup: dict[str, Any] | None = None,
+        *,
+        entities: list[dict[str, Any]] | None = None,
     ) -> None:
-        self._send_message(chat_id, text, reply_markup)
+        self._send_message(chat_id, text, reply_markup, entities=entities)
 
     def send_message_with_id(
         self, chat_id: int, text: str, reply_markup: dict[str, Any] | None = None,
@@ -132,10 +136,13 @@ class TelegramBotAPITransport:
 
     def _send_message(
         self, chat_id: int, text: str, reply_markup: dict[str, Any] | None,
+        *, entities: list[dict[str, Any]] | None = None,
     ) -> Any:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_markup:
             payload["reply_markup"] = json.dumps(reply_markup)
+        if entities:
+            payload["entities"] = json.dumps(entities)
         return self._request_message("sendMessage", payload)
 
     def copy_message(

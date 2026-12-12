@@ -26,7 +26,9 @@ def _group(collection: str, row: dict) -> str | None:
     if (
         tx_id is None or type(row.get("event_index")) is not int or row["event_index"] < 0
         or type(row.get("address")) is not int or row["address"] <= 0
-        or row.get("alert_type") not in (TronAlert.Type.PERMISSION_CHANGED, TronAlert.Type.AUTHORIZATION_CHANGED)
+        or row.get("alert_type") not in (
+            TronAlert.Type.PERMISSION_CHANGED, TronAlert.Type.AUTHORIZATION_CHANGED, TronAlert.Type.TRC10_TRANSFER,
+        )
     ):
         return None
     return alert_index_keys(row["address"], row)[0]

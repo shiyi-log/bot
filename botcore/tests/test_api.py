@@ -311,6 +311,13 @@ class ApiContractTests(TestCase):
             tx_id="approval-tx",
             current_value={"spender_address": VALID_ADDRESS, "amount_raw": "7"},
         )
+        transfer = TronAlert.objects.create(
+            address=address, alert_type=TronAlert.Type.TRC10_TRANSFER, tx_id="ab" * 32,
+            current_value={
+                "from_address": VALID_ADDRESS, "to_address": VALID_ADDRESS,
+                "token_id": "1000001", "amount_raw": "9007199254740993",
+            },
+        )
 
         response = self.client.get("/api/tron/alerts/", {
             "address": address.id,
@@ -322,6 +329,11 @@ class ApiContractTests(TestCase):
         self.assertEqual(response.data["count"], 1)
         self.assertEqual(response.data["results"][0]["address_value"], VALID_ADDRESS)
         self.assertEqual(response.data["results"][0]["address_label"], "Treasury")
+        trc10 = self.client.get("/api/tron/alerts/", {"alert_type": "trc10_transfer"})
+        self.assertEqual(trc10.status_code, 200)
+        row, = trc10.data["results"]
+        self.assertEqual(row["id"], transfer.pk)
+        self.assertEqual(row["current_value"], transfer.current_value)
         self.assertEqual(self.client.post("/api/tron/alerts/", {}, format="json").status_code, 405)
 
     def test_group_member_list_can_be_filtered_by_group(self):

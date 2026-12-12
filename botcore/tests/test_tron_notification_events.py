@@ -29,34 +29,35 @@ MAINNET_USDT_HEX = "41a614f803b6fd780986a42c78ec9c7f77e6ded13c"
 
 
 class FakeTransferBlockProvider:
-    def __init__(self, transaction: dict, block_time: datetime | None):
+    def __init__(self, transaction: dict, block_time: datetime | None, *, height: int = 100):
+        self.height = height
         self.block = {"transactions": [transaction]}
         if block_time is not None:
             self.block["block_header"] = {"raw_data": {"timestamp": int(block_time.timestamp() * 1000)}}
 
     def get_latest_block_number(self) -> int:
-        return 100
+        return self.height
 
     def get_block(self, number: int) -> dict:
         return self.block
 
 
-def native_transfer(recipient: str = RECIPIENT_HEX) -> dict:
+def native_transfer(recipient: str = RECIPIENT_HEX, *, sender: str = SENDER_HEX, amount: int = 1_000_000) -> dict:
     return {
         "txID": "native-transfer",
         "ret": [{"contractRet": "SUCCESS"}],
         "raw_data": {"contract": [{
             "type": "TransferContract",
-            "parameter": {"value": {"owner_address": SENDER_HEX, "to_address": recipient, "amount": 1_000_000}},
+            "parameter": {"value": {"owner_address": sender, "to_address": recipient, "amount": amount}},
         }]},
     }
 
 
-def usdt_transfer() -> dict:
+def usdt_transfer(contract: str = MAINNET_USDT_HEX, *, amount: int = 1_000_000) -> dict:
     value = {
         "owner_address": SENDER_HEX,
-        "contract_address": MAINNET_USDT_HEX,
-        "data": f"a9059cbb{RECIPIENT_HEX[2:]:0>64}{1_000_000:064x}",
+        "contract_address": contract,
+        "data": f"a9059cbb{RECIPIENT_HEX[2:]:0>64}{amount:064x}",
     }
     return {
         "txID": "usdt-transfer",
@@ -118,6 +119,8 @@ class TronNotificationEventTests(TestCase):
         block = FakeTransferBlockProvider(usdt_transfer(), self.block_time)
 
         scan_blocks(block, confirmations=0, batch_size=1, store=self.store)
+        before_replay = self.store.records("transfer_daily")
+        self.assertEqual(len(before_replay), 5)  # 仅排除在本区块时间才开始监听的订阅。
         self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
             "next_block": 100, "last_scanned_block": 99,
         }))
@@ -133,6 +136,10 @@ class TronNotificationEventTests(TestCase):
             self.assertEqual(datetime.fromisoformat(notification["observed_at"]), self.block_time)
         self.assertIn("收入 1 USDT", rows[income.pk]["text"])
         self.assertIn("支出 1 USDT", rows[expense.pk]["text"])
+        self.assertEqual(rows[income.pk]["daily_totals"], {"income_sun": 1_000_000, "expense_sun": 0})
+        self.assertEqual(rows[second_income.pk]["daily_totals"], rows[income.pk]["daily_totals"])
+        self.assertEqual(rows[expense.pk]["daily_totals"], {"income_sun": 0, "expense_sun": 1_000_000})
+        self.assertEqual(self.store.records("transfer_daily"), before_replay)
         self.assertFalse(TronTransferEvent.objects.exists())
         self.assertFalse(TronNotification.objects.exists())
 
@@ -154,6 +161,103 @@ class TronNotificationEventTests(TestCase):
         notifications = self.store.records("notifications")
         self.assertEqual([notice["subscription_id"] for notice in notifications], [subscription.pk, subscription.pk])
         self.assertCountEqual([notice["source_id"] for notice in notifications], [1, 2])
+        self.assertEqual([notice["daily_totals"]["income_sun"] for notice in notifications], [1_000_000, 2_000_000])
+
+    def test_daily_totals_include_silent_transfers_and_separate_currencies(self):
+        self.subscribe(transfer_started_at=self.started_at, incoming_only=True)
+        block = FakeTransferBlockProvider(native_transfer(amount=1), self.block_time)
+        block.block["transactions"].extend([
+            {**native_transfer(SENDER_HEX, sender=RECIPIENT_HEX), "txID": "ab" * 32},
+            usdt_transfer(),
+            {**native_transfer(), "txID": "cd" * 32},
+        ])
+
+        scan_blocks(block, store=self.store)
+
+        usdt, trx = self.store.records("notifications")
+        self.assertEqual(usdt["daily_totals"], {"income_sun": 1_000_000, "expense_sun": 0})
+        self.assertEqual(trx["daily_totals"], {"income_sun": 1_000_001, "expense_sun": 1_000_000})
+
+    def test_daily_totals_roll_over_at_shanghai_midnight_and_reset_on_resume_or_contract_change(self):
+        subscription = self.subscribe(transfer_started_at=self.started_at)
+        midnight = self.block_time.replace(hour=16)  # 上海零点对应前一天的 UTC 16 点。
+
+        def scan(height, offset, contract=MAINNET_USDT_HEX):
+            tx = {**usdt_transfer(contract), "txID": f"{height:064x}"}
+            block = FakeTransferBlockProvider(tx, midnight + timedelta(seconds=offset), height=height)
+            block.usdt_contract = hex_to_address(contract)
+            scan_blocks(block, store=self.store)
+
+        scan(100, -1)
+        scan(101, 0)
+        scan(102, 1)
+        TronSubscription.objects.filter(pk=subscription.pk).update(transfer_started_at=midnight + timedelta(seconds=2))
+        scan(103, 3)
+        scan(104, 4, "41" + "02" * 20)
+
+        self.assertEqual(len(self.store.records("transfer_daily")), 1)
+        self.assertEqual(
+            [notice["daily_totals"]["income_sun"] for notice in self.store.records("notifications")],
+            [1_000_000, 1_000_000, 2_000_000, 1_000_000, 1_000_000],
+        )
+
+    def test_invalid_daily_totals_leave_the_new_block_pending(self):
+        subscription = self.subscribe(transfer_started_at=self.started_at)
+        self.store.atomic(lambda txn: txn.put("transfer_daily", f"{subscription.pk}:TRX", {
+            "period": {"day": "2026-12-11", "started_at": self.started_at.isoformat(), "contract": ""},
+            "totals": {"income_sun": False, "expense_sun": 0},
+        }))
+        with self.assertRaisesMessage(TronRedisUnavailable, "转账日统计记录格式无效"):
+            scan_blocks(FakeTransferBlockProvider(native_transfer(), self.block_time), store=self.store)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+        self.assertFalse(self.store.records("events"))
+        self.assertFalse(self.store.records("notifications"))
+
+    def test_invalid_daily_period_preserves_block_and_retries_without_resetting_totals(self):
+        subscription = self.subscribe(transfer_started_at=self.started_at)
+        key = f"{subscription.pk}:TRX"
+        scan_blocks(FakeTransferBlockProvider(native_transfer(), self.block_time), store=self.store)
+        saved = self.store.get("transfer_daily", key)
+        period = saved["period"]
+        second = FakeTransferBlockProvider({**native_transfer(), "txID": "second"}, self.block_time, height=101)
+        for invalid in (
+            {"day": period["day"], "started_at": period["started_at"]},
+            {**period, "day": "2026-02-30"},
+            {**period, "day": "20261211"},
+            {**period, "started_at": "2026-12-11T00:59:00"},
+            {**period, "started_at": None},
+            {**period, "contract": hex_to_address(MAINNET_USDT_HEX)},
+        ):
+            with self.subTest(period=invalid):
+                broken = {**saved, "period": invalid}
+                self.store.atomic(lambda txn: txn.put("transfer_daily", key, broken))
+                with self.assertRaisesMessage(TronRedisUnavailable, "转账日统计记录格式无效"):
+                    scan_blocks(second, store=self.store)
+                self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 101)
+                self.assertEqual(self.store.get("transfer_daily", key), broken)
+                self.assertEqual(len(self.store.records("events")), 1)
+                self.assertEqual(len(self.store.records("notifications")), 1)
+
+        self.store.atomic(lambda txn: txn.put("transfer_daily", key, saved))
+        self.assertEqual(scan_blocks(second, store=self.store)["notifications"], 1)
+        self.assertEqual(scan_blocks(second, store=self.store)["notifications"], 0)
+        self.assertEqual(self.store.get("transfer_daily", key)["totals"]["income_sun"], 2_000_000)
+        self.assertEqual(self.store.records("notifications")[-1]["daily_totals"]["income_sun"], 2_000_000)
+
+    def test_daily_usdt_totals_reject_missing_or_invalid_token_addresses(self):
+        subscription = self.subscribe(transfer_started_at=self.started_at)
+        key = f"{subscription.pk}:USDT"
+        for contract in ("", None, "T" * 34):
+            with self.subTest(contract=contract):
+                self.store.atomic(lambda txn: txn.put("transfer_daily", key, {
+                    "period": {"day": "2026-12-11", "started_at": self.started_at.isoformat(), "contract": contract},
+                    "totals": {"income_sun": 1_000_000, "expense_sun": 0},
+                }))
+                with self.assertRaisesMessage(TronRedisUnavailable, "转账日统计记录格式无效"):
+                    scan_blocks(FakeTransferBlockProvider(usdt_transfer(), self.block_time), store=self.store)
+                self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+                self.assertFalse(self.store.records("events"))
+                self.assertFalse(self.store.records("notifications"))
 
     def test_transfer_with_missing_block_time_does_not_notify(self):
         self.subscribe(transfer_started_at=self.started_at, trx_threshold_sun=1)
@@ -162,6 +266,7 @@ class TronNotificationEventTests(TestCase):
 
         event, = self.store.records("events")
         self.assertIsNone(event["block_timestamp"])
+        self.assertFalse(self.store.records("transfer_daily"))
         self.assertFalse(self.store.records("notifications"))
         self.assertFalse(TronTransferEvent.objects.exists())
         self.assertFalse(TronNotification.objects.exists())
@@ -175,6 +280,8 @@ class TronNotificationEventTests(TestCase):
             "next_block": 100, "last_scanned_block": 99,
         }))
         block = FakeTransferBlockProvider(native_transfer(SENDER_HEX), self.block_time)
+        # 自转账后还有一笔静默支出，提交失败时其日统计也要回滚。
+        block.block["transactions"].append({**native_transfer(), "txID": "ab" * 32})
         load_scan_cursor(self.store, 100)
 
         with patch.object(self.store, "_commit", side_effect=RuntimeError("cursor write failed")):
@@ -183,6 +290,7 @@ class TronNotificationEventTests(TestCase):
 
         self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
         self.assertFalse(self.store.records("events"))
+        self.assertFalse(self.store.records("transfer_daily"))
         self.assertFalse(self.store.records("notifications"))
         self.assertFalse(TronTransferEvent.objects.exists())
         self.assertFalse(TronNotification.objects.exists())
@@ -191,6 +299,8 @@ class TronNotificationEventTests(TestCase):
 
         notice, = self.store.records("notifications")
         self.assertIn("自转账 1 TRX", notice["text"])
+        self.assertEqual(notice["daily_totals"], {"income_sun": 0, "expense_sun": 0})
+        self.assertEqual(len(self.store.records("transfer_daily")), 1)
 
     def apply_resource_snapshot(self, snapshot, *, checked_at):
         with patch("botcore.tron.monitoring.get_tron_store", return_value=self.store):

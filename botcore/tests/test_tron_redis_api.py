@@ -104,6 +104,29 @@ class TronRedisHistoryApiTests(APITestCase):
         address.delete()
         self.assertEqual(self.client.get(f"{ALERTS}9/").status_code, 404)
 
+    def test_trc10_alert_filter_preserves_raw_amount_and_direction(self):
+        address = TronAddress.objects.create(address=ADDRESS)
+        transfer = {
+            "from_address": OTHER_ADDRESS, "to_address": ADDRESS,
+            "token_id": "1000001", "amount_raw": "9007199254740993",
+        }
+        source = {
+            "address": address.pk, "address_value": ADDRESS, "address_label": "",
+            "block_number": 101, "block_timestamp": STAMP, "tx_id": "ab" * 32,
+            "event_index": 0, "previous_value": {}, "created_at": STAMP,
+        }
+        self.data["alerts"] = [
+            {**source, "id": 1, "alert_type": "trc10_transfer", "current_value": transfer},
+            {**source, "id": 2, "alert_type": "permission_changed", "event_index": 1, "current_value": {}},
+        ]
+        response = self.client.get(ALERTS, {"alert_type": "trc10_transfer", "address": address.pk})
+        self.assertEqual(response.status_code, 200)
+        row, = response.data["results"]
+        self.assertEqual(row["alert_type"], "trc10_transfer")
+        self.assertEqual(row["current_value"], transfer)
+        self.assertEqual(self.client.get(f"{ALERTS}2/", {"alert_type": "trc10_transfer"}).status_code, 404)
+        self.assertEqual(self.client.post(ALERTS, {}, format="json").status_code, 405)
+
     def test_failed_redis_history_never_returns_sql_or_exposes_connection_value(self):
         self.get_store.side_effect = TronRedisUnavailable("redis://private-token@example.test")
         for path in (EVENTS, ALERTS, f"{ALERTS}9/"):

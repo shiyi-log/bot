@@ -101,7 +101,10 @@ class ModuleCallbackUpdateTests(TestCase):
         )
         input_prompts = {
             "transfer": "转账监听\n请输入要监听的 TRON 地址。",
-            "resource": "资源监听\n请输入要监听的 TRON 地址。",
+            "resource": (
+                "资源监听\n提醒范围包括能量和带宽变化、账户权限变动、TRC20 合约授权及取消授权、TRC10 代币转入和转出。\n"
+                "请输入要监听的 TRON 地址。"
+            ),
             "gram": "gram地址监听\n请输入要监听的地址。",
             "price_888": "888价格监听\n请输入要监听的 888 号码。",
             "threshold": "你还没有监听地址。",

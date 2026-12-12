@@ -1,7 +1,9 @@
+import json
 from datetime import timedelta
 from io import BytesIO
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs
 from uuid import uuid4
 
 from django.test import TestCase
@@ -73,6 +75,33 @@ class TelegramBotAPITransportTests(TestCase):
             transport.send_message(42, "Reply")
 
         self.assertEqual([request.kwargs["timeout"] for request in open_url.call_args_list], [10, 60, 60])
+
+    def test_send_message_encodes_entities_and_keyboard_in_same_form(self):
+        transport = TelegramBotAPITransport("1:synthetic-token")
+        text = "🔴 支出\n<备注> & 示例"
+        entities = [{"type": "bold", "offset": 0, "length": 5}]
+        markup = {"inline_keyboard": [[{"text": "查看详情", "url": "https://example.com/"}]]}
+        response = BytesIO(b'{"ok": true, "result": {}}')
+        with patch("botcore.bot.transport.urllib.request.urlopen", return_value=response) as open_url:
+            transport.send_message(42, text, markup, entities=entities)
+        form = parse_qs(open_url.call_args.kwargs["data"].decode())
+        self.assertEqual(form["text"], [text])
+        self.assertEqual(json.loads(form["entities"][0]), entities)
+        self.assertEqual(json.loads(form["reply_markup"][0]), markup)
+        self.assertNotIn("parse_mode", form)
+
+    def test_plain_messages_and_replies_with_id_keep_existing_fields(self):
+        transport = TelegramBotAPITransport("1:synthetic-token")
+        markup = {"inline_keyboard": [[{"text": "返回", "callback_data": "back"}]]}
+        with patch.object(transport, "_request", return_value={"message_id": 51}) as request:
+            transport.send_message(42, "旧消息")
+            request.assert_called_once_with("sendMessage", {"chat_id": 42, "text": "旧消息"})
+            transport.send_message(42, "空格式", entities=[])
+            request.assert_called_with("sendMessage", {"chat_id": 42, "text": "空格式"})
+            self.assertEqual(transport.send_message_with_id(42, "回复", markup), 51)
+            request.assert_called_with("sendMessage", {
+                "chat_id": 42, "text": "回复", "reply_markup": json.dumps(markup),
+            })
 
     def test_permanent_rejection_is_distinct_from_an_uncertain_failure(self):
         transport = TelegramBotAPITransport("1:fake-token-for-send-test")

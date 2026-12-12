@@ -35,6 +35,7 @@ MAX_REMARK_LENGTH = 80
 DRAFT_DURATION = timedelta(minutes=10)
 LISTEN_FIELDS = {"transfer": "transfer_started_at", "resource": "resource_started_at"}
 KIND_LABELS = {"transfer": "转账监听", "resource": "资源监听"}
+RESOURCE_SCOPE = "提醒范围包括能量和带宽变化、账户权限变动、TRC20 合约授权及取消授权、TRC10 代币转入和转出。"
 METRICS = {
     "usdt": ("USDT 转账", "usdt_threshold_sun"),
     "trx": ("TRX 转账", "trx_threshold_sun"),
@@ -167,7 +168,8 @@ def _management_reply(owner: SubscriptionOwner, button: TelegramBotButton, entry
         f"备注：{entry.remark or '未设置'}\n"
         f"转账监听：{'开启' if transfer_enabled else '暂停'}\n"
         f"转账方向：{'仅入账' if entry.incoming_only else '收入和支出'}\n"
-        f"资源监听：{'开启' if resource_enabled else '暂停'}"
+        f"资源监听：{'开启' if resource_enabled else '暂停'}\n"
+        f"{RESOURCE_SCOPE}\n暂停或恢复资源监听对以上各项同时生效。"
     )
     if not entry.address.enabled:
         text += "\n该地址已由管理员停用。"
@@ -348,7 +350,10 @@ def _begin_listening(
         entry.save(update_fields=[field])
     manage = _button(button, "管理这个地址", "manage", entry.pk)
     draft.delete()
-    return _reply(owner.chat_id, f"已开启{KIND_LABELS[kind]}。\n{value}", [[manage]])
+    text = f"已开启{KIND_LABELS[kind]}。\n{value}"
+    if kind == "resource":
+        text += f"\n{RESOURCE_SCOPE}"
+    return _reply(owner.chat_id, text, [[manage]])
 
 
 def _save_threshold(owner: SubscriptionOwner, draft: TronSubscriptionDraft, value: str) -> list[Reply]:

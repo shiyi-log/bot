@@ -1,16 +1,26 @@
 import os
+import signal
+import threading
+from datetime import timedelta
 from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import skipUnless
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import OperationalError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from botcore import local_process_lock
 from botcore.models import BotSettings, TelegramBot, TelegramUser, TronAddress, TronSubscription
 from botcore.tests.tron_store_fake import MemoryTronStore
+from botcore.tron.addresses import hex_to_address
 from botcore.tron.monitoring import poll_enabled_addresses
-from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronGridProvider
+from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronGridProvider, TronRateLimited, TronSnapshot
 from botcore.tron.redis_store import TronRedisDiagnostic, TronRedisUnavailable
 
 ADDRESS = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
@@ -83,6 +93,107 @@ class SnapshotValidationTests(TestCase):
                 self.assertEqual(self.poll(resources={**RESOURCES, "code": code})["updated"], 1)
                 self.assertEqual(self.address.resource_snapshot["energy_available"], 160)
 
+    def test_repeated_quota_limits_rotate_unseen_and_oldest_sampled_addresses(self):
+        addresses = [
+            self.address,
+            TronAddress.objects.create(address=DEFAULT_USDT_CONTRACT),
+            TronAddress.objects.create(address=hex_to_address("41" + "02" * 20)),
+        ]
+        bot = TelegramBot.objects.create(name="Bot", telegram_id=101, enabled=True)
+        user = TelegramUser.objects.create(telegram_id=202)
+        start = timezone.now()
+        for address in addresses:
+            TronSubscription.objects.create(
+                bot=bot, telegram_bot_id=bot.telegram_id, user=user, address=address, resource_started_at=start,
+            )
+        # 每轮只够采样一个地址。第二个地址触发限流，第三个地址应保持原状态。
+        for offset in range(6):
+            snapshot = TronSnapshot(balance_sun=0, resource_state={"energy_available": 10 + offset})
+            with (
+                patch("django.utils.timezone.now", return_value=start + timedelta(seconds=offset + 1)),
+                patch.object(self.provider, "get_snapshot", side_effect=[snapshot, TronRateLimited(1)]) as fetch,
+            ):
+                result = poll_enabled_addresses(self.provider)
+            self.assertEqual(result, {"checked": 2, "updated": 1, "errors": 1})
+            self.assertEqual(fetch.call_args_list[0].args[0], addresses[offset % 3].address)
+            if offset == 0:
+                addresses[2].refresh_from_db()
+                self.assertIsNone(addresses[2].last_checked_at)
+                self.assertEqual(addresses[2].status, TronAddress.Status.PENDING)
+        # 最后一轮轮到 addresses[0] 时已限流，第四轮的检查记录和基线应完整保留。
+        self.address.refresh_from_db()
+        self.assertEqual(self.address.status, TronAddress.Status.OK)
+        self.assertEqual(self.address.last_checked_at, start + timedelta(seconds=4))
+        self.assertEqual(self.address.resource_sampled_at, self.address.last_checked_at)
+        self.assertEqual(self.store.get("resource_baselines", self.address.pk)["value"], {"energy_available": 13})
+        self.assertEqual(len(self.store.records("resource_baselines")), 3)
+        self.assertCountEqual(
+            [notice["subscription_id"] for notice in self.store.records("notifications")],
+            TronSubscription.objects.values_list("pk", flat=True),
+        )
+
+    def test_bad_snapshots_and_shared_limits_cannot_starve_other_addresses(self):
+        addresses = [
+            self.address,
+            TronAddress.objects.create(address=DEFAULT_USDT_CONTRACT),
+            TronAddress.objects.create(address=hex_to_address("41" + "02" * 20)),
+        ]
+        start = timezone.now()
+        first_requests = []
+
+        # 第一份响应可能无效，第二份总是限流。坏地址要重试，健康地址也要继续采样。
+        def fetch(address):
+            requests.append(address)
+            if len(requests) > 1:
+                raise TronRateLimited(1)
+            if address == self.address.address:
+                raise ValueError("invalid snapshot")
+            return TronSnapshot(balance_sun=0, resource_state={"energy_available": 10 + offset})
+
+        for offset in range(6):
+            requests = []
+            with (
+                patch("django.utils.timezone.now", return_value=start + timedelta(seconds=offset + 1)),
+                patch.object(self.provider, "get_snapshot", side_effect=fetch),
+            ):
+                result = poll_enabled_addresses(self.provider)
+            self.assertEqual(result["checked"], 2)
+            first_requests.append(requests[0])
+        self.assertEqual(first_requests, [address.address for address in addresses] * 2)
+        self.address.refresh_from_db()
+        self.assertEqual(self.address.last_checked_at, start + timedelta(seconds=4))
+        self.assertEqual(self.address.status, TronAddress.Status.ERROR)
+        self.assertIsNone(self.store.get("resource_baselines", self.address.pk))
+        for address in addresses[1:]:
+            address.refresh_from_db()
+            self.assertEqual(address.status, TronAddress.Status.OK)
+            self.assertEqual(address.resource_sampled_at, address.last_checked_at)
+        self.assertEqual(len(self.store.records("resource_baselines")), 2)
+        self.assertEqual(len(self.store.records("alerts")), 2)
+
+    def test_shared_cooldown_skips_unrequested_addresses_and_resumes_after_expiry(self):
+        other = TronAddress.objects.create(address=DEFAULT_USDT_CONTRACT)
+        with (
+            patch("botcore.tron.providers.monotonic", return_value=100),
+            patch("urllib.request.urlopen", side_effect=HTTPError("", 429, "", {"Retry-After": "30"}, None)) as fetch,
+        ):
+            self.assertEqual(poll_enabled_addresses(self.provider), {"checked": 1, "updated": 0, "errors": 1})
+            self.assertEqual(poll_enabled_addresses(self.provider), {"checked": 0, "updated": 0, "errors": 0})
+            fetch.assert_called_once()
+        self.address.refresh_from_db()
+        self.assertIsNone(self.address.last_checked_at)
+        self.assertEqual(self.address.status, TronAddress.Status.PENDING)
+        other.refresh_from_db()
+        self.assertIsNone(other.last_checked_at)
+        self.assertEqual(other.status, TronAddress.Status.PENDING)
+        with (
+            patch("botcore.tron.providers.monotonic", return_value=131),
+            patch.object(self.provider, "get_snapshot", side_effect=[ValueError(), TronSnapshot(balance_sun=123)]),
+        ):
+            self.assertEqual(poll_enabled_addresses(self.provider), {"checked": 2, "updated": 1, "errors": 1})
+        other.refresh_from_db()
+        self.assertEqual(other.balance_sun, 123)
+
     def test_snapshot_matches_only_the_exact_configured_token_address(self):
         contract = DEFAULT_USDT_CONTRACT
         other = contract[:1] + contract[1:].swapcase()
@@ -152,6 +263,9 @@ class SnapshotValidationTests(TestCase):
 @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "TRONGRID_API_KEY": ""})
 class MonitorCommandTests(TestCase):
     def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(local_process_lock, "_LOCK_DIRECTORY", Path(directory)))
+        self.enterContext(patch.dict(os.environ, {"BOT_DEPLOY_ROOT": ""}))
         BotSettings.objects.create(tron_monitor_enabled=True, tron_api_key="synthetic", tron_poll_interval=5)
         self.address = TronAddress.objects.create(address=ADDRESS)
         self.open_url = self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError))
@@ -174,6 +288,27 @@ class MonitorCommandTests(TestCase):
                 self.address.refresh_from_db()
                 self.assertIsNone(self.address.last_checked_at)
 
+    def test_rate_limit_preserves_manual_error_and_single_pass_summary(self):
+        other = TronAddress.objects.create(address=DEFAULT_USDT_CONTRACT)
+        stderr = StringIO()
+        with (
+            patch("botcore.tron.monitoring.get_tron_store", return_value=MemoryTronStore()),
+            patch.object(TronGridProvider, "get_snapshot", side_effect=TronRateLimited(30, status=403)) as fetch,
+        ):
+            response = self.client.post(f"/api/tron/addresses/{self.address.pk}/check/")
+            self.assertEqual(response.status_code, 502)
+            self.assertEqual(response.json()["detail"], "TRON address check failed.")
+            self.address.refresh_from_db()
+            self.assertIsNotNone(self.address.last_checked_at)
+            self.assertEqual(self.address.status, TronAddress.Status.ERROR)
+            call_command("monitor_tron", "--once", stdout=StringIO(), stderr=stderr)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertIn("部分 TRON 地址检查失败", stderr.getvalue())
+        self.address.refresh_from_db()
+        self.assertEqual(self.address.last_error, "TRON provider error (HTTP 403).")
+        other.refresh_from_db()
+        self.assertIsNone(other.last_checked_at)
+
     def test_continuous_monitor_waits_for_ready_store_then_recovers(self):
         stderr = StringIO()
         with (
@@ -182,7 +317,7 @@ class MonitorCommandTests(TestCase):
             ]),
             patch.object(TronGridProvider, "_get", side_effect=[ACCOUNT, TRANSACTIONS]) as fetch,
             patch.object(TronGridProvider, "_post", return_value=RESOURCES),
-            patch(f"{MONITOR_COMMAND}.time.sleep", side_effect=[None, KeyboardInterrupt]),
+            patch.object(threading.Event, "wait", side_effect=[None, KeyboardInterrupt]),
         ):
             call_command("monitor_tron", stdout=StringIO(), stderr=stderr)
         self.assertEqual(fetch.call_count, 2)
@@ -227,7 +362,7 @@ class MonitorCommandTests(TestCase):
             patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
                 "checked": 1, "updated": 1, "errors": 0,
             }) as poll,
-            patch(f"{MONITOR_COMMAND}.time.sleep", side_effect=sleep),
+            patch.object(threading.Event, "wait", side_effect=sleep),
         ):
             call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
         self.assertEqual(waits, [5, 120, 10, 10, 10])
@@ -252,7 +387,101 @@ class MonitorCommandTests(TestCase):
             patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
                 "checked": 0, "updated": 0, "errors": 0,
             }) as poll,
-            patch(f"{MONITOR_COMMAND}.time.sleep", side_effect=sleep),
+            patch.object(threading.Event, "wait", side_effect=sleep),
         ):
             call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
         poll.assert_called_once()
+
+    def test_local_launcher_skips_disabled_network_but_direct_monitor_refuses_it(self):
+        stdout = StringIO()
+        with (
+            patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "0"}),
+            patch.object(local_process_lock, "local_database_process_lock") as lock,
+            self.assertNumQueries(0),
+        ):
+            call_command("monitor_tron", "--local-launcher", stdout=stdout)
+            self.assertIn("ENABLE_TRON_NETWORK=1", stdout.getvalue())
+            with self.assertRaises(CommandError):
+                call_command("monitor_tron", stdout=StringIO())
+            with self.assertRaises(CommandError):
+                call_command("monitor_tron", "--local-launcher", "--once", stdout=StringIO())
+            lock.assert_not_called()
+        self.open_url.assert_not_called()
+
+    def test_one_pass_managed_and_non_unix_monitors_do_not_take_local_lock(self):
+        with (
+            patch.object(local_process_lock, "local_database_process_lock") as lock,
+            patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={"checked": 0, "updated": 0, "errors": 0}) as poll,
+            patch.object(threading.Event, "wait", side_effect=KeyboardInterrupt),
+        ):
+            call_command("monitor_tron", "--once", stdout=StringIO())
+            with patch.dict(os.environ, {"BOT_DEPLOY_ROOT": "/managed"}):
+                call_command("monitor_tron", stdout=StringIO())
+            with patch.object(local_process_lock, "fcntl", None):
+                call_command("monitor_tron", stdout=StringIO())
+            self.assertEqual(poll.call_count, 3)
+            lock.assert_not_called()
+
+    def test_database_errors_at_configuration_and_poll_retry_then_recover(self):
+        settings = BotSettings.objects.get()
+        provider = TronGridProvider("https://example.test", "synthetic")
+        stderr = StringIO()
+        with (
+            patch(f"{MONITOR_COMMAND}.connection") as db,
+            patch(f"{MONITOR_COMMAND}.close_old_connections") as recycle,
+            patch(f"{MONITOR_COMMAND}.configure_tron_provider", side_effect=[
+                OperationalError("private"), (provider, settings), (provider, settings),
+            ]),
+            patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", side_effect=[
+                OperationalError("private"), {"checked": 1, "updated": 1, "errors": 0},
+            ]) as poll,
+            patch.object(threading.Event, "wait", side_effect=[None, None, KeyboardInterrupt]) as wait,
+        ):
+            db.in_atomic_block = False
+            call_command("monitor_tron", "--local-launcher", stdout=StringIO(), stderr=stderr)
+        self.assertEqual(poll.call_count, 2)
+        self.assertEqual([item.args[0] for item in wait.call_args_list], [15, 15, 5])
+        self.assertEqual(recycle.call_count, 3)
+        self.assertEqual(db.close.call_count, 2)
+        self.assertEqual(stderr.getvalue().count("暂时无法读写数据库"), 1)
+        self.assertNotIn("private", stderr.getvalue())
+
+    def test_database_errors_in_one_pass_fail_without_leaking_details(self):
+        for stage in ("configure_tron_provider", "poll_enabled_addresses"):
+            with (
+                self.subTest(stage=stage),
+                patch(f"{MONITOR_COMMAND}.{stage}", side_effect=OperationalError("private")),
+                self.assertRaisesMessage(CommandError, "暂时无法读写数据库") as error,
+            ):
+                call_command("monitor_tron", "--once", stdout=StringIO())
+            self.assertNotIn("private", str(error.exception))
+
+    @skipUnless(local_process_lock.fcntl, "仅 Unix 使用本机进程锁。")
+    def test_direct_and_local_monitors_share_lock_and_stop_before_next_address(self):
+        TronAddress.objects.create(address=DEFAULT_USDT_CONTRACT)
+        waiting = StringIO()
+        previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+        def snapshot(address):
+            # 同库启动器等待接管时收到退出信号，不应查询第二次。
+            with patch.object(threading.Event, "wait", side_effect=lambda _: signal.raise_signal(signal.SIGTERM)):
+                call_command("monitor_tron", "--local-launcher", stdout=StringIO(), stderr=waiting)
+            signal.raise_signal(signal.SIGINT)
+            return TronSnapshot(balance_sun=10)
+
+        with (
+            patch("botcore.tron.monitoring.get_tron_store", return_value=MemoryTronStore()),
+            patch.object(TronGridProvider, "get_snapshot", side_effect=snapshot) as fetch,
+        ):
+            call_command("monitor_tron", stdout=StringIO())
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(TronAddress.objects.filter(status=TronAddress.Status.OK).count(), 1)
+        self.assertEqual(waiting.getvalue().count("等待接管"), 1)
+        for sig, handler in previous.items():
+            self.assertIs(signal.getsignal(sig), handler)
+        with (
+            patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", side_effect=KeyboardInterrupt) as poll,
+            patch.object(threading.Event, "wait", side_effect=AssertionError),
+        ):
+            call_command("monitor_tron", "--local-launcher", stdout=StringIO())
+            poll.assert_called_once()

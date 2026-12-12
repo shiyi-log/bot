@@ -13,10 +13,13 @@ def main() -> None:
         description=(
             "执行数据库迁移并启动 Django 和 Vben。"
             "两个 Web 服务均使用回环 IP 时恢复 Telegram 轮询，"
-            "设置 ENABLE_TRON_NETWORK=1 时自动启动 TRON 扫块。"
+            "设置 ENABLE_TRON_NETWORK=1 时自动启动 TRON 扫块和资源采样。"
         )
     )
-    parser.add_argument("--with-bot", action="store_true", help="显式启动轮询，包括 Web 服务使用非回环地址时。")
+    parser.add_argument(
+        "--with-bot", action="store_true",
+        help="显式启动轮询和私聊任务（含待处理客服消息和实时查链），包括 Web 服务使用非回环地址时。",
+    )
     parser.add_argument("--with-tron-notifications", action="store_true", help="启动 TRON 通知投递，包括已到期的积压提醒。")
     parser.add_argument("--debug", action="store_true", help="打印端口检查、服务进程和后台任务的调试日志。")
     options = parser.parse_args()

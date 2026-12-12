@@ -182,7 +182,8 @@ const alertTypeMeta = {
   authorization_changed: { color: 'warning', text: '授权变动' },
   permission_changed: { color: 'error', text: '权限变动' },
   resource_changed: { color: 'processing', text: '资源变动' },
-} as const;
+  trc10_transfer: { color: 'cyan', text: 'TRC10 转账' },
+} as const satisfies Record<TronAlertType, { color: string; text: string }>;
 const alertTypeOptions = Object.entries(alertTypeMeta).map(([value, meta]) => ({
   label: meta.text,
   value,
@@ -342,7 +343,7 @@ onMounted(() => {
 
 <template>
   <ManagementPage
-    description="检查 TRX 与 USDT 余额，查看资源、授权和账户权限变动。"
+    description="检查 TRX 与 USDT 余额，查看资源变动、账户权限、合约授权和 TRC10 转账。"
     title="TRON 地址监控"
   >
     <Tabs
