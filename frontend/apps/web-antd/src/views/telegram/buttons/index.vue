@@ -187,7 +187,7 @@ const modalTitle = computed(() => {
 const selectedModule = computed(() => buttonModules[form.module]);
 const isKeyboard = computed(() => form.placement === 'keyboard');
 const textRules = computed<FormItemProps['rules']>(() => [
-  ...(form.module && !editingTextOnly.value
+  ...(form.module
     ? []
     : [{ required: true, whitespace: true, message: '请输入按钮文字' }]),
   ...(isKeyboard.value

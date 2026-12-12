@@ -391,6 +391,40 @@ describe('Telegram 按钮文案快捷编辑', () => {
     );
   });
 
+  it('清空模块按钮文案后保存模块的默认文字', async () => {
+    const moduleButton: TelegramBotButton = {
+      ...keyboardButton,
+      module: 'tron_monitor',
+      text: '自定义监听入口',
+      url: '',
+    };
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([moduleButton]));
+    api.updateTelegramBotButtonApi.mockResolvedValue({
+      ...moduleButton,
+      text: '地址监控',
+    });
+    await mountSettings(visibilityBot.id);
+
+    await vi.waitFor(() => expect(button('编辑文案').disabled).toBe(false));
+    button('编辑文案').click();
+    await vi.waitFor(() =>
+      expect(field('按钮文字').querySelector('input')?.value).toBe(
+        moduleButton.text,
+      ),
+    );
+    await enterText('按钮文字', '');
+    button('保存').click();
+
+    await vi.waitFor(() =>
+      expect(api.updateTelegramBotButtonApi).toHaveBeenCalledWith(
+        moduleButton.id,
+        { text: '地址监控' },
+        { bot: visibilityBot.id },
+      ),
+    );
+  });
+
   it('未获按钮管理权限时不显示编辑文案入口', async () => {
     can.mockImplementation((permission) => permission !== 'buttons.manage');
     api.getTelegramBotApi.mockResolvedValue(visibilityBot);
