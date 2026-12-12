@@ -5,7 +5,7 @@ import time
 from argparse import SUPPRESS
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DatabaseError
+from django.db import DatabaseError, close_old_connections, connection
 
 from botcore.local_process_lock import local_database_process_lock
 from botcore.runtime_logging import (
@@ -111,6 +111,9 @@ class Command(BaseCommand):
 
         try:
             while stop_event is None or not stop_event.is_set():
+                # 常驻命令没有 HTTP 请求边界，重试前也要回收失效连接，保留调用方事务。
+                if not once and not connection.in_atomic_block:
+                    close_old_connections()
                 if provider is None:
                     try:
                         configured_provider, _ = configure_tron_provider()
