@@ -407,6 +407,7 @@ class TelegramBotButton(models.Model):
 
     class Module(models.TextChoices):
         TRON_MONITOR = "tron_monitor", "TRON 地址监控"
+        USDT_PRICE = "usdt_price", "实时 U 价"
         PROFILE = "profile", "个人中心"
         RECHARGE = "recharge", "充值"
         BALANCE = "balance", "余额明细"

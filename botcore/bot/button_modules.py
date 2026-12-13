@@ -27,6 +27,7 @@ from botcore.bot.tron_subscription_menu import (
     parse_subscription_callback,
     subscription_callback_replies,
 )
+from botcore.bot.usdt_price import PriceQuery, parse_price_callback, price_keyword, price_reply
 from botcore.bot.wallet_menu import WalletCallback, parse_wallet_callback, wallet_key, wallet_menu_reply
 from botcore.commerce.services import ShopOwner
 from botcore.middleware.welcome import build_welcome_markup, render_welcome
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
 
 CLONE_SIGNATURE_LENGTH = 22
 MODULE_CALLBACK_PATTERN = re.compile(
-    r"module:([1-9][0-9]{0,18}):(tron_monitor|profile|recharge|balance|orders|shop|welcome|clone)"
+    r"module:([1-9][0-9]{0,18}):(tron_monitor|usdt_price|profile|recharge|balance|orders|shop|welcome|clone)"
     rf"(?::(?:confirm:([0-9a-f]{{{CLONE_SIGNATURE_LENGTH}}})|([a-z][a-z0-9_]{{0,15}})))?",
 )
 MONITOR_PROMPT = "发送 /monitor TRON地址，查询这个地址已保存的监控快照。"
@@ -68,6 +69,7 @@ class ButtonCallback:
     subscription_action: SubscriptionCallback | None = None
     shop_action: ShopCallback | None = None
     account_action: WalletCallback | OrderCallback | None = None
+    price_action: PriceQuery | None = None
 
     @property
     def chat_id(self) -> int:
@@ -98,6 +100,12 @@ def parse_button_callback(update: dict[str, Any]) -> ButtonCallback | None:
         return None
     match = MODULE_CALLBACK_PATTERN.fullmatch(data)
     if match is None:
+        price = parse_price_callback(data, message)
+        if price is not None:
+            return ButtonCallback(
+                callback_id, sender, chat, price.button_id, TelegramBotButton.Module.USDT_PRICE,
+                None, None, price_action=price,
+            )
         subscription = parse_subscription_callback(data)
         if subscription is not None:
             return ButtonCallback(
@@ -205,18 +213,26 @@ def _submenu_action(callback: ButtonCallback) -> str | None:
 
 def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: int = 0) -> list[Reply]:
     """按机器人的当前配置验证按钮并生成模块回复。"""
+    if callback.price_action and not callback.button_id:
+        # 命令与关键词触发的报价没有来源按钮。
+        if not TelegramBot.objects.filter(pk=bot.pk, enabled=True).exists():
+            return []
+        return [price_reply(callback.chat_id, callback.price_action)]
     button = TelegramBotButton.objects.select_related("bot").filter(
         pk=callback.button_id, bot_id=bot.pk, bot__enabled=True, module=callback.module, enabled=True,
     ).first()
     # 显示开关只影响菜单入口，已经开始的模块交互仍可继续。
     menu_entry = not (
         callback.confirmation or callback.monitor_action or callback.subscription_action
-        or callback.shop_action or callback.account_action
+        or callback.shop_action or callback.account_action or callback.price_action
     )
     if button is None or (
         menu_entry and (button.placement != TelegramBotButton.Placement.INLINE or not button.bot.inline_buttons_visible)
     ):
         return _reply(callback.chat_id, "这个按钮已失效。发送 /start 获取当前菜单。")
+    if callback.price_action:
+        # 刷新旧报价仅编辑原消息，不退出用户后来打开的充值输入。
+        return [price_reply(callback.chat_id, callback.price_action, button.callback_text)]
     action = _submenu_action(callback)
     if action and not submenu_action_enabled(button, action):
         return _reply(callback.chat_id, "这个二级按钮已停用，请重新打开菜单。")
@@ -236,6 +252,9 @@ def keyboard_button_replies(message: MessageUpdate, bot: TelegramBot, telegram_b
         placement=TelegramBotButton.Placement.KEYBOARD, enabled=True, text=text,
     ).first()
     if button is None:
+        keyword = price_keyword(user_id, message.text) if bot.enabled else None
+        if keyword:
+            return [keyword]
         return None
     if button.module:
         return _module_action_replies(button, message.sender, message.chat, telegram_bot_id)
@@ -256,6 +275,8 @@ def _module_action_replies(
         if callback:
             TelegramUser.objects.select_for_update().filter(telegram_id=chat_id).exists()
         recharge_drafts(source.pk, telegram_bot_id, chat_id).delete()
+    if button.module == TelegramBotButton.Module.USDT_PRICE:
+        return [price_reply(chat_id, PriceQuery(button_id=button.pk), button.callback_text)]
     if button.module == TelegramBotButton.Module.WELCOME:
         if not source.welcome_enabled:
             return _reply(chat_id, "欢迎消息已停用。")

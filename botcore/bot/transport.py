@@ -66,6 +66,16 @@ class TelegramTransport(Protocol):
         entities: list[dict[str, Any]] | None = None,
     ) -> None: ...
 
+    def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+        *,
+        entities: list[dict[str, Any]] | None = None,
+    ) -> None: ...
+
     def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]: ...
 
     def answer_callback_query(self, callback_query_id: str) -> None: ...
@@ -90,11 +100,22 @@ class TelegramBotAPITransport:
         self.send_timeout = send_timeout
         self.telegram_bot_id = telegram_bot_id_from_token(token)
 
+    @staticmethod
+    def _unchanged_edit(method: str, status: int, body: object) -> bool:
+        # 超时重试或重复点击可能再次提交同一内容，只有编辑原消息时可视为已完成。
+        if method != "editMessageText" or status != 400 or not isinstance(body, dict):
+            return False
+        description = body.get("description")
+        if not isinstance(description, str):
+            return False
+        reason = description.lower().removeprefix("bad request: ").partition(":")[0]
+        return reason.strip() == "message is not modified"
+
     def _request(self, method: str, payload: dict[str, Any]) -> Any:
         data = urllib.parse.urlencode(payload).encode()
         # 资料查询和按钮确认共用轮询线程，缩短超时以减少对消息处理的等待。
         timeout = 10 if method in {"getMe", "answerCallbackQuery"} else 60
-        outbound_message = method in {"sendMessage", "copyMessage"}
+        outbound_message = method in {"sendMessage", "copyMessage", "editMessageText"}
         if outbound_message:
             timeout = self.send_timeout
         report_rate_limit = outbound_message or method == "getMe"
@@ -102,14 +123,19 @@ class TelegramBotAPITransport:
             with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=timeout) as response:
                 body = json.load(response)
         except HTTPError as exc:
-            if exc.code != 429 or not report_rate_limit:
+            edit_error = exc.code == 400 and method == "editMessageText"
+            if not (edit_error or (exc.code == 429 and report_rate_limit)):
                 raise
             with exc:
                 try:
                     body = json.loads(exc.read(16_384))
                 except (HTTPException, OSError, ValueError):
                     body = None
-            raise TelegramRateLimited.from_body(body) from None
+            if exc.code == 429:
+                raise TelegramRateLimited.from_body(body) from None
+            if self._unchanged_edit(method, exc.code, body):
+                return None
+            raise TelegramReplyRejected(exc.code) from None
         if not isinstance(body, dict):
             raise ValueError("Invalid Telegram API response")
         if body.get("ok") is not True:
@@ -119,6 +145,8 @@ class TelegramBotAPITransport:
                 if body.get("error_code") == 401:
                     raise TelegramCredentialsRejected(f"Telegram API request failed: {method}")
             if outbound_message and body.get("error_code") in (400, 403):
+                if self._unchanged_edit(method, body["error_code"], body):
+                    return None
                 raise TelegramReplyRejected(body["error_code"])
             raise RuntimeError(f"Telegram API request failed: {method}")
         return body.get("result")
@@ -131,23 +159,38 @@ class TelegramBotAPITransport:
         *,
         entities: list[dict[str, Any]] | None = None,
     ) -> None:
-        self._send_message(chat_id, text, reply_markup, entities=entities)
+        self._request_message("sendMessage", self._text_payload(chat_id, text, reply_markup, entities))
+
+    def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+        *,
+        entities: list[dict[str, Any]] | None = None,
+    ) -> None:
+        payload = self._text_payload(chat_id, text, reply_markup, entities)
+        payload["message_id"] = message_id
+        self._request_message("editMessageText", payload)
 
     def send_message_with_id(
         self, chat_id: int, text: str, reply_markup: dict[str, Any] | None = None,
     ) -> int:
-        return self._message_id(self._send_message(chat_id, text, reply_markup))
+        payload = self._text_payload(chat_id, text, reply_markup)
+        return self._message_id(self._request_message("sendMessage", payload))
 
-    def _send_message(
-        self, chat_id: int, text: str, reply_markup: dict[str, Any] | None,
-        *, entities: list[dict[str, Any]] | None = None,
-    ) -> Any:
+    @staticmethod
+    def _text_payload(
+        chat_id: int, text: str, reply_markup: dict[str, Any] | None,
+        entities: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_markup:
             payload["reply_markup"] = json.dumps(reply_markup)
         if entities:
             payload["entities"] = json.dumps(entities)
-        return self._request_message("sendMessage", payload)
+        return payload
 
     def copy_message(
         self, chat_id: int, from_chat_id: int, message_id: int, *, reply_to_message_id: int | None = None,

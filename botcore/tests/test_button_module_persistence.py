@@ -25,9 +25,9 @@ class BotButtonModulePersistenceTests(TestCase):
         )
 
     def test_named_modules_do_not_require_a_url_and_are_read_back(self):
-        for position, module in enumerate(TelegramBotButton.Module, start=1):
+        for index, module in enumerate(TelegramBotButton.Module):
             with self.subTest(module=module):
-                response = self.post_button(module=module, position=position)
+                response = self.post_button(module=module, row=index // 8 + 1, position=index % 8 + 1)
                 self.assertEqual(response.status_code, 201)
                 self.assertEqual(response.data["module"], module)
                 self.assertEqual(response.data["url"], "")

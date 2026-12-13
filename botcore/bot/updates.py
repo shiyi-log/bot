@@ -17,6 +17,7 @@ from botcore.bot.private_support import (
     support_callback_replies,
 )
 from botcore.bot.transport import TelegramReplyRejected, TelegramTransport, is_valid_update_id
+from botcore.bot.usdt_price import resolve_price_reply
 from botcore.middleware import MessageContext, plan_message_replies
 from botcore.middleware.commands import is_known_command
 from botcore.middleware.welcome import confirm_sent_keyboard
@@ -90,6 +91,8 @@ class Reply(TypedDict):
     text: str
     reply_markup: dict[str, Any] | None
     entities: NotRequired[list[dict[str, Any]]]
+    price_request: NotRequired[dict[str, str]]
+    edit_message_id: NotRequired[int]
 
 
 def _persist_user(
@@ -306,9 +309,20 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
         # Read after acquiring the lease in case a concurrent replay already made progress.
         pending = owned.values_list("pending_replies", flat=True).get()
         for index, reply in enumerate(pending, start=1):
+            if "price_request" in reply:
+                # 取得发送租约后再查价，发送前固定报价和时间，超时重试保持相同内容。
+                reply = resolve_price_reply(reply)
+                if not owned.update(
+                    pending_replies=[reply, *pending[index:]], send_lease_until=timezone.now() + REPLY_LEASE_DURATION,
+                ):
+                    raise TelegramReplyInProgress("报价发送租约已失效")
             rejected_status = None
             try:
-                transport.send_message(**reply)
+                if "edit_message_id" in reply:
+                    message_id = reply.pop("edit_message_id")
+                    transport.edit_message_text(message_id=message_id, **reply)
+                else:
+                    transport.send_message(**reply)
             except TelegramReplyRejected as exc:
                 rejected_status = exc.status_code
             else:
@@ -367,6 +381,8 @@ def handle_update(
             result, welcome_users, _ = _capture_message(message, bot)
             replies = _plan_replies(message, bot, welcome_users)
         for reply in replies:
+            if "price_request" in reply:
+                reply = resolve_price_reply(reply)
             transport.send_message(**reply)
         return replace(result, replies_sent=len(replies))
     if not is_valid_update_id(update_id):

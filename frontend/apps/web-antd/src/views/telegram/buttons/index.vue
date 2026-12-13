@@ -80,6 +80,10 @@ const buttonModules: Record<
     hint: '引导用户在 Telegram 私聊查询已监控的地址。',
     label: '地址监控',
   },
+  usdt_price: {
+    hint: '显示用户买入和卖出 USDT 的人民币场外参考价，也可发送 /uprice 查询。',
+    label: '实时 U 价',
+  },
   profile: {
     hint: '在私聊查看个人资料、本人监听地址数、商城余额和订单数，打开我的钱包、充值、余额明细或我的订单。',
     label: '个人中心',
