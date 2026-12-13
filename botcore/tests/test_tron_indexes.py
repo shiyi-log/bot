@@ -68,7 +68,7 @@ class TronIndexTests(TestCase):
             transfer_started_at=timezone.now() - timedelta(minutes=1), trx_threshold_sun=1,
         )
         first = self.replay(TX)
-        self.assertEqual((first["notifications"], first["alerts"]), (2, 1))
+        self.assertEqual((first["notifications"], first["alerts"]), (1, 1))
         for value in (TX.upper(), TX.lower(), TX.swapcase()):
             replay = self.replay(value)
             self.assertEqual((replay["notifications"], replay["alerts"]), (0, 0))
@@ -80,7 +80,13 @@ class TronIndexTests(TestCase):
         alert_key = f"{self.address.pk}:authorization_changed:{TX.lower()}:2"
         self.assertEqual(self.store.get("alert_index", alert_key), {"id": 1})
         self.assertEqual(self.store.get("alerts", 1)["tx_id"], TX)
-        self.assertEqual(len(self.store.records("notifications")), 2)
+        notice, = self.store.records("notifications")
+        self.assertEqual(notice["asset_event_ids"], [1, 2])
+        for event_id in notice["asset_event_ids"]:
+            key = f"{notice['subscription_id']}:transfer:{event_id}"
+            self.assertEqual(self.store.get("notification_index", key), {"id": notice["id"]})
+        daily, = self.store.records("transfer_daily")
+        self.assertEqual(daily["totals"]["expense_sun"], 30)
 
     def test_non_hash_ids_remain_case_sensitive(self):
         self.replay("legacy")
