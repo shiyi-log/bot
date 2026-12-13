@@ -13,6 +13,8 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from botcore.bot.admin_operations import clone_bot
+from botcore.bot.button_copy import with_callback_text
+from botcore.bot.button_presets import render_submenu, submenu_action_enabled
 from botcore.bot.commerce_menu import ShopCallback, parse_shop_callback, shop_menu_reply
 from botcore.bot.commerce_navigation import MISSING_IDENTITY
 from botcore.bot.order_menu import OrderCallback, order_key, order_menu_reply, parse_order_callback
@@ -27,7 +29,7 @@ from botcore.bot.tron_subscription_menu import (
 )
 from botcore.bot.wallet_menu import WalletCallback, parse_wallet_callback, wallet_key, wallet_menu_reply
 from botcore.commerce.services import ShopOwner
-from botcore.middleware.welcome import build_reply_markup, render_welcome
+from botcore.middleware.welcome import build_welcome_markup, render_welcome
 from botcore.models import TelegramBot, TelegramBotButton, TelegramModuleClone, TelegramUser, TronAddress, TronSubscription
 from botcore.tron.addresses import is_valid_tron_address
 
@@ -150,8 +152,11 @@ def _create_module_clone(source: TelegramBot, telegram_user_id: int) -> bool:
     return True
 
 
-def _reply(chat_id: int, text: str, reply_markup: dict[str, Any] | None = None) -> list[Reply]:
-    return [{"chat_id": chat_id, "text": text, "reply_markup": reply_markup}]
+def _reply(
+    chat_id: int, text: str, reply_markup: dict[str, Any] | None = None, *, entry: TelegramBotButton | None = None,
+) -> list[Reply]:
+    reply: Reply = {"chat_id": chat_id, "text": text, "reply_markup": reply_markup}
+    return [with_callback_text(entry, reply) if entry else reply]
 
 
 def _monitor_menu_replies(
@@ -169,13 +174,33 @@ def _monitor_menu_replies(
         return _reply(user_id, f"{label}\n{prompt}")
 
     prefix = f"module:{button.pk}:{button.module}"
-    buttons = [
-        {"text": label, "callback_data": f"{prefix}:{action}"}
-        for action, (label, _) in MONITOR_MENU_ACTIONS.items()
-    ]
+    actions = {action: f"{prefix}:{action}" for action in MONITOR_MENU_ACTIONS}
     return _reply(user_id, f"地址监听\n请选择功能。\n\n{MONITOR_PROMPT}", {
-        "inline_keyboard": [buttons[index:index + 2] for index in range(0, len(buttons), 2)],
-    })
+        "inline_keyboard": render_submenu(button, actions),
+    }, entry=button)
+
+
+def _submenu_action(callback: ButtonCallback) -> str | None:
+    """按稳定动作识别二级入口，三级详情、返回与提交沿用各模块自己的校验。"""
+    if callback.monitor_action:
+        return callback.monitor_action
+    if callback.confirmation:
+        return "confirm"
+    if callback.shop_action:
+        if callback.shop_action.action in {"products", "pick", "quote", "commit"}:
+            return "products"
+        if callback.shop_action.action in {"orders", "recharges"}:
+            return callback.shop_action.action
+    action = callback.account_action
+    if not action or callback.module not in (TelegramBotButton.Module.PROFILE, TelegramBotButton.Module.SHOP):
+        return None
+    if isinstance(action, OrderCallback):
+        return "orders" if action.action == "list" else None
+    if action.action == "home" or (
+        callback.module == TelegramBotButton.Module.PROFILE and action.action in {"deposit", "add", "ledger"}
+    ):
+        return "deposit" if action.action == "add" else action.action
+    return None
 
 
 def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: int = 0) -> list[Reply]:
@@ -192,6 +217,9 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
         menu_entry and (button.placement != TelegramBotButton.Placement.INLINE or not button.bot.inline_buttons_visible)
     ):
         return _reply(callback.chat_id, "这个按钮已失效。发送 /start 获取当前菜单。")
+    action = _submenu_action(callback)
+    if action and not submenu_action_enabled(button, action):
+        return _reply(callback.chat_id, "这个二级按钮已停用，请重新打开菜单。")
     return _module_action_replies(button, callback.sender, callback.chat, telegram_bot_id, callback)
 
 
@@ -211,7 +239,7 @@ def keyboard_button_replies(message: MessageUpdate, bot: TelegramBot, telegram_b
         return None
     if button.module:
         return _module_action_replies(button, message.sender, message.chat, telegram_bot_id)
-    return _reply(user_id, button.url)
+    return _reply(user_id, button.url, entry=button)
 
 
 def _module_action_replies(
@@ -232,7 +260,7 @@ def _module_action_replies(
         if not source.welcome_enabled:
             return _reply(chat_id, "欢迎消息已停用。")
         welcome = render_welcome(source.welcome_message, sender, chat)
-        return _reply(chat_id, welcome, build_reply_markup(source, private_chat=private_chat))
+        return _reply(chat_id, welcome, build_welcome_markup(source, private_chat=private_chat), entry=button)
 
     if not private_chat:
         return _reply(chat_id, "请在机器人私聊中使用此功能。")
@@ -247,14 +275,17 @@ def _module_action_replies(
             return _reply(chat_id, MISSING_IDENTITY)
         owner = ShopOwner(source.pk, telegram_bot_id, chat_id)
         if isinstance(account_action, OrderCallback) or button.module == TelegramBotButton.Module.ORDERS:
-            return [order_menu_reply(owner, button, account_action)]
+            reply = order_menu_reply(owner, button, account_action)
+            return [with_callback_text(button, reply) if account_action is None else reply]
         return [wallet_menu_reply(owner, button, account_action)]
     if button.module == TelegramBotButton.Module.PROFILE:
-        markup = {"inline_keyboard": [
-            [wallet_key(button, "我的钱包", "home"), wallet_key(button, "充值", "deposit")],
-            [wallet_key(button, "余额明细", "ledger", 1), order_key(button)],
-        ]} if identified else None
-        return _reply(chat_id, profile_text(source, telegram_bot_id, sender), markup)
+        markup = {"inline_keyboard": render_submenu(button, {
+            "home": wallet_key(button, "我的钱包", "home")["callback_data"],
+            "deposit": wallet_key(button, "充值", "deposit")["callback_data"],
+            "ledger": wallet_key(button, "余额明细", "ledger", 1)["callback_data"],
+            "orders": order_key(button)["callback_data"],
+        })} if identified else None
+        return _reply(chat_id, profile_text(source, telegram_bot_id, sender), markup, entry=button)
     if button.module == TelegramBotButton.Module.SHOP:
         return [shop_menu_reply(button, telegram_bot_id, chat_id, callback.shop_action if callback else None)]
     if button.module != TelegramBotButton.Module.CLONE or not source.clone_enabled:
@@ -264,8 +295,8 @@ def _module_action_replies(
     if confirmation is None:
         callback_data = f"module:{button.pk}:{button.module}:confirm:{signature}"
         return _reply(chat_id, "确认创建一个默认停用的机器人副本？", {
-            "inline_keyboard": [[{"text": "确认克隆", "callback_data": callback_data}]],
-        })
+            "inline_keyboard": render_submenu(button, {"confirm": callback_data}),
+        }, entry=button)
     if not constant_time_compare(confirmation, signature):
         return _reply(chat_id, "克隆确认无效，请重新点击机器人克隆按钮。")
     if not _create_module_clone(source, chat_id):

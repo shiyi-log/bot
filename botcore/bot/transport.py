@@ -15,6 +15,16 @@ def is_valid_update_id(value: Any) -> bool:
     return type(value) is int and 0 < value <= MAX_TELEGRAM_IDENTIFIER
 
 
+def telegram_bot_id_from_token(token: str) -> int:
+    """本地解析令牌的公开机器人 ID，无法识别时返回 0。"""
+    prefix, separator, _ = token.partition(":")
+    if separator and len(prefix) <= 19 and prefix.isascii() and prefix.isdecimal():
+        bot_id = int(prefix)
+        if bot_id <= MAX_TELEGRAM_IDENTIFIER:
+            return bot_id
+    return 0
+
+
 class TelegramReplyRejected(RuntimeError):
     """Represent a definitive Telegram rejection of an outgoing reply."""
 
@@ -78,13 +88,7 @@ class TelegramBotAPITransport:
     ) -> None:
         self.base_url = f"{api_base.rstrip('/')}/bot{token}"
         self.send_timeout = send_timeout
-        prefix, separator, _ = token.partition(":")
-        # 令牌的数字前缀提供公开机器人 ID，供未调用 getMe 的单批轮询使用。
-        self.telegram_bot_id = 0
-        if separator and len(prefix) <= 19 and prefix.isascii() and prefix.isdecimal():
-            bot_id = int(prefix)
-            if bot_id <= MAX_TELEGRAM_IDENTIFIER:
-                self.telegram_bot_id = bot_id
+        self.telegram_bot_id = telegram_bot_id_from_token(token)
 
     def _request(self, method: str, payload: dict[str, Any]) -> Any:
         data = urllib.parse.urlencode(payload).encode()

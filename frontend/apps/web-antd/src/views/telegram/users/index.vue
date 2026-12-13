@@ -1,28 +1,15 @@
 <script lang="ts" setup>
-import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
+import type { TableColumnsType } from 'ant-design-vue';
 
 import type { TelegramUser } from '#/api/telegram-directory';
 
-import { onMounted, ref } from 'vue';
-
-import { Card, Table, Tag } from 'ant-design-vue';
+import { Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getTelegramUsersApi } from '#/api/telegram-directory';
 
-import ListSearchToolbar from '../components/list-search-toolbar.vue';
 import ManagementPage from '../components/management-page.vue';
-import { useLatestList } from '../use-latest-list';
-
-const keyword = ref('');
-const {
-  items,
-  load: loadData,
-  loading,
-  pagination,
-} = useLatestList((params) =>
-  getTelegramUsersApi({ ...params, search: keyword.value.trim() }),
-);
+import DirectoryTable from '../directory-table.vue';
 
 const columns: TableColumnsType<TelegramUser> = [
   {
@@ -32,6 +19,7 @@ const columns: TableColumnsType<TelegramUser> = [
     fixed: 'left',
     width: 190,
   },
+  { title: '机器人', dataIndex: 'bot_name', key: 'bot_name', width: 180 },
   { title: '用户名', dataIndex: 'username', key: 'username', width: 180 },
   { title: '姓名', key: 'name', width: 180 },
   {
@@ -64,87 +52,44 @@ const columns: TableColumnsType<TelegramUser> = [
 function formatDate(value: null | string) {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '-';
 }
-
-function search() {
-  pagination.page = 1;
-  loadData();
-}
-
-function resetSearch() {
-  keyword.value = '';
-  pagination.page = 1;
-  loadData();
-}
-
-function handleTableChange(next: TablePaginationConfig) {
-  pagination.page = next.current || 1;
-  pagination.pageSize = next.pageSize || 20;
-  loadData();
-}
-
-onMounted(loadData);
 </script>
 
 <template>
   <ManagementPage
-    description="机器人收到消息后自动记录用户 ID 与基础资料"
+    description="查看当前机器人收到过消息的用户及其消息数。"
     title="Telegram 用户"
   >
-    <Card>
-      <template #title>
-        <div class="management-toolbar management-toolbar--single-row">
-          <h2 class="text-base font-semibold">用户列表</h2>
-          <ListSearchToolbar
-            v-model="keyword"
-            label="搜索 Telegram 用户"
-            placeholder="搜索 ID、用户名或姓名"
-            @refresh="loadData"
-            @reset="resetSearch"
-            @search="search"
-          />
-        </div>
+    <DirectoryTable
+      v-slot="{ column, record }"
+      :columns="columns"
+      :query="getTelegramUsersApi"
+      :width="1420"
+      label="搜索 Telegram 用户"
+      placeholder="搜索 ID、用户名或姓名"
+      route-name="TelegramUsers"
+      title="用户列表"
+    >
+      <template v-if="column.key === 'username'">
+        {{ record.username ? `@${record.username}` : '-' }}
       </template>
-      <Table
-        :columns="columns"
-        :data-source="items"
-        :loading="loading"
-        :pagination="{
-          current: pagination.page,
-          pageSize: pagination.pageSize,
-          total: pagination.total,
-          showSizeChanger: true,
-          showTotal: (total: number) => `共 ${total} 条`,
-        }"
-        row-key="id"
-        :scroll="{ x: 1250 }"
-        sticky
-        @change="handleTableChange"
+      <template v-else-if="column.key === 'name'">
+        {{
+          [record.first_name, record.last_name].filter(Boolean).join(' ') || '-'
+        }}
+      </template>
+      <template v-else-if="column.key === 'is_active'">
+        <Tag :color="record.is_active ? 'success' : 'default'">
+          {{ record.is_active ? '活跃' : '停用' }}
+        </Tag>
+        <Tag v-if="record.is_bot" color="blue">Bot</Tag>
+      </template>
+      <template
+        v-else-if="
+          column.key === 'first_seen_at' || column.key === 'last_seen_at'
+        "
       >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'username'">
-            {{ record.username ? `@${record.username}` : '-' }}
-          </template>
-          <template v-else-if="column.key === 'name'">
-            {{
-              [record.first_name, record.last_name].filter(Boolean).join(' ') ||
-              '-'
-            }}
-          </template>
-          <template v-else-if="column.key === 'is_active'">
-            <Tag :color="record.is_active ? 'success' : 'default'">
-              {{ record.is_active ? '活跃' : '停用' }}
-            </Tag>
-            <Tag v-if="record.is_bot" color="blue">Bot</Tag>
-          </template>
-          <template
-            v-else-if="
-              column.key === 'first_seen_at' || column.key === 'last_seen_at'
-            "
-          >
-            {{ formatDate(record[column.key]) }}
-          </template>
-        </template>
-      </Table>
-    </Card>
+        {{ formatDate(record[column.key]) }}
+      </template>
+    </DirectoryTable>
   </ManagementPage>
 </template>

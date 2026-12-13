@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from botcore.middleware.base import Handler, MessageContext
-from botcore.models import TelegramBotButton
+from botcore.models import TelegramBotButton, TelegramBotUser
 
 if TYPE_CHECKING:
-    from botcore.models import TelegramBot
+    from botcore.bot.updates import Reply
+    from botcore.models import TelegramBot, TelegramUpdateReceipt
 
 
 # 单独捕获其余花括号，保证遇到非法语法时整段回退。
@@ -66,7 +69,7 @@ def build_reply_markup(bot: TelegramBot, *, private_chat: bool = False) -> dict[
     return {"inline_keyboard": [rows[row] for row in sorted(rows)]}
 
 
-def _build_keyboard_markup(bot: TelegramBot) -> dict[str, Any] | None:
+def build_keyboard_markup(bot: TelegramBot) -> dict[str, Any] | None:
     if not bot.reply_keyboard_visible:
         return {"remove_keyboard": True}
     rows: dict[int, list[dict[str, str]]] = {}
@@ -77,24 +80,75 @@ def _build_keyboard_markup(bot: TelegramBot) -> dict[str, Any] | None:
     return {"keyboard": list(rows.values()), "resize_keyboard": True}
 
 
+def build_welcome_markup(bot: TelegramBot, *, private_chat: bool) -> dict[str, Any] | None:
+    """私聊优先展示或收起底部键盘，未配置底部键时兼容原有消息按钮。"""
+    if private_chat:
+        keyboard = build_keyboard_markup(bot)
+        if keyboard is not None:
+            return keyboard
+    return build_reply_markup(bot, private_chat=private_chat)
+
+
+def _keyboard_digest(telegram_bot_id: int, markup: dict[str, Any] | None) -> str:
+    # 只比较 Telegram 实际显示的布局。链接或回调文案变更由点击时的最新配置处理。
+    if not markup or "keyboard" not in markup:
+        return ""
+    layout = json.dumps([telegram_bot_id, markup], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(layout.encode()).hexdigest()
+
+
+def confirm_sent_keyboard(receipt: TelegramUpdateReceipt, reply: Reply) -> None:
+    """仅在 Telegram 确认发送后记录私聊键盘，拒发或超时保留上一次成功布局。"""
+    markup = reply.get("reply_markup")
+    if not markup or ("keyboard" not in markup and "remove_keyboard" not in markup) or reply["chat_id"] <= 0:
+        return
+    digest = _keyboard_digest(receipt.telegram_bot_id, markup)
+    TelegramBotUser.objects.filter(
+        bot_id=receipt.bot_id, user__telegram_id=reply["chat_id"],
+    ).exclude(keyboard_digest=digest).update(keyboard_digest=digest)
+
+
+def _sync_private_keyboard(context: MessageContext) -> None:
+    """借用已有私聊回复更新键盘，保留业务回复的内联菜单。"""
+    user_id = context.message.private_user_id
+    if user_id is None or context.user is None or not context.replies:
+        return
+    if context.welcome_users:
+        reply = context.replies[-1]
+        markup = reply["reply_markup"]
+        if markup and ("keyboard" in markup or "remove_keyboard" in markup):
+            return
+    else:
+        if not context.bot.welcome_enabled:
+            return
+        reply = next((
+            item for item in reversed(context.replies)
+            if item["chat_id"] == user_id and item["reply_markup"] is None
+        ), None)
+        if reply is None:
+            return
+        markup = build_keyboard_markup(context.bot)
+
+    digest = _keyboard_digest(context.telegram_bot_id, markup)
+    links = TelegramBotUser.objects.filter(bot=context.bot, user=context.user)
+    if links.exclude(keyboard_digest=digest).exists():
+        # 删除最后一键时先收起用户已有的键盘。下次欢迎再恢复仅有的消息按钮。
+        reply["reply_markup"] = markup if digest else {"remove_keyboard": True}
+
+
 def welcome_middleware(context: MessageContext, next_handler: Handler) -> None:
     """生成欢迎消息，并在私聊中按配置展示或收起底部键盘。"""
-    if context.welcome_users:
+    private_chat = context.message.private_user_id is not None
+    # 首次私聊恰好触发欢迎模块时，保留该按钮的自定义欢迎语，不再追加默认文案。
+    has_keyboard = private_chat and any("keyboard" in (item["reply_markup"] or {}) for item in context.replies)
+    if context.welcome_users and not has_keyboard:
         chat = context.message.chat
-        private_chat = context.message.private_user_id is not None
-        reply_markup = build_reply_markup(context.bot, private_chat=private_chat)
-        keyboard_markup = _build_keyboard_markup(context.bot) if private_chat else None
+        reply_markup = build_welcome_markup(context.bot, private_chat=private_chat)
         for user in context.welcome_users:
             context.replies.append({
                 "chat_id": context.message.chat_id,
                 "text": render_welcome(context.bot.welcome_message, user, chat),
-                "reply_markup": reply_markup or keyboard_markup,
+                "reply_markup": reply_markup,
             })
-        if reply_markup is not None and keyboard_markup is not None:
-            # Telegram 每条消息只能携带一种键盘。
-            context.replies.append({
-                "chat_id": context.message.chat_id,
-                "text": "请选择下方菜单。" if context.bot.reply_keyboard_visible else "底部键盘已隐藏。",
-                "reply_markup": keyboard_markup,
-            })
+    _sync_private_keyboard(context)
     next_handler(context)

@@ -19,8 +19,10 @@ from botcore.bot.private_support import (
 from botcore.bot.transport import TelegramReplyRejected, TelegramTransport, is_valid_update_id
 from botcore.middleware import MessageContext, plan_message_replies
 from botcore.middleware.commands import is_known_command
+from botcore.middleware.welcome import confirm_sent_keyboard
 from botcore.models import (
     TelegramBot,
+    TelegramBotGroup,
     TelegramBotUser,
     TelegramGroup,
     TelegramGroupMember,
@@ -107,7 +109,10 @@ def _persist_user(
     user.refresh_from_db()
     bot_user, _ = TelegramBotUser.objects.get_or_create(bot=bot, user=user)
     relation = TelegramBotUser.objects.filter(pk=bot_user.pk)
-    relation.update(message_count=F("message_count") + 1)
+    relation.update(
+        username=user.username, first_name=user.first_name, last_name=user.last_name,
+        language_code=user.language_code, message_count=F("message_count") + 1, last_seen_at=timezone.now(),
+    )
     # 首次私聊与计数、待发回复同事务。并发更新中只有成功翻转标记的那条可自动欢迎。
     first_private = (
         private and not bot_user.private_seen
@@ -116,21 +121,21 @@ def _persist_user(
     return user, first_private
 
 
-def _persist_group(chat: dict[str, Any]) -> TelegramGroup | None:
+def _persist_group(chat: dict[str, Any], bot: TelegramBot) -> TelegramGroup | None:
     chat_type = chat.get("type")
     if chat_type not in {"group", "supergroup", "channel"}:
         return None
+    details = {"title": chat.get("title", ""), "username": chat.get("username", ""), "group_type": chat_type}
     group, _ = TelegramGroup.objects.update_or_create(
-        telegram_id=int(chat["id"]),
-        defaults={
-            "title": chat.get("title", ""),
-            "username": chat.get("username", ""),
-            "group_type": chat_type,
-            "is_active": True,
-        },
+        telegram_id=int(chat["id"]), defaults={**details, "is_active": True},
     )
     TelegramGroup.objects.filter(pk=group.pk).update(message_count=F("message_count") + 1)
     group.refresh_from_db()
+    TelegramBotGroup.objects.update_or_create(
+        bot=bot, group=group,
+        defaults={**details, "message_count": F("message_count") + 1, "last_seen_at": timezone.now()},
+        create_defaults={**details, "message_count": 1},
+    )
     return group
 
 
@@ -184,7 +189,7 @@ def _capture_message(
     user, first_private = _persist_user(
         message.sender, bot, private=message.private_user_id is not None and not message.for_other_bot,
     )
-    group = _persist_group(message.chat)
+    group = _persist_group(message.chat, bot)
     _persist_group_member(message.message, bot, group, user, message.sender)
 
     welcome_users = []
@@ -309,10 +314,13 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
             else:
                 replies_sent += 1
             # Telegram 接收消息与本次写入之间若中断，只重发已保存的回复，业务操作由更新回执去重。
-            if not owned.update(
-                pending_replies=pending[index:], send_lease_until=timezone.now() + REPLY_LEASE_DURATION,
-            ):
-                raise TelegramReplyInProgress("Reply lease expired before the outcome could be recorded")
+            with transaction.atomic():
+                if not owned.update(
+                    pending_replies=pending[index:], send_lease_until=timezone.now() + REPLY_LEASE_DURATION,
+                ):
+                    raise TelegramReplyInProgress("Reply lease expired before the outcome could be recorded")
+                if rejected_status is None:
+                    confirm_sent_keyboard(receipt, reply)
             if rejected_status is not None:
                 logger.error(
                     "bot.reply_rejected bot_id=%d http_status=%d Telegram 拒绝了这条回复。",

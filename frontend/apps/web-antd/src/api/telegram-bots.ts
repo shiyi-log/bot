@@ -66,9 +66,18 @@ export type TelegramBotButtonModule =
   | 'welcome';
 export type TelegramBotButtonPlacement = 'inline' | 'keyboard';
 
+export type TelegramButtonSubmenu = Record<
+  string,
+  { enabled: boolean; position: number; row: number; text: string }
+>;
+export type TelegramButtonPresets = Partial<
+  Record<TelegramBotButtonModule, TelegramButtonSubmenu>
+>;
+
 export interface TelegramBotButton {
   bot: number;
   bot_name: string;
+  callback_text?: string;
   created_at: string;
   enabled: boolean;
   id: number;
@@ -76,6 +85,8 @@ export interface TelegramBotButton {
   placement?: TelegramBotButtonPlacement;
   position: number;
   row: number;
+  submenu?: TelegramButtonSubmenu;
+  submenu_presets?: TelegramButtonSubmenu;
   text: string;
   updated_at: string;
   url: string;
@@ -83,11 +94,13 @@ export interface TelegramBotButton {
 
 export interface TelegramBotButtonPayload {
   bot: number;
+  callback_text?: string;
   enabled: boolean;
   module?: TelegramBotButtonModule;
   placement: TelegramBotButtonPlacement;
   position: number;
   row: number;
+  submenu?: TelegramButtonSubmenu;
   text: string;
   url: string;
 }
@@ -98,7 +111,10 @@ export interface TelegramBotButtonVersion {
 }
 
 export type TelegramBotListQuery = PaginatedQuery & { enabled?: boolean };
-export type TelegramButtonListQuery = TelegramBotListQuery & { bot?: number };
+export type TelegramButtonListQuery = TelegramBotListQuery & {
+  bot?: number;
+  placement?: TelegramBotButtonPlacement;
+};
 
 export function getTelegramBotsApi(
   params: TelegramBotListQuery = {},
@@ -156,10 +172,16 @@ export function getTelegramBotButtonsApi(params: TelegramButtonListQuery = {}) {
   );
 }
 
+export function getTelegramButtonPresetsApi() {
+  return requestBotApi<TelegramButtonPresets>('/bot-buttons/submenu-presets/');
+}
+
 const buttonValidationFields = [
   'non_field_errors',
   'bot',
   'text',
+  'callback_text',
+  'submenu',
   'url',
   'module',
   'placement',

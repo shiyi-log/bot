@@ -9,6 +9,7 @@ from uuid import UUID
 
 from django.utils import timezone
 
+from botcore.bot.button_presets import submenu_action_enabled
 from botcore.bot.commerce_navigation import MAX_PAGE, menu_reply, product_label, read_page
 from botcore.bot.transport import is_valid_update_id
 from botcore.commerce.services import ShopOwner, format_sun, get_order, list_orders
@@ -92,7 +93,11 @@ def _order_list(owner: ShopOwner, button: TelegramBotButton, page: int) -> Reply
 
 def _order_detail(owner: ShopOwner, button: TelegramBotButton, page: int, public_id: UUID) -> Reply:
     order = get_order(owner, public_id)
-    rows = [[order_key(button, "返回订单列表", page)]]
+    if button.module != TelegramBotButton.Module.ORDERS and not submenu_action_enabled(button, "orders"):
+        label = "返回个人中心" if button.module == TelegramBotButton.Module.PROFILE else "返回商城"
+        rows = [[order_key(button, label, "back")]]
+    else:
+        rows = [[order_key(button, "返回订单列表", page)]]
     if order is None:
         return menu_reply(owner.telegram_user_id, "订单不存在。", rows)
     created = timezone.localtime(order.created_at).strftime("%Y-%m-%d %H:%M %z")

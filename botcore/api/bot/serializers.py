@@ -7,6 +7,8 @@ from rest_framework import serializers
 from rest_framework.exceptions import APIException, NotFound
 
 from botcore.api.telegram_ids import TelegramIdField
+from botcore.bot.button_presets import SUBMENU_PRESETS, clean_submenu
+from botcore.bot.transport import telegram_bot_id_from_token
 from botcore.crypto import encrypt_text
 from botcore.models import (
     TelegramBot,
@@ -18,6 +20,7 @@ from botcore.models import (
 
 
 class TelegramBotSerializer(serializers.ModelSerializer):
+    _token_pattern = re.compile(r"[0-9]+:[A-Za-z0-9_-]+")
     serializer_field_mapping = {
         **serializers.ModelSerializer.serializer_field_mapping,
         models.BigIntegerField: TelegramIdField,
@@ -61,15 +64,42 @@ class TelegramBotSerializer(serializers.ModelSerializer):
     def get_clone_count(self, obj):
         return obj.clones.count()
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        other_bots = None
+        if (
+            instance.cloned_from_id
+            and validated_data.get("enabled") is not False
+            and {"enabled", "token_ciphertext", "token_env_var"} & validated_data.keys()
+        ):
+            # 密文无法直接查重。按固定顺序锁定配置，使用最新记录合并本次修改，避免并发启用同一身份。
+            other_bots = TelegramBot.objects.select_for_update().order_by("pk").in_bulk()
+            instance = other_bots.pop(instance.pk, None)
+            if instance is None:
+                raise NotFound()
         for field, value in validated_data.items():
             setattr(instance, field, value)
+        if other_bots is not None and instance.enabled:
+            self._check_clone_identity(instance, other_bots.values())
         instance.save(update_fields=[*validated_data, "updated_at"])
         instance.refresh_from_db()
         return instance
 
+    def _check_clone_identity(self, instance, other_bots):
+        token = instance.resolve_token()
+        bot_id = telegram_bot_id_from_token(token)
+        if not bot_id or not self._token_pattern.fullmatch(token):
+            raise serializers.ValidationError({"detail": "启用副本前，请先为它配置独立有效的机器人令牌。"})
+        if any(
+            bot_id == other.telegram_id or bot_id == telegram_bot_id_from_token(other.resolve_token())
+            for other in other_bots
+        ):
+            raise serializers.ValidationError({
+                "detail": "该令牌对应的 Telegram 机器人已在后台配置，请为副本使用其他机器人的令牌。",
+            })
+
     def validate_token(self, value):
-        if value and not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", value):
+        if value and not self._token_pattern.fullmatch(value):
             raise serializers.ValidationError("Enter a valid Telegram bot token.")
         return encrypt_text(value)
 
@@ -106,24 +136,41 @@ def update_current_button(button: TelegramBotButton, **changes) -> None:
 class TelegramBotButtonSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True)
     placement_label = serializers.CharField(source="get_placement_display", read_only=True)
+    submenu_presets = serializers.SerializerMethodField()
 
     class Meta:
         model = TelegramBotButton
         fields = [
-            "id", "bot", "bot_name", "text", "url", "module", "placement", "placement_label",
-            "row", "position", "enabled", "created_at", "updated_at",
+            "id", "bot", "bot_name", "text", "callback_text", "url", "module", "placement", "placement_label",
+            "row", "position", "enabled", "submenu", "submenu_presets", "created_at", "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
         validators = []
 
+    def get_submenu_presets(self, button):
+        return SUBMENU_PRESETS.get(button.module, {})
+
     def validate(self, attrs):
         """合并原值与更新值后校验按钮目标。"""
-        module = attrs.get("module", getattr(self.instance, "module", ""))
-        url = attrs.get("url", getattr(self.instance, "url", ""))
+        button = self.instance or TelegramBotButton()
+        module = attrs.get("module", button.module)
+        url = attrs.get("url", button.url)
         if module and url:
             raise serializers.ValidationError({"url": "Clear the URL when choosing a module."})
         if not module and not url:
             raise serializers.ValidationError({"url": "Enter a URL or choose a module."})
+        placement = attrs.get("placement", button.placement)
+        if "callback_text" in attrs:
+            attrs["callback_text"] = TelegramBotButton.clean_callback_text(
+                attrs["callback_text"], module=module, placement=placement,
+            )
+        elif not module and placement == TelegramBotButton.Placement.INLINE and button.callback_text:
+            # 旧客户端将模块或键盘改为直接链接时，清除已无触发入口的回复。
+            attrs["callback_text"] = ""
+        if "submenu" in attrs:
+            attrs["submenu"] = clean_submenu(module, attrs["submenu"])
+        elif module != button.module and button.submenu:
+            attrs["submenu"] = {}
         self._validate_layout(attrs)
         return attrs
 
@@ -171,29 +218,35 @@ class TelegramBotButtonSerializer(serializers.ModelSerializer):
 
 
 class TelegramUserSerializer(serializers.ModelSerializer):
+    bot = serializers.IntegerField(read_only=True)
+    bot_name = serializers.CharField(read_only=True)
     telegram_id = TelegramIdField(read_only=True)
     display_name = serializers.SerializerMethodField()
 
     class Meta:
         model = TelegramUser
         fields = [
-            "id", "telegram_id", "username", "first_name", "last_name", "display_name",
+            "id", "bot", "bot_name", "telegram_id", "username", "first_name", "last_name", "display_name",
             "language_code", "is_bot", "is_active", "message_count", "first_seen_at", "last_seen_at",
         ]
         read_only_fields = fields
 
     def get_display_name(self, obj):
-        return " ".join(part for part in [obj.first_name, obj.last_name] if part) or obj.username or str(obj.telegram_id)
+        profile = obj if isinstance(obj, dict) else vars(obj)
+        name = " ".join(part for part in (profile["first_name"], profile["last_name"]) if part)
+        return name or profile["username"] or str(profile["telegram_id"])
 
 
 class TelegramGroupSerializer(serializers.ModelSerializer):
+    bot = serializers.IntegerField(read_only=True)
+    bot_name = serializers.CharField(read_only=True)
     telegram_id = TelegramIdField(read_only=True)
     member_count = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = TelegramGroup
         fields = [
-            "id", "telegram_id", "title", "username", "group_type", "is_active",
+            "id", "bot", "bot_name", "telegram_id", "title", "username", "group_type", "is_active",
             "message_count", "member_count", "first_seen_at", "last_seen_at",
         ]
         read_only_fields = fields
@@ -202,7 +255,7 @@ class TelegramGroupSerializer(serializers.ModelSerializer):
 class TelegramGroupMemberSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True, default="")
     group_telegram_id = TelegramIdField(source="group.telegram_id", read_only=True)
-    group_title = serializers.CharField(source="group.title", read_only=True)
+    group_title = serializers.CharField(read_only=True)
     telegram_user_id = TelegramIdField(source="user.telegram_id", read_only=True)
 
     class Meta:

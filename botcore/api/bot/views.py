@@ -2,8 +2,9 @@ import logging
 import re
 
 from django.db import transaction
-from django.db.models import Count, F
+from django.db.models import Count, F, FilteredRelation, Q
 from django.db.models.deletion import ProtectedError
+from django.db.models.functions import Coalesce
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
@@ -24,6 +25,7 @@ from botcore.api.bot.serializers import (
 )
 from botcore.api.operator_access import backoffice_request_capabilities
 from botcore.bot.admin_operations import clone_bot
+from botcore.bot.button_presets import SUBMENU_PRESETS
 from botcore.models import (
     TelegramBot,
     TelegramBotButton,
@@ -131,6 +133,7 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
 class TelegramBotButtonViewSet(viewsets.ModelViewSet):
     backoffice_permissions = {
         "list": "buttons.read", "retrieve": "buttons.read", "create": "buttons.manage",
+        "submenu_presets": "buttons.read",
         "update": "buttons.manage", "partial_update": "buttons.manage", "destroy": "buttons.manage",
     }
     queryset = TelegramBotButton.objects.select_related("bot")
@@ -138,6 +141,10 @@ class TelegramBotButtonViewSet(viewsets.ModelViewSet):
     filterset_fields = ["bot", "enabled", "placement"]
     search_fields = ["text", "url", "bot__name"]
     ordering_fields = ["row", "position", "created_at", "updated_at"]
+
+    @action(detail=False, methods=["get"], url_path="submenu-presets")
+    def submenu_presets(self, request):
+        return Response(SUBMENU_PRESETS)
 
     def get_object(self):
         if self.action not in {"update", "partial_update", "destroy"}:
@@ -167,6 +174,29 @@ class TelegramBotButtonViewSet(viewsets.ModelViewSet):
         super().perform_destroy(instance)
 
 
+def _directory_bot_id(request) -> int | None:
+    values = request.query_params.getlist("bot")
+    if not values:
+        return None
+    if len(values) != 1 or not re.fullmatch(r"[1-9][0-9]{0,18}", values[0]) or int(values[0]) >= 1 << 63:
+        raise serializers.ValidationError({"bot": "请选择一个有效的机器人编号。"})
+    return int(values[0])
+
+
+def _bot_directory_rows(queryset, bot_id, *identity_fields):
+    # 保留原目录主键，展示、筛选与排序统一读取该机器人的观察记录。
+    return (
+        queryset.filter(bots__bot_id=bot_id)
+        .values("id", "telegram_id", "is_active", *identity_fields)
+        .annotate(
+            bot=F("bots__bot_id"), bot_name=F("bots__bot__name"),
+            message_count=F("bots__message_count"),
+            first_seen_at=F("bots__first_seen_at"), last_seen_at=F("bots__last_seen_at"),
+        )
+        .order_by("-last_seen_at", "id")
+    )
+
+
 class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
     backoffice_permissions = "directory.read"
     queryset = TelegramUser.objects.all()
@@ -174,6 +204,18 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
     filterset_fields = ["is_active", "is_bot", "language_code"]
     search_fields = ["telegram_id", "username", "first_name", "last_name"]
     ordering_fields = ["telegram_id", "first_seen_at", "last_seen_at", "message_count"]
+
+    def get_queryset(self):
+        bot_id = _directory_bot_id(self.request)
+        users = super().get_queryset()
+        if bot_id is None:
+            return users
+        return _bot_directory_rows(users, bot_id, "is_bot").annotate(
+            username=Coalesce("bots__username", "username"),
+            first_name=Coalesce("bots__first_name", "first_name"),
+            last_name=Coalesce("bots__last_name", "last_name"),
+            language_code=Coalesce("bots__language_code", "language_code"),
+        )
 
 
 class TelegramGroupViewSet(viewsets.ReadOnlyModelViewSet):
@@ -186,20 +228,37 @@ class TelegramGroupViewSet(viewsets.ReadOnlyModelViewSet):
     search_fields = ["telegram_id", "title", "username"]
     ordering_fields = ["telegram_id", "first_seen_at", "last_seen_at", "message_count"]
 
+    def get_queryset(self):
+        bot_id = _directory_bot_id(self.request)
+        if bot_id is None:
+            return super().get_queryset()
+        return _bot_directory_rows(TelegramGroup.objects.all(), bot_id).annotate(
+            title=F("bots__title"), username=F("bots__username"), group_type=F("bots__group_type"),
+            member_count=Count("members__user", filter=Q(members__bot_id=bot_id), distinct=True),
+        )
+
 
 class TelegramGroupMemberViewSet(viewsets.ReadOnlyModelViewSet):
     backoffice_permissions = "directory.read"
     queryset = TelegramGroupMember.objects.select_related("bot", "group", "user")
     serializer_class = TelegramGroupMemberSerializer
     filterset_fields = {
-        "bot": ["exact"],
         "group": ["exact"],
         "group__telegram_id": ["exact"],
         "user": ["exact"],
         "user__telegram_id": ["exact"],
     }
     search_fields = [
-        "group__telegram_id", "group__title", "user__telegram_id",
+        "group__telegram_id", "group_title", "user__telegram_id",
         "username", "first_name", "last_name",
     ]
     ordering_fields = ["first_spoke_at", "last_spoke_at", "message_count"]
+
+    def get_queryset(self):
+        bot_id = _directory_bot_id(self.request)
+        members = super().get_queryset()
+        if bot_id is None:
+            return members.annotate(group_title=F("group__title"))
+        return members.filter(bot_id=bot_id).alias(
+            observed_group=FilteredRelation("group__bots", condition=Q(group__bots__bot_id=bot_id)),
+        ).annotate(group_title=Coalesce("observed_group__title", "group__title"))

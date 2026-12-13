@@ -1,10 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { startTelegramLoginApi } from './telegram-accounts';
-import {
-  getTelegramBotApi,
-  updateTelegramBotButtonApi,
-} from './telegram-bots';
+import { getTelegramBotApi, updateTelegramBotButtonApi } from './telegram-bots';
 import { getTelegramGroupApi } from './telegram-directory';
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
@@ -60,6 +57,14 @@ describe('Bot API errors', () => {
     });
     request.mockRejectedValueOnce({
       isAxiosError: true,
+      response: { data: { callback_text: ['回调文案过长。'] }, status: 400 },
+    });
+    await expect(update()).rejects.toMatchObject({
+      detail: '回调文案过长。',
+      status: 400,
+    });
+    request.mockRejectedValueOnce({
+      isAxiosError: true,
       response: { status: 409 },
     });
     await expect(update()).rejects.toMatchObject({ status: 409 });
@@ -76,7 +81,7 @@ describe('Bot API errors', () => {
       id: 101,
       name: '测试机器人',
     });
-    await expect(getTelegramGroupApi(102)).rejects.toMatchObject({
+    await expect(getTelegramGroupApi(102, 101)).rejects.toMatchObject({
       status: 404,
     });
     expect(request).toHaveBeenNthCalledWith(

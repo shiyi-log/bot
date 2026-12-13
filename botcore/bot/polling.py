@@ -7,7 +7,12 @@ from typing import Any
 from django.db import DatabaseError, close_old_connections, connections
 
 from botcore.bot.identity import save_bot_identity
-from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity, TelegramTransport
+from botcore.bot.transport import (
+    TelegramBotAPITransport,
+    TelegramBotIdentity,
+    TelegramTransport,
+    telegram_bot_id_from_token,
+)
 from botcore.bot.updates import handle_update
 from botcore.middleware.update import build_update_pipeline
 from botcore.models import TelegramBot
@@ -186,11 +191,24 @@ class BotPolling:
     ) -> bool | None:
         close_old_connections()
         try:
-            desired: dict[int, tuple[TelegramBot, str]] = {}
-            for bot in enabled_bots(bot_ids):
+            desired: dict[int, tuple[TelegramBot, str, int]] = {}
+            claimed_ids: set[int] = set()
+            # 部署环境变量可以绕过后台校验。身份冲突时优先保留原机器人，再按配置编号选择。
+            for bot in sorted(enabled_bots(bot_ids), key=lambda item: item.cloned_from_id is not None):
                 token = bot.resolve_token()
-                if token:
-                    desired[bot.id] = (bot, token)
+                if not token:
+                    continue
+                telegram_id = telegram_bot_id_from_token(token)
+                if telegram_id in claimed_ids or (bot.cloned_from_id and not telegram_id):
+                    if self.warnings.permits("identity_conflict", bot.id):
+                        self._event(
+                            "WARNING", "bot.identity_conflict", "机器人身份无效或重复，已跳过轮询，请检查令牌。",
+                            bot_id=bot.id,
+                        )
+                    continue
+                if telegram_id:
+                    claimed_ids.add(telegram_id)
+                desired[bot.id] = (bot, token, telegram_id)
         except DatabaseError as exc:
             if self.warnings.permits("refresh", type(exc).__name__):
                 self._event(
@@ -204,7 +222,7 @@ class BotPolling:
                 del pollers[bot_id]
                 continue
             # A stopping thread remains registered until it has finished its request.
-            bot, token = desired.get(bot_id, (None, ""))
+            bot, token, _ = desired.get(bot_id, (None, "", 0))
             if bot is None or poller.token != token:
                 if poller.stop_event.is_set():
                     continue
@@ -221,8 +239,10 @@ class BotPolling:
             else:
                 poller.bot = bot
 
-        for bot_id, (bot, token) in desired.items():
-            if bot_id in pollers:
+        # 即使配置编号已经变化，旧线程的长轮询结束前也不能复用同一 Telegram 身份。
+        occupied_ids = {telegram_bot_id_from_token(poller.token) for poller in pollers.values()}
+        for bot_id, (bot, token, telegram_id) in desired.items():
+            if bot_id in pollers or (telegram_id and telegram_id in occupied_ids):
                 continue
             poller = BotPoller(bot, token)
             poller.thread = threading.Thread(

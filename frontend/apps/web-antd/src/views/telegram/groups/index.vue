@@ -1,31 +1,19 @@
 <script lang="ts" setup>
-import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
+import type { TableColumnsType } from 'ant-design-vue';
 
 import type { TelegramGroup } from '#/api/telegram-directory';
 
-import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
-import { Button, Card, Table, Tag } from 'ant-design-vue';
+import { Button, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getTelegramGroupsApi } from '#/api/telegram-directory';
 
-import ListSearchToolbar from '../components/list-search-toolbar.vue';
 import ManagementPage from '../components/management-page.vue';
-import { useLatestList } from '../use-latest-list';
+import DirectoryTable from '../directory-table.vue';
 
 const router = useRouter();
-const keyword = ref('');
-const {
-  items,
-  load: loadData,
-  loading,
-  pagination,
-} = useLatestList((params) =>
-  getTelegramGroupsApi({ ...params, search: keyword.value.trim() }),
-);
-
 const columns: TableColumnsType<TelegramGroup> = [
   {
     title: 'Telegram 群组 ID',
@@ -34,6 +22,7 @@ const columns: TableColumnsType<TelegramGroup> = [
     fixed: 'left',
     width: 200,
   },
+  { title: '机器人', dataIndex: 'bot_name', key: 'bot_name', width: 180 },
   { title: '群组名称', dataIndex: 'title', key: 'title', width: 240 },
   { title: '公开用户名', dataIndex: 'username', key: 'username', width: 180 },
   { title: '类型', dataIndex: 'group_type', key: 'group_type', width: 120 },
@@ -75,96 +64,60 @@ function formatDate(value: null | string) {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '-';
 }
 
-function search() {
-  pagination.page = 1;
-  loadData();
-}
-
-function resetSearch() {
-  keyword.value = '';
-  pagination.page = 1;
-  loadData();
-}
-
-function handleTableChange(next: TablePaginationConfig) {
-  pagination.page = next.current || 1;
-  pagination.pageSize = next.pageSize || 20;
-  loadData();
-}
-
-function viewMembers(id: number) {
+function viewMembers(group: TelegramGroup) {
   router.push({
     path: '/admin/telegram-group-members',
-    query: { group: String(id) },
+    query: { bot: String(group.bot), group: String(group.id) },
   });
 }
-
-onMounted(loadData);
 </script>
 
 <template>
   <ManagementPage
-    description="机器人加入群组后自动记录群组 ID 与基础资料"
+    description="查看当前机器人记录的群组、发言人数和消息数。"
     title="Telegram 群组"
   >
-    <Card>
-      <template #title>
-        <div class="management-toolbar management-toolbar--single-row">
-          <h2 class="text-base font-semibold">群组列表</h2>
-          <ListSearchToolbar
-            v-model="keyword"
-            label="搜索 Telegram 群组"
-            placeholder="搜索群组 ID、名称或用户名"
-            @refresh="loadData"
-            @reset="resetSearch"
-            @search="search"
-          />
-        </div>
+    <DirectoryTable
+      v-slot="{ column, record }"
+      :columns="columns"
+      :query="getTelegramGroupsApi"
+      :width="1700"
+      label="搜索 Telegram 群组"
+      placeholder="搜索群组 ID、名称或用户名"
+      route-name="TelegramGroups"
+      title="群组列表"
+    >
+      <template v-if="column.key === 'username'">
+        {{ record.username ? `@${record.username}` : '-' }}
       </template>
-      <Table
-        :columns="columns"
-        :data-source="items"
-        :loading="loading"
-        :pagination="{
-          current: pagination.page,
-          pageSize: pagination.pageSize,
-          total: pagination.total,
-          showSizeChanger: true,
-          showTotal: (total: number) => `共 ${total} 条`,
-        }"
-        row-key="id"
-        :scroll="{ x: 1450 }"
-        sticky
-        @change="handleTableChange"
+      <template v-else-if="column.key === 'group_type'">
+        <Tag color="blue">
+          {{ groupTypeLabels[record.group_type] || record.group_type }}
+        </Tag>
+      </template>
+      <template v-else-if="column.key === 'is_active'">
+        <Tag :color="record.is_active ? 'success' : 'default'">
+          {{ record.is_active ? '活跃' : '停用' }}
+        </Tag>
+      </template>
+      <template v-else-if="column.key === 'action'">
+        <Button
+          v-if="record.group_type !== 'channel'"
+          size="small"
+          type="link"
+          @click="viewMembers(record as TelegramGroup)"
+        >
+          查看成员
+        </Button>
+        <span v-else>－</span>
+      </template>
+      <template
+        v-else-if="
+          column.key === 'first_seen_at' || column.key === 'last_seen_at'
+        "
       >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'username'">
-            {{ record.username ? `@${record.username}` : '-' }}
-          </template>
-          <template v-else-if="column.key === 'group_type'">
-            <Tag color="blue">{{
-              groupTypeLabels[record.group_type] || record.group_type
-            }}</Tag>
-          </template>
-          <template v-else-if="column.key === 'is_active'">
-            <Tag :color="record.is_active ? 'success' : 'default'">
-              {{ record.is_active ? '活跃' : '停用' }}
-            </Tag>
-          </template>
-          <template v-else-if="column.key === 'action'">
-            <Button size="small" type="link" @click="viewMembers(record.id)">
-              查看成员
-            </Button>
-          </template>
-          <template
-            v-else-if="
-              column.key === 'first_seen_at' || column.key === 'last_seen_at'
-            "
-          >
-            {{ formatDate(record[column.key]) }}
-          </template>
-        </template>
-      </Table>
-    </Card>
+        {{ formatDate(record[column.key]) }}
+      </template>
+    </DirectoryTable>
   </ManagementPage>
 </template>
