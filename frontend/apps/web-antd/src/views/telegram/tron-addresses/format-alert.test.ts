@@ -93,6 +93,25 @@ it('按层次翻译权限和签名人，保留自定义权限名称、操作范�
   expect(after).not.toMatch(/[_{}\[\]]/u);
 });
 
+it('权限类型翻译为中文，保留自定义权限名称的原文和大小写变化', () => {
+  const { before, after } = formatAlertSnapshots(
+    {
+      alert_type: 'permission_changed',
+      previous_value: {
+        owner_permission: { type: 'Owner', permission_name: 'Active' },
+      },
+      current_value: {
+        owner_permission: { type: 'Owner', permission_name: 'ACTIVE' },
+      },
+    },
+    false,
+  );
+  expect(before).toContain('权限类型：所有者');
+  expect(after).toContain('权限类型：所有者');
+  expect(before).toContain('权限名称：Active');
+  expect(after).toContain('权限名称：ACTIVE');
+});
+
 it('授权取消保留完整原始额度、零值和三个地址', () => {
   const amount = ((1n << 256n) - 1n).toString();
   const owner = {

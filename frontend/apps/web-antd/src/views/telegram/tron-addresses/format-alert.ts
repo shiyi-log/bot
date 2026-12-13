@@ -84,10 +84,7 @@ function formatField(key: string, value: unknown, type: TronAlertType): string {
 
   // 交易数量、授权额度和标识符保持原始字符串，避免大整数精度损失。
   let text = String(value);
-  if (
-    key === 'type' ||
-    (key === 'permission_name' && /^[a-z]+$/iu.test(text))
-  ) {
+  if (key === 'type') {
     text = permissionTypes.get(text.toLowerCase()) ?? text;
   } else if (type === 'resource_changed' && typeof value === 'number') {
     text = Number.isSafeInteger(value)
