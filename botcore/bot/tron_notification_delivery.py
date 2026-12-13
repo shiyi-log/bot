@@ -104,6 +104,28 @@ def _subscribed(record: dict[str, Any], subscription: TronSubscription) -> bool:
     return started_at is not None and observed_at is not None and observed_at > started_at
 
 
+def _active_parts(record: dict[str, Any], subscription: TronSubscription) -> list[dict[str, Any]]:
+    parts = [record]
+    for part in record.get("tx_parts", ()):
+        parts.append({**part, "observed_at": record["observed_at"]})
+    return [part for part in parts if _subscribed(part, subscription)]
+
+
+def _load_source(txn: TronRedisTransaction, current: dict[str, Any]) -> dict[str, Any] | None:
+    if current["kind"] == TronNotification.Kind.RESOURCE and "alert_type" in current:
+        return txn.get("alerts", current["source_id"])
+    if current["kind"] != TronNotification.Kind.TRANSFER or "daily_totals" not in current:
+        return None
+    source = txn.get("events", current["source_id"])
+    ids = current.get("asset_event_ids")
+    if (
+        source and isinstance(ids, list) and ids and ids[0] == current["source_id"]
+        and all(type(pk) is int and pk > 0 for pk in ids) and len(set(ids)) == len(ids)
+    ):
+        source = {**source, "asset_events": [txn.get("events", pk) for pk in ids[1:]]}
+    return source
+
+
 def _ready(
     txn: TronRedisTransaction, lease: _Lease, now: datetime,
     *, merging_backoff: bool = False,
@@ -116,7 +138,7 @@ def _ready(
         TronSubscription.objects.select_related("bot", "address", "user")
         .filter(pk=record["subscription_id"]).first()
     )
-    if subscription is None or not _subscribed(record, subscription):
+    if subscription is None or not _active_parts(record, subscription):
         lease.save(txn, record, **_finish(TronNotification.Status.CANCELLED, now))
         return None, "cancelled"
     bot = subscription.bot
@@ -315,11 +337,11 @@ class TronNotificationDelivery:
                 return None, "cancelled"
             if stopping():
                 return None, "skipped"
-            source = None
-            if current["kind"] == TronNotification.Kind.TRANSFER and "daily_totals" in current:
-                source = txn.get("events", current["source_id"])
-            elif current["kind"] == TronNotification.Kind.RESOURCE and "alert_type" in current:
-                source = txn.get("alerts", current["source_id"])
+            if current.get("tx_parts"):
+                # 租约属于整笔交易，投递前分别复核转账和资源订阅，保留仍然有效的段落。
+                source = {"parts": [(part, _load_source(txn, part)) for part in _active_parts(current, cfg)]}
+            else:
+                source = _load_source(txn, current)
             # 发送前记录尝试次数，避免进程崩溃后无限重试结果未知的请求。
             lease.save(txn, current, lease_until=(now + LEASE_DURATION).isoformat(), attempts=current["attempts"] + 1)
             return _ReadyNotice(current, cfg, source), ""

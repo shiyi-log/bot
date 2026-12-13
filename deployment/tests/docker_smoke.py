@@ -29,12 +29,12 @@ from build_fuwu_release import (
     validate_path,
 )
 
-BASELINE = "1.0.0"
-INCOMPATIBLE = "0.8.1"
-CANDIDATE = "1.0.1"
-COMPATIBLE = "1.0.2"
-CORRUPT = "1.0.3"
-BROKEN = "1.0.4"
+BASELINE = "1.0.1"
+INCOMPATIBLE = ("1.0.0", "0.8.1")
+CANDIDATE = "1.0.2"
+COMPATIBLE = "1.0.3"
+CORRUPT = "1.0.4"
+BROKEN = "1.0.5"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -171,8 +171,8 @@ def smoke_candidate(temporary: Path, fixture: Path, frontend_dist: Path, env: di
     project = subprocess.check_output(["git", "show", f"{revision}:pyproject.toml"], cwd=ROOT, text=True)
     version = tomllib.loads(project)["project"]["version"]
     if version != CANDIDATE:
-        return candidate_release(temporary, fixture, frontend_dist, CANDIDATE)
-    # 候选提交已声明发行版本时，安装与发行流程一致的原始归档。
+        raise RuntimeError(f"当前提交版本 {version} 与冒烟候选 {CANDIDATE} 不一致。")
+    # 候选必须使用发行流程的原始归档，不能用临时改写版本的样本替代。
     env["BOT_SMOKE_CANDIDATE_INDEX_SHA256"] = hashlib.sha256((frontend_dist / "index.html").read_bytes()).hexdigest()
     release = fixture_release(temporary, fixture, frontend_dist, CANDIDATE, ROOT, revision, mark_index=False)
     archive = fixture / CANDIDATE / f"bot-python-{CANDIDATE}.tar.gz"
@@ -282,18 +282,18 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         fixture = served / "api/downloads/bot"
         fixture.mkdir(parents=True)
         baseline = tagged_release(temporary, fixture, frontend_dist, BASELINE)
-        incompatible = tagged_release(temporary, fixture, frontend_dist, INCOMPATIBLE)
+        incompatible = [tagged_release(temporary, fixture, frontend_dist, version) for version in INCOMPATIBLE]
         candidate = smoke_candidate(temporary, fixture, frontend_dist, env)
         compatible = candidate_release(temporary, fixture, frontend_dist, COMPATIBLE)
         corrupt = candidate_release(temporary, fixture, frontend_dist, CORRUPT)
         broken = candidate_release(
             temporary, fixture, frontend_dist, BROKEN, broken_migration=True
         )
-        for release in (baseline, incompatible, candidate, compatible, corrupt, broken):
+        for release in (baseline, *incompatible, candidate, compatible, corrupt, broken):
             print(f"本地制品 {release['version']} revision={release['revision']}", flush=True)
         corrupted_bundle = fixture / CORRUPT / f"bot-python-{CORRUPT}.tar.gz"
         corrupted_bundle.write_bytes(b"invalid fixture")
-        releases = [candidate, baseline, incompatible]
+        releases = [candidate, baseline, *incompatible]
         publish_index(fixture, releases)
         override = temporary / "fixture.json"
         override.write_text(
@@ -362,7 +362,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
 
                     bot = TelegramBot.objects.create(name={RECORD!r}, enabled=False, telegram_id=10001)
                     user = TelegramUser.objects.create(telegram_id=20002)
-                    TelegramBotUser.objects.create(bot=bot, user=user, message_count=8)
+                    TelegramBotUser.objects.create(bot=bot, user=user, message_count=8, private_seen=True)
                     account = ShopAccount.objects.create(bot=bot, telegram_bot_id=10001, user=user)
                     tx_id = "ab" * 32
                     address = hex_to_address("41" + "00" * 19 + "01")
@@ -393,11 +393,11 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 new = TelegramBotUser.objects.create(bot=old.bot, user=user)
                 assert not new.private_seen
             """)])
-            # 旧标签只包含 0025，兼容回退必须在两个包含 0026 的制品间进行。
+            # 同迁移图可以回退，缺少已应用迁移的旧版仍须拒绝。
             releases.insert(0, compatible)
             publish_index(fixture, releases)
             run([*browser, CANDIDATE, COMPATIBLE, "switch"], timeout=240)
-            for target in (BASELINE, INCOMPATIBLE):
+            for target in INCOMPATIBLE:
                 run([*browser, CANDIDATE, target, "incompatible"], timeout=240)
             publish_index(fixture, [corrupt, *releases])
             run([*browser, CANDIDATE, CORRUPT, "corrupt"], timeout=240)

@@ -11,13 +11,12 @@ from django.utils import timezone
 from botcore.commerce.chain_receipts import SHOP_USDT_CONTRACTS, match_shop_receipts
 from botcore.models import TronAddress, TronAlert, TronSubscription, TronTransferEvent
 from botcore.tron.addresses import is_valid_tron_address
+from botcore.tron.approval_history import parse_approval, resolve_revocations
 from botcore.tron.block_transfers import (
-    APPROVE_METHOD_ID,
     iter_successful_contracts,
     parse_hex_address,
     parse_transfer_contract,
     parse_trc10_transfer,
-    parse_trc20_call,
 )
 from botcore.tron.normalization import normalize_permission_state, snapshot_integer
 from botcore.tron.notification_events import (
@@ -30,6 +29,7 @@ from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable, get_tron_store
 from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, last_committed_height, load_scan_cursor
 from botcore.tron.subscriptions import eligible_addresses
+from botcore.tron.transaction_assets import AssetGroups, merge_asset_notices, prepare_asset_groups, transaction_notices
 from botcore.tron.transaction_indexes import alert_index_keys, event_index_keys, normalized_tx_id
 
 
@@ -87,18 +87,10 @@ def parse_block_alerts(block: dict[str, Any], block_number: int) -> list[dict[st
             if state["to_address"] != owner_address:
                 addresses.append(state["to_address"])
         elif contract_type == "TriggerSmartContract":
-            contract_address = parse_hex_address(value.get("contract_address"))
-            call = parse_trc20_call(value.get("data"), APPROVE_METHOD_ID)
-            if call is None or not contract_address:
+            state = parse_approval(owner_address, value)
+            if state is None:
                 continue
-            spender_address, amount = call
             alert_type = TronAlert.Type.AUTHORIZATION_CHANGED
-            state = {
-                "contract_address": contract_address,
-                "owner_address": owner_address,
-                "spender_address": spender_address,
-                "amount_raw": str(amount),
-            }
         else:
             alert_type = TronAlert.Type.PERMISSION_CHANGED
             state = _permission_update_state(value)
@@ -230,6 +222,8 @@ def scan_blocks(
                 {address.pk for value, address in monitored.items() if value in transfer_addresses},
                 {address.pk for value, address in monitored.items() if value in resource_addresses},
             )
+            resolve_revocations(provider, alerts, subscriptions)
+            asset_groups = prepare_asset_groups(provider, events, subscriptions, monitored_contracts, block)
             shop_receipts = match_shop_receipts(events)
 
             def commit(txn: TronRedisTransaction):
@@ -241,7 +235,7 @@ def scan_blocks(
                 updated_at = timezone.now().isoformat()
                 counts = _write_scanned_block(
                     txn, events, alerts, updated_at, monitored=monitored, subscriptions=subscriptions,
-                    monitored_contracts=monitored_contracts, shop_receipts=shop_receipts,
+                    monitored_contracts=monitored_contracts, shop_receipts=shop_receipts, asset_groups=asset_groups,
                 )
                 updated = {"next_block": number + 1, "last_scanned_block": number, "updated_at": updated_at}
                 txn.put("cursor", "mainnet", updated)
@@ -289,10 +283,10 @@ def _prior_events(txn: TronRedisTransaction, tx_id: str) -> tuple[list[int], set
 def _write_scanned_block(
     txn: TronRedisTransaction, events: list[dict[str, Any]], alerts: list[dict[str, Any]], created_at: str, *,
     monitored: dict[str, TronAddress], subscriptions: dict[str, list[TronSubscription]],
-    monitored_contracts: set[str], shop_receipts: set[tuple[str, int]],
+    monitored_contracts: set[str], shop_receipts: set[tuple[str, int]], asset_groups: AssetGroups,
 ) -> tuple[int, int, int]:
     matched = 0
-    notifications = 0
+    transfer_notices = []
     prior: dict[str, tuple[list[int], set[int]]] = {}
     for event in events:
         monitored_transfer = event["contract_address"] in monitored_contracts and (
@@ -323,8 +317,9 @@ def _write_scanned_block(
             txn.put("events_by_tx", tx_id, {"event_ids": event_ids})
         if monitored_transfer:
             notices = build_transfer_notifications(txn, TronTransferEvent(id=event_id, **event), subscriptions)
-            notifications += queue_notifications(txn, notices)
+            transfer_notices.extend((notice, event) for notice in notices)
 
+    pending = merge_asset_notices(transfer_notices, asset_groups)
     created_alerts = 0
     for alert in alerts:
         address = monitored.get(alert["address_value"])
@@ -334,7 +329,7 @@ def _write_scanned_block(
         if any(txn.get("alert_index", key) is not None for key in keys):
             continue
         permission_changed = alert["alert_type"] == TronAlert.Type.PERMISSION_CHANGED
-        previous = {}
+        previous = alert.get("previous_value", {})
         if permission_changed:
             saved = txn.get("permissions", address.pk)
             previous = address.permission_snapshot
@@ -356,8 +351,9 @@ def _write_scanned_block(
         })
         txn.put("alert_index", keys[0], {"id": alert_id})
         notices = build_chain_notifications(alert_id, alert, subscriptions.get(address.address, ()))
-        notifications += queue_notifications(txn, notices)
+        pending.extend((notice, alert["tx_id"]) for notice in notices)
         created_alerts += 1
+    notifications = queue_notifications(txn, transaction_notices(pending))
     return matched, created_alerts, notifications
 
 

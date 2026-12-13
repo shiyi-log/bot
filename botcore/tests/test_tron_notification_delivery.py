@@ -23,6 +23,7 @@ from botcore.bot.tron_notification_delivery import BATCH_SIZE, TronNotificationD
 from botcore.crypto import encrypt_text
 from botcore.models import TelegramBot, TelegramUser, TronAddress, TronNotification, TronSubscription
 from botcore.tests.test_tron_notification_events import (
+    RECIPIENT_HEX,
     SENDER_HEX,
     FakeTransferBlockProvider,
     native_transfer,
@@ -87,7 +88,7 @@ class TronNotificationDeliveryTests(TransactionTestCase):
     def deliver(self):
         return self.delivery.deliver_batch(stopping=lambda: False)
 
-    def test_outgoing_message_shows_signed_amount_and_event_totals_across_retries(self):
+    def test_outgoing_message_keeps_the_same_compact_layout_across_retries(self):
         self.now = datetime.fromisoformat("2026-12-13T00:21:18+08:00")
         observed_at = self.now - timedelta(seconds=1)
         TronSubscription.objects.filter(pk=self.subscription.pk).update(
@@ -105,26 +106,37 @@ class TronNotificationDeliveryTests(TransactionTestCase):
         self.assertEqual(self.deliver()["retried"], 1)
         first_attempt, second = self.transport.send_message.call_args_list
         text = first_attempt.args[1]
-        self.assertTrue(text.startswith("🔴 支出 USDT 提醒    -100 USDT\n\n地址备注：未设置\n\n"))
-        self.assertNotIn("后台专用", text)
-        self.assertIn(
-            "交易时间：2026-12-13 00:21:17\n交易金额：-100 USDT\n"
-            "USDT余额：637.05429 USDT\nTRX余额：112.247122 TRX\n"
-            "余额快照：2026-12-13 00:21:17\n转账消耗：见交易详情\n\n"
-            "今日收入：0 USDT\n今日支出：100 USDT\n今日净额：-100 USDT", text,
-        )
-        self.assertIn("今日支出：101 USDT", second.args[1])
+        self.assertEqual(text, (
+            "🔔账户变化 → [ USDT 支出 ]\n\n"
+            f"📪转账地址：\n{hex_to_address(SENDER_HEX)}\n\n"
+            f"📪收款地址：\n{hex_to_address(RECIPIENT_HEX)}\n\n"
+            "💵交易金额：100.00 USDT\n\n"
+            "⏰交易时间：2026-12-13 00:21:17"
+        ))
+        self.assertIn("💵交易金额：1.00 USDT", second.args[1])
+        self.assertEqual(self.notice(1)["daily_totals"]["expense_sun"], 100_000_000)
+        self.assertEqual(self.notice(2)["daily_totals"]["expense_sun"], 101_000_000)
 
         self.now += timedelta(days=1)
         TronSubscription.objects.filter(pk=self.subscription.pk).update(remark="新备注")
         TronAddress.objects.filter(pk=self.address.pk).update(status=TronAddress.Status.ERROR)
         self.assertEqual(self.deliver()["sent"], 1)
-        retry = self.transport.send_message.call_args
-        self.assertIn("地址备注：新备注", retry.args[1])
-        self.assertIn("当日支出：100 USDT", retry.args[1])
-        self.assertIn("USDT余额：暂无快照\nTRX余额：暂无快照", retry.args[1])
-        self.assertNotIn("余额快照：", retry.args[1])
-        self.assertEqual(retry.kwargs["reply_markup"], first_attempt.kwargs["reply_markup"])
+        self.assertEqual(self.transport.send_message.call_args, first_attempt)
+
+    def test_transfer_amount_pads_to_two_places_without_rounding_small_values(self):
+        TronAddress.objects.filter(pk=self.address.pk).update(address=hex_to_address(RECIPIENT_HEX))
+        TronSubscription.objects.filter(pk=self.subscription.pk).update(usdt_threshold_sun=1)
+        amounts = [(1, "0.000001"), (10_000, "0.01"), (3_100_000, "3.10"), (3_123_400, "3.1234")]
+        transactions = [
+            {**usdt_transfer(amount=value), "txID": f"{index:064x}"}
+            for index, (value, _) in enumerate(amounts, start=1)
+        ]
+        block = FakeTransferBlockProvider(transactions[0], self.now)
+        block.block["transactions"].extend(transactions[1:])
+        scan_blocks(block, store=self.store)
+        self.assertEqual(self.deliver()["sent"], len(amounts))
+        for (_, expected), message in zip(amounts, self.transport.send_message.call_args_list, strict=True):
+            self.assertIn(f"💵交易金额：{expected} USDT\n", message.args[1])
 
     def test_self_transfer_with_nonstandard_id_has_no_link_or_signed_income(self):
         TronAddress.objects.filter(pk=self.address.pk).update(address=hex_to_address(SENDER_HEX))
@@ -132,9 +144,10 @@ class TronNotificationDeliveryTests(TransactionTestCase):
         scan_blocks(block, store=self.store)
         self.assertEqual(self.deliver()["sent"], 1)
         message = self.transport.send_message.call_args
-        self.assertIn("🔄 自转账 TRX 提醒    1.000001 TRX", message.args[1])
+        self.assertTrue(message.args[1].startswith("🔔账户变化 → [ TRX 自转账 ]\n"))
+        self.assertIn("💵交易金额：1.000001 TRX", message.args[1])
         self.assertIn("交易哈希：native-transfer", message.args[1])
-        self.assertIn("今日收入：0 TRX\n今日支出：0 TRX\n今日净额：0 TRX", message.args[1])
+        self.assertEqual(self.notice(1)["daily_totals"], {"income_sun": 0, "expense_sun": 0})
         self.assertNotIn("reply_markup", message.kwargs)
 
     def test_missing_or_mismatched_transfer_data_falls_back_without_blocking_the_batch(self):
@@ -157,7 +170,7 @@ class TronNotificationDeliveryTests(TransactionTestCase):
         for index, sent in enumerate(calls[:3], start=1):
             self.assertEqual(sent.args[1], self.notice(index)["text"] + "\n地址备注：最新备注")
             self.assertEqual(sent.kwargs, {})
-        self.assertIn("🔴 支出 TRX 提醒", calls[-1].args[1])
+        self.assertIn("🔔账户变化 → [ TRX 支出 ]", calls[-1].args[1])
 
     def test_only_one_verified_profile_per_batch_and_no_repeat_after_success(self):
         first = self.enqueue()
