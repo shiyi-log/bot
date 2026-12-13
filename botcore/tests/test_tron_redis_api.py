@@ -3,7 +3,7 @@ from unittest.mock import Mock, patch
 from django.test import override_settings
 from rest_framework.test import APITestCase
 
-from botcore.models import TronAddress, TronTransferEvent
+from botcore.models import TronAddress, TronAlert, TronTransferEvent
 from botcore.tron.redis_store import TronRedisUnavailable
 
 
@@ -94,6 +94,9 @@ class TronRedisHistoryApiTests(APITestCase):
         self.assertEqual(row["address_value"], ADDRESS)
         self.assertEqual(row["address_label"], "当前监控标签")
         self.assertIsNone(row["block_number"])
+        self.assertIsNone(row["sampled_at"])
+        self.assertIsNone(row["previous_sampled_at"])
+        self.assertIsNone(row["sample_transaction"])
         self.assertEqual(row["current_value"], {"energy_available": 4})
 
         TronAddress.objects.filter(pk=address.pk).update(address=OTHER_ADDRESS, label="替换后")
@@ -103,6 +106,55 @@ class TronRedisHistoryApiTests(APITestCase):
         self.assertEqual(self.client.get(ALERTS, {"search": "替换后"}).data["count"], 0)
         address.delete()
         self.assertEqual(self.client.get(f"{ALERTS}9/").status_code, 404)
+
+    def test_resource_samples_keep_per_alert_labels_times_and_reference_transaction(self):
+        address = TronAddress.objects.create(address=ADDRESS, label=" ", last_transaction_id="cd" * 32)
+        source = {
+            "address": address.pk, "address_value": ADDRESS, "alert_type": "resource_changed",
+            "block_number": None, "block_timestamp": None, "tx_id": "", "event_index": 0,
+            "previous_value": {"energy_available": 5}, "current_value": {"energy_available": 4},
+            "created_at": STAMP,
+        }
+        tx_id = "Ab" * 32
+        self.data["alerts"] = [
+            {
+                **source, "id": 7, "address_label": "原备注",
+                "previous_sampled_at": "2026-12-12T02:58:00+00:00",
+                "sampled_at": "2026-12-12T02:59:00+00:00",
+                "sample_transaction": {
+                    "tx_id": tx_id, "block_number": 100, "block_timestamp": "2026-12-12T02:45:00+00:00",
+                    "extra": "不应返回",
+                },
+            },
+            {**source, "id": 8, "address_label": "另一次备注"},
+            {**source, "id": 9, "address_label": "", "sample_transaction": {"tx_id": "无效"}},
+        ]
+        response = self.client.get(ALERTS, {"search": f"原备注 {tx_id.lower()}"})
+        self.assertEqual(response.status_code, 200)
+        row, = response.data["results"]
+        self.assertEqual(row["address_label"], "原备注")
+        self.assertEqual(row["previous_sampled_at"], "2026-12-12T10:58:00+08:00")
+        self.assertEqual(row["sampled_at"], "2026-12-12T10:59:00+08:00")
+        self.assertEqual(row["sample_transaction"], {
+            "tx_id": tx_id, "block_number": 100, "block_timestamp": "2026-12-12T10:45:00+08:00",
+        })
+        self.assertEqual((row["block_number"], row["block_timestamp"], row["tx_id"]), (None, None, ""))
+        self.assertEqual(self.client.get(ALERTS, {"block_number": 100}).data["count"], 0)
+        self.assertEqual(self.client.get(f"{ALERTS}7/").data, row)
+        rows = self.client.get(ALERTS).data["results"]
+        self.assertEqual([item["address_label"] for item in rows], ["", "另一次备注", "原备注"])
+        self.assertIsNone(rows[0]["sample_transaction"])
+        self.assertIsNone(rows[1]["sample_transaction"])
+        address.refresh_from_db()
+        self.assertEqual(address.label, " ")
+
+    @override_settings(TRON_REDIS_URL="")
+    def test_sql_archive_does_not_infer_resource_metadata_from_current_address(self):
+        address = TronAddress.objects.create(address=ADDRESS, last_transaction_id="cd" * 32)
+        TronAlert.objects.create(address=address, alert_type=TronAlert.Type.RESOURCE_CHANGED)
+        row, = self.client.get(ALERTS).data["results"]
+        for key in ("sampled_at", "previous_sampled_at", "sample_transaction"):
+            self.assertIsNone(row[key])
 
     def test_trc10_alert_filter_preserves_raw_amount_and_direction(self):
         address = TronAddress.objects.create(address=ADDRESS)

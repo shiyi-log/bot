@@ -10,13 +10,13 @@ import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from math import isfinite
 from random import randint
 from threading import Lock
 from time import monotonic, time
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict
 
 from botcore.models import BotSettings
 from botcore.tron.addresses import hex_to_address, is_valid_tron_address
@@ -35,6 +35,14 @@ _BLOCK_ID = re.compile(r"[0-9a-fA-F]{64}")
 _MAX_SCANNABLE_BLOCK = (1 << 63) - 2
 
 
+class SampleTransaction(TypedDict):
+    """采样时查询到的最近确认交易，仅供参考，不能据此归因资源变化。"""
+
+    tx_id: str
+    block_number: int | None
+    block_timestamp: str | None
+
+
 @dataclass(frozen=True)
 class TronSnapshot:
     """Point-in-time balances, transaction, resource, and permission data."""
@@ -44,6 +52,7 @@ class TronSnapshot:
     latest_transaction_id: str = ""
     resource_state: dict[str, Any] = field(default_factory=dict)
     permission_state: dict[str, Any] = field(default_factory=dict)
+    sample_transaction: SampleTransaction | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +198,29 @@ def _address_lookup_rows(payload: Any, limit: int) -> list[dict[str, Any]]:
     if any(not isinstance(row, dict) for row in rows):
         raise ValueError("Invalid TRON address lookup record")
     return rows
+
+
+def _sample_transaction(row: dict[str, Any]) -> SampleTransaction | None:
+    tx_id = row.get("txID")
+    if normalized_tx_id(tx_id) is None:
+        return None
+    # 两项都是可选信息。单项缺失或格式异常时，保留同一笔交易的其他有效字段。
+    try:
+        height = snapshot_integer(row.get("blockNumber", 0))
+    except ValueError:
+        height = 0
+    block_time = None
+    try:
+        milliseconds = snapshot_integer(row.get("block_timestamp", 0))
+        if milliseconds:
+            block_time = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=milliseconds)
+    except (ValueError, OverflowError):
+        pass
+    return {
+        "tx_id": tx_id,
+        "block_number": height if 0 < height <= _MAX_SCANNABLE_BLOCK else None,
+        "block_timestamp": block_time.isoformat() if block_time else None,
+    }
 
 
 def _block_number(payload: Any) -> int:
@@ -367,6 +399,7 @@ class TronGridProvider:
             balance_sun=balances.get("TRX", 0),
             usdt_balance_sun=balances.get("USDT", 0),
             latest_transaction_id=transaction_id,
+            sample_transaction=_sample_transaction(rows[0]) if rows else None,
             resource_state=normalize_tron_resource_state(resources, strict=True),
             permission_state=normalize_account_permission_state(account_data),
         )

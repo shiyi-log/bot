@@ -93,6 +93,56 @@ class SnapshotValidationTests(TestCase):
                 self.assertEqual(self.poll(resources={**RESOURCES, "code": code})["updated"], 1)
                 self.assertEqual(self.address.resource_snapshot["energy_available"], 160)
 
+    def test_resource_alert_keeps_confirmed_transaction_as_sample_context_only(self):
+        self.assertEqual(self.poll()["updated"], 1)
+        self.assertEqual(self.store.records("alerts"), [])
+        tx_id = "aB" * 32
+        transactions = {"data": [{
+            "txID": tx_id, "blockNumber": 123, "block_timestamp": 1_700_000_000_123, "raw_data": {"extra": 1},
+        }]}
+        changed = {**RESOURCES, "EnergyUsed": 45}
+        with (
+            patch.object(self.provider, "_get", side_effect=[ACCOUNT, transactions]) as get,
+            patch.object(self.provider, "_post", return_value=changed) as post,
+        ):
+            self.assertEqual(poll_enabled_addresses(self.provider)["updated"], 1)
+        self.assertEqual(get.call_count, 2)
+        get.assert_called_with(f"/v1/accounts/{ADDRESS}/transactions", {
+            "limit": "1", "order_by": "block_timestamp,desc", "only_confirmed": "true",
+        })
+        post.assert_called_once()
+        alert, = self.store.records("alerts")
+        self.assertEqual(alert["sample_transaction"], {
+            "tx_id": tx_id, "block_number": 123, "block_timestamp": "2023-11-14T22:13:20.123000+00:00",
+        })
+        self.assertEqual(alert["tx_id"], "")
+        self.assertIsNone(alert["block_number"])
+        self.assertIsNone(alert["block_timestamp"])
+        self.assertNotIn("sample_transaction", self.store.get("resource_baselines", self.address.pk))
+        # 最近交易改变但资源值不变时，不应重复提醒或修改历史参考交易。
+        self.assertEqual(self.poll(resources=changed)["updated"], 1)
+        self.assertEqual(self.store.records("alerts"), [alert])
+
+    def test_missing_or_invalid_sample_context_does_not_block_resource_changes(self):
+        self.assertEqual(self.poll()["updated"], 1)
+        tx_id = "cd" * 32
+        context = {"tx_id": tx_id, "block_number": None, "block_timestamp": None}
+        cases = (
+            ([], None),
+            ([{"txID": "legacy", "blockNumber": 20}], None),
+            ([{"txID": tx_id}], context),
+            ([{"txID": tx_id, "blockNumber": True, "block_timestamp": (1 << 63) - 1}], context),
+            ([{"txID": tx_id, "blockNumber": 20, "block_timestamp": "bad"}], {**context, "block_number": 20}),
+            ([{"txID": tx_id, "blockNumber": -1, "block_timestamp": "1700000000000"}],
+             {**context, "block_timestamp": "2023-11-14T22:13:20+00:00"}),
+        )
+        for index, (rows, expected) in enumerate(cases, start=1):
+            with self.subTest(rows=rows):
+                result = self.poll(transactions={"data": rows}, resources={**RESOURCES, "EnergyUsed": index})
+                self.assertEqual(result["updated"], 1)
+                self.assertEqual(self.address.last_transaction_id, rows[0]["txID"] if rows else "")
+                self.assertEqual(self.store.get("alerts", index).get("sample_transaction"), expected)
+
     def test_repeated_quota_limits_rotate_unseen_and_oldest_sampled_addresses(self):
         addresses = [
             self.address,

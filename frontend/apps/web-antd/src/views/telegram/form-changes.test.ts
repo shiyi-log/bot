@@ -4,6 +4,7 @@ import type { BotSettings } from '#/api/bot-settings';
 
 import { createApp, nextTick } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
+
 import { afterEach, expect, it, vi } from 'vitest';
 
 import Settings from './settings/index.vue';
@@ -34,12 +35,12 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function mountPage(component: Component) {
+async function mountPage(component: Component, path = '/') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ component, path: '/' }],
   });
-  await router.push('/');
+  await router.push(path);
   const host = document.createElement('div');
   document.body.append(host);
   const app = createApp(component).use(router);
@@ -49,7 +50,7 @@ async function mountPage(component: Component) {
 
 function button(text: string) {
   const found = [...document.querySelectorAll('button')].find(
-    (item) => item.textContent?.replace(/\s+/gu, '') === text,
+    (item) => item.textContent?.replaceAll(/\s+/gu, '') === text,
   );
   if (!found) throw new Error(`找不到按钮 ${text}`);
   return found;
@@ -115,6 +116,78 @@ it('编辑地址备注时不恢复其他人停用的监控，新增地址仍提�
   );
 });
 
+it('资源变动区分采样和参考交易，兼容无交易的旧数据并可同时展开前后明细', async () => {
+  const sample = {
+    address_label: ' ',
+    alert_type: 'resource_changed',
+    created_at: '2026-12-13T10:30:09',
+    current_value: {
+      energy_limit: 34_292_609,
+      energy_used: 3,
+      free_net_limit: 600,
+    },
+    previous_value: {
+      energy_limit: 34_292_609,
+      energy_used: 0,
+      free_net_limit: 600,
+    },
+  };
+  const hash = 'ab'.repeat(32);
+  tronApi.getTronAddressesApi.mockResolvedValue({ count: 0, results: [] });
+  tronApi.getTronAlertsApi.mockResolvedValue({
+    count: 2,
+    results: [
+      {
+        ...sample,
+        address_label: '归集地址',
+        id: 2,
+        previous_sampled_at: '2026-12-13T10:29:02',
+        sample_transaction: {
+          block_number: 12_345,
+          block_timestamp: '2026-12-13T10:15:04',
+          tx_id: hash,
+        },
+        sampled_at: '2026-12-13T10:30:02',
+      },
+      { ...sample, id: 1 },
+    ],
+  });
+  await mountPage(TronAddresses, '/?tab=alerts');
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('归集地址'),
+  );
+  const rows = document.querySelectorAll(
+    '.ant-tabs-tabpane-active tbody tr[data-row-key]',
+  );
+  const text = rows[0]?.textContent;
+  for (const value of [
+    '上次采样',
+    '10:29:02',
+    '本次采样',
+    '10:30:02',
+    '10:30:09',
+    '最近确认交易（仅供参考）',
+    '12345',
+    '10:15:04',
+    hash,
+    '能量上限：34,292,609',
+    '已用能量：0',
+    '已用能量：3',
+  ]) {
+    expect(text).toContain(value);
+  }
+  expect(text).not.toContain('energy_');
+  expect(rows[1]?.textContent).toContain('未设置备注');
+  expect(rows[1]?.textContent).toContain('未关联单笔交易');
+  expect(rows[1]?.textContent).not.toContain(hash);
+  button('展开明细').click();
+  await nextTick();
+  expect(rows[0]?.textContent?.match(/免费带宽上限：600/gu)).toHaveLength(2);
+  button('收起明细').click();
+  await nextTick();
+  expect(rows[0]?.textContent).not.toContain('免费带宽上限');
+});
+
 it('变动提醒展示 TRC10 转账并原样保留代币编号和大额数量', async () => {
   tronApi.getTronAddressesApi.mockResolvedValue({ count: 0, results: [] });
   tronApi.getTronAlertsApi.mockResolvedValue({
@@ -122,9 +195,12 @@ it('变动提醒展示 TRC10 转账并原样保留代币编号和大额数量', 
     results: [
       {
         alert_type: 'trc10_transfer',
+        block_number: 87_530,
+        block_timestamp: '2026-12-13T10:16:00',
         current_value: { amount_raw: '9007199254740993', token_id: '1000088' },
         id: 8,
         previous_value: {},
+        tx_id: 'chain-tx',
       },
     ],
   });
@@ -137,6 +213,11 @@ it('变动提醒展示 TRC10 转账并原样保留代币编号和大额数量', 
   await vi.waitFor(() => {
     const body = document.querySelector('.ant-tabs-tabpane-active tbody');
     expect(body?.textContent).toContain('TRC10 转账');
+    expect(body?.textContent).toContain('87530');
+    expect(body?.textContent).toContain('10:16:00');
+    expect(body?.textContent).toContain('chain-tx');
+    expect(body?.textContent).not.toContain('仅供参考');
+    expect(body?.textContent).toContain('代币编号');
     expect(body?.textContent).toContain('1000088');
     expect(body?.textContent).toContain('9007199254740993');
   });
