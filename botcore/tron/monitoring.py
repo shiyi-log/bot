@@ -121,9 +121,10 @@ def poll_enabled_addresses(
 
 
 def _record_resources(
-    store: TronRedisStore, current: TronAddress, resources: dict, sampled_at: datetime,
+    store: TronRedisStore, current: TronAddress, snapshot: TronSnapshot, sampled_at: datetime,
 ) -> bool:
     """先原子保存资源采样、变化及通知，保证 SQL 保存失败时也能安全重试。"""
+    resources = snapshot.resource_state
     subscriptions = []
     if current.enabled:
         subscriptions = list(TronSubscription.objects.filter(
@@ -161,7 +162,7 @@ def _record_resources(
             id=identifier, address=current, alert_type=TronAlert.Type.RESOURCE_CHANGED,
             previous_value=previous, current_value=resources,
         )
-        redis_transaction.put("alerts", identifier, {
+        record_data = {
             "id": identifier,
             "address": current.pk,
             "address_value": current.address,
@@ -176,7 +177,10 @@ def _record_resources(
             "previous_sampled_at": previous_at.isoformat() if previous_at else None,
             "sampled_at": sampled_at.isoformat(),
             "created_at": timezone.now().isoformat(),
-        })
+        }
+        if snapshot.sample_transaction is not None:
+            record_data["sample_transaction"] = snapshot.sample_transaction
+        redis_transaction.put("alerts", identifier, record_data)
         if not current.enabled:
             return True, 0
         notices = build_resource_notifications(
@@ -210,7 +214,7 @@ def apply_snapshot(
         ]
         if snapshot.resource_state:
             resource_store = store if store is not None else get_tron_store()
-            if not _record_resources(resource_store, current, snapshot.resource_state, checked_at):
+            if not _record_resources(resource_store, current, snapshot, checked_at):
                 return current
             current.resource_snapshot = snapshot.resource_state
             current.resource_sampled_at = checked_at

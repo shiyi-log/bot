@@ -37,15 +37,24 @@ class TronTransferEventSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class SampleTransactionSerializer(serializers.Serializer):
+    tx_id = serializers.CharField(read_only=True)
+    block_number = serializers.IntegerField(read_only=True, allow_null=True)
+    block_timestamp = serializers.DateTimeField(read_only=True, allow_null=True)
+
+
 class TronAlertSerializer(serializers.ModelSerializer):
     address_value = serializers.CharField(source="address.address", read_only=True)
     address_label = serializers.CharField(source="address.label", read_only=True)
+    previous_sampled_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    sampled_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    sample_transaction = SampleTransactionSerializer(read_only=True, allow_null=True)
 
     class Meta:
         model = TronAlert
         fields = [
             "id", "address", "address_value", "address_label", "alert_type",
             "block_number", "block_timestamp", "tx_id", "event_index", "previous_value",
-            "current_value", "created_at",
+            "current_value", "created_at", "previous_sampled_at", "sampled_at", "sample_transaction",
         ]
         read_only_fields = fields

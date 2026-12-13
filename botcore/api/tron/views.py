@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from django.conf import settings
 from django.utils.dateparse import parse_datetime
 from django_filters.constants import EMPTY_VALUES
@@ -16,6 +18,7 @@ from botcore.tron.monitoring import TronAddressChanged, TronSnapshotFetchError, 
 from botcore.tron.providers import TronConfigurationError, configure_tron_provider
 from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
 from botcore.tron.subscriptions import delete_managed_addresses
+from botcore.tron.transaction_indexes import normalized_tx_id
 
 
 class TronAddressViewSet(viewsets.ModelViewSet):
@@ -107,6 +110,9 @@ class _TronHistoryViewSet(viewsets.ReadOnlyModelViewSet):
         model = self.queryset.model
         return [model(**self._model_attributes(record)) for record in records]
 
+    def _redis_search_values(self, row):
+        return [_search_value(row, field) for field in self.search_fields]
+
     def _filter_redis(self, rows):
         queryset = self.get_queryset()
         filterset = DjangoFilterBackend().get_filterset(self.request, queryset, self)
@@ -120,7 +126,7 @@ class _TronHistoryViewSet(viewsets.ReadOnlyModelViewSet):
         if terms:
             matched = []
             for row in rows:
-                values = [_search_value(row, field) for field in self.search_fields]
+                values = self._redis_search_values(row)
                 if all(any(term in value for value in values) for term in terms):
                     matched.append(row)
             rows = matched
@@ -166,6 +172,14 @@ class TronTransferEventViewSet(_TronHistoryViewSet):
     ordering_fields = ["block_number", "block_timestamp", "created_at"]
 
 
+def _sample_time(value: object) -> datetime | None:
+    # 旧提醒可能没有采样时间，不能用当前地址的最近检查时间补写。
+    try:
+        return parse_datetime(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
 class TronAlertViewSet(_TronHistoryViewSet):
     queryset = TronAlert.objects.select_related("address")
     collection = "alerts"
@@ -178,6 +192,12 @@ class TronAlertViewSet(_TronHistoryViewSet):
     search_fields = ["tx_id", "address__address", "address__label"]
     ordering_fields = ["created_at", "block_number"]
 
+    def _redis_search_values(self, row):
+        values = super()._redis_search_values(row)
+        if row.sample_transaction:
+            values.append(row.sample_transaction["tx_id"].casefold())
+        return values
+
     def _as_models(self, records):
         addresses = TronAddress.objects.only("address", "label").in_bulk({record["address"] for record in records})
         rows = []
@@ -185,8 +205,23 @@ class TronAlertViewSet(_TronHistoryViewSet):
             address = addresses.get(record["address"])
             if address is None:
                 continue
-            if address.address != record["address_value"]:
-                # 同一个地址编号可能已换成另一地址，保留旧告警的地址和标签。
-                address = TronAddress(pk=address.pk, address=record["address_value"], label=record["address_label"])
-            rows.append(TronAlert(address=address, **self._model_attributes(record)))
+            saved_label = record.get("address_label") or ""
+            use_saved_label = not address.label.strip() and address.label != saved_label
+            if address.address != record["address_value"] or use_saved_label:
+                # 只给当前提醒回退到当时的备注，避免修改同一地址多条提醒共用的实例。
+                address = TronAddress(pk=address.pk, address=record["address_value"], label=saved_label)
+            alert = TronAlert(address=address, **self._model_attributes(record))
+            alert.sample_transaction = None
+            if alert.alert_type == TronAlert.Type.RESOURCE_CHANGED:
+                alert.previous_sampled_at = _sample_time(record.get("previous_sampled_at"))
+                alert.sampled_at = _sample_time(record.get("sampled_at"))
+                sample = record.get("sample_transaction")
+                if isinstance(sample, dict) and normalized_tx_id(sample.get("tx_id")):
+                    height = sample.get("block_number")
+                    alert.sample_transaction = {
+                        "tx_id": sample["tx_id"],
+                        "block_number": height if type(height) is int and height > 0 else None,
+                        "block_timestamp": _sample_time(sample.get("block_timestamp")),
+                    }
+            rows.append(alert)
         return rows

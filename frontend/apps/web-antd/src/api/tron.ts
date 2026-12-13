@@ -30,6 +30,12 @@ export type TronAlertType =
   | 'resource_changed'
   | 'trc10_transfer';
 
+export interface TronSampleTransaction {
+  block_number: null | number;
+  block_timestamp: null | string;
+  tx_id: string;
+}
+
 export interface TronAlert {
   address: number;
   address_label: string;
@@ -41,7 +47,10 @@ export interface TronAlert {
   current_value: Record<string, unknown>;
   event_index: number;
   id: number;
+  previous_sampled_at?: null | string;
   previous_value: Record<string, unknown>;
+  sample_transaction?: null | TronSampleTransaction;
+  sampled_at?: null | string;
   tx_id: string;
 }
 

@@ -7,7 +7,6 @@ import type {
   TronAlert,
   TronAlertType,
 } from '#/api/tron';
-import { useAuthStore } from '#/store';
 
 import { computed, onMounted, reactive, ref, shallowRef } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -42,11 +41,13 @@ import {
   getTronAlertsApi,
   updateTronAddressApi,
 } from '#/api/tron';
+import { useAuthStore } from '#/store';
 
 import { changedFields } from '../changed-fields';
 import ManagementPage from '../components/management-page.vue';
 import { formatTronBalance } from '../format-tron-balance';
 import { useLatestList } from '../use-latest-list';
+import { formatAlertSnapshots } from './format-alert';
 
 const auth = useAuthStore();
 const canOperate = computed(() => auth.can('tron.operate'));
@@ -81,6 +82,7 @@ const {
   getTronAddressesApi({ ...params, search: keyword.value.trim() }),
 );
 const {
+  failure: alertFailure,
   items: alerts,
   load: loadAlerts,
   loading: alertLoading,
@@ -136,41 +138,28 @@ const columns: TableColumnsType<TronAddress> = [
 const visibleColumns = computed(() =>
   canOperate.value ? columns : columns.filter(({ key }) => key !== 'actions'),
 );
+const expandedAlert = shallowRef<number>();
+const alertRows = computed(() =>
+  alerts.value.map((alert) => {
+    const sampled = alert.alert_type === 'resource_changed';
+    const hasChainData =
+      alert.block_number != null || alert.block_timestamp || alert.tx_id;
+    const reference = sampled && !hasChainData;
+    return {
+      ...alert,
+      sampled,
+      reference,
+      transaction: reference ? alert.sample_transaction : alert,
+      snapshots: formatAlertSnapshots(alert, expandedAlert.value === alert.id),
+    };
+  }),
+);
 const alertColumns: TableColumnsType<TronAlert> = [
-  { title: '提醒类型', dataIndex: 'alert_type', key: 'alert_type', width: 140 },
-  {
-    title: '监控地址',
-    dataIndex: 'address_value',
-    key: 'address_value',
-    width: 350,
-  },
-  {
-    title: '备注',
-    dataIndex: 'address_label',
-    key: 'address_label',
-    width: 160,
-  },
-  { title: '区块', dataIndex: 'block_number', key: 'block_number', width: 120 },
-  {
-    title: '区块时间',
-    dataIndex: 'block_timestamp',
-    key: 'block_timestamp',
-    width: 180,
-  },
-  { title: '交易 ID', dataIndex: 'tx_id', key: 'tx_id', width: 260 },
-  {
-    title: '变更前',
-    dataIndex: 'previous_value',
-    key: 'previous_value',
-    width: 300,
-  },
-  {
-    title: '变更后',
-    dataIndex: 'current_value',
-    key: 'current_value',
-    width: 300,
-  },
-  { title: '发现时间', dataIndex: 'created_at', key: 'created_at', width: 180 },
+  { title: '提醒类型与发现时间', key: 'alert_type', width: 158 },
+  { title: '监控地址与备注', key: 'address_value', width: 232 },
+  { title: '采样与交易信息', key: 'source', width: 310 },
+  { title: '变更前', key: 'previous_value', width: 238 },
+  { title: '变更后', key: 'current_value', width: 238 },
 ];
 
 const statusMeta = {
@@ -224,8 +213,9 @@ async function saveAddress() {
     };
     if (target) {
       const changes = changedFields(target, payload);
-      if (Object.keys(changes).length) {
+      if (Object.keys(changes).length > 0) {
         await updateTronAddressApi(target.id, changes);
+        if (changes.label !== undefined) void loadAlerts();
         message.success('监控地址已更新');
       }
     } else {
@@ -321,18 +311,6 @@ function getAlertTypeMeta(type: string) {
       text: type,
     }
   );
-}
-
-function formatSnapshot(value: Record<string, unknown>) {
-  const entries = Object.entries(value || {});
-  if (entries.length === 0) return '-';
-  return entries
-    .map(([key, item]) => {
-      const formatted =
-        item && typeof item === 'object' ? JSON.stringify(item) : String(item);
-      return `${key}: ${formatted}`;
-    })
-    .join('\n');
 }
 
 onMounted(() => {
@@ -466,7 +444,7 @@ onMounted(() => {
         <Card>
           <template #title>
             <div class="management-toolbar tron-toolbar">
-              <div class="management-toolbar-actions">
+              <div class="management-toolbar-actions w-full">
                 <Select
                   v-model:value="alertType"
                   allow-clear
@@ -497,11 +475,12 @@ onMounted(() => {
           </template>
           <Table
             :columns="alertColumns"
-            :data-source="alerts"
+            :data-source="alertRows"
             :loading="alertLoading"
             :locale="{
-              emptyText:
-                alertKeyword.trim() || alertType
+              emptyText: alertFailure
+                ? '提醒加载失败，请刷新重试'
+                : alertKeyword.trim() || alertType
                   ? '未找到符合条件的提醒'
                   : '暂无变动提醒',
             }"
@@ -513,7 +492,8 @@ onMounted(() => {
               showTotal: (total: number) => `共 ${total} 条`,
             }"
             row-key="id"
-            :scroll="{ x: 1990 }"
+            :scroll="{ x: 1176 }"
+            sticky
             @change="handleAlertTableChange"
           >
             <template #bodyCell="{ column, record }">
@@ -521,33 +501,69 @@ onMounted(() => {
                 <Tag :color="getAlertTypeMeta(record.alert_type).color">
                   {{ getAlertTypeMeta(record.alert_type).text }}
                 </Tag>
+                <div class="alert-discovered muted-text">
+                  {{ formatDate(record.created_at) }}
+                </div>
+                <Button
+                  v-if="record.snapshots.expandable"
+                  :aria-expanded="expandedAlert === record.id"
+                  class="alert-expand"
+                  size="small"
+                  type="link"
+                  @click="
+                    expandedAlert =
+                      expandedAlert === record.id ? undefined : record.id
+                  "
+                >
+                  {{ expandedAlert === record.id ? '收起明细' : '展开明细' }}
+                </Button>
               </template>
               <template v-else-if="column.key === 'address_value'">
-                <span class="font-mono">{{ record.address_value }}</span>
+                <div v-if="record.address_label?.trim()" class="address-label">
+                  {{ record.address_label }}
+                </div>
+                <div v-else class="muted-text">未设置备注</div>
+                <code class="address-code">{{ record.address_value }}</code>
               </template>
-              <template v-else-if="column.key === 'block_number'">
-                {{ record.block_number ?? '-' }}
-              </template>
-              <template v-else-if="column.key === 'block_timestamp'">
-                {{ formatDate(record.block_timestamp) }}
-              </template>
-              <template v-else-if="column.key === 'tx_id'">
-                <span class="break-all font-mono">{{
-                  record.tx_id || '-'
-                }}</span>
+              <template v-else-if="column.key === 'source'">
+                <template v-if="record.sampled">
+                  <div v-if="record.previous_sampled_at">
+                    上次采样&emsp;{{ formatDate(record.previous_sampled_at) }}
+                  </div>
+                  <div v-if="record.sampled_at">
+                    本次采样&emsp;{{ formatDate(record.sampled_at) }}
+                  </div>
+                  <div v-else class="muted-text">未记录本次采样时间</div>
+                </template>
+                <template v-if="record.transaction">
+                  <div v-if="record.reference" class="muted-text">
+                    最近确认交易（仅供参考）
+                  </div>
+                  <div>
+                    区块高度&emsp;{{
+                      record.transaction.block_number ?? '未记录'
+                    }}
+                  </div>
+                  <div>
+                    区块时间&emsp;{{
+                      record.transaction.block_timestamp
+                        ? formatDate(record.transaction.block_timestamp)
+                        : '未记录'
+                    }}
+                  </div>
+                  <div>
+                    交易 ID&emsp;<code class="address-code">{{
+                      record.transaction.tx_id || '未记录'
+                    }}</code>
+                  </div>
+                </template>
+                <div v-else class="muted-text">未关联单笔交易</div>
               </template>
               <template v-else-if="column.key === 'previous_value'">
-                <pre class="snapshot-cell">{{
-                  formatSnapshot(record.previous_value)
-                }}</pre>
+                <div class="snapshot-cell">{{ record.snapshots.before }}</div>
               </template>
               <template v-else-if="column.key === 'current_value'">
-                <pre class="snapshot-cell">{{
-                  formatSnapshot(record.current_value)
-                }}</pre>
-              </template>
-              <template v-else-if="column.key === 'created_at'">
-                {{ formatDate(record.created_at) }}
+                <div class="snapshot-cell">{{ record.snapshots.after }}</div>
               </template>
             </template>
           </Table>
@@ -627,11 +643,18 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 
+.alert-discovered {
+  margin-block-start: 0.375rem;
+  font-size: 0.8125rem;
+}
+
+.alert-expand {
+  padding-inline: 0;
+  margin-block-start: 0.25rem;
+}
+
 .snapshot-cell {
-  max-height: 8rem;
-  margin: 0;
-  overflow: auto;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 </style>
