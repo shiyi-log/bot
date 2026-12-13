@@ -1,11 +1,16 @@
 import botcore.db_fields
 import django.db.models.deletion
 from django.db import migrations, models
+from django.db.migrations.exceptions import IrreversibleError
 
 
-def disable_wallet_buttons(apps, schema_editor):
+def check_wallet_buttons_before_rollback(apps, schema_editor):
     buttons = apps.get_model("botcore", "TelegramBotButton").objects.using(schema_editor.connection.alias)
-    buttons.filter(module__in=("recharge", "balance", "orders"), enabled=True).update(enabled=False)
+    if buttons.filter(module__in=("recharge", "balance", "orders")).exists():
+        raise IrreversibleError(
+            "旧版无法显示充值、余额明细和我的订单按钮，停用的按钮也会影响列表。"
+            "请先备份配置，在新版后台将这些按钮改为旧版支持的模块或删除，再重试回退。"
+        )
 
 
 class Migration(migrations.Migration):
@@ -36,5 +41,6 @@ class Migration(migrations.Migration):
                 'constraints': [models.UniqueConstraint(fields=('bot', 'telegram_bot_id', 'telegram_user_id'), name='unique_shop_recharge_draft_owner')],
             },
         ),
-        migrations.RunPython(migrations.RunPython.noop, disable_wallet_buttons),
+        # 反向执行时须先检查按钮，避免在不支持事务性 DDL 的数据库中提前删除草稿表。
+        migrations.RunPython(migrations.RunPython.noop, check_wallet_buttons_before_rollback),
     ]
