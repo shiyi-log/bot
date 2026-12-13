@@ -45,7 +45,9 @@ class TelegramProfileTests(TestCase):
         )
 
     def test_inline_profile_uses_only_clicking_user_and_current_bot_stream_and_retries_as_a_saved_reply(self):
-        TelegramBotButton.objects.create(bot=self.bot, text="个人中心", module=TelegramBotButton.Module.PROFILE)
+        profile = TelegramBotButton.objects.create(
+            bot=self.bot, text="个人中心", module=TelegramBotButton.Module.PROFILE,
+        )
         other_bot = TelegramBot.objects.create(name="另一机器人", enabled=True)
         self.create_subscription("11")
         self.create_subscription("22", active=False)
@@ -75,14 +77,21 @@ class TelegramProfileTests(TestCase):
             handle_update(click, self.transport, self.bot)
 
         reply = self.transport.send_message.call_args.kwargs
-        self.assertEqual(reply, {
-            "chat_id": self.sender["id"], "reply_markup": None,
-            "text": (
-                "个人中心\n用户 ID：9007199254740993\n用户名：@test_user\n"
-                "当前机器人：测试机器人（@test_bot）\nTelegram 机器人 ID：123\n已保存的监听地址：2\n"
-                "商城 TRX 余额：2.000001\n商城 USDT 余额：5.000025\n商城订单数：1"
-            ),
-        })
+        self.assertEqual(reply["chat_id"], self.sender["id"])
+        self.assertEqual(
+            reply["text"],
+            "个人中心\n用户 ID：9007199254740993\n用户名：@test_user\n"
+            "当前机器人：测试机器人（@test_bot）\nTelegram 机器人 ID：123\n已保存的监听地址：2\n"
+            "商城 TRX 余额：2.000001\n商城 USDT 余额：5.000025\n商城订单数：1",
+        )
+        primary, secondary = reply["reply_markup"]["inline_keyboard"]
+        self.assertEqual(primary, [
+            {"text": "我的钱包", "callback_data": f"w:p:{profile.pk}:home"},
+            {"text": "充值", "callback_data": f"w:p:{profile.pk}:deposit"},
+        ])
+        self.assertEqual([button["text"] for button in secondary], ["余额明细", "我的订单"])
+        for button in secondary:
+            self.assertTrue(0 < len(button["callback_data"].encode()) <= 64)
 
         self.create_subscription("33")
         self.transport.send_message.side_effect = None
@@ -108,6 +117,7 @@ class TelegramProfileTests(TestCase):
         )
 
         handle_update(self.message(2, "个人中心"), self.transport, self.bot)
+        self.assertIsNone(self.transport.send_message.call_args.kwargs["reply_markup"])
         self.assertEqual(
             self.transport.send_message.call_args.kwargs["text"],
             "个人中心\n用户 ID：9007199254740993\n用户名：未设置\n当前机器人：本地名称\n"
@@ -122,6 +132,9 @@ class TelegramProfileTests(TestCase):
             "商城 TRX 余额：0\n商城 USDT 余额：0\n商城订单数：0",
             self.transport.send_message.call_args.kwargs["text"],
         )
+        wallet = self.transport.send_message.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]
+        handle_update(self.click(4, wallet["callback_data"]), self.transport, self.bot)
+        self.assertIn("待审核：0 笔", self.transport.send_message.call_args.kwargs["text"])
 
     def test_group_welcome_hides_profile_and_rejects_its_callback(self):
         profile = TelegramBotButton.objects.create(

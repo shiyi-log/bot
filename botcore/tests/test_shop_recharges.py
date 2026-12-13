@@ -1,22 +1,27 @@
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.db import OperationalError, connection, connections, transaction
+from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
-from botcore.commerce.models import ShopLedgerEntry
+from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopProduct
 from botcore.commerce.recharges import (
     RechargeError,
     ShopReceivingAddress,
     ShopRechargeRequest,
     confirm_recharge,
+    get_receiving_address,
     list_recharges,
+    recharge_history,
     reject_recharge,
     submit_recharge,
 )
-from botcore.commerce.services import ShopOwner, shop_summary
+from botcore.commerce.services import ShopOwner, list_ledger_entries, place_order, shop_summary
 from botcore.models import TelegramBot, TelegramUser, TronAddress, TronTransferEvent
 from botcore.tests.test_tron_notification_events import (
     RECIPIENT_HEX,
@@ -52,6 +57,61 @@ class ShopRechargeTests(TestCase):
             tx_id=self.txid.upper(), event_index=0, block_number=80, currency="TRX",
             from_address=hex_to_address(SENDER_HEX), to_address=self.address, amount_sun=1_000_000,
         )
+
+    def test_wallet_histories_are_filterable_newest_first_and_scoped_to_one_owner(self):
+        first = submit_recharge(self.owner, tx_id=self.txid)
+        self.observe_transfer()
+        confirm_recharge(first.pk, event_index=0, reviewed_by=self.admin, verified=True)
+        pending = submit_recharge(self.owner, tx_id="b1" * 32)
+        product = ShopProduct.objects.create(bot=self.bot, name="测试商品", currency="TRX", price_sun=100)
+        place_order(
+            self.owner, product_id=product.pk, quantity=1, expected_product_name=product.name,
+            expected_currency=product.currency, expected_price_sun=product.price_sun, request_id=uuid4(),
+        )
+
+        history = recharge_history(self.owner)
+        self.assertEqual(history.filter(status=ShopRechargeRequest.Status.PENDING).count(), 1)
+        self.assertEqual(list(history), [pending, first])
+        self.assertEqual(list(list_recharges(self.owner, offset=1, limit=1)), [first])
+        ledger = list_ledger_entries(self.owner)
+        self.assertEqual(ledger.filter(kind=ShopLedgerEntry.Kind.ORDER).count(), 1)
+        self.assertEqual(list(ledger.values_list("amount_sun", flat=True)), [-100, 1_000_000])
+
+        replacement = ShopOwner(self.bot.pk, 102, 201)
+        other_shop = ShopOwner(TelegramBot.objects.create(name="另一商城").pk, 101, 201)
+        for outsider in (self.other_owner, replacement, other_shop):
+            with self.subTest(owner=outsider):
+                self.assertFalse(recharge_history(outsider).exists())
+                self.assertFalse(list_ledger_entries(outsider).exists())
+        self.assertEqual(ShopAccount.objects.count(), 1)
+
+    def test_changed_address_refuses_new_claim_but_preserves_existing_claim(self):
+        original = get_receiving_address(self.owner)
+        self.assertEqual(original, self.address)
+        first = submit_recharge(self.owner, tx_id=self.txid, expected_address=original)
+        replacement = hex_to_address(SENDER_HEX)
+        ShopReceivingAddress.objects.filter(pk=self.receiving.pk).update(address=replacement)
+        self.assertEqual(get_receiving_address(self.owner), replacement)
+        with self.assertRaises(RechargeError) as error:
+            submit_recharge(self.owner, tx_id="b1" * 32, expected_address=original)
+        self.assertEqual(error.exception.code, "address_changed")
+        replay = submit_recharge(self.owner, tx_id=self.txid.upper(), expected_address=original)
+        self.assertEqual(replay.pk, first.pk)
+        self.assertEqual(replay.receiving_address, original)
+        self.assertEqual(recharge_history(self.owner).count(), 1)
+        fresh = submit_recharge(self.owner, tx_id="b1" * 32, expected_address=replacement)
+        self.assertEqual(fresh.receiving_address, replacement)
+
+    def test_unavailable_or_invalid_receiving_address_is_hidden_and_rolls_back_submission(self):
+        for enabled, address in ((False, self.address), (True, "T" * 34)):
+            with self.subTest(enabled=enabled):
+                ShopReceivingAddress.objects.filter(pk=self.receiving.pk).update(address=address, enabled=enabled)
+                self.assertIsNone(get_receiving_address(self.owner))
+                with self.assertRaises(RechargeError) as error:
+                    submit_recharge(self.owner, tx_id=self.txid, expected_address=self.address)
+                self.assertEqual(error.exception.code, "address_unavailable")
+                self.assertFalse(ShopAccount.objects.exists())
+                self.assertFalse(ShopRechargeRequest.objects.exists())
 
     @override_settings(TRON_REDIS_URL="redis://example.test/0")
     def test_scan_command_keeps_typed_incoming_receipts_without_address_subscription(self):
@@ -218,3 +278,38 @@ class ShopRechargeTests(TestCase):
         with self.assertRaisesRegex(RechargeError, "已结束审核"):
             confirm_recharge(request.pk, event_index=0, reviewed_by=self.admin, verified=True)
         self.assertFalse(ShopLedgerEntry.objects.exists())
+
+
+class RechargeAddressConcurrencyTests(TransactionTestCase):
+    def test_address_change_waits_until_claim_commits(self):
+        bot = TelegramBot.objects.create(name="换址测试", telegram_id=101)
+        user = TelegramUser.objects.create(telegram_id=201)
+        owner = ShopOwner(bot.pk, bot.telegram_id, user.telegram_id)
+        original, replacement = hex_to_address(RECIPIENT_HEX), hex_to_address(SENDER_HEX)
+        receiving = ShopReceivingAddress.objects.create(bot=bot, telegram_bot_id=101, address=original)
+
+        def replace_address():
+            try:
+                with connection.cursor() as cursor:
+                    if connection.vendor == "mysql":
+                        cursor.execute("SET SESSION innodb_lock_wait_timeout = 1")
+                    else:
+                        cursor.execute("PRAGMA busy_timeout = 100")
+                return ShopReceivingAddress.objects.filter(pk=receiving.pk).update(address=replacement)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                claim = submit_recharge(owner, tx_id="a0" * 32, expected_address=original)
+                # 申请未提交前，另一连接不能改写刚核对过的收款配置。
+                with self.assertRaises(OperationalError) as error:
+                    pool.submit(replace_address).result(timeout=5)
+                if connection.vendor == "mysql":
+                    self.assertEqual(error.exception.args[0], 1205)
+                else:
+                    self.assertIn("locked", str(error.exception))
+            self.assertEqual(pool.submit(replace_address).result(timeout=5), 1)
+        claim.refresh_from_db()
+        self.assertEqual(claim.receiving_address, original)
+        self.assertEqual(get_receiving_address(owner), replacement)

@@ -29,12 +29,12 @@ from build_fuwu_release import (
     validate_path,
 )
 
-BASELINE = "1.0.1"
+BASELINE = "1.0.2"
 INCOMPATIBLE = ("1.0.0", "0.8.1")
-CANDIDATE = "1.0.2"
-COMPATIBLE = "1.0.3"
-CORRUPT = "1.0.4"
-BROKEN = "1.0.5"
+CANDIDATE = "1.1.0"
+COMPATIBLE = "1.1.1"
+CORRUPT = "1.1.2"
+BROKEN = "1.1.3"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -397,7 +397,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
             releases.insert(0, compatible)
             publish_index(fixture, releases)
             run([*browser, CANDIDATE, COMPATIBLE, "switch"], timeout=240)
-            for target in INCOMPATIBLE:
+            for target in (BASELINE, *INCOMPATIBLE):
                 run([*browser, CANDIDATE, target, "incompatible"], timeout=240)
             publish_index(fixture, [corrupt, *releases])
             run([*browser, CANDIDATE, CORRUPT, "corrupt"], timeout=240)

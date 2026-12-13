@@ -146,6 +146,15 @@ it('只读只见总览、TRON 和日志，审核员另见商城审核入口', ()
   ]);
 });
 
+it('商城订单使用独立的交付权限，直接访问也沿用这项权限', () => {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  const menus = createAccessMenus(accessRoutes, router, ['commerce.orders']);
+  expect(menus.map((item) => item.path)).toEqual(['/admin/commerce/orders']);
+  expect(router.resolve('/admin/commerce/orders').meta.authority).toEqual([
+    'commerce.orders',
+  ]);
+});
+
 it('会话登录仅接收后台路由返回路径', () => {
   expect(loginDestination('/admin/telegram-buttons?bot=101')).toBe(
     '/admin/telegram-buttons?bot=101',

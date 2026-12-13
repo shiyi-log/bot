@@ -11,6 +11,26 @@ class ShopCurrency(models.TextChoices):
     USDT = "USDT", "USDT"
 
 
+class ShopRechargeDraft(models.Model):
+    """只保存一次私聊输入的来源和已展示的地址，提交或取消即删除。"""
+
+    bot = models.ForeignKey("botcore.TelegramBot", on_delete=models.CASCADE)
+    telegram_bot_id = models.PositiveBigIntegerField()
+    telegram_user_id = models.PositiveBigIntegerField()
+    # 入口被删除时仍需拦住本次输入，避免交易哈希退回客服转发。
+    button_id = models.PositiveBigIntegerField()
+    module = models.CharField(max_length=16)
+    receiving_address = ExactCharField(max_length=34)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bot", "telegram_bot_id", "telegram_user_id"], name="unique_shop_recharge_draft_owner",
+            ),
+        ]
+
+
 class ShopAccount(models.Model):
     bot = models.ForeignKey("botcore.TelegramBot", on_delete=models.PROTECT, related_name="shop_accounts")
     telegram_bot_id = models.PositiveBigIntegerField()

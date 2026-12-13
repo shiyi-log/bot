@@ -11,6 +11,8 @@ from uuid import UUID
 from django.db.models import F, QuerySet
 from django.utils import timezone
 
+from botcore.bot.recharge_drafts import recharge_drafts
+from botcore.bot.recharge_input import recharge_input_reply
 from botcore.bot.support_config import support_admin_ids
 from botcore.bot.transport import is_valid_update_id
 from botcore.bot.tron_subscription_menu import subscription_message_replies
@@ -116,6 +118,7 @@ def support_callback_replies(
         return _reply(admin_chat_id, REPLY_LINK_UNAVAILABLE)
 
     _subscription_drafts(bot.pk, telegram_bot_id, admin_chat_id).delete()
+    recharge_drafts(bot.pk, telegram_bot_id, admin_chat_id).delete()
     SupportReplyDraft.objects.update_or_create(
         bot=bot, telegram_bot_id=telegram_bot_id, admin_chat_id=admin_chat_id,
         defaults={"link": link, "expires_at": min(link.expires_at, timezone.now() + REPLY_DRAFT_DURATION)},
@@ -261,17 +264,23 @@ def private_message_replies(
 
     raw_text = message.message.get("text")
     text = raw_text.strip() if isinstance(raw_text, str) else ""
+    drafts = recharge_drafts(bot.pk, telegram_bot_id, chat_id)
     if text.startswith("/"):
+        recharge_cancelled = 0
         cancelled = False
         if message.command in {"/start", "/cancel"}:
+            recharge_cancelled, _ = drafts.delete()
             deleted, _ = SupportReplyDraft.objects.filter(
                 bot=bot, telegram_bot_id=telegram_bot_id, admin_chat_id=chat_id,
             ).delete()
             cancelled = bool(deleted and message.command == "/cancel")
         replies = subscription_message_replies(message, bot, telegram_bot_id, user)
+        if message.command == "/cancel" and recharge_cancelled:
+            return _reply(chat_id, "已取消充值凭证输入。已提交的申请不受影响。")
         return _reply(chat_id, "已取消客服回复。") if replies is None and cancelled else replies
 
     if not TelegramBot.objects.filter(pk=bot.pk, enabled=True).exists():
+        drafts.delete()
         return subscription_message_replies(message, bot, telegram_bot_id, user)
 
     source_message_id = message.message.get("message_id")
@@ -287,4 +296,7 @@ def private_message_replies(
     replies = subscription_message_replies(message, bot, telegram_bot_id, user)
     if replies is None and support.content_type == "text":
         replies = keyboard_button_replies(message, bot, telegram_bot_id)
-    return replies if replies is not None else _fallback_reply(message, support, text, admins)
+    if replies is not None:
+        return replies
+    recharge = recharge_input_reply(message, bot.pk, telegram_bot_id)
+    return [recharge] if recharge is not None else _fallback_reply(message, support, text, admins)

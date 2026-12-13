@@ -9,6 +9,8 @@ from django.utils import timezone
 
 from botcore.bot.transport import TelegramTransport
 from botcore.bot.updates import handle_update
+from botcore.commerce.models import ShopRechargeDraft
+from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.models import (
     BotSupportSettings,
     PrivateSupportTask,
@@ -180,6 +182,23 @@ class PrivateSupportRoutingTests(TestCase):
         self.assertFalse(PrivateSupportTask.objects.exists())
         self.process(self.message(self.ADDRESS))
         self.assertEqual(PrivateSupportTask.objects.get().kind, PrivateSupportTask.Kind.LOOKUP)
+
+    def test_support_quote_wins_and_reply_button_replaces_recharge_input(self):
+        link = self.support_link()
+        button = self.bot.buttons.create(module="recharge", text="充值")
+        ShopReceivingAddress.objects.create(bot=self.bot, telegram_bot_id=self.bot.telegram_id, address=self.ADDRESS)
+        self.process(self.callback(f"w:r:{button.pk}:add:{self.ADDRESS}"))
+        self.assertTrue(ShopRechargeDraft.objects.exists())
+        self.process(self.message("ab" * 32, user_id=self.ADMIN, reply_to_message={"message_id": link.admin_message_id}))
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+        reply = PrivateSupportTask.objects.get(kind=PrivateSupportTask.Kind.REPLY)
+        self.assertEqual(reply.chat_id, self.USER)
+        self.process(self.callback(f"support:reply:{link.forward_task.reference.hex}"))
+        self.assertFalse(ShopRechargeDraft.objects.exists())
+        self.assertTrue(SupportReplyDraft.objects.exists())
+        self.process(self.callback(f"w:r:{button.pk}:add:{self.ADDRESS}"))
+        self.assertFalse(SupportReplyDraft.objects.exists())
+        self.assertTrue(ShopRechargeDraft.objects.exists())
 
     def test_admin_button_checks_link_and_direct_quote_takes_precedence(self):
         draft_link = self.support_link()

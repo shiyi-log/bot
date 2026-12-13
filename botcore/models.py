@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
-from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
+from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct, ShopRechargeDraft
 from botcore.commerce.quotes import ShopQuote
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.crypto import decrypt_text, encrypt_text
@@ -381,6 +381,9 @@ class TelegramBotButton(models.Model):
     class Module(models.TextChoices):
         TRON_MONITOR = "tron_monitor", "TRON 地址监控"
         PROFILE = "profile", "个人中心"
+        RECHARGE = "recharge", "充值"
+        BALANCE = "balance", "余额明细"
+        ORDERS = "orders", "我的订单"
         SHOP = "shop", "商城"
         WELCOME = "welcome", "欢迎消息"
         CLONE = "clone", "机器人克隆"

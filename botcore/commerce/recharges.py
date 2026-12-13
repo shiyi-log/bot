@@ -32,6 +32,10 @@ MAX_PENDING_RECHARGES = 10
 class RechargeError(ValueError):
     """可向用户或审核人员显示的充值错误。"""
 
+    def __init__(self, message: str, *, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 @dataclass(frozen=True)
 class ObservedRechargeReceipt:
@@ -132,23 +136,31 @@ class ShopRechargeRequest(models.Model):
         ]
 
 
-def list_recharges(owner: "ShopOwner", *, limit: int = 10, offset: int = 0):
-    """读取当前私聊用户的充值记录。"""
-    return ShopRechargeRequest.objects.filter(
-        account__bot_id=owner.bot_id,
-        account__telegram_bot_id=owner.telegram_bot_id,
-        account__user__telegram_id=owner.telegram_user_id,
-    )[offset:offset + limit]
+def recharge_history(owner: "ShopOwner") -> models.QuerySet[ShopRechargeRequest]:
+    """按提交顺序倒序读取本人的全部充值申请，保留旧地址的历史记录。"""
+    return ShopRechargeRequest.objects.filter(**owner.related_account_scope).order_by("-pk")
 
 
-def get_receiving_address(owner: "ShopOwner") -> str | None:
+def list_recharges(
+    owner: "ShopOwner", *, limit: int = 10, offset: int = 0,
+) -> models.QuerySet[ShopRechargeRequest]:
+    return recharge_history(owner)[offset:offset + limit]
+
+
+def get_receiving_address(owner: "ShopOwner", *, lock: bool = False) -> str | None:
     """返回此机器人身份当前开放的收款地址。"""
-    return ShopReceivingAddress.objects.filter(
+    addresses = ShopReceivingAddress.objects.filter(
         bot_id=owner.bot_id, telegram_bot_id=owner.telegram_bot_id, enabled=True,
-    ).values_list("address", flat=True).first()
+    )
+    if lock:
+        addresses = addresses.select_for_update()
+    address = addresses.values_list("address", flat=True).first()
+    return address if address is not None and is_valid_tron_address(address) else None
 
 
-def submit_recharge(owner: "ShopOwner", *, tx_id: str) -> ShopRechargeRequest:
+def submit_recharge(
+    owner: "ShopOwner", *, tx_id: str, expected_address: str | None = None,
+) -> ShopRechargeRequest:
     from botcore.commerce.services import get_shop_account
 
     tx_id = normalized_tx_id(tx_id.strip()) if isinstance(tx_id, str) else None
@@ -159,9 +171,12 @@ def submit_recharge(owner: "ShopOwner", *, tx_id: str) -> ShopRechargeRequest:
         existing = account.recharges.filter(tx_id=tx_id).first()
         if existing is not None:
             return existing
-        receiving_address = get_receiving_address(owner)
+        # 旧申请沿用提交时的地址，新申请锁定收款配置，避免核对后、登记前被换址。
+        receiving_address = get_receiving_address(owner, lock=True)
         if receiving_address is None:
-            raise RechargeError("当前机器人尚未开放充值审核，请联系管理员。")
+            raise RechargeError("当前机器人尚未开放充值审核，请联系管理员。", code="address_unavailable")
+        if expected_address is not None and expected_address != receiving_address:
+            raise RechargeError("收款地址已变更，请重新核对。已转账请联系管理员。", code="address_changed")
         if account.recharges.filter(status=ShopRechargeRequest.Status.PENDING).count() >= MAX_PENDING_RECHARGES:
             raise RechargeError("待审核申请已达上限，请等现有申请处理完成。")
         return account.recharges.create(tx_id=tx_id, receiving_address=receiving_address)

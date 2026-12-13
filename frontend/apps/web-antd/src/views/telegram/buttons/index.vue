@@ -76,8 +76,20 @@ const buttonModules: Record<
     label: '地址监控',
   },
   profile: {
-    hint: '在 Telegram 私聊显示用户身份、当前机器人、本人监听地址数、商城余额和订单数。',
+    hint: '在私聊查看个人资料、本人监听地址数、商城余额和订单数，打开我的钱包、充值、余额明细或我的订单。',
     label: '个人中心',
+  },
+  recharge: {
+    hint: '请先为此机器人启用收款地址。用户可在私聊提交交易哈希，人工审核通过后入账。',
+    label: '充值',
+  },
+  balance: {
+    hint: '在私聊查看本人的 TRX 和 USDT 储值余额、充值入账和订单扣款明细。',
+    label: '余额明细',
+  },
+  orders: {
+    hint: '在私聊查看本人的订单、商品、实付金额和交付状态。',
+    label: '我的订单',
   },
   shop: {
     hint: '在 Telegram 私聊浏览商品、查看储值、下单与查询订单。',
@@ -405,9 +417,8 @@ async function saveButton() {
         : createTelegramBotButtonApi(payload));
     }
     if (scopeRequest !== routeRequest) return;
-    message.success(
-      textOnly ? '按钮文案已更新' : (original ? '按钮已更新' : '按钮已创建'),
-    );
+    const saved = original ? '按钮已更新' : '按钮已创建';
+    message.success(textOnly ? '按钮文案已更新' : saved);
     modalOpen.value = false;
     if (original || selectedBot.value?.value === target.value) await loadData();
   } catch (error) {

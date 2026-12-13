@@ -47,6 +47,10 @@ class ShopOwner:
             "user__telegram_id": self.telegram_user_id,
         }
 
+    @property
+    def related_account_scope(self) -> dict[str, int]:
+        return {f"account__{field}": value for field, value in self.account_scope.items()}
+
 
 @dataclass(frozen=True)
 class ShopSummary:
@@ -69,7 +73,12 @@ def shop_summary(owner: ShopOwner) -> ShopSummary:
 
 
 def list_orders(owner: ShopOwner) -> QuerySet[ShopOrder]:
-    return ShopOrder.objects.filter(**{f"account__{field}": value for field, value in owner.account_scope.items()})
+    return ShopOrder.objects.filter(**owner.related_account_scope)
+
+
+def list_ledger_entries(owner: ShopOwner) -> QuerySet[ShopLedgerEntry]:
+    """按入账顺序倒序读取本人流水，保留充值和订单扣款。"""
+    return ShopLedgerEntry.objects.filter(**owner.related_account_scope).order_by("-pk")
 
 
 def get_order(owner: ShopOwner, public_id: UUID) -> ShopOrder | None:
@@ -201,7 +210,9 @@ def place_order(
 @transaction.atomic
 def mark_order_delivered(*, bot_id: int, public_id: UUID) -> ShopOrder:
     """后台确认交付，同一记录保留首次交付时间。"""
-    orders = ShopOrder.objects.filter(account__bot_id=bot_id, public_id=public_id)
+    # 只更新订单表，避免 MySQL 将跨表更新拆成两次查询后覆盖首次交付时间。
+    accounts = ShopAccount.objects.filter(bot_id=bot_id).values("pk")
+    orders = ShopOrder.objects.filter(account_id__in=accounts, public_id=public_id)
     orders.filter(status=ShopOrder.Status.PAID).update(status=ShopOrder.Status.DELIVERED, delivered_at=timezone.now())
     order = orders.first()
     if order is None:

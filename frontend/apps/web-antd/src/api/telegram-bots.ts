@@ -56,8 +56,11 @@ export interface TelegramBotPayload {
 
 export type TelegramBotButtonModule =
   | ''
+  | 'balance'
   | 'clone'
+  | 'orders'
   | 'profile'
+  | 'recharge'
   | 'shop'
   | 'tron_monitor'
   | 'welcome';

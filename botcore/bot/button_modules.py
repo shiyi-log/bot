@@ -14,7 +14,10 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 
 from botcore.bot.admin_operations import clone_bot
 from botcore.bot.commerce_menu import ShopCallback, parse_shop_callback, shop_menu_reply
+from botcore.bot.commerce_navigation import MISSING_IDENTITY
+from botcore.bot.order_menu import OrderCallback, order_key, order_menu_reply, parse_order_callback
 from botcore.bot.profile import profile_text
+from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
 from botcore.bot.tron_subscription_menu import (
     RESOURCE_SCOPE,
@@ -22,8 +25,10 @@ from botcore.bot.tron_subscription_menu import (
     parse_subscription_callback,
     subscription_callback_replies,
 )
+from botcore.bot.wallet_menu import WalletCallback, parse_wallet_callback, wallet_key, wallet_menu_reply
+from botcore.commerce.services import ShopOwner
 from botcore.middleware.welcome import build_reply_markup, render_welcome
-from botcore.models import TelegramBot, TelegramBotButton, TelegramModuleClone, TronAddress, TronSubscription
+from botcore.models import TelegramBot, TelegramBotButton, TelegramModuleClone, TelegramUser, TronAddress, TronSubscription
 from botcore.tron.addresses import is_valid_tron_address
 
 if TYPE_CHECKING:
@@ -32,7 +37,7 @@ if TYPE_CHECKING:
 
 CLONE_SIGNATURE_LENGTH = 22
 MODULE_CALLBACK_PATTERN = re.compile(
-    r"module:([1-9][0-9]{0,18}):(tron_monitor|profile|shop|welcome|clone)"
+    r"module:([1-9][0-9]{0,18}):(tron_monitor|profile|recharge|balance|orders|shop|welcome|clone)"
     rf"(?::(?:confirm:([0-9a-f]{{{CLONE_SIGNATURE_LENGTH}}})|([a-z][a-z0-9_]{{0,15}})))?",
 )
 MONITOR_PROMPT = "发送 /monitor TRON地址，查询这个地址已保存的监控快照。"
@@ -60,6 +65,7 @@ class ButtonCallback:
     monitor_action: str | None
     subscription_action: SubscriptionCallback | None = None
     shop_action: ShopCallback | None = None
+    account_action: WalletCallback | OrderCallback | None = None
 
     @property
     def chat_id(self) -> int:
@@ -101,6 +107,12 @@ def parse_button_callback(update: dict[str, Any]) -> ButtonCallback | None:
             return ButtonCallback(
                 callback_id, sender, chat, shop_action.button_id, TelegramBotButton.Module.SHOP,
                 None, None, shop_action=shop_action,
+            )
+        account_action = parse_wallet_callback(data) or parse_order_callback(data)
+        if account_action is not None:
+            return ButtonCallback(
+                callback_id, sender, chat, account_action.button_id, account_action.module,
+                None, None, account_action=account_action,
             )
         return None
     identifier, module, confirmation, monitor_action = match.groups()
@@ -172,7 +184,10 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
         pk=callback.button_id, bot_id=bot.pk, bot__enabled=True, module=callback.module, enabled=True,
     ).first()
     # 显示开关只影响菜单入口，已经开始的模块交互仍可继续。
-    menu_entry = not (callback.confirmation or callback.monitor_action or callback.subscription_action or callback.shop_action)
+    menu_entry = not (
+        callback.confirmation or callback.monitor_action or callback.subscription_action
+        or callback.shop_action or callback.account_action
+    )
     if button is None or (
         menu_entry and (button.placement != TelegramBotButton.Placement.INLINE or not button.bot.inline_buttons_visible)
     ):
@@ -206,6 +221,13 @@ def _module_action_replies(
     source = button.bot
     chat_id = chat["id"]
     private_chat = chat["type"] == "private" and chat_id == sender["id"]
+    account_action = callback.account_action if callback else None
+    identified = is_valid_update_id(telegram_bot_id)
+    if private_chat and identified:
+        # 返回菜单或切换功能即退出充值输入，和消息处理、其他草稿按同一用户串行。
+        if callback:
+            TelegramUser.objects.select_for_update().filter(telegram_id=chat_id).exists()
+        recharge_drafts(source.pk, telegram_bot_id, chat_id).delete()
     if button.module == TelegramBotButton.Module.WELCOME:
         if not source.welcome_enabled:
             return _reply(chat_id, "欢迎消息已停用。")
@@ -216,8 +238,23 @@ def _module_action_replies(
         return _reply(chat_id, "请在机器人私聊中使用此功能。")
     if button.module == TelegramBotButton.Module.TRON_MONITOR:
         return _monitor_menu_replies(button, telegram_bot_id, chat_id, callback)
+    if account_action and account_action.action == "back":
+        account_action = None
+    if account_action or button.module in {
+        TelegramBotButton.Module.RECHARGE, TelegramBotButton.Module.BALANCE, TelegramBotButton.Module.ORDERS,
+    }:
+        if not identified:
+            return _reply(chat_id, MISSING_IDENTITY)
+        owner = ShopOwner(source.pk, telegram_bot_id, chat_id)
+        if isinstance(account_action, OrderCallback) or button.module == TelegramBotButton.Module.ORDERS:
+            return [order_menu_reply(owner, button, account_action)]
+        return [wallet_menu_reply(owner, button, account_action)]
     if button.module == TelegramBotButton.Module.PROFILE:
-        return _reply(chat_id, profile_text(source, telegram_bot_id, sender))
+        markup = {"inline_keyboard": [
+            [wallet_key(button, "我的钱包", "home"), wallet_key(button, "充值", "deposit")],
+            [wallet_key(button, "余额明细", "ledger", 1), order_key(button)],
+        ]} if identified else None
+        return _reply(chat_id, profile_text(source, telegram_bot_id, sender), markup)
     if button.module == TelegramBotButton.Module.SHOP:
         return [shop_menu_reply(button, telegram_bot_id, chat_id, callback.shop_action if callback else None)]
     if button.module != TelegramBotButton.Module.CLONE or not source.clone_enabled:
