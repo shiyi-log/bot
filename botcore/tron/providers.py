@@ -8,6 +8,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC
 from email.utils import parsedate_to_datetime
@@ -388,6 +389,45 @@ class TronGridProvider:
         return TronAddressDetails(
             account, resources, balance_rows[0] if balance_rows else {}, token_transfers, native_transactions,
         )
+
+    def iter_prior_transactions(
+        self, address: str, before_ms: int, *, deadline: float,
+    ) -> Iterator[dict[str, Any]]:
+        """按区块时间倒序读取指定时刻之前的发起交易，最多三页，共用一次查询时限。"""
+        if type(before_ms) is not int or before_ms <= 0:
+            raise ValueError("无效的 TRON 历史交易查询时间。")
+        # 零确认扫块时，较早区块中的交易可能尚未固化，交由调用方核对区块与执行结果。
+        limit = 100
+        latest = before_ms - 1
+        params = {
+            "limit": str(limit), "only_from": "true", "order_by": "block_timestamp,desc",
+            "max_timestamp": str(latest),
+        }
+        seen: set[str] = set()
+        for _ in range(3):
+            payload = self._get(f"/v1/accounts/{address}/transactions", params, deadline=deadline)
+            rows = _address_lookup_rows(payload, limit + 1)
+            if not rows:
+                return
+            if len(rows) > limit:
+                raise ValueError("TRON 历史交易页超出请求上限。")
+            # 先校验整页，避免遇到第一个匹配项便返回时漏掉同页更晚的记录。
+            for row in rows:
+                timestamp = snapshot_integer(row.get("block_timestamp"))
+                if not 0 < timestamp <= latest:
+                    raise ValueError("无效的 TRON 历史交易时间或顺序。")
+                latest = timestamp
+            meta = payload.get("meta", {})
+            if not isinstance(meta, dict):
+                raise ValueError("无效的 TRON 历史交易分页信息。")
+            cursor = meta.get("fingerprint")
+            if cursor is not None and (not isinstance(cursor, str) or not cursor.strip() or cursor in seen):
+                raise ValueError("无效或重复的 TRON 历史交易游标。")
+            yield from rows
+            if cursor is None:
+                return
+            seen.add(cursor)
+            params = {**params, "fingerprint": cursor}
 
     def get_latest_block_number(self) -> int:
         return _block_number(self._post("/wallet/getnowblock", {}))

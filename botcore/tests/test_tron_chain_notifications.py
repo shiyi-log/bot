@@ -1,6 +1,6 @@
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.test import TestCase
 
@@ -101,6 +101,77 @@ class TronChainNotificationTests(TestCase):
             with self.subTest(field=field):
                 self.assertIsNone(authorization_title({**state, field: "invalid"}, self.address.address))
         self.assertIsNone(authorization_title(state, hex_to_address(RECIPIENT)))
+
+    def history_row(self, amount, height=90, *, contract=TOKEN, status="SUCCESS"):
+        return {
+            **transaction(trigger(call("095ea7b3", amount), contract), status=status, tx_id=f"{height:02x}" * 32),
+            "blockNumber": height,
+            "block_timestamp": int(self.observed_at.timestamp() * 1000) - (100 - height) * 3000,
+        }
+
+    def revoke_block(self, *rows):
+        block = FakeTransferBlockProvider(
+            transaction(trigger(call("095ea7b3", 0)), tx_id="ab" * 32), self.observed_at,
+        )
+        block.iter_prior_transactions = Mock(return_value=rows)
+        return block
+
+    def test_revocation_freezes_last_successful_approval_for_all_subscribers(self):
+        self.subscribe(1, resource_started_at=self.started_at)
+        self.subscribe(2, resource_started_at=self.started_at)
+        other_owner = self.history_row(3, 99)
+        other_owner["raw_data"]["contract"][0]["parameter"]["value"]["owner_address"] = RECIPIENT
+        other_spender = self.history_row(4, 98)
+        other_spender["raw_data"]["contract"][0]["parameter"]["value"]["data"] = (
+            "095ea7b3" + "0" * 24 + TOKEN[2:] + f"{4:064x}"
+        )
+        block = self.revoke_block(
+            other_owner, other_spender, self.history_row(5, 97, contract=OWNER),
+            self.history_row(6, 96, status="REVERT"), self.history_row(111_000_000), self.history_row(9, 82),
+        )
+        result = scan_blocks(block, store=self.store)
+        self.assertEqual((result["alerts"], result["notifications"]), (1, 2))
+        block.iter_prior_transactions.assert_called_once()
+        self.assertEqual(block.iter_prior_transactions.call_args.args, (
+            self.address.address, int(self.observed_at.timestamp() * 1000),
+        ))
+        alert, = self.store.records("alerts")
+        self.assertEqual(alert["current_value"]["amount_raw"], "0")
+        self.assertEqual(alert["previous_value"], {**alert["current_value"], "amount_raw": "111000000"})
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 100, "last_scanned_block": 99}))
+        block.iter_prior_transactions.return_value = [self.history_row(7)]
+        self.assertEqual(scan_blocks(block, store=self.store)["notifications"], 0)
+        self.assertEqual(self.store.records("alerts"), [alert])
+
+    def test_history_failure_or_ambiguous_order_cannot_replace_an_unknown_amount(self):
+        self.subscribe(1, resource_started_at=self.started_at)
+        older = self.history_row(111, 85)
+        for rows in (
+            [], [self.history_row(0), older], [self.history_row(1), self.history_row(2), older],
+            [self.history_row(1, 100), older], [{**self.history_row(1), "ret": []}, older],
+            [{**self.history_row(1), "txID": "ab" * 32}, older], TimeoutError(), ValueError(),
+        ):
+            with self.subTest(history=rows):
+                block = self.revoke_block()
+                if isinstance(rows, list):
+                    block.iter_prior_transactions.return_value = rows
+                else:
+                    block.iter_prior_transactions.side_effect = rows
+                store = MemoryTronStore()
+                self.assertEqual(scan_blocks(block, store=store)["notifications"], 1)
+                self.assertEqual(store.records("alerts")[0]["previous_value"], {})
+                self.assertEqual(store.get("cursor", "mainnet")["next_block"], 101)
+
+    def test_no_history_request_without_an_eligible_revocation(self):
+        self.subscribe(1, transfer_started_at=self.started_at)
+        self.subscribe(2, resource_started_at=self.observed_at)
+        block = self.revoke_block()
+        self.assertEqual(scan_blocks(block, store=self.store)["notifications"], 0)
+        block.iter_prior_transactions.assert_not_called()
+        self.subscribe(3, resource_started_at=self.started_at)
+        block.block["transactions"].insert(0, transaction(trigger(call("095ea7b3", 10)), tx_id="cd" * 32))
+        self.assertEqual(scan_blocks(block, store=MemoryTronStore())["notifications"], 2)
+        block.iter_prior_transactions.assert_not_called()
 
     def test_invalid_permissions_do_not_replace_the_last_valid_state_or_generate_notifications(self):
         self.subscribe(1, resource_started_at=self.started_at)

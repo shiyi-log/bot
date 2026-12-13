@@ -11,13 +11,12 @@ from django.utils import timezone
 from botcore.commerce.chain_receipts import SHOP_USDT_CONTRACTS, match_shop_receipts
 from botcore.models import TronAddress, TronAlert, TronSubscription, TronTransferEvent
 from botcore.tron.addresses import is_valid_tron_address
+from botcore.tron.approval_history import parse_approval, resolve_revocations
 from botcore.tron.block_transfers import (
-    APPROVE_METHOD_ID,
     iter_successful_contracts,
     parse_hex_address,
     parse_transfer_contract,
     parse_trc10_transfer,
-    parse_trc20_call,
 )
 from botcore.tron.normalization import normalize_permission_state, snapshot_integer
 from botcore.tron.notification_events import (
@@ -87,18 +86,10 @@ def parse_block_alerts(block: dict[str, Any], block_number: int) -> list[dict[st
             if state["to_address"] != owner_address:
                 addresses.append(state["to_address"])
         elif contract_type == "TriggerSmartContract":
-            contract_address = parse_hex_address(value.get("contract_address"))
-            call = parse_trc20_call(value.get("data"), APPROVE_METHOD_ID)
-            if call is None or not contract_address:
+            state = parse_approval(owner_address, value)
+            if state is None:
                 continue
-            spender_address, amount = call
             alert_type = TronAlert.Type.AUTHORIZATION_CHANGED
-            state = {
-                "contract_address": contract_address,
-                "owner_address": owner_address,
-                "spender_address": spender_address,
-                "amount_raw": str(amount),
-            }
         else:
             alert_type = TronAlert.Type.PERMISSION_CHANGED
             state = _permission_update_state(value)
@@ -230,6 +221,7 @@ def scan_blocks(
                 {address.pk for value, address in monitored.items() if value in transfer_addresses},
                 {address.pk for value, address in monitored.items() if value in resource_addresses},
             )
+            resolve_revocations(provider, alerts, subscriptions)
             shop_receipts = match_shop_receipts(events)
 
             def commit(txn: TronRedisTransaction):
@@ -334,7 +326,7 @@ def _write_scanned_block(
         if any(txn.get("alert_index", key) is not None for key in keys):
             continue
         permission_changed = alert["alert_type"] == TronAlert.Type.PERMISSION_CHANGED
-        previous = {}
+        previous = alert.get("previous_value", {})
         if permission_changed:
             saved = txn.get("permissions", address.pk)
             previous = address.permission_snapshot

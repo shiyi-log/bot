@@ -10,6 +10,7 @@ from botcore.commerce.services import format_sun
 from botcore.models import TronAlert, TronNotification, TronSubscription
 from botcore.tron.address_lookup import TRONSCAN_URL, telegram_text_length
 from botcore.tron.addresses import is_valid_tron_address
+from botcore.tron.approval_history import approval_key
 from botcore.tron.notification_events import (
     RESOURCE_METRICS,
     authorization_title,
@@ -141,21 +142,31 @@ def _sample(record: _Record, subscription: TronSubscription, alert: _Record) -> 
     else:
         title = "能量与带宽 变化"
     message = _Notice(title)
-    has_energy = "energy_available" in fields
-    message.address("监听地址", subscription.address.address, blank_line=has_energy)
-    if has_energy:
-        before, after = changes["energy_available"]
-        message.append(f"\n\n⚡变动能量：{after - before:+d}")
-        message.append(f"\n\n⚡可用能量：{after}")
-    if "bandwidth_available" in fields:
-        before, after = changes["bandwidth_available"]
-        message.append(f"\n\n🌐可用带宽：{before} → {after}（{after - before:+d}）")
-    if has_energy:
-        message.append(f"\n\n⏰变化时间：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
-    else:
-        message.append(f"\n\n⏰上次采样：{timezone.localtime(previous):%Y-%m-%d %H:%M:%S}")
-        message.append(f"\n⏰本次采样：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
+    message.address("监听地址", subscription.address.address, blank_line=True)
+    for field in fields:
+        before, after = changes[field]
+        metric = RESOURCE_METRICS[field][0]
+        icon = "⚡" if field == "energy_available" else "🌐"
+        message.append(f"\n\n{icon}变动{metric}：{after - before:+d}")
+        message.append(f"\n\n{icon}可用{metric}：{after}")
+    message.append(f"\n\n⏰变化时间：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
     return message.with_button("查询地址详情", f"address/{subscription.address.address}")
+
+
+def _approval_amount(state: _Record, previous: object) -> str:
+    prefix = ""
+    if state["amount_raw"] == "0":
+        if (
+            not isinstance(previous, dict) or not authorization_title(previous, state["owner_address"])
+            or previous["amount_raw"] == "0" or approval_key(previous) != approval_key(state)
+        ):
+            return "授权额度：原额度未知"
+        state = previous
+        prefix = "- "
+    # 仅主网 USDT 有已知精度，其他合约保留原始整数。
+    if state["contract_address"] == DEFAULT_USDT_CONTRACT:
+        return f"授权额度：{prefix}{_amount(int(state['amount_raw']), 'USDT')}"
+    return f"授权额度（原始单位）：{prefix}{state['amount_raw']}"
 
 
 def _alert(record: _Record, subscription: TronSubscription, alert: _Record) -> _Message | None:
@@ -193,14 +204,11 @@ def _alert(record: _Record, subscription: TronSubscription, alert: _Record) -> _
         if title is None:
             return None
         message = _Notice(title.removesuffix("提醒"))
-        message.address("监听地址", address)
-        message.address("合约地址", state["contract_address"])
-        message.address("被授权地址", state["spender_address"])
-        # 仅主网 USDT 有已知精度，其他合约保留原始整数。
-        if state["contract_address"] == DEFAULT_USDT_CONTRACT:
-            message.append(f"\n\n💵授权额度：{_amount(int(state['amount_raw']), 'USDT')}")
-        else:
-            message.append(f"\n\n💵授权额度（原始单位）：{state['amount_raw']}")
+        revoked = state["amount_raw"] == "0"
+        message.address("监听地址", address, blank_line=revoked)
+        message.address("合约地址", state["contract_address"], blank_line=revoked)
+        message.address("被授权地址", state["spender_address"], blank_line=revoked)
+        message.append(f"\n\n💵{_approval_amount(state, alert.get('previous_value'))}")
     elif kind == TronAlert.Type.TRC10_TRANSFER:
         direction = trc10_direction(state, address)
         if direction is None:
