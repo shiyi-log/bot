@@ -35,6 +35,17 @@ class RollbackMigrationTests(TestCase):
 
 
 class SmokeScenarioTests(SimpleTestCase):
+    def test_candidate_must_match_the_committed_version(self):
+        with (
+            patch.object(docker_smoke.subprocess, "check_output", side_effect=[
+                "a" * 40, '[project]\nversion = "1.0.1"',
+            ]),
+            patch.object(docker_smoke, "candidate_release") as synthetic,
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 1.0.2 不一致"),
+        ):
+            docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
+        synthetic.assert_not_called()
+
     def test_browser_round_trip_stays_on_the_new_schema(self):
         versions = []
 
@@ -71,10 +82,10 @@ class SmokeScenarioTests(SimpleTestCase):
             docker_smoke.smoke(2002, Path("dist"), "")
 
         self.assertEqual(versions, [
-            ("1.0.0", "1.0.1", "upgrade"),
-            ("1.0.1", "1.0.2", "switch"),
-            ("1.0.1", "1.0.0", "incompatible"),
-            ("1.0.1", "0.8.1", "incompatible"),
-            ("1.0.1", "1.0.3", "corrupt"),
-            ("1.0.1", "1.0.4", "migration"),
+            ("1.0.1", "1.0.2", "upgrade"),
+            ("1.0.2", "1.0.3", "switch"),
+            ("1.0.2", "1.0.0", "incompatible"),
+            ("1.0.2", "0.8.1", "incompatible"),
+            ("1.0.2", "1.0.4", "corrupt"),
+            ("1.0.2", "1.0.5", "migration"),
         ])
