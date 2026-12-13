@@ -197,6 +197,8 @@ class BotPolling:
             for bot in sorted(enabled_bots(bot_ids), key=lambda item: item.cloned_from_id is not None):
                 token = bot.resolve_token()
                 if not token:
+                    if self.warnings.permits("credential_unavailable", bot.id):
+                        self._event("WARNING", "bot.credential_unavailable", "没有可用令牌，已跳过。", bot_id=bot.id)
                     continue
                 telegram_id = telegram_bot_id_from_token(token)
                 if telegram_id in claimed_ids or (bot.cloned_from_id and not telegram_id):

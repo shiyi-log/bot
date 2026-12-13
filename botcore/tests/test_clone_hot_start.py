@@ -160,6 +160,29 @@ class CloneSupervisorTests(TransactionTestCase):
         self.assertFalse(source.release_timed_out or clone.release_timed_out or resumed.release_timed_out)
 
     @patch("botcore.bot.polling.threading.Thread")
+    @patch.dict(os.environ, {"HOT_CLONE_TEST_TOKEN": " "})
+    def test_missing_clone_token_warns_once_and_recovers_on_refresh(self, thread):
+        clone = TelegramBot.objects.create(
+            name="副本", enabled=True, cloned_from=self.source, token_env_var="HOT_CLONE_TEST_TOKEN",
+        )
+        pollers = {}
+        thread.return_value.is_alive.return_value = True
+        for _ in range(2):
+            self.supervisor._reconcile_pollers(pollers, None, timeout=1)
+        self.assertEqual(list(pollers), [self.source.pk])
+        warnings = [event for event in self.events.call_args_list if event.args[0] == "WARNING"]
+        self.assertEqual(warnings, [
+            call("WARNING", "bot.credential_unavailable", "没有可用令牌，已跳过。", bot_id=clone.pk),
+        ])
+
+        os.environ["HOT_CLONE_TEST_TOKEN"] = "202:fake-restored"
+        self.supervisor._reconcile_pollers(pollers, None, timeout=1)
+        self.assertEqual(list(pollers), [self.source.pk, clone.pk])
+        self.assertEqual(thread.call_count, 2)
+        self.assertNotIn("HOT_CLONE_TEST_TOKEN", str(self.events.call_args_list))
+        self.assertNotIn("fake-", str(self.events.call_args_list))
+
+    @patch("botcore.bot.polling.threading.Thread")
     @patch.dict(os.environ, {"HOT_CLONE_TEST_TOKEN": "101:fake-new"})
     def test_worker_identity_reserved_until_previous_request_finishes(self, thread):
         clone = TelegramBot.objects.create(
