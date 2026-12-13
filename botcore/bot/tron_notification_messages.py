@@ -30,16 +30,21 @@ _DIRECTIONS = {"收入": ("🟢", "+"), "支出": ("🔴", "-"), "自转账": ("
 class _Notice:
     """分段记录 UTF-16 偏移，备注和链上数据始终按纯文本处理。"""
 
-    def __init__(self, title: str, subscription: TronSubscription) -> None:
-        self.address = subscription.address
+    def __init__(self, address: TronAddress) -> None:
+        self.address = address
         self.parts: list[str] = []
         self.entities: list[_Record] = []
         self.options: dict[str, Any] = {"entities": self.entities}
         self.offset = 0
-        self.append(title, "bold")
-        self.append("\n")
-        self.field("地址备注", " ".join(subscription.remark.split()) or "未设置")
-        self.append("\n")
+
+    @classmethod
+    def for_alert(cls, title: str, subscription: TronSubscription) -> "_Notice":
+        message = cls(subscription.address)
+        message.append(title, "bold")
+        message.append("\n")
+        message.field("地址备注", " ".join(subscription.remark.split()) or "未设置")
+        message.append("\n")
+        return message
 
     def append(self, text: str, style: str = "") -> None:
         length = telegram_text_length(text)
@@ -63,16 +68,16 @@ class _Notice:
             self.field("USDT余额", "暂无快照")
             self.field("TRX余额", "暂无快照")
 
-    def details(self, tx_id: str | None = None) -> None:
+    def details(self, tx_id: str | None = None, *, transaction_label: str = "🔍 查看交易详情") -> None:
         if tx_id is None:
-            label, path = "查看地址详情", f"address/{self.address.address}"
+            label, path = "🔍 查看地址详情", f"address/{self.address.address}"
         elif normalized := normalized_tx_id(tx_id):
-            label, path = "查看交易详情", f"transaction/{normalized}"
+            label, path = transaction_label, f"transaction/{normalized}"
         else:
             self.field("交易哈希", tx_id, "code")
             return
         self.options["reply_markup"] = {"inline_keyboard": [[{
-            "text": f"🔍 {label}", "url": f"{TRONSCAN_URL}/{path}",
+            "text": label, "url": f"{TRONSCAN_URL}/{path}",
         }]]}
 
     def render(self) -> _Message:
@@ -117,28 +122,19 @@ def _transfer(record: _Record, subscription: TronSubscription, event: _Record) -
     ):
         return None
     direction = transfer_direction(address, event["from_address"], event["to_address"])
-    icon, sign = _DIRECTIONS[direction]
     currency = event["currency"]
-    amount = f"{sign}{format_sun(event['amount_sun'])} {currency}"
-    message = _Notice(f"{icon} {direction} {currency} 提醒    {amount}", subscription)
-    message.field("付款地址", event["from_address"], "code")
-    message.field("收款地址", event["to_address"], "code")
+    # 只补足两位小数，保留最小单位，避免小额转账显示为零。
+    units, _, fraction = format_sun(event["amount_sun"]).partition(".")
     local_time = timezone.localtime(datetime.fromisoformat(record["observed_at"]))
-    message.field("交易时间", f"{local_time:%Y-%m-%d %H:%M:%S}")
-    message.field("交易金额", amount, "bold")
-    message.balances()
-    if normalized_tx_id(event["tx_id"]):
-        message.field("转账消耗", "见交易详情")
-    message.details(event["tx_id"])
-
-    message.append("\n")
-    day = "今日" if local_time.date() == timezone.localdate() else "当日"
-    totals = record["daily_totals"]
-    income, expense = totals["income_sun"], totals["expense_sun"]
-    message.field(f"{day}收入", f"{format_sun(income)} {currency}")
-    message.field(f"{day}支出", f"{format_sun(expense)} {currency}")
-    message.field(f"{day}净额", f"{format_sun(income - expense)} {currency}", "bold")
-    message.append("\n仅统计已监听的转账，不含手续费")
+    message = _Notice(subscription.address)
+    message.append(f"🔔账户变化 → [ {currency} {direction} ]")
+    message.append("\n\n📪转账地址：\n")
+    message.append(event["from_address"], "code")
+    message.append("\n\n📪收款地址：\n")
+    message.append(event["to_address"], "code")
+    message.append(f"\n\n💵交易金额：{units}.{fraction.ljust(2, '0')} {currency}")
+    message.append(f"\n\n⏰交易时间：{local_time:%Y-%m-%d %H:%M:%S}")
+    message.details(event["tx_id"], transaction_label="查询交易详情")
     return message.render()
 
 
@@ -165,7 +161,7 @@ def _sample(record: _Record, subscription: TronSubscription, alert: _Record) -> 
         title = f"{icon} {RESOURCE_METRICS[field][0]}{action}提醒    {after - before:+d}"
     else:
         title = "🔄 资源变动提醒    能量与带宽"
-    message = _Notice(title, subscription)
+    message = _Notice.for_alert(title, subscription)
     message.field("监听地址", subscription.address.address, "code")
     message.field("上次采样", f"{timezone.localtime(previous):%Y-%m-%d %H:%M:%S}")
     message.field("本次采样", f"{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
@@ -197,7 +193,7 @@ def _alert(record: _Record, subscription: TronSubscription, alert: _Record) -> _
         rows = permission_summary(alert.get("previous_value"), state)
         if not rows:
             return None
-        message = _Notice("🔐 账户权限变动提醒", subscription)
+        message = _Notice.for_alert("🔐 账户权限变动提醒", subscription)
         message.field("监听地址", address, "code")
         if rows[0][0] not in ("上次权限", "权限对比"):
             message.field("对比基准", "已保存的权限快照")
@@ -214,7 +210,7 @@ def _alert(record: _Record, subscription: TronSubscription, alert: _Record) -> _
             return None
         amount = int(state["amount_raw"])
         icon = "✅" if amount == 0 else "⚠️"
-        message = _Notice(f"{icon} {title}", subscription)
+        message = _Notice.for_alert(f"{icon} {title}", subscription)
         message.field("监听地址", address, "code")
         message.field("合约地址", state["contract_address"], "code")
         message.field("被授权地址", state["spender_address"], "code")
@@ -228,7 +224,7 @@ def _alert(record: _Record, subscription: TronSubscription, alert: _Record) -> _
         if direction is None:
             return None
         icon, sign = _DIRECTIONS[direction]
-        message = _Notice(f"{icon} TRC10 {direction}提醒", subscription)
+        message = _Notice.for_alert(f"{icon} TRC10 {direction}提醒", subscription)
         message.field("付款地址", state["from_address"], "code")
         message.field("收款地址", state["to_address"], "code")
         message.field("代币 ID", state["token_id"], "code")

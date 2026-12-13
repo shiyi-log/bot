@@ -26,7 +26,12 @@ from botcore.models import (
     TronSubscription,
     TronSubscriptionDraft,
 )
-from botcore.tests.test_tron_notification_events import FakeTransferBlockProvider, RECIPIENT_HEX, native_transfer
+from botcore.tests.test_tron_notification_events import (
+    RECIPIENT_HEX,
+    SENDER_HEX,
+    FakeTransferBlockProvider,
+    native_transfer,
+)
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.monitoring import apply_snapshot
@@ -215,7 +220,7 @@ class TronSubscriptionDeliveryWorkflowTests(TestCase):
 
         subscription = TronSubscription.objects.select_related("address").get()
         observed_at = timezone.now() + timedelta(seconds=1)
-        block = FakeTransferBlockProvider({**native_transfer(), "txID": "Ab" * 32}, observed_at)
+        block = FakeTransferBlockProvider({**native_transfer(amount=3_000_000), "txID": "Ab" * 32}, observed_at)
         store = MemoryTronStore()
         self.assertEqual(scan_blocks(block, confirmations=0, batch_size=1, store=store)["notifications"], 1)
         apply_snapshot(subscription.address, TronSnapshot(
@@ -237,16 +242,17 @@ class TronSubscriptionDeliveryWorkflowTests(TestCase):
         messages = transport.send_message.call_args_list
         self.assertEqual([call.args[0] for call in messages], [123, 123])
         text = messages[0].args[1]
-        self.assertTrue(text.startswith("🟢 收入 TRX 提醒    +1 TRX\n\n地址备注：备用💡 <b>钱包</b>\n\n"))
-        self.assertEqual(text.count("地址备注"), 1)
-        self.assertIn(f"收款地址：{address_value}\n", text)
-        self.assertIn("交易金额：+1 TRX\nUSDT余额：0 USDT\nTRX余额：0 TRX", text)
-        snapshot_time = timezone.localtime(observed_at + timedelta(seconds=1))
-        self.assertIn(f"余额快照：{snapshot_time:%Y-%m-%d %H:%M:%S}", text)
-        self.assertNotIn("交易哈希", text)
+        sender_address = hex_to_address(SENDER_HEX)
+        self.assertEqual(text, (
+            "🔔账户变化 → [ TRX 收入 ]\n\n"
+            f"📪转账地址：\n{sender_address}\n\n"
+            f"📪收款地址：\n{address_value}\n\n"
+            "💵交易金额：3.00 TRX\n\n"
+            f"⏰交易时间：{timezone.localtime(observed_at):%Y-%m-%d %H:%M:%S}"
+        ))
         self.assertNotIn("备用", str(store.records("notifications")))
         self.assertEqual(messages[0].kwargs["reply_markup"], {"inline_keyboard": [[{
-            "text": "🔍 查看交易详情", "url": "https://tronscan.org/#/transaction/" + "ab" * 32,
+            "text": "查询交易详情", "url": "https://tronscan.org/#/transaction/" + "ab" * 32,
         }]]})
         # 表情符号在 UTF-16 中占两个单元，后续地址的范围仍须精确可复制。
         encoded = text.encode("utf-16-le")
@@ -254,10 +260,9 @@ class TronSubscriptionDeliveryWorkflowTests(TestCase):
             (item["type"], encoded[2 * item["offset"]:2 * (item["offset"] + item["length"])].decode("utf-16-le"))
             for item in messages[0].kwargs["entities"]
         ]
-        self.assertIn(("bold", text.splitlines()[0]), spans)
-        self.assertIn(("bold", "收款地址："), spans)
-        self.assertIn(("code", address_value), spans)
+        self.assertEqual(spans, [("code", sender_address), ("code", address_value)])
         resource = messages[1].args[1]
+        snapshot_time = timezone.localtime(observed_at + timedelta(seconds=1))
         self.assertTrue(resource.startswith("🔴 能量减少提醒    -2\n\n地址备注：备用💡 <b>钱包</b>\n\n"))
         self.assertIn(f"监听地址：{address_value}", resource)
         self.assertIn(f"本次采样：{snapshot_time:%Y-%m-%d %H:%M:%S}", resource)
