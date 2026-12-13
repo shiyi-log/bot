@@ -54,6 +54,44 @@ it('完整展示资源指标和资产编号，收起时保留次要指标的变�
   expect(full.after).not.toMatch(/[_{}]/u);
 });
 
+it('新增或移除主要资源时，折叠明细仍保留两侧唯一的共有指标', () => {
+  const short = { free_net_limit: 600 };
+  const full = { ...short, energy_used: 1 };
+  for (const [previous, current] of [
+    [short, full],
+    [full, short],
+  ] as const) {
+    const result = formatAlertSnapshots(
+      {
+        alert_type: 'resource_changed',
+        previous_value: previous,
+        current_value: current,
+      },
+      false,
+    );
+    expect(result.before).toContain('免费带宽上限：600');
+    expect(result.after).toContain('免费带宽上限：600');
+  }
+});
+
+it('权限名中的换行以转义形式显示，真实阈值单独成行', () => {
+  const result = formatAlertSnapshots(
+    {
+      alert_type: 'permission_changed',
+      previous_value: {},
+      current_value: {
+        owner_permission: { permission_name: 'MyRole\n阈值：1', threshold: 3 },
+      },
+    },
+    false,
+  );
+  expect(result.after.split('\n')).toEqual([
+    '所有者权限',
+    String.raw`  权限名称：MyRole\n阈值：1`,
+    '  阈值：3',
+  ]);
+});
+
 it('按层次翻译权限和签名人，保留自定义权限名称、操作范围及签名地址', () => {
   const { before, after } = formatAlertSnapshots(
     {

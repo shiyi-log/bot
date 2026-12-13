@@ -84,7 +84,13 @@ function formatField(key: string, value: unknown, type: TronAlertType): string {
 
   // 交易数量、授权额度和标识符保持原始字符串，避免大整数精度损失。
   let text = String(value);
-  if (key === 'type') {
+  if (key === 'permission_name' && typeof value === 'string') {
+    // 将名称中的换行显示为转义字符，避免与真实权限字段混淆。
+    text = JSON.stringify(value)
+      .slice(1, -1)
+      .replaceAll('\u2028', String.raw`\u2028`)
+      .replaceAll('\u2029', String.raw`\u2029`);
+  } else if (key === 'type') {
     text = permissionTypes.get(text.toLowerCase()) ?? text;
   } else if (type === 'resource_changed' && typeof value === 'number') {
     text = Number.isSafeInteger(value)
@@ -122,7 +128,8 @@ export function formatAlertSnapshots(
       resource &&
       !primaryResources.includes(key) &&
       oldText === newText &&
-      (previous.length > 0 || current.length > 0)
+      previous.length > 0 &&
+      current.length > 0
     ) {
       expandable = true;
       if (!expanded) continue;
