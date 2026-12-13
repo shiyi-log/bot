@@ -16,7 +16,7 @@ def _page(*timestamps, fingerprint=None):
     meta = {"links": {"next": "https://other.example.test/untrusted"}}
     if fingerprint is not None:
         meta["fingerprint"] = fingerprint
-    return {"data": [{"block_timestamp": timestamp} for timestamp in timestamps], "meta": meta}
+    return {"data": [{"block_timestamp": timestamp, "blockNumber": timestamp} for timestamp in timestamps], "meta": meta}
 
 
 class PriorTransactionsTests(SimpleTestCase):
@@ -33,7 +33,7 @@ class PriorTransactionsTests(SimpleTestCase):
         history = self.history(
             _page(BEFORE - 1, BEFORE - 1, fingerprint="a+b/c="),
             _page(BEFORE - 2, fingerprint="second"),
-            _page(BEFORE - 3, fingerprint="third"),
+            _page(BEFORE - 3),
         )
         self.open.assert_not_called()
         self.assertEqual(next(history)["block_timestamp"], BEFORE - 1)
@@ -90,3 +90,13 @@ class PriorTransactionsTests(SimpleTestCase):
                 with self.assertRaises(ValueError):
                     next(history)
                 self.assertEqual(self.open.call_count, 2)
+
+    def test_height_and_time_must_move_together_across_pages(self):
+        for timestamp, height in [(1000, 999), (999, 1000), (999, 1001), (999, True)]:
+            with self.subTest(timestamp=timestamp, height=height):
+                page = _page(timestamp)
+                page["data"][0]["blockNumber"] = height
+                rows = self.history(_page(1000, fingerprint="more"), page)
+                next(rows)
+                with self.assertRaises(ValueError):
+                    next(rows)

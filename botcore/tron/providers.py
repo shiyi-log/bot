@@ -399,6 +399,7 @@ class TronGridProvider:
         # 零确认扫块时，较早区块中的交易可能尚未固化，交由调用方核对区块与执行结果。
         limit = 100
         latest = before_ms - 1
+        last_height = None
         params = {
             "limit": str(limit), "only_from": "true", "order_by": "block_timestamp,desc",
             "max_timestamp": str(latest),
@@ -416,7 +417,16 @@ class TronGridProvider:
                 timestamp = snapshot_integer(row.get("block_timestamp"))
                 if not 0 < timestamp <= latest:
                     raise ValueError("无效的 TRON 历史交易时间或顺序。")
+                height = row.get("blockNumber")
+                if type(height) is not int or not 0 < height <= _MAX_SCANNABLE_BLOCK:
+                    raise ValueError("无效的 TRON 历史交易区块高度。")
+                if last_height is not None and (
+                    (timestamp == latest and height != last_height)
+                    or (timestamp < latest and height >= last_height)
+                ):
+                    raise ValueError("TRON 历史交易区块高度与时间顺序不符。")
                 latest = timestamp
+                last_height = height
             meta = payload.get("meta", {})
             if not isinstance(meta, dict):
                 raise ValueError("无效的 TRON 历史交易分页信息。")
@@ -428,6 +438,8 @@ class TronGridProvider:
                 return
             seen.add(cursor)
             params = {**params, "fingerprint": cursor}
+        # 第三页可能在同一区块中途截断，不能让调用方把最后一组当作完整历史。
+        raise ValueError("TRON 历史交易达到分页上限，末尾区块可能不完整。")
 
     def get_latest_block_number(self) -> int:
         return _block_number(self._post("/wallet/getnowblock", {}))

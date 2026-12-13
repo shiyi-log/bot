@@ -1,5 +1,6 @@
 """为取消授权提醒查找同一授权关系的上次成功调用。"""
 
+import re
 from collections.abc import Iterable
 from http.client import HTTPException
 from itertools import groupby
@@ -46,12 +47,18 @@ def _complete_transaction(row: dict) -> bool:
         if not isinstance(status, str) or not status.strip():
             return False
     for contract in contracts:
-        if not isinstance(contract, dict) or not isinstance(contract.get("type"), str):
+        if not isinstance(contract, dict) or not isinstance(contract.get("type"), str) or not contract["type"]:
             return False
         if contract["type"] == "TriggerSmartContract":
             parameter = contract.get("parameter")
             value = parameter.get("value") if isinstance(parameter, dict) else None
-            if not isinstance(value, dict) or not isinstance(value.get("data"), str):
+            data = value.get("data") if isinstance(value, dict) else None
+            if (
+                not isinstance(data, str) or len(data) < 8 or len(data) % 2
+                or not re.fullmatch(r"[0-9a-fA-F]+", data)
+                or not parse_hex_address(value.get("owner_address"))
+                or not parse_hex_address(value.get("contract_address"))
+            ):
                 return False
     return True
 

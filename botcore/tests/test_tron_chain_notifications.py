@@ -10,6 +10,7 @@ from botcore.tests.test_tron_notification_events import FakeTransferBlockProvide
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.notification_events import authorization_title, trc10_direction
+from botcore.tron.providers import TronGridProvider
 from botcore.tron.scan_cursor import load_scan_cursor
 from botcore.tron.scanner import scan_blocks
 
@@ -172,6 +173,36 @@ class TronChainNotificationTests(TestCase):
         block.block["transactions"].insert(0, transaction(trigger(call("095ea7b3", 10)), tx_id="cd" * 32))
         self.assertEqual(scan_blocks(block, store=MemoryTronStore())["notifications"], 2)
         block.iter_prior_transactions.assert_not_called()
+
+    def test_damaged_call_cannot_be_skipped_to_use_an_older_approval(self):
+        self.subscribe(1, resource_started_at=self.started_at)
+        for data in ("095ea7", "095ea7b3", "--invalid--", "095ea7b3f", None):
+            with self.subTest(data=data):
+                broken = self.history_row(0, 99)
+                broken["raw_data"]["contract"][0]["parameter"]["value"]["data"] = data
+                store = MemoryTronStore()
+                scan_blocks(self.revoke_block(broken, self.history_row(111)), store=store)
+                self.assertEqual(store.records("alerts")[0]["previous_value"], {})
+
+    def test_history_page_limit_cannot_confirm_the_final_partially_read_block(self):
+        self.subscribe(1, resource_started_at=self.started_at)
+        provider = TronGridProvider("https://example.test", "synthetic")
+        block = self.revoke_block()
+        block.iter_prior_transactions = provider.iter_prior_transactions
+        pages = []
+        for page in range(3):
+            rows = [
+                {**self.history_row(1, 99 - page, contract=OWNER), "txID": f"{index + 100 * page:064x}"}
+                for index in range(100)
+            ]
+            pages.append({"data": rows, "meta": {"fingerprint": f"page-{page + 1}"}})
+        # 第 300 笔与第 301 笔可能同块，未读完整块时不可确认最后一笔授权。
+        pages[2]["data"][-1] = self.history_row(111_000_000, 90)
+        pages.append({"data": [{**self.history_row(0, 90), "txID": "ef" * 32}]})
+        with patch.object(provider, "_get", side_effect=pages) as read:
+            self.assertEqual(scan_blocks(block, store=self.store)["notifications"], 1)
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(self.store.records("alerts")[0]["previous_value"], {})
 
     def test_invalid_permissions_do_not_replace_the_last_valid_state_or_generate_notifications(self):
         self.subscribe(1, resource_started_at=self.started_at)
