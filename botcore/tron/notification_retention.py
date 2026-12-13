@@ -5,6 +5,7 @@ from datetime import datetime
 from itertools import islice
 
 from botcore.models import TronNotification
+from botcore.tron.notification_events import notice_index_keys
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction
 
 
@@ -34,13 +35,11 @@ def _has_dedupe_entry(txn: TronRedisTransaction, record: dict) -> bool:
         or kind not in (TronNotification.Kind.TRANSFER, TronNotification.Kind.RESOURCE)
     ):
         return False
-    sources = record.get("asset_event_ids", [source_id])
-    if not isinstance(sources, list) or not sources or sources[0] != source_id:
+    keys = notice_index_keys(record)
+    if not keys:
         return False
-    for pk in sources:
-        if type(pk) is not int or pk <= 0:
-            return False
-        entry = txn.get("notification_index", f"{subscription_id}:{kind}:{pk}")
+    for key in keys:
+        entry = txn.get("notification_index", key)
         if entry is None or type(entry.get("id")) is not int or entry["id"] != record["id"]:
             return False
     return True

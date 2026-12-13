@@ -29,7 +29,7 @@ from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable, get_tron_store
 from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, last_committed_height, load_scan_cursor
 from botcore.tron.subscriptions import eligible_addresses
-from botcore.tron.transaction_assets import AssetGroups, merge_asset_notices, prepare_asset_groups
+from botcore.tron.transaction_assets import AssetGroups, merge_asset_notices, prepare_asset_groups, transaction_notices
 from botcore.tron.transaction_indexes import alert_index_keys, event_index_keys, normalized_tx_id
 
 
@@ -319,7 +319,7 @@ def _write_scanned_block(
             notices = build_transfer_notifications(txn, TronTransferEvent(id=event_id, **event), subscriptions)
             transfer_notices.extend((notice, event) for notice in notices)
 
-    notifications = queue_notifications(txn, merge_asset_notices(transfer_notices, asset_groups))
+    pending = merge_asset_notices(transfer_notices, asset_groups)
     created_alerts = 0
     for alert in alerts:
         address = monitored.get(alert["address_value"])
@@ -351,8 +351,9 @@ def _write_scanned_block(
         })
         txn.put("alert_index", keys[0], {"id": alert_id})
         notices = build_chain_notifications(alert_id, alert, subscriptions.get(address.address, ()))
-        notifications += queue_notifications(txn, notices)
+        pending.extend((notice, alert["tx_id"]) for notice in notices)
         created_alerts += 1
+    notifications = queue_notifications(txn, transaction_notices(pending))
     return matched, created_alerts, notifications
 
 

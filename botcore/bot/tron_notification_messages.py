@@ -8,7 +8,7 @@ from django.utils import timezone
 from botcore.bot.tron_permission_summary import permission_summary
 from botcore.commerce.services import format_sun
 from botcore.models import TronAlert, TronNotification, TronSubscription
-from botcore.tron.address_lookup import TRONSCAN_URL, telegram_text_length
+from botcore.tron.address_lookup import TELEGRAM_TEXT_LIMIT, TRONSCAN_URL, telegram_text_length
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.approval_history import approval_key
 from botcore.tron.notification_events import (
@@ -75,6 +75,12 @@ class _Notice:
 
 def notification_message(record: _Record, subscription: TronSubscription, source: _Record | None) -> _Message:
     """旧队列或来源不匹配时保留原正文，不根据当前阈值重算历史提醒。"""
+    if source and "parts" in source and (tx_id := normalized_tx_id(record.get("group_tx_id"))):
+        return _grouped_message(tx_id, record["observed_at"], subscription, source["parts"])
+    return _one_message(record, subscription, source)
+
+
+def _one_message(record: _Record, subscription: TronSubscription, source: _Record | None) -> _Message:
     if source is not None and type(source.get("id")) is int and source["id"] == record["source_id"]:
         if record["kind"] == TronNotification.Kind.TRANSFER:
             message = _transfer(record, subscription, source)
@@ -86,6 +92,38 @@ def notification_message(record: _Record, subscription: TronSubscription, source
     if subscription.remark:
         text = f"{text}\n地址备注：{subscription.remark}"
     return text, {}
+
+
+def _grouped_message(
+    tx_id: str, observed_at: str, subscription: TronSubscription, parts: list[tuple[_Record, _Record | None]],
+) -> _Message:
+    """同一交易的不同去向和合约变动分段显示，只发一个详情按钮。"""
+    message = _Notice("交易变动")
+    shown = 0
+    for part, source in parts:
+        if not source or normalized_tx_id(source.get("tx_id")) != tx_id:
+            continue
+        text, options = _one_message(part, subscription, source)
+        if "reply_markup" not in options:
+            continue
+        if len(parts) == 1:
+            return text, options
+        # 每段保留自身标题，时间与按钮共用。按完整段落截断，不能切开可复制地址。
+        content, separator, _ = text.rpartition("\n\n⏰")
+        if not separator:
+            continue
+        prefix = "🔔账户变化 → "
+        section = "\n\n" + content.removeprefix(prefix)
+        entities = options["entities"]
+        if message.offset + telegram_text_length(section) > TELEGRAM_TEXT_LIMIT - 100 or len(message.entities) + len(entities) > 100:
+            break
+        shift = message.offset + 2 - telegram_text_length(prefix)
+        message.append(section)
+        message.entities.extend({**entity, "offset": entity["offset"] + shift} for entity in entities)
+        shown += 1
+    if shown < len(parts):
+        message.append(f"\n\n另有 {len(parts) - shown} 项变动，请查看交易详情。")
+    return message.transaction(observed_at, tx_id, label="变化时间")
 
 
 def _matches_transaction(record: _Record, source: _Record) -> bool:

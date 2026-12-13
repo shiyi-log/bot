@@ -54,27 +54,36 @@ class TronChainNotificationTests(TestCase):
         ), self.observed_at)
 
         result = scan_blocks(block, store=self.store)
-        self.assertEqual((result["alerts"], result["notifications"]), (3, 3))
-        notices = self.store.records("notifications")
-        self.assertEqual([notice["alert_type"] for notice in notices], [
-            TronAlert.Type.PERMISSION_CHANGED, TronAlert.Type.AUTHORIZATION_CHANGED, TronAlert.Type.AUTHORIZATION_CHANGED,
+        self.assertEqual((result["alerts"], result["notifications"]), (3, 1))
+        notice, = self.store.records("notifications")
+        self.assertEqual(notice["subscription_id"], subscribed.pk)
+        self.assertEqual(datetime.fromisoformat(notice["observed_at"]), self.observed_at)
+        self.assertNotIn("后台标签", str(notice))
+        self.assertNotIn("个人备注", str(notice))
+        parts = [notice, *notice["tx_parts"]]
+        self.assertEqual([part["alert_type"] for part in parts], [
+            TronAlert.Type.PERMISSION_CHANGED,
+            TronAlert.Type.AUTHORIZATION_CHANGED,
+            TronAlert.Type.AUTHORIZATION_CHANGED,
         ])
-        for notice, title in zip(notices, ["账户权限变动提醒", "合约授权提醒", "取消合约授权提醒"], strict=True):
-            self.assertEqual(notice["kind"], TronNotification.Kind.RESOURCE)
-            self.assertEqual(notice["subscription_id"], subscribed.pk)
-            self.assertEqual(datetime.fromisoformat(notice["observed_at"]), self.observed_at)
-            self.assertIn(title, notice["text"])
-            self.assertNotIn("后台标签", str(notice))
-            self.assertNotIn("个人备注", str(notice))
-            alert = self.store.get("alerts", notice["source_id"])
-            self.assertEqual(alert["alert_type"], notice["alert_type"])
+        self.assertEqual([part["source_id"] for part in parts], [a["id"] for a in self.store.records("alerts")])
+        for child in notice["tx_parts"]:
+            self.assertNotIn("subscription_id", child)
+            self.assertNotIn("observed_at", child)
+        for part, title in zip(parts, ["账户权限变动提醒", "合约授权提醒", "取消合约授权提醒"], strict=True):
+            self.assertEqual(part["kind"], TronNotification.Kind.RESOURCE)
+            self.assertIn(title, part["text"])
+            alert = self.store.get("alerts", part["source_id"])
+            self.assertEqual(alert["alert_type"], part["alert_type"])
             self.assertEqual(alert["block_timestamp"], notice["observed_at"])
+            key = f"{subscribed.pk}:resource:{part['source_id']}"
+            self.assertEqual(self.store.get("notification_index", key), {"id": notice["id"]})
 
         self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 100, "last_scanned_block": 99}))
         block.block["transactions"][0]["txID"] = "ab" * 32
         replay = scan_blocks(block, store=self.store)
         self.assertEqual((replay["alerts"], replay["notifications"]), (0, 0))
-        self.assertEqual(self.store.records("notifications"), notices)
+        self.assertEqual(self.store.records("notifications"), [notice])
 
     def test_no_delivery_for_undated_failed_or_malformed_contracts(self):
         self.subscribe(1, resource_started_at=self.started_at)
@@ -232,7 +241,7 @@ class TronChainNotificationTests(TestCase):
             trc10_transfer(amount=2**63 - 1), trc10_transfer("1000088", "42", OWNER), tx_id="Ab" * 32,
         ), self.observed_at)
         result = scan_blocks(block, store=self.store)
-        self.assertEqual((result["events"], result["matched"], result["alerts"], result["notifications"]), (0, 0, 3, 3))
+        self.assertEqual((result["events"], result["matched"], result["alerts"], result["notifications"]), (0, 0, 3, 2))
         self.assertFalse(self.store.records("events"))
         self.assertFalse(self.store.records("transfer_daily"))
         alerts = self.store.records("alerts")
@@ -247,12 +256,15 @@ class TronChainNotificationTests(TestCase):
         self.assertIsNone(trc10_direction({**alerts[0]["current_value"], "amount_raw": 42}, self.address.address))
         self.assertEqual(alerts[2]["current_value"]["token_id"], "1000088")
         self.assertEqual(alerts[2]["current_value"]["amount_raw"], "42")
-        notices = self.store.records("notifications")
-        self.assertEqual([n["subscription_id"] for n in notices], [sender.pk, receiver.pk, sender.pk])
-        for notice, direction in zip(notices, ["支出", "收入", "自转账"], strict=True):
-            self.assertEqual(notice["kind"], TronNotification.Kind.RESOURCE)
-            self.assertEqual(notice["alert_type"], TronAlert.Type.TRC10_TRANSFER)
-            self.assertIn(direction, notice["text"])
+        sent, received = self.store.records("notifications")
+        self.assertEqual((sent["subscription_id"], received["subscription_id"]), (sender.pk, receiver.pk))
+        self.assertFalse(received.get("tx_parts"))
+        parts = [sent, received, *sent["tx_parts"]]
+        self.assertEqual([part["source_id"] for part in parts], [alert["id"] for alert in alerts])
+        for part, direction in zip(parts, ["支出", "收入", "自转账"], strict=True):
+            self.assertEqual(part["kind"], TronNotification.Kind.RESOURCE)
+            self.assertEqual(part["alert_type"], TronAlert.Type.TRC10_TRANSFER)
+            self.assertIn(direction, part["text"])
         self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 100, "last_scanned_block": 99}))
         block.block["transactions"][0]["txID"] = "AB" * 32
         replay = scan_blocks(block, store=self.store)
@@ -278,7 +290,9 @@ class TronChainNotificationTests(TestCase):
     def test_mixed_block_retries_without_sql_or_duplicate_notices(self):
         both = self.subscribe(1, resource_started_at=self.started_at, transfer_started_at=self.started_at)
         resources = self.subscribe(2, resource_started_at=self.started_at)
-        block = FakeTransferBlockProvider(transaction(native(1_000_000), permission_update()), self.observed_at)
+        block = FakeTransferBlockProvider(
+            transaction(native(1_000_000), permission_update(), tx_id="cd" * 32), self.observed_at,
+        )
         load_scan_cursor(self.store, 100)
         with patch.object(self.store, "_commit", side_effect=RuntimeError("模拟提交失败")):
             with self.assertRaisesRegex(RuntimeError, "模拟提交失败"):
@@ -295,11 +309,20 @@ class TronChainNotificationTests(TestCase):
 
             return MemoryTronStore.atomic(self.store, twice)
 
-        with patch.object(self.store, "atomic", side_effect=replay), self.assertNumQueries(2):
+        # 有效哈希还会在事务前检查商城收款地址和待审核订单，事务内两次执行都不得访问 SQL。
+        with patch.object(self.store, "atomic", side_effect=replay), self.assertNumQueries(4):
             result = scan_blocks(block, store=self.store)
-        self.assertEqual(result["notifications"], 3)
+        self.assertEqual(result["notifications"], 2)
         self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 101)
-        self.assertCountEqual(
-            [(n["subscription_id"], n["kind"]) for n in self.store.records("notifications")],
-            [(both.pk, "transfer"), (both.pk, "resource"), (resources.pk, "resource")],
-        )
+        notices = {n["subscription_id"]: n for n in self.store.records("notifications")}
+        mixed, resource = notices[both.pk], notices[resources.pk]
+        self.assertEqual((mixed["kind"], resource["kind"]), ("transfer", "resource"))
+        self.assertFalse(resource.get("tx_parts"))
+        part, = mixed["tx_parts"]
+        self.assertEqual(part["kind"], "resource")
+        self.assertEqual(part["source_id"], resource["source_id"])
+        self.assertEqual(part["alert_type"], TronAlert.Type.PERMISSION_CHANGED)
+        self.assertEqual(mixed["daily_totals"]["expense_sun"], 1_000_000)
+        for sub, source, target in ((both, mixed, mixed), (both, part, mixed), (resources, resource, resource)):
+            key = f"{sub.pk}:{source['kind']}:{source['source_id']}"
+            self.assertEqual(self.store.get("notification_index", key), {"id": target["id"]})

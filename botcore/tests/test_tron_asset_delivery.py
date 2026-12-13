@@ -8,9 +8,10 @@ from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import TelegramBot, TelegramUser, TronAddress, TronSubscription
 from botcore.tests.test_tron_block_transfers import OWNER, RECIPIENT, TOKEN, call, native, transaction, trigger
-from botcore.tests.test_tron_chain_notifications import trc10_transfer
+from botcore.tests.test_tron_chain_notifications import permission_update, trc10_transfer
 from botcore.tests.test_tron_notification_events import MAINNET_USDT_HEX, FakeTransferBlockProvider
 from botcore.tests.tron_store_fake import MemoryTronStore
+from botcore.tron.address_lookup import TELEGRAM_TEXT_LIMIT, telegram_text_length
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.monitoring import apply_snapshot
 from botcore.tron.providers import TronSnapshot
@@ -64,6 +65,24 @@ class TronAssetDeliveryTests(TestCase):
     def deliver(self):
         return self.delivery.deliver_batch(stopping=lambda: False)
 
+    def assert_shared_details(self, message, tx_id=TX_ID):
+        text = message.args[1]
+        self.assertEqual(text.count("⏰"), 1)
+        self.assertTrue(text.endswith("⏰变化时间：2026-12-13 16:00:00"))
+        self.assertEqual(message.kwargs["reply_markup"]["inline_keyboard"], [[{
+            "text": "查询交易详情", "url": "https://tronscan.org/#/transaction/" + tx_id.lower(),
+        }]])
+
+    def code_addresses(self, message):
+        encoded = message.args[1].encode("utf-16-le")
+        addresses = []
+        for entity in message.kwargs["entities"]:
+            self.assertEqual(entity["type"], "code")
+            start, length = entity["offset"], entity["length"]
+            self.assertLessEqual(2 * (start + length), len(encoded))
+            addresses.append(encoded[2 * start:2 * (start + length)].decode("utf-16-le"))
+        return addresses
+
     def test_four_assets_share_one_notice_and_retry_without_recounting_on_block_replay(self):
         self.subscribe(201, resource_started_at=self.started, energy_threshold=218238, bandwidth_threshold=435)
         self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 1)
@@ -83,14 +102,8 @@ class TronAssetDeliveryTests(TestCase):
             "🌐变动带宽：-435\n\n🌐可用带宽：7502017\n\n"
             "⏰变化时间：2026-12-13 16:00:00"
         )))
-        self.assertEqual(message.kwargs["reply_markup"]["inline_keyboard"], [[{
-            "text": "查询交易详情", "url": "https://tronscan.org/#/transaction/" + TX_ID.lower(),
-        }]])
-        encoded = message.args[1].encode("utf-16-le")
-        self.assertEqual([
-            (e["type"], encoded[2 * e["offset"]:2 * (e["offset"] + e["length"])].decode("utf-16-le"))
-            for e in message.kwargs["entities"]
-        ], [("code", self.sender.address), ("code", self.recipient.address)])
+        self.assert_shared_details(message)
+        self.assertEqual(self.code_addresses(message), [self.sender.address, self.recipient.address])
 
         self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 100, "last_scanned_block": 99}))
         self.provider.block["transactions"][0]["txID"] = TX_ID.lower()
@@ -148,11 +161,22 @@ class TronAssetDeliveryTests(TestCase):
         self.provider.block["transactions"] = [transaction(native(10_000_000), native(3_000_001), tx_id=TX_ID)]
         self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 1)
         notice, = self.store.records("notifications")
-        for pk in notice["asset_event_ids"]:
+        for event in self.store.records("events"):
+            pk = event["id"]
             self.assertEqual(self.store.get("notification_index", f"{sub.pk}:transfer:{pk}"), {"id": notice["id"]})
         TronSubscription.objects.filter(pk=sub.pk).update(resource_started_at=None)
         self.assertEqual(self.deliver()["sent"], 1)
         self.assertIn("💵交易金额：13.000001 TRX", self.transport.send_message.call_args.args[1])
+
+    def test_same_currency_without_resource_monitoring_is_summed_in_a_single_simple_notice(self):
+        self.subscribe(201)
+        self.provider.block["transactions"] = [transaction(native(10_000_000), native(3_000_001), tx_id=TX_ID)]
+        self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 1)
+        self.assertEqual(self.deliver()["sent"], 1)
+        message = self.transport.send_message.call_args
+        self.assertEqual(message.args[1].count("[ TRX 支出 ]"), 1)
+        self.assertIn("💵交易金额：13.000001 TRX", message.args[1])
+        self.assertEqual(self.code_addresses(message), [self.sender.address, self.recipient.address])
 
     def test_wrong_receipt_and_unavailable_balances_do_not_hide_transfers_or_invent_resource_usage(self):
         self.subscribe(201, resource_started_at=self.started)
@@ -169,7 +193,7 @@ class TronAssetDeliveryTests(TestCase):
         self.assertNotIn("能量", text)
         self.assertNotIn("带宽", text)
 
-    def test_separate_transactions_and_different_recipients_keep_individual_notices(self):
+    def test_multiple_recipients_share_one_message_but_a_different_hash_stays_separate(self):
         self.subscribe(201)
         other = native(20_000_000)
         other["parameter"]["value"]["to_address"] = TOKEN
@@ -177,14 +201,84 @@ class TronAssetDeliveryTests(TestCase):
             transaction(native(10_000_000), tx_id=TX_ID),
             transaction(other, usdt(), tx_id="cd" * 32),
         ]
-        scan_blocks(self.provider, store=self.store)
-        self.assertEqual(self.deliver()["sent"], 3)
-        messages = self.transport.send_message.call_args_list
-        self.assertCountEqual([m.args[1].splitlines()[0] for m in messages], [
-            "🔔账户变化 → [ TRX 支出 ]", "🔔账户变化 → [ TRX 支出 ]", "🔔账户变化 → [ USDT 支出 ]",
+        self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 2)
+        first, second = self.store.records("notifications")
+        self.assertFalse(first.get("tx_parts"))
+        child, = second["tx_parts"]
+        self.assertEqual(child["kind"], "transfer")
+        self.assertEqual(child["daily_totals"]["expense_sun"], 73_500_000)
+        self.assertEqual(self.deliver()["sent"], 2)
+        single, combined = self.transport.send_message.call_args_list
+        self.assertIn("💵交易金额：10.00 TRX", single.args[1])
+        self.assertNotIn("USDT", single.args[1])
+        self.assert_shared_details(combined, "cd" * 32)
+        self.assertIn("[ TRX 支出 ]", combined.args[1])
+        self.assertIn("[ USDT 支出 ]", combined.args[1])
+        self.assertIn("💵交易金额：20.00 TRX", combined.args[1])
+        self.assertIn("💵交易金额：73.50 USDT", combined.args[1])
+        self.assertEqual(self.code_addresses(combined), [
+            self.sender.address, hex_to_address(TOKEN), self.sender.address, self.recipient.address,
         ])
-        other_message, = [m for m in messages if hex_to_address(TOKEN) in m.args[1]]
-        self.assertIn("💵交易金额：20.00 TRX", other_message.args[1])
+
+    def test_transfer_and_resource_parts_follow_their_own_subscription_at_delivery(self):
+        full, transfers, resources, paused = [
+            self.subscribe(user_id, resource_started_at=self.started) for user_id in (201, 202, 203, 204)
+        ]
+        self.provider.block["transactions"] = [transaction(
+            native(10_000_000), trc10_transfer(amount=42), permission_update(),
+            trigger(call("095ea7b3", 111)), trigger(call("095ea7b3", 0)), tx_id=TX_ID,
+        )]
+        self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 4)
+        notices = {n["subscription_id"]: n for n in self.store.records("notifications")}
+        self.assertEqual(len(notices[full.pk]["tx_parts"]), 4)
+        TronSubscription.objects.filter(pk__in=(transfers.pk, paused.pk)).update(resource_started_at=None)
+        TronSubscription.objects.filter(pk__in=(resources.pk, paused.pk)).update(transfer_started_at=None)
+        stats = self.deliver()
+        self.assertEqual((stats["sent"], stats["cancelled"]), (3, 1))
+        messages = {m.args[0]: m for m in self.transport.send_message.call_args_list}
+        self.assertEqual(set(messages), {201, 202, 203})
+        for chat_id in (201, 203):
+            message = messages[chat_id]
+            self.assert_shared_details(message)
+            for title in ("TRC10 支出", "账户权限变动", "合约授权", "取消合约授权"):
+                self.assertEqual(message.args[1].count(f"[ {title} ]"), 1)
+            self.assertIn("💵转账数量（原始单位）：42", message.args[1])
+            self.assertIn("所有者阈值：2", message.args[1])
+            self.assertIn("💵授权额度（原始单位）：- 111", message.args[1])
+        for chat_id in (201, 202):
+            self.assertIn("[ TRX 支出 ]", messages[chat_id].args[1])
+            self.assertIn("💵交易金额：10.00 TRX", messages[chat_id].args[1])
+        self.assertNotIn("TRX", messages[203].args[1])
+        self.assertEqual(messages[202].args[1].count("🔔"), 1)
+        self.assertNotIn("TRC10", messages[202].args[1])
+        self.assertNotIn("授权", messages[202].args[1])
+        self.assertNotIn("权限", messages[202].args[1])
+
+    def test_long_transaction_keeps_whole_sections_and_one_button_in_one_message(self):
+        self.subscribe(201)
+        transfers = []
+        for i in range(1, 51):
+            transfer = native(i * 1_000_000)
+            transfer["parameter"]["value"]["to_address"] = f"41{i:040x}"
+            transfers.append(transfer)
+        self.provider.block["transactions"] = [transaction(*transfers, tx_id=TX_ID)]
+        self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 1)
+        self.assertEqual(len(self.store.records("notification_index")), len(transfers))
+        self.assertEqual(self.deliver()["sent"], 1)
+        self.assertEqual(self.deliver()["sent"], 0)
+        self.transport.send_message.assert_called_once()
+        message = self.transport.send_message.call_args
+        self.assert_shared_details(message)
+        text = message.args[1]
+        self.assertLessEqual(telegram_text_length(text), TELEGRAM_TEXT_LIMIT)
+        shown = text.count("[ TRX 支出 ]")
+        self.assertGreater(shown, 0)
+        self.assertLess(shown, len(transfers))
+        self.assertIn(f"另有 {len(transfers) - shown} 项变动", text)
+        self.assertEqual(text.count("💵交易金额："), shown)
+        self.assertEqual(self.code_addresses(message), [
+            address for i in range(1, shown + 1) for address in (self.sender.address, hex_to_address(f"41{i:040x}"))
+        ])
 
     def test_resource_sampling_stays_independent_even_at_the_same_time(self):
         self.subscribe(201, resource_started_at=self.started)
@@ -204,7 +298,7 @@ class TronAssetDeliveryTests(TestCase):
     def test_other_contracts_prevent_attributing_all_transaction_usage_to_one_transfer(self):
         self.subscribe(201, resource_started_at=self.started)
         other_token = trigger("a9059cbb" + "0" * 24 + TOKEN[2:] + f"{7:064x}")
-        for other, count in ((trc10_transfer(recipient=TOKEN), 2), (other_token, 1)):
+        for other, show_trc10 in ((trc10_transfer(recipient=TOKEN), True), (other_token, False)):
             with self.subTest(other=other["type"]):
                 self.store = MemoryTronStore()
                 self.delivery = TronNotificationDelivery(lambda token: self.transport, store=self.store)
@@ -212,8 +306,14 @@ class TronAssetDeliveryTests(TestCase):
                 block = AssetBlockProvider(transaction(native(10_000_000), other, tx_id=TX_ID), self.now)
                 block.get_transaction_receipt = Mock(wraps=block.get_transaction_receipt)
                 scan_blocks(block, store=self.store)
-                self.assertEqual(self.deliver()["sent"], count)
-                messages = [item.args[1] for item in self.transport.send_message.call_args_list]
-                self.assertTrue(any("[ TRX 支出 ]" in text for text in messages))
-                self.assertFalse(any("变动能量" in text or "变动带宽" in text for text in messages))
+                self.assertEqual(self.deliver()["sent"], 1)
+                message = self.transport.send_message.call_args
+                text = message.args[1]
+                self.assertIn("[ TRX 支出 ]", text)
+                if show_trc10:
+                    self.assert_shared_details(message)
+                    self.assertIn("[ TRC10 支出 ]", text)
+                    self.assertIn(hex_to_address(TOKEN), text)
+                self.assertNotIn("变动能量", text)
+                self.assertNotIn("变动带宽", text)
                 block.get_transaction_receipt.assert_not_called()

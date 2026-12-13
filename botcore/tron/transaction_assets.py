@@ -115,6 +115,8 @@ def prepare_asset_groups(
                 if value >= getattr(sub, RESOURCE_METRICS[field][1])
             }
         if len(currencies) + len(resources) < 2:
+            if len(matched) > 1:
+                groups[group] = {"asset_usage": {}, "asset_available": {}}
             continue
         key = (address, tx_id)
         if key not in snapshots:
@@ -134,7 +136,7 @@ def prepare_asset_groups(
     return groups
 
 
-def merge_asset_notices(items: list[tuple[_Record, _Record]], groups: AssetGroups) -> list[_Record]:
+def merge_asset_notices(items: list[tuple[_Record, _Record]], groups: AssetGroups) -> list[tuple[_Record, str]]:
     """只合并本次实际新增的通知。保留原始事件、日累计和每个来源的去重索引。"""
     notices = []
     grouped = {}
@@ -144,10 +146,33 @@ def merge_asset_notices(items: list[tuple[_Record, _Record]], groups: AssetGroup
             event["from_address"], event["to_address"],
         )
         if key not in groups:
-            notices.append(notice)
+            notices.append((notice, event["tx_id"]))
             continue
         if key not in grouped:
             grouped[key] = {**notice, **groups[key], "asset_event_ids": []}
-            notices.append(grouped[key])
+            notices.append((grouped[key], event["tx_id"]))
         grouped[key]["asset_event_ids"].append(notice["source_id"])
+    return notices
+
+
+def transaction_notices(items: list[tuple[_Record, str]]) -> list[_Record]:
+    """同一订阅同一哈希只领一次投递租约，不同收付款方和不同类型各保留独立段落。"""
+    notices = []
+    grouped = {}
+    for notice, raw_id in items:
+        tx_id = normalized_tx_id(raw_id)
+        if not tx_id:
+            notices.append(notice)
+            continue
+        key = (notice["subscription_id"], tx_id)
+        if key not in grouped:
+            grouped[key] = notice
+            notices.append(notice)
+            continue
+        primary = grouped[key]
+        primary["group_tx_id"] = tx_id
+        part = {k: notice[k] for k in (
+            "kind", "source_id", "text", "alert_type", "daily_totals", "asset_event_ids", "asset_usage", "asset_available",
+        ) if k in notice}
+        primary.setdefault("tx_parts", []).append(part)
     return notices

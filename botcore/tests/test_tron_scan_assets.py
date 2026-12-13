@@ -59,16 +59,16 @@ class ScanAssetTests(TestCase):
         result = scan_blocks(self.provider, store=self.store)
 
         self.assertEqual(result["matched"], 3)
-        self.assertEqual(result["notifications"], 2)
+        self.assertEqual(result["notifications"], 1)
         self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 101)
         events = {event["event_index"]: event for event in self.store.records("events")}
         self.assertEqual(events[0]["contract_address"], DEFAULT_USDT_CONTRACT)
         self.assertEqual(events[1]["contract_address"], self.provider.usdt_contract)
         self.assertEqual(events[2]["currency"], "TRX")
-        self.assertCountEqual(
-            [row["source_id"] for row in self.store.records("notifications")],
-            [events[1]["id"], events[2]["id"]],
-        )
+        notice, = self.store.records("notifications")
+        self.assertEqual(notice["asset_event_ids"], [events[1]["id"], events[2]["id"]])
+        self.assertNotIn(events[0]["id"], notice["asset_event_ids"])
+        self.assertEqual(len(self.store.records("notification_index")), 2)
         with patch("botcore.commerce.recharges.get_tron_store", return_value=self.store):
             options, legacy = recharge_receipt_options(claim)
         self.assertFalse(legacy)

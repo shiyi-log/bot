@@ -272,13 +272,33 @@ def build_resource_notifications(
     return notifications
 
 
+def notice_index_keys(notice: dict) -> list[str]:
+    """合并交易的每个原始来源都要有同一条通知的去重索引。"""
+    parts = notice.get("tx_parts", [])
+    if not isinstance(parts, list):
+        return []
+    keys = []
+    for part in (notice, *parts):
+        if not isinstance(part, dict) or part.get("kind") not in ("transfer", "resource"):
+            return []
+        sources = part.get("asset_event_ids", [part.get("source_id")])
+        if not isinstance(sources, list) or not sources or sources[0] != part.get("source_id"):
+            return []
+        for pk in sources:
+            if type(pk) is not int or pk <= 0:
+                return []
+            keys.append(f"{notice['subscription_id']}:{part['kind']}:{pk}")
+    return keys
+
+
 def queue_notifications(transaction, notices: list[dict]) -> int:
     """在调用方持有的 Redis 事务内去重并加入待发队列。"""
     count = 0
     for notice in notices:
         # 资源采样和链上告警共用 alerts 编号，同一订阅下可以沿用 resource 去重键。
-        ids = notice.get("asset_event_ids", [notice["source_id"]])
-        keys = [f"{notice['subscription_id']}:{notice['kind']}:{source_id}" for source_id in ids]
+        keys = notice_index_keys(notice)
+        if not keys:
+            raise TronRedisUnavailable("通知来源格式不正确，无法登记去重索引。")
         if any(transaction.get("notification_index", key) is not None for key in keys):
             continue
         identifier = transaction.next_id("notifications")
