@@ -97,6 +97,12 @@ class TronNotificationRetentionTests(SimpleTestCase):
         self.pipeline.hdel.assert_not_called()
         self.pipeline.zrem.assert_not_called()
 
+    def test_grouped_notice_is_pruned_only_after_all_indexes_match(self):
+        self.notice(1, asset_event_ids=[43, 57])
+        self.assertEqual(self.prune(), (0, 0))
+        self.records[self.notification_index]["12:transfer:57"] = {"id": 1}
+        self.assertEqual(self.prune(), (1, 0))
+
     def test_watch_conflict_rechecks_concurrent_backoff_extension(self):
         self.records[self.bot_retries] = {"1": {"retry_at": self.old}}
 

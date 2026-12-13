@@ -318,6 +318,12 @@ class TronNotificationDelivery:
             source = None
             if current["kind"] == TronNotification.Kind.TRANSFER and "daily_totals" in current:
                 source = txn.get("events", current["source_id"])
+                ids = current.get("asset_event_ids")
+                if (
+                    source and isinstance(ids, list) and ids and ids[0] == current["source_id"]
+                    and all(type(pk) is int and pk > 0 for pk in ids) and len(set(ids)) == len(ids)
+                ):
+                    source = {**source, "asset_events": [txn.get("events", pk) for pk in ids[1:]]}
             elif current["kind"] == TronNotification.Kind.RESOURCE and "alert_type" in current:
                 source = txn.get("alerts", current["source_id"])
             # 发送前记录尝试次数，避免进程崩溃后无限重试结果未知的请求。

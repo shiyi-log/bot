@@ -29,6 +29,7 @@ from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable, get_tron_store
 from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, last_committed_height, load_scan_cursor
 from botcore.tron.subscriptions import eligible_addresses
+from botcore.tron.transaction_assets import AssetGroups, merge_asset_notices, prepare_asset_groups
 from botcore.tron.transaction_indexes import alert_index_keys, event_index_keys, normalized_tx_id
 
 
@@ -222,6 +223,7 @@ def scan_blocks(
                 {address.pk for value, address in monitored.items() if value in resource_addresses},
             )
             resolve_revocations(provider, alerts, subscriptions)
+            asset_groups = prepare_asset_groups(provider, events, subscriptions, monitored_contracts)
             shop_receipts = match_shop_receipts(events)
 
             def commit(txn: TronRedisTransaction):
@@ -233,7 +235,7 @@ def scan_blocks(
                 updated_at = timezone.now().isoformat()
                 counts = _write_scanned_block(
                     txn, events, alerts, updated_at, monitored=monitored, subscriptions=subscriptions,
-                    monitored_contracts=monitored_contracts, shop_receipts=shop_receipts,
+                    monitored_contracts=monitored_contracts, shop_receipts=shop_receipts, asset_groups=asset_groups,
                 )
                 updated = {"next_block": number + 1, "last_scanned_block": number, "updated_at": updated_at}
                 txn.put("cursor", "mainnet", updated)
@@ -281,10 +283,10 @@ def _prior_events(txn: TronRedisTransaction, tx_id: str) -> tuple[list[int], set
 def _write_scanned_block(
     txn: TronRedisTransaction, events: list[dict[str, Any]], alerts: list[dict[str, Any]], created_at: str, *,
     monitored: dict[str, TronAddress], subscriptions: dict[str, list[TronSubscription]],
-    monitored_contracts: set[str], shop_receipts: set[tuple[str, int]],
+    monitored_contracts: set[str], shop_receipts: set[tuple[str, int]], asset_groups: AssetGroups,
 ) -> tuple[int, int, int]:
     matched = 0
-    notifications = 0
+    transfer_notices = []
     prior: dict[str, tuple[list[int], set[int]]] = {}
     for event in events:
         monitored_transfer = event["contract_address"] in monitored_contracts and (
@@ -315,8 +317,9 @@ def _write_scanned_block(
             txn.put("events_by_tx", tx_id, {"event_ids": event_ids})
         if monitored_transfer:
             notices = build_transfer_notifications(txn, TronTransferEvent(id=event_id, **event), subscriptions)
-            notifications += queue_notifications(txn, notices)
+            transfer_notices.extend((notice, event) for notice in notices)
 
+    notifications = queue_notifications(txn, merge_asset_notices(transfer_notices, asset_groups))
     created_alerts = 0
     for alert in alerts:
         address = monitored.get(alert["address_value"])

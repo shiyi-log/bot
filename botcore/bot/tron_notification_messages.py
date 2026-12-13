@@ -59,9 +59,9 @@ class _Notice:
         self.address("转账地址", sender)
         self.address("收款地址", recipient)
 
-    def transaction(self, observed_at: str, tx_id: str) -> _Message:
+    def transaction(self, observed_at: str, tx_id: str, *, label: str = "交易时间") -> _Message:
         local_time = timezone.localtime(datetime.fromisoformat(observed_at))
-        self.append(f"\n\n⏰交易时间：{local_time:%Y-%m-%d %H:%M:%S}")
+        self.append(f"\n\n⏰{label}：{local_time:%Y-%m-%d %H:%M:%S}")
         if normalized := normalized_tx_id(tx_id):
             return self.with_button("查询交易详情", f"transaction/{normalized}")
         self.append("\n\n交易哈希：")
@@ -111,11 +111,79 @@ def _transfer(record: _Record, subscription: TronSubscription, event: _Record) -
     ):
         return None
     direction = transfer_direction(address, event["from_address"], event["to_address"])
+    if "asset_events" in event:
+        combined = _asset_message(record, subscription, event, direction)
+        if combined is not None:
+            return combined
+    return _single_transfer(event, direction, event["amount_sun"])
+
+
+def _single_transfer(event: _Record, direction: str, amount: int) -> _Message:
     currency = event["currency"]
     message = _Notice(f"{currency} {direction}")
     message.transfer_addresses(event["from_address"], event["to_address"])
-    message.append(f"\n\n💵交易金额：{_amount(event['amount_sun'], currency)}")
-    return message.transaction(record["observed_at"], event["tx_id"])
+    message.append(f"\n\n💵交易金额：{_amount(amount, currency)}")
+    return message.transaction(event["block_timestamp"], event["tx_id"])
+
+
+def _asset_message(record: _Record, subscription: TronSubscription, event: _Record, direction: str) -> _Message | None:
+    tx_id = normalized_tx_id(event["tx_id"])
+    if not tx_id or direction == "自转账":
+        return None
+    amounts = {event["currency"]: event["amount_sun"]}
+    for pk, other in zip(record["asset_event_ids"][1:], event["asset_events"], strict=True):
+        if not (
+            isinstance(other, dict) and other.get("id") == pk
+            and normalized_tx_id(other.get("tx_id")) == tx_id
+            and all(other.get(k) == event.get(k) for k in (
+                "block_number", "block_timestamp", "from_address", "to_address",
+            ))
+            and other.get("currency") in ("TRX", "USDT")
+            and type(other.get("amount_sun")) is int and other["amount_sun"] > 0
+        ):
+            return None
+        currency = other["currency"]
+        amounts[currency] = amounts.get(currency, 0) + other["amount_sun"]
+    available = record.get("asset_available")
+    usage = record.get("asset_usage")
+    if not isinstance(available, dict) or not isinstance(usage, dict):
+        return None
+    # 等待投递期间暂停或重新启用资源监听时，只保留仍然生效的转账。
+    if (
+        direction != "支出" or not subscription.resource_started_at
+        or subscription.resource_started_at >= datetime.fromisoformat(record["observed_at"])
+    ):
+        usage = {}
+    resources = {
+        k: usage[k] for k in RESOURCE_METRICS if type(usage.get(k)) is int and 0 < usage[k] < 1 << 63
+    }
+    if len(amounts) + len(resources) < 2:
+        return _single_transfer(event, direction, amounts[event["currency"]])
+    message = _Notice(f"资产{direction}")
+    message.transfer_addresses(event["from_address"], event["to_address"])
+    sign = "-" if direction == "支出" else "+"
+    for currency in ("TRX", "USDT"):
+        if currency not in amounts:
+            continue
+        message.append(f"\n\n💵交易 {currency}：{sign}{_asset_amount(amounts[currency], currency)}")
+        balance = available.get(currency)
+        if type(balance) is int and balance >= 0:
+            message.append(f"\n\n💵可用 {currency}：{_asset_amount(balance, currency)}")
+    for field, consumed in resources.items():
+        _resource_lines(message, field, -consumed, available.get(field))
+    return message.transaction(record["observed_at"], tx_id, label="变化时间")
+
+
+def _asset_amount(sun: int, currency: str) -> str:
+    return f"{format_sun(sun)} TRX" if currency == "TRX" else _amount(sun, currency)
+
+
+def _resource_lines(message: _Notice, field: str, delta: int, available: int | None) -> None:
+    metric = RESOURCE_METRICS[field][0]
+    icon = "⚡" if field == "energy_available" else "🌐"
+    message.append(f"\n\n{icon}变动{metric}：{delta:+d}")
+    if type(available) is int and available >= 0:
+        message.append(f"\n\n{icon}可用{metric}：{available}")
 
 
 def _sample(record: _Record, subscription: TronSubscription, alert: _Record) -> _Message | None:
@@ -145,10 +213,7 @@ def _sample(record: _Record, subscription: TronSubscription, alert: _Record) -> 
     message.address("监听地址", subscription.address.address, blank_line=True)
     for field in fields:
         before, after = changes[field]
-        metric = RESOURCE_METRICS[field][0]
-        icon = "⚡" if field == "energy_available" else "🌐"
-        message.append(f"\n\n{icon}变动{metric}：{after - before:+d}")
-        message.append(f"\n\n{icon}可用{metric}：{after}")
+        _resource_lines(message, field, after - before, after)
     message.append(f"\n\n⏰变化时间：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
     return message.with_button("查询地址详情", f"address/{subscription.address.address}")
 

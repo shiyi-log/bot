@@ -19,7 +19,9 @@ from time import monotonic, time
 from typing import Any, Protocol
 
 from botcore.models import BotSettings
+from botcore.tron.addresses import hex_to_address, is_valid_tron_address
 from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state, snapshot_integer
+from botcore.tron.transaction_indexes import normalized_tx_id
 
 DEFAULT_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 ADDRESS_LOOKUP_TIMEOUT = 30
@@ -328,22 +330,28 @@ class TronGridProvider:
             return result
         raise urllib.error.HTTPError("", 401, "TRON API credentials rejected", None, None)
 
-    def get_snapshot(self, address: str) -> TronSnapshot:
-        account_rows = _address_lookup_rows(self._get(f"/v1/accounts/{address}"), 1)
-        account_data = _address_lookup_object(account_rows[0]) if account_rows else {}
-        _validate_address_lookup_permissions(account_data, strict=True)
-        balance = snapshot_integer(account_data.get("balance", 0))
+    def _account_balances(self, account_data: dict[str, Any]) -> dict[str, int]:
+        """只返回节点明确提供的余额，缺省值由具体调用方决定。"""
+        balances = {}
+        if "balance" in account_data:
+            balances["TRX"] = snapshot_integer(account_data["balance"])
         tokens = account_data.get("trc20", [])
         if not isinstance(tokens, list):
             raise ValueError("无效的 TRON 代币余额列表。")
-        usdt_balance = None
         for token in tokens:
             if not isinstance(token, dict) or not token:
                 raise ValueError("无效的 TRON 代币余额记录。")
             if self.usdt_contract in token:
-                if usdt_balance is not None:
+                if "USDT" in balances:
                     raise ValueError("重复的 TRON 代币余额记录。")
-                usdt_balance = snapshot_integer(token[self.usdt_contract])
+                balances["USDT"] = snapshot_integer(token[self.usdt_contract])
+        return balances
+
+    def get_snapshot(self, address: str) -> TronSnapshot:
+        account_rows = _address_lookup_rows(self._get(f"/v1/accounts/{address}"), 1)
+        account_data = _address_lookup_object(account_rows[0]) if account_rows else {}
+        _validate_address_lookup_permissions(account_data, strict=True)
+        balances = self._account_balances(account_data)
         transactions = self._get(
             f"/v1/accounts/{address}/transactions",
             {"limit": "1", "order_by": "block_timestamp,desc", "only_confirmed": "true"},
@@ -356,12 +364,70 @@ class TronGridProvider:
             self._post("/wallet/getaccountresource", {"address": address, "visible": True})
         )
         return TronSnapshot(
-            balance_sun=balance,
-            usdt_balance_sun=0 if usdt_balance is None else usdt_balance,
+            balance_sun=balances.get("TRX", 0),
+            usdt_balance_sun=balances.get("USDT", 0),
             latest_transaction_id=transaction_id,
             resource_state=normalize_tron_resource_state(resources, strict=True),
             permission_state=normalize_account_permission_state(account_data),
         )
+
+    def get_transaction_receipt(self, tx_id: str, *, deadline: float) -> dict[str, Any]:
+        """读取交易回执，具体归属和执行结果由调用方校验。"""
+        if normalized_tx_id(tx_id) is None:
+            raise ValueError("无效的 TRON 交易编号。")
+        return _address_lookup_object(
+            self._post("/wallet/gettransactioninfobyid", {"value": tx_id}, deadline=deadline)
+        )
+
+    def get_transaction_availability(
+        self, address: str, tx_id: str, block_number: int, *, deadline: float,
+    ) -> dict[str, int]:
+        """仅在读取前后最新交易均为目标交易时返回本次直接查询的可用值。"""
+        expected = normalized_tx_id(tx_id)
+        if (
+            expected is None or not isinstance(address, str) or not is_valid_tron_address(address)
+            or type(block_number) is not int or not 0 < block_number <= _MAX_SCANNABLE_BLOCK
+        ):
+            return {}
+        path = f"/v1/accounts/{address}"
+
+        def matches_address(owner: object) -> bool:
+            return isinstance(owner, str) and (owner == address or hex_to_address(owner) == address)
+
+        def is_latest() -> bool:
+            # 零确认扫块时，尚未固化的新交易也会使旧交易的余额失去依据。
+            params = {"limit": "1", "order_by": "block_timestamp,desc"}
+            rows = _address_lookup_rows(self._get(f"{path}/transactions", params, deadline=deadline), 2)
+            if len(rows) != 1:
+                return False
+            row = _address_lookup_object(rows[0])
+            height = row.get("blockNumber")
+            return type(height) is int and height == block_number and normalized_tx_id(row.get("txID")) == expected
+
+        try:
+            if not is_latest():
+                return {}
+            accounts = _address_lookup_rows(self._get(path, deadline=deadline), 2)
+            if len(accounts) != 1:
+                return {}
+            account = _address_lookup_object(accounts[0])
+            if not matches_address(account.get("address")):
+                return {}
+            values = self._account_balances(account)
+            resources = _address_lookup_object(
+                self._post("/wallet/getaccountresource", {"address": address, "visible": True}, deadline=deadline)
+            )
+            if "address" in resources and not matches_address(resources["address"]):
+                return {}
+            state = normalize_tron_resource_state(resources, strict=True)
+            if "EnergyLimit" in resources:
+                values["energy_available"] = state["energy_available"]
+            if "NetLimit" in resources or "freeNetLimit" in resources:
+                values["bandwidth_available"] = state["bandwidth_available"]
+            return values if is_latest() else {}
+        except ValueError:
+            # 畸形响应无法证明交易后的余额，不使用定时快照或缺省零值代替。
+            return {}
 
     def get_address_details(self, address: str) -> TronAddressDetails | None:
         """在同一超时窗口内只读查询账户与近期确认交易。"""

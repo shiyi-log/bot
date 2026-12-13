@@ -55,7 +55,7 @@ def load_block_subscriptions(
             address__enabled=True,
         ).select_related("address").only(
             "address__address", "transfer_started_at", "resource_started_at",
-            "incoming_only", "trx_threshold_sun", "usdt_threshold_sun",
+            "incoming_only", "trx_threshold_sun", "usdt_threshold_sun", "energy_threshold", "bandwidth_threshold",
         )
         for subscription in subscriptions:
             subscriptions_by_address.setdefault(subscription.address.address, []).append(subscription)
@@ -66,6 +66,11 @@ def transfer_direction(address: str, sender: str, recipient: str) -> str:
     if sender == recipient:
         return "自转账"
     return "收入" if address == recipient else "支出"
+
+
+def transfer_matches(subscription: TronSubscription, direction: str, currency: str, amount_sun: int) -> bool:
+    threshold = subscription.usdt_threshold_sun if currency == "USDT" else subscription.trx_threshold_sun
+    return not (subscription.incoming_only and direction == "支出") and amount_sun >= threshold
 
 
 def valid_daily_totals(totals: object) -> bool:
@@ -126,7 +131,6 @@ def build_transfer_notifications(
     if event.block_timestamp is None:
         return []
 
-    threshold_field = "usdt_threshold_sun" if event.currency == "USDT" else "trx_threshold_sun"
     subscriptions = list(subscriptions_by_address.get(event.to_address, ()))
     if event.from_address != event.to_address:
         subscriptions.extend(subscriptions_by_address.get(event.from_address, ()))
@@ -139,10 +143,7 @@ def build_transfer_notifications(
         address = subscription.address.address
         direction = transfer_direction(address, event.from_address, event.to_address)
         totals = _record_daily_totals(transaction, subscription, event, direction)
-        if (
-            (subscription.incoming_only and direction == "支出")
-            or getattr(subscription, threshold_field) > event.amount_sun
-        ):
+        if not transfer_matches(subscription, direction, event.currency, event.amount_sun):
             continue
         # 保留旧版投递进程可直接发送的纯文本。私有备注和余额只在投递时读取。
         notice = _notice(
@@ -276,11 +277,13 @@ def queue_notifications(transaction, notices: list[dict]) -> int:
     count = 0
     for notice in notices:
         # 资源采样和链上告警共用 alerts 编号，同一订阅下可以沿用 resource 去重键。
-        key = f"{notice['subscription_id']}:{notice['kind']}:{notice['source_id']}"
-        if transaction.get("notification_index", key) is not None:
+        ids = notice.get("asset_event_ids", [notice["source_id"]])
+        keys = [f"{notice['subscription_id']}:{notice['kind']}:{source_id}" for source_id in ids]
+        if any(transaction.get("notification_index", key) is not None for key in keys):
             continue
         identifier = transaction.next_id("notifications")
         transaction.put("notifications", identifier, {**notice, "id": identifier})
-        transaction.put("notification_index", key, {"id": identifier})
+        for key in keys:
+            transaction.put("notification_index", key, {"id": identifier})
         count += 1
     return count

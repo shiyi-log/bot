@@ -34,11 +34,16 @@ def _has_dedupe_entry(txn: TronRedisTransaction, record: dict) -> bool:
         or kind not in (TronNotification.Kind.TRANSFER, TronNotification.Kind.RESOURCE)
     ):
         return False
-    entry = txn.get("notification_index", f"{subscription_id}:{kind}:{source_id}")
-    if entry is None:
+    sources = record.get("asset_event_ids", [source_id])
+    if not isinstance(sources, list) or not sources or sources[0] != source_id:
         return False
-    indexed_id = entry.get("id")
-    return type(indexed_id) is int and indexed_id == record["id"]
+    for pk in sources:
+        if type(pk) is not int or pk <= 0:
+            return False
+        entry = txn.get("notification_index", f"{subscription_id}:{kind}:{pk}")
+        if entry is None or type(entry.get("id")) is not int or entry["id"] != record["id"]:
+            return False
+    return True
 
 
 def _prune_collection(
