@@ -71,7 +71,7 @@ def build_reply_markup(bot: TelegramBot, *, private_chat: bool = False) -> dict[
 
 def build_keyboard_markup(bot: TelegramBot) -> dict[str, Any] | None:
     if not bot.reply_keyboard_visible:
-        # 只有已下发过键盘的私聊才需要收起，统一由下方布局比对决定。
+        # 下方统一比对布局，兼容升级前可能已下发但没有投递摘要的键盘。
         return None
     rows: dict[int, list[dict[str, str]]] = {}
     for button in _available_buttons(bot, TelegramBotButton.Placement.KEYBOARD):

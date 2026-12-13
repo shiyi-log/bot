@@ -398,7 +398,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
 
                 old = TelegramBotUser.objects.get(user__telegram_id=20002)
                 assert old.private_seen and old.message_count == 8
-                assert old.first_name == "升级用户" and old.keyboard_digest == ""
+                assert old.first_name == "升级用户" and old.keyboard_digest == "legacy"
                 directory = old.bot.groups.get(group__telegram_id=-30003)
                 assert directory.title == "升级测试群" and directory.message_count == 3
                 assert directory.group.message_count == 4

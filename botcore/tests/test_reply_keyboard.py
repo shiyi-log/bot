@@ -445,6 +445,43 @@ class KeyboardDigestMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         executor.migrate(executor.loader.graph.leaf_nodes())
 
+    def test_legacy_keyboard_is_removed_once_after_upgrade_even_if_first_send_fails(self):
+        self.addCleanup(self.restore_latest_schema)
+        before = MigrationExecutor(connection).migrate([("botcore", "0031_telegrambotbutton_submenu")]).apps
+        old = before.get_model("botcore", "TelegramBot").objects.create(
+            name="旧机器人", enabled=True, welcome_message="欢迎",
+        )
+        old.buttons.create(placement="keyboard", text="个人中心", module="profile")
+        old.buttons.create(placement="inline", text="网页", url="https://example.com")
+        users = before.get_model("botcore", "TelegramUser").objects
+        old.users.create(user=users.create(telegram_id=42), private_seen=True)
+        old.users.create(user=users.create(telegram_id=43), private_seen=False)
+        self.restore_latest_schema()
+        bot = TelegramBot.objects.get(pk=old.pk)
+        self.assertEqual(bot.users.get(user__telegram_id=43).keyboard_digest, "")
+        bot.reply_keyboard_visible = False
+        bot.save(update_fields=["reply_keyboard_visible"])
+        transport = Mock(spec=TelegramTransport, telegram_bot_id=123)
+        update = {"update_id": 1, "message": {
+            "from": {"id": 42, "first_name": "测试用户", "is_bot": False},
+            "chat": {"id": 42, "type": "private"}, "text": "/start",
+        }}
+        transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            handle_update(update, transport, bot)
+        self.assertEqual(bot.users.get(user__telegram_id=42).keyboard_digest, "legacy")
+        transport.send_message.side_effect = None
+        handle_update(update, transport, bot)
+        self.assertEqual(bot.users.get(user__telegram_id=42).keyboard_digest, "")
+        handle_update({**update, "update_id": 2}, transport, bot)
+        removal = call(chat_id=42, text="欢迎", reply_markup={"remove_keyboard": True})
+        self.assertEqual(transport.send_message.call_args_list, [
+            removal, removal,
+            call(chat_id=42, text="欢迎", reply_markup={
+                "inline_keyboard": [[{"text": "网页", "url": "https://example.com"}]],
+            }),
+        ])
+
     def test_existing_private_user_keeps_history_across_upgrade_and_rollback(self):
         self.addCleanup(self.restore_latest_schema)
         previous = [("botcore", "0031_telegrambotbutton_submenu")]
