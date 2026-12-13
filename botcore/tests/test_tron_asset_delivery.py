@@ -8,6 +8,7 @@ from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import TelegramBot, TelegramUser, TronAddress, TronSubscription
 from botcore.tests.test_tron_block_transfers import OWNER, RECIPIENT, TOKEN, call, native, transaction, trigger
+from botcore.tests.test_tron_chain_notifications import trc10_transfer
 from botcore.tests.test_tron_notification_events import MAINNET_USDT_HEX, FakeTransferBlockProvider
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
@@ -199,3 +200,20 @@ class TronAssetDeliveryTests(TestCase):
         self.assertNotIn("USDT", sample.args[1])
         self.assertIn("⚡变动能量：-218238", transfer.args[1])
         self.assertIn("💵交易 USDT：-73.50 USDT", transfer.args[1])
+
+    def test_other_contracts_prevent_attributing_all_transaction_usage_to_one_transfer(self):
+        self.subscribe(201, resource_started_at=self.started)
+        other_token = trigger("a9059cbb" + "0" * 24 + TOKEN[2:] + f"{7:064x}")
+        for other, count in ((trc10_transfer(recipient=TOKEN), 2), (other_token, 1)):
+            with self.subTest(other=other["type"]):
+                self.store = MemoryTronStore()
+                self.delivery = TronNotificationDelivery(lambda token: self.transport, store=self.store)
+                self.transport.send_message.reset_mock()
+                block = AssetBlockProvider(transaction(native(10_000_000), other, tx_id=TX_ID), self.now)
+                block.get_transaction_receipt = Mock(wraps=block.get_transaction_receipt)
+                scan_blocks(block, store=self.store)
+                self.assertEqual(self.deliver()["sent"], count)
+                messages = [item.args[1] for item in self.transport.send_message.call_args_list]
+                self.assertTrue(any("[ TRX 支出 ]" in text for text in messages))
+                self.assertFalse(any("变动能量" in text or "变动带宽" in text for text in messages))
+                block.get_transaction_receipt.assert_not_called()

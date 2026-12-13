@@ -223,7 +223,7 @@ def scan_blocks(
                 {address.pk for value, address in monitored.items() if value in resource_addresses},
             )
             resolve_revocations(provider, alerts, subscriptions)
-            asset_groups = prepare_asset_groups(provider, events, subscriptions, monitored_contracts)
+            asset_groups = prepare_asset_groups(provider, events, subscriptions, monitored_contracts, block)
             shop_receipts = match_shop_receipts(events)
 
             def commit(txn: TronRedisTransaction):

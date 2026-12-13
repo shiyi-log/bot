@@ -41,10 +41,10 @@ def _usage(receipt: object, event: _Record) -> dict[str, int]:
 
 def prepare_asset_groups(
     provider: TronBlockProvider, events: list[_Record], subscriptions: dict[str, list[TronSubscription]],
-    contracts: set[str],
+    contracts: set[str], block: _Record,
 ) -> AssetGroups:
     """所有网络查询在 Redis 事务前完成，多个订阅按相同的交易回执各自过滤。"""
-    pairs = defaultdict(set)
+    transfers = defaultdict(list)
     matches = defaultdict(list)
     owners = {}
     for event in events:
@@ -52,7 +52,7 @@ def prepare_asset_groups(
         if not tx_id or not event["block_timestamp"]:
             continue
         sender, recipient = event["from_address"], event["to_address"]
-        pairs[tx_id].add((sender, recipient))
+        transfers[tx_id].append((sender, recipient))
         if event["contract_address"] not in contracts or sender == recipient:
             continue
         for address in (sender, recipient):
@@ -66,6 +66,26 @@ def prepare_asset_groups(
                     matches[group].append(event)
                     owners[group] = (address, sub)
 
+    if not matches:
+        return {}
+    # TRC10 及未监听的合约也可能向第三方转账。只有全部合约均解析为同一收付对才分配整笔消耗。
+    single_pair = set()
+    seen = set()
+    for tx in block.get("transactions", []):
+        if not isinstance(tx, dict):
+            continue
+        tx_id = normalized_tx_id(tx.get("txID"))
+        parsed = transfers.get(tx_id)
+        if not parsed:
+            continue
+        if tx_id in seen:
+            single_pair.discard(tx_id)
+            continue
+        seen.add(tx_id)
+        raw = tx.get("raw_data")
+        calls = raw.get("contract") if isinstance(raw, dict) else None
+        if isinstance(calls, list) and len(set(parsed)) == 1 and len(parsed) == len(calls):
+            single_pair.add(tx_id)
     read_receipt = getattr(provider, "get_transaction_receipt", None)
     read_available = getattr(provider, "get_transaction_availability", None)
     deadline = monotonic() + _BLOCK_LOOKUP_SECONDS
@@ -80,7 +100,7 @@ def prepare_asset_groups(
         resources = {}
         # 多对收付款方无法分摊整笔交易消耗，收款方也不能套用发送方的资源。
         if (
-            address == sender and len(pairs[tx_id]) == 1 and callable(read_receipt)
+            address == sender and tx_id in single_pair and callable(read_receipt)
             and sub.resource_started_at and sub.resource_started_at < event["block_timestamp"]
         ):
             if tx_id not in usages:
