@@ -184,8 +184,14 @@ class TelegramUser(models.Model):
 class TelegramBotUser(models.Model):
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="users")
     user = models.ForeignKey(TelegramUser, on_delete=models.CASCADE, related_name="bots")
+    # 保留每台机器人最后一次看到的公开资料，空字符串代表用户已清空该字段。
+    username = models.CharField(max_length=64, null=True, editable=False)
+    first_name = models.CharField(max_length=128, null=True, editable=False)
+    last_name = models.CharField(max_length=128, null=True, editable=False)
+    language_code = models.CharField(max_length=16, null=True, editable=False)
     message_count = models.PositiveIntegerField(default=0)
     private_seen = models.BooleanField(default=False, editable=False)
+    keyboard_digest = models.CharField(max_length=64, blank=True, default="", db_default="", editable=False)
     first_seen_at = models.DateTimeField(auto_now_add=True)
     last_seen_at = models.DateTimeField(auto_now=True)
 
@@ -216,6 +222,25 @@ class TelegramGroup(models.Model):
 
     def __str__(self) -> str:
         return self.title or str(self.telegram_id)
+
+
+class TelegramBotGroup(models.Model):
+    """记录机器人实际收到消息的群组，服务消息与匿名消息也计入群组。"""
+
+    bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="groups")
+    group = models.ForeignKey(TelegramGroup, on_delete=models.CASCADE, related_name="bots")
+    title = models.CharField(max_length=255, blank=True)
+    username = models.CharField(max_length=64, blank=True)
+    group_type = models.CharField(max_length=16, choices=TelegramGroup.GroupType.choices)
+    message_count = models.PositiveIntegerField(default=0)
+    first_seen_at = models.DateTimeField(default=timezone.now)
+    last_seen_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-last_seen_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["bot", "group"], name="unique_telegram_bot_group"),
+        ]
 
 
 class TelegramGroupMember(models.Model):
@@ -374,6 +399,8 @@ class OperationLog(models.Model):
 
 
 class TelegramBotButton(models.Model):
+    CALLBACK_CONTENT = "{content}"
+
     class Placement(models.TextChoices):
         INLINE = "inline", "消息按钮"
         KEYBOARD = "keyboard", "底部键盘"
@@ -390,6 +417,8 @@ class TelegramBotButton(models.Model):
 
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="buttons")
     text = ExactCharField(max_length=64)
+    callback_text = models.TextField("回调文案", max_length=4096, blank=True, default="", db_default="")
+    submenu = models.JSONField("二级按钮", blank=True, default=dict, db_default={})
     url = models.URLField(max_length=500, blank=True)
     module = models.CharField(max_length=16, choices=Module.choices, blank=True, default="")
     placement = models.CharField(max_length=8, choices=Placement.choices, default=Placement.INLINE)
@@ -413,10 +442,37 @@ class TelegramBotButton(models.Model):
             ),
         ]
 
+    @classmethod
+    def clean_callback_text(cls, value: str, *, module: str, placement: str) -> str:
+        """管理后台和接口使用相同的文案长度、占位符及按钮目标校验。"""
+        # 地址查询依赖机器人设置模型，待模型加载完成后再复用消息长度计算。
+        from botcore.tron.address_lookup import TELEGRAM_TEXT_LIMIT, telegram_text_length
+
+        if not isinstance(value, str):
+            raise ValidationError({"callback_text": "请输入有效的回调文案。"})
+        text = value.strip()
+        if text and not module and placement == cls.Placement.INLINE:
+            raise ValidationError({"callback_text": "链接消息按钮直接打开网址，不能设置回调文案。"})
+        try:
+            length = telegram_text_length(text)
+        except UnicodeEncodeError:
+            raise ValidationError({"callback_text": "回调文案包含无效字符。"}) from None
+        if length > TELEGRAM_TEXT_LIMIT:
+            raise ValidationError({"callback_text": f"回调文案不能超过 {TELEGRAM_TEXT_LIMIT} 个 UTF-16 代码单元。"})
+        if text.count(cls.CALLBACK_CONTENT) > 1:
+            raise ValidationError({"callback_text": f"回调文案最多可使用一次 {cls.CALLBACK_CONTENT}。"})
+        return text
+
     def clean(self) -> None:
-        """校验按钮目标及底部键盘文字。"""
+        """校验按钮目标、回调文案、二级按钮及底部键盘文字。"""
+        from botcore.bot.button_presets import clean_submenu
+
         if bool(self.url) == bool(self.module):
             raise ValidationError({"url": "Choose exactly one button destination."})
+        self.callback_text = self.clean_callback_text(
+            self.callback_text, module=self.module, placement=self.placement,
+        )
+        self.submenu = clean_submenu(self.module, self.submenu if self.submenu is not None else {})
         if (
             self.placement == self.Placement.KEYBOARD
             and isinstance(self.text, str)

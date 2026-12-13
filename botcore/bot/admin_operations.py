@@ -32,6 +32,8 @@ def clone_bot(
             TelegramBotButton(
                 bot=clone,
                 text=button.text,
+                callback_text=button.callback_text,
+                submenu=button.submenu,
                 url=button.url,
                 module=button.module,
                 placement=button.placement,

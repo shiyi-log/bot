@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 
 from django.utils import timezone
 
+from botcore.bot.button_copy import with_callback_text
+from botcore.bot.button_presets import submenu_action_enabled
 from botcore.bot.commerce_navigation import MAX_PAGE, menu_reply, product_label, read_page
 from botcore.bot.recharge_drafts import DRAFT_MINUTES, begin_recharge, recharge_entries
 from botcore.bot.transport import is_valid_update_id
@@ -69,7 +71,18 @@ def wallet_key(button: TelegramBotButton, text: str, action: str, *args: str | i
     return {"text": text, "callback_data": data}
 
 
+def _profile_action(button: TelegramBotButton, action: str) -> bool:
+    return button.module != Module.PROFILE or submenu_action_enabled(button, action)
+
+
+def _deposit_keys(button: TelegramBotButton):
+    return [wallet_key(button, "充值", "deposit")] if _profile_action(button, "deposit") else []
+
+
 def _wallet_back(button: TelegramBotButton):
+    if button.module in {Module.PROFILE, Module.SHOP} and not submenu_action_enabled(button, "home"):
+        label = "返回个人中心" if button.module == Module.PROFILE else "返回商城"
+        return [wallet_key(button, label, "back")]
     return [wallet_key(button, "返回钱包", "home")]
 
 
@@ -106,9 +119,10 @@ def _deposit_destination(owner: ShopOwner) -> tuple[str | None, str]:
 
 def _home(owner: ShopOwner, button: TelegramBotButton) -> Reply:
     text = f"我的钱包\n\n{_balances(owner)}\n\n充值待审核：{_pending(owner)} 笔\n余额仅用于当前机器人的商城消费。"
+    ledger = [wallet_key(button, "余额明细", "ledger", 1)] if _profile_action(button, "ledger") else []
     rows = [
-        [wallet_key(button, "充值", "deposit"), wallet_key(button, "充值记录", "history", 1)],
-        [wallet_key(button, "余额明细", "ledger", 1), wallet_key(button, "刷新余额", "home")],
+        [*_deposit_keys(button), wallet_key(button, "充值记录", "history", 1)],
+        [*ledger, wallet_key(button, "刷新余额", "home")],
     ]
     if button.module in {Module.PROFILE, Module.SHOP}:
         rows.append([wallet_key(button, "返回个人中心" if button.module == Module.PROFILE else "返回商城", "back")])
@@ -130,11 +144,13 @@ def _ledger(owner: ShopOwner, button: TelegramBotButton, page: int) -> Reply:
     if not entries:
         lines.append("这一页暂无余额变动。")
     rows = _pagination(button, "ledger", page, has_next)
-    rows.append([wallet_key(button, "充值", "deposit"), *_wallet_back(button)])
+    rows.append([*_deposit_keys(button), *_wallet_back(button)])
     return menu_reply(owner.telegram_user_id, "\n\n".join(lines), rows, codes=tuple(identifiers))
 
 
-def recharge_guide(owner: ShopOwner, button: TelegramBotButton, *, address_seen: str = "") -> Reply:
+def recharge_guide(
+    owner: ShopOwner, button: TelegramBotButton, *, address_seen: str = "", entry: bool = False,
+) -> Reply:
     """只有用户明确选择提交并核对当前入口后才接管下一条私聊输入。"""
     address, reason = _deposit_destination(owner)
     rows = [[wallet_key(button, "充值记录", "history", 1), *_wallet_back(button)]]
@@ -159,7 +175,8 @@ def recharge_guide(owner: ShopOwner, button: TelegramBotButton, *, address_seen:
         "工作人员核实到账和归属后才会入账，同一笔交易无需重复提交。"
     )
     rows.insert(0, [wallet_key(button, "提交交易哈希", "add", address)])
-    return menu_reply(owner.telegram_user_id, text, rows, codes=(address,))
+    reply = menu_reply(owner.telegram_user_id, text, rows, codes=(address,))
+    return with_callback_text(button, reply) if entry else reply
 
 
 def recharge_list(owner: ShopOwner, button: TelegramBotButton, page: int, *, show_address: bool = False) -> Reply:
@@ -183,7 +200,7 @@ def recharge_list(owner: ShopOwner, button: TelegramBotButton, page: int, *, sho
     else:
         lines.append("点击记录查看交易哈希、收款地址和审核进度。")
     rows.extend(_pagination(button, "history", page, has_next))
-    rows.append([wallet_key(button, "充值", "deposit"), *_wallet_back(button)])
+    rows.append([*_deposit_keys(button), *_wallet_back(button)])
     return menu_reply(owner.telegram_user_id, "\n\n".join(lines), rows, codes=(address,) if address else ())
 
 
@@ -213,7 +230,9 @@ def recharge_detail(
 
 def wallet_menu_reply(owner: ShopOwner, button: TelegramBotButton, callback: WalletCallback | None) -> Reply:
     if callback is None:
-        return _ledger(owner, button, 1) if button.module == Module.BALANCE else recharge_guide(owner, button)
+        if button.module == Module.BALANCE:
+            return with_callback_text(button, _ledger(owner, button, 1))
+        return recharge_guide(owner, button, entry=True)
     match callback.action:
         case "deposit" | "add":
             return recharge_guide(owner, button, address_seen=callback.address)

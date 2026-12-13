@@ -29,12 +29,12 @@ from build_fuwu_release import (
     validate_path,
 )
 
-BASELINE = "1.0.2"
-INCOMPATIBLE = ("1.0.0", "0.8.1")
-CANDIDATE = "1.1.0"
-COMPATIBLE = "1.1.1"
-CORRUPT = "1.1.2"
-BROKEN = "1.1.3"
+BASELINE = "1.1.0"
+INCOMPATIBLE = ("1.0.2", "1.0.0", "0.8.1")
+CANDIDATE = "1.2.0"
+COMPATIBLE = "1.2.1"
+CORRUPT = "1.2.2"
+BROKEN = "1.2.3"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -357,12 +357,21 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                     from django.urls import reverse
                     from botcore.commerce.models import ShopAccount
                     from botcore.commerce.recharges import ShopRechargeRequest
-                    from botcore.models import TelegramBot, TelegramBotUser, TelegramUser, TronTransferEvent
+                    from botcore.models import (
+                        TelegramBot, TelegramBotButton, TelegramBotUser, TelegramGroup,
+                        TelegramGroupMember, TelegramUser, TronTransferEvent,
+                    )
                     from botcore.tron.addresses import hex_to_address
 
                     bot = TelegramBot.objects.create(name={RECORD!r}, enabled=False, telegram_id=10001)
-                    user = TelegramUser.objects.create(telegram_id=20002)
+                    user = TelegramUser.objects.create(telegram_id=20002, first_name="升级用户")
                     TelegramBotUser.objects.create(bot=bot, user=user, message_count=8, private_seen=True)
+                    TelegramBotButton.objects.create(bot=bot, placement="keyboard", module="profile", text="个人中心")
+                    # 有一条群消息无法归属，升级时仅根据发言记录回填机器人群组。
+                    group = TelegramGroup.objects.create(
+                        telegram_id=-30003, group_type="group", title="升级测试群", message_count=4,
+                    )
+                    TelegramGroupMember.objects.create(bot=bot, group=group, user=user, message_count=3)
                     account = ShopAccount.objects.create(bot=bot, telegram_bot_id=10001, user=user)
                     tx_id = "ab" * 32
                     address = hex_to_address("41" + "00" * 19 + "01")
@@ -389,6 +398,18 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
 
                 old = TelegramBotUser.objects.get(user__telegram_id=20002)
                 assert old.private_seen and old.message_count == 8
+                assert old.first_name == "升级用户" and old.keyboard_digest == "legacy"
+                directory = old.bot.groups.get(group__telegram_id=-30003)
+                assert directory.title == "升级测试群" and directory.message_count == 3
+                assert directory.group.message_count == 4
+                button = old.bot.buttons.get(placement="keyboard", module="profile")
+                assert button.text == "个人中心" and button.callback_text == "" and button.submenu == {}
+                button.callback_text = "欢迎查看个人中心"
+                button.submenu = {"home": {"text": "钱包", "row": 1, "position": 1, "enabled": True}}
+                button.full_clean()
+                button.save()
+                old.keyboard_digest = "a" * 64
+                old.save(update_fields=["keyboard_digest"])
                 user = TelegramUser.objects.create(telegram_id=20003)
                 new = TelegramBotUser.objects.create(bot=old.bot, user=user)
                 assert not new.private_seen
@@ -415,7 +436,13 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 old = TelegramBotUser.objects.get(user__telegram_id=20002)
                 assert old.private_seen and old.message_count == 8
                 assert not TelegramBotUser.objects.get(user__telegram_id=20003).private_seen
-                print("回退和故障恢复后，新旧用户首次私聊标记保留，审核入账仍只保留一笔。")
+                assert old.first_name == "升级用户" and old.keyboard_digest == "a" * 64
+                directory = old.bot.groups.get(group__telegram_id=-30003)
+                assert directory.title == "升级测试群" and directory.message_count == 3
+                button = old.bot.buttons.get(placement="keyboard", module="profile")
+                assert button.callback_text == "欢迎查看个人中心"
+                assert button.submenu == {{"home": {{"text": "钱包", "row": 1, "position": 1, "enabled": True}}}}
+                print("回退和故障恢复后，私聊标记、键盘配置和分机器人目录保留，审核入账仍只保留一笔。")
             """)])
         except (OSError, RuntimeError, subprocess.SubprocessError):
             run([*compose, "logs", "--tail", "100", "bot"], check=False)

@@ -100,6 +100,18 @@ export function useEntityOptions<T extends { id: number }>({
     error.value = undefined;
   }
 
+  function reset() {
+    // 上级筛选已变更，旧分页、关键词和进行中的请求不再属于当前选项集。
+    select(undefined);
+    listRequest += 1;
+    listLoading.value = false;
+    keyword = '';
+    results.value = [];
+    hasMore.value = false;
+    loaded = false;
+    page = 0;
+  }
+
   async function resolve(rawId: unknown, defaultToFirst = false) {
     select(undefined);
     const request = selectionRequest;
@@ -118,10 +130,13 @@ export function useEntityOptions<T extends { id: number }>({
 
     selectionLoading.value = true;
     try {
-      const item =
-        id === undefined
-          ? (await list({ page: 1, page_size: 1, search: '' })).results[0]
-          : await find?.(id);
+      let item: T | undefined;
+      if (id === undefined) {
+        const response = await list({ page: 1, page_size: 1, search: '' });
+        item = response.results[0];
+      } else {
+        item = await find?.(id);
+      }
       if (request === selectionRequest) {
         const matched =
           item && (id === undefined || item.id === id) ? item : undefined;
@@ -129,13 +144,13 @@ export function useEntityOptions<T extends { id: number }>({
         if (id !== undefined && !selected.value) error.value = 'invalid';
         if (selected.value) return matched;
       }
-    } catch (cause) {
+    } catch (error_) {
       if (request === selectionRequest) {
         error.value =
-          typeof cause === 'object' &&
-          cause &&
-          'status' in cause &&
-          cause.status === 404
+          typeof error_ === 'object' &&
+          error_ &&
+          'status' in error_ &&
+          error_.status === 404
             ? 'invalid'
             : 'unavailable';
       }
@@ -150,6 +165,7 @@ export function useEntityOptions<T extends { id: number }>({
     listLoading,
     loadMore,
     options,
+    reset,
     resolve,
     search,
     select,

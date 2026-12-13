@@ -1,9 +1,13 @@
 import type { DrfPaginatedResponse, PaginatedQuery } from './pagination';
 
 import { requestBotApi } from './bot-api-error';
-import { requestClient } from './request';
 
-export interface TelegramUser {
+export interface TelegramDirectoryEntry {
+  bot: number;
+  bot_name: string;
+}
+
+export interface TelegramUser extends TelegramDirectoryEntry {
   first_name: string;
   first_seen_at: null | string;
   id: number;
@@ -17,7 +21,7 @@ export interface TelegramUser {
   username: string;
 }
 
-export interface TelegramGroup {
+export interface TelegramGroup extends TelegramDirectoryEntry {
   first_seen_at: null | string;
   group_type: 'channel' | 'group' | 'supergroup' | string;
   id: number;
@@ -30,9 +34,7 @@ export interface TelegramGroup {
   username: string;
 }
 
-export interface TelegramGroupMember {
-  bot: number;
-  bot_name: string;
+export interface TelegramGroupMember extends TelegramDirectoryEntry {
   first_name: string;
   first_spoke_at: string;
   group: number;
@@ -47,30 +49,32 @@ export interface TelegramGroupMember {
   username: string;
 }
 
-export type TelegramMemberListQuery = PaginatedQuery & {
-  bot?: number;
+type TelegramDirectoryQuery = PaginatedQuery & { bot: number };
+
+export type TelegramMemberListQuery = TelegramDirectoryQuery & {
   group?: number;
 };
 
-export function getTelegramUsersApi(params: PaginatedQuery) {
-  return requestClient.get<DrfPaginatedResponse<TelegramUser>>('/users/', {
+export function getTelegramUsersApi(params: TelegramDirectoryQuery) {
+  return requestBotApi<DrfPaginatedResponse<TelegramUser>>('/users/', {
     params,
   });
 }
 
-export function getTelegramGroupsApi(params: PaginatedQuery) {
-  return requestClient.get<DrfPaginatedResponse<TelegramGroup>>('/groups/', {
+export function getTelegramGroupsApi(params: TelegramDirectoryQuery) {
+  return requestBotApi<DrfPaginatedResponse<TelegramGroup>>('/groups/', {
     params,
   });
 }
 
-export function getTelegramGroupApi(id: number) {
-  return requestBotApi<TelegramGroup>(`/groups/${id}/`);
+export function getTelegramGroupApi(id: number, bot: number) {
+  return requestBotApi<TelegramGroup>(`/groups/${id}/`, {
+    params: { bot },
+  });
 }
 
 export function getTelegramGroupMembersApi(params: TelegramMemberListQuery) {
-  return requestClient.get<DrfPaginatedResponse<TelegramGroupMember>>(
-    '/members/',
-    { params },
-  );
+  return requestBotApi<DrfPaginatedResponse<TelegramGroupMember>>('/members/', {
+    params,
+  });
 }

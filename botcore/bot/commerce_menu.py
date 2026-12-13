@@ -10,6 +10,8 @@ from uuid import UUID
 
 from django.utils import timezone
 
+from botcore.bot.button_copy import with_callback_text
+from botcore.bot.button_presets import render_submenu
 from botcore.bot.commerce_navigation import MAX_PAGE, MISSING_IDENTITY, menu_reply, product_label, read_page
 from botcore.bot.order_menu import order_key, order_menu_reply
 from botcore.bot.transport import is_valid_update_id
@@ -90,11 +92,13 @@ def _home(owner: ShopOwner, button: TelegramBotButton) -> Reply:
         f"商城\nUSDT 储值余额：{format_sun(summary.usdt_balance_sun)}\n"
         f"TRX 储值余额：{format_sun(summary.trx_balance_sun)}"
     )
-    rows = [
-        [_key(button.pk, "商品列表", "products", 1), order_key(button)],
-        [wallet_key(button, "我的钱包", "home"), _key(button.pk, "充值与记录", "recharges", 1)],
-    ]
-    return menu_reply(owner.telegram_user_id, text, rows)
+    rows = render_submenu(button, {
+        "products": _key(button.pk, "商品列表", "products", 1)["callback_data"],
+        "orders": order_key(button)["callback_data"],
+        "home": wallet_key(button, "我的钱包", "home")["callback_data"],
+        "recharges": _key(button.pk, "充值与记录", "recharges", 1)["callback_data"],
+    })
+    return with_callback_text(button, menu_reply(owner.telegram_user_id, text, rows))
 
 
 def _products(owner: ShopOwner):

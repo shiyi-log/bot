@@ -75,7 +75,12 @@ const routes: RouteRecordRaw[] = [
         name: 'TelegramUsers',
         path: '/admin/telegram-users',
         component: () => import('#/views/telegram/users/index.vue'),
-        meta: { authority: ['directory.read'], icon: Users, title: '用户列表' },
+        meta: {
+          authority: ['directory.read'],
+          fullPathKey: false,
+          icon: Users,
+          title: '用户列表',
+        },
       },
       {
         name: 'TelegramGroups',
@@ -83,6 +88,7 @@ const routes: RouteRecordRaw[] = [
         component: () => import('#/views/telegram/groups/index.vue'),
         meta: {
           authority: ['directory.read'],
+          fullPathKey: false,
           icon: MessageCircle,
           title: '群组列表',
         },
