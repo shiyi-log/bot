@@ -254,6 +254,36 @@ class TronAssetDeliveryTests(TestCase):
         self.assertNotIn("授权", messages[202].args[1])
         self.assertNotIn("权限", messages[202].args[1])
 
+    def test_missing_and_mismatched_sources_fall_back_to_active_parts_in_one_message(self):
+        self.subscribe(201, resource_started_at=self.started, remark="合并备注")
+        paused = self.subscribe(202, resource_started_at=self.started, remark="仅资源备注")
+        self.provider.block["transactions"] = [transaction(
+            native(10_000_000), permission_update(), tx_id=TX_ID,
+        )]
+        self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 2)
+        TronSubscription.objects.filter(pk=paused.pk).update(transfer_started_at=None)
+
+        def damage_sources(txn):
+            txn.rows["events"].clear()
+            txn.put("alerts", 1, {**txn.get("alerts", 1), "tx_id": "cd" * 32})
+
+        self.store.atomic(damage_sources)
+        self.assertEqual(self.deliver()["sent"], 2)
+        self.assertEqual(self.deliver()["sent"], 0)
+        messages = {m.args[0]: m for m in self.transport.send_message.call_args_list}
+        self.assert_shared_details(messages[201])
+        combined = messages[201].args[1]
+        self.assertIn("TRON 转账提醒\n支出 10 TRX", combined)
+        self.assertIn("TRON 账户权限变动提醒", combined)
+        self.assertEqual(combined.count("地址备注：合并备注"), 1)
+        self.assertNotIn("另有", combined)
+        single = messages[202].args[1]
+        self.assertIn("TRON 账户权限变动提醒", single)
+        self.assertIn("仅资源备注", single)
+        self.assertNotIn("TRX", single)
+        for message in messages.values():
+            self.assertNotIn("cd" * 32, message.args[1])
+
     def test_long_transaction_keeps_whole_sections_and_one_button_in_one_message(self):
         self.subscribe(201)
         transfers = []

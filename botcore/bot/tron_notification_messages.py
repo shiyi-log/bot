@@ -100,21 +100,26 @@ def _grouped_message(
     """同一交易的不同去向和合约变动分段显示，只发一个详情按钮。"""
     message = _Notice("交易变动")
     shown = 0
+    remark = subscription.remark
     for part, source in parts:
         if not source or normalized_tx_id(source.get("tx_id")) != tx_id:
-            continue
+            source = None
         text, options = _one_message(part, subscription, source)
-        if "reply_markup" not in options:
-            continue
         if len(parts) == 1:
             return text, options
         # 每段保留自身标题，时间与按钮共用。按完整段落截断，不能切开可复制地址。
         content, separator, _ = text.rpartition("\n\n⏰")
-        if not separator:
-            continue
         prefix = "🔔账户变化 → "
-        section = "\n\n" + content.removeprefix(prefix)
-        entities = options["entities"]
+        if separator and "reply_markup" in options:
+            section = "\n\n" + content.removeprefix(prefix)
+            entities = options["entities"]
+        else:
+            # 仅用仍在监听的当前段落原文回退，避免带回已暂停的主段落或另一笔交易的数据。
+            section = "\n\n" + part["text"].partition("\n区块时间：")[0]
+            if remark:
+                section += f"\n地址备注：{remark}"
+                remark = ""
+            entities = []
         if message.offset + telegram_text_length(section) > TELEGRAM_TEXT_LIMIT - 100 or len(message.entities) + len(entities) > 100:
             break
         shift = message.offset + 2 - telegram_text_length(prefix)
