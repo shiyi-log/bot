@@ -48,8 +48,10 @@ class _Notice:
         self.parts.append(text)
         self.offset += length
 
-    def address(self, label: str, value: str) -> None:
+    def address(self, label: str, value: str, *, blank_line: bool = False) -> None:
         self.append(f"\n\n📪{label}：\n")
+        if blank_line:
+            self.append("\n")
         self.append(value, "code")
 
     def transfer_addresses(self, sender: str, recipient: str) -> None:
@@ -139,13 +141,20 @@ def _sample(record: _Record, subscription: TronSubscription, alert: _Record) -> 
     else:
         title = "能量与带宽 变化"
     message = _Notice(title)
-    message.address("监听地址", subscription.address.address)
-    for field in fields:
-        before, after = changes[field]
-        icon = "⚡" if field == "energy_available" else "🌐"
-        message.append(f"\n\n{icon}可用{RESOURCE_METRICS[field][0]}：{before} → {after}（{after - before:+d}）")
-    message.append(f"\n\n⏰上次采样：{timezone.localtime(previous):%Y-%m-%d %H:%M:%S}")
-    message.append(f"\n⏰本次采样：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
+    has_energy = "energy_available" in fields
+    message.address("监听地址", subscription.address.address, blank_line=has_energy)
+    if has_energy:
+        before, after = changes["energy_available"]
+        message.append(f"\n\n⚡变动能量：{after - before:+d}")
+        message.append(f"\n\n⚡可用能量：{after}")
+    if "bandwidth_available" in fields:
+        before, after = changes["bandwidth_available"]
+        message.append(f"\n\n🌐可用带宽：{before} → {after}（{after - before:+d}）")
+    if has_energy:
+        message.append(f"\n\n⏰变化时间：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
+    else:
+        message.append(f"\n\n⏰上次采样：{timezone.localtime(previous):%Y-%m-%d %H:%M:%S}")
+        message.append(f"\n⏰本次采样：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
     return message.with_button("查询地址详情", f"address/{subscription.address.address}")
 
 

@@ -113,9 +113,33 @@ class TronChainNoticeDeliveryTests(TestCase):
         self.assertEqual(self.deliver()["sent"], 2)
         sample, cancellation = self.transport.send_message.call_args_list
         self.assertEqual([sample.args[0], cancellation.args[0]], [201, 201])
-        self.assertIn("⚡可用能量：300 → 250（-50）", sample.args[1])
+        self.assertIn("⚡变动能量：-50\n\n⚡可用能量：250", sample.args[1])
         self.assertIn("🔔账户变化 → [ 取消合约授权 ]", cancellation.args[1])
         self.assertNotIn("可用能量", cancellation.args[1])
+
+    def test_energy_notice_uses_signed_delta_and_original_sample_time_after_later_changes(self):
+        for offset, energy in [(15, 938681401), (10, 938463163), (5, 938463164)]:
+            apply_snapshot(
+                self.address, TronSnapshot(balance_sun=0, resource_state={"energy_available": energy}),
+                checked_at=self.now - timedelta(seconds=offset), store=self.store,
+            )
+        self.now += timedelta(days=1)
+        self.assertEqual(self.deliver()["sent"], 2)
+        decrease, increase = self.transport.send_message.call_args_list
+        self.assertEqual(decrease.args[1], (
+            "🔔账户变化 → [ 能量 减少 ]\n\n"
+            f"📪监听地址：\n\n{self.address.address}\n\n"
+            "⚡变动能量：-218238\n\n"
+            "⚡可用能量：938463163\n\n"
+            "⏰变化时间：2026-12-13 15:59:50"
+        ))
+        self.assertEqual(increase.args[1], (
+            "🔔账户变化 → [ 能量 增加 ]\n\n"
+            f"📪监听地址：\n\n{self.address.address}\n\n"
+            "⚡变动能量：+1\n\n"
+            "⚡可用能量：938463164\n\n"
+            "⏰变化时间：2026-12-13 15:59:55"
+        ))
 
     def test_resource_sample_keeps_triggered_metrics_per_subscriber_after_threshold_edits(self):
         bandwidth_only = self.subscribe(202, resource_started_at=self.started_at, energy_threshold=11)
@@ -131,14 +155,19 @@ class TronChainNoticeDeliveryTests(TestCase):
         messages = {call.args[0]: call.args[1] for call in self.transport.send_message.call_args_list}
         self.assertEqual(messages[201], (
             "🔔账户变化 → [ 能量与带宽 变化 ]\n\n"
+            f"📪监听地址：\n\n{self.address.address}\n\n"
+            "⚡变动能量：-10\n\n"
+            "⚡可用能量：0\n\n"
+            "🌐可用带宽：0 → 25（+25）\n\n"
+            "⏰变化时间：2026-12-13 15:59:55"
+        ))
+        self.assertEqual(messages[202], (
+            "🔔账户变化 → [ 带宽 增加 ]\n\n"
             f"📪监听地址：\n{self.address.address}\n\n"
-            "⚡可用能量：10 → 0（-10）\n\n"
             "🌐可用带宽：0 → 25（+25）\n\n"
             "⏰上次采样：2026-12-13 15:59:50\n"
             "⏰本次采样：2026-12-13 15:59:55"
         ))
-        self.assertTrue(messages[202].startswith("🔔账户变化 → [ 带宽 增加 ]\n\n"))
-        self.assertIn("🌐可用带宽：0 → 25（+25）", messages[202])
         self.assertNotIn("带宽观察", messages[202])
         self.assertNotIn("可用能量", messages[202])
         self.assertNotIn("个人💡备注", messages[202])

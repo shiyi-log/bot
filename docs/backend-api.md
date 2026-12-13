@@ -241,7 +241,7 @@ Compact transfer and resource notices share the 「🔔账户变化」 heading a
 
 TRX and USDT notices show the currency and direction in the title, the full sender and recipient addresses and the unsigned amount with two to six decimal places without rounding.
 
-The same resource subscription receives all four alert types. A sample notice freezes its qualifying metrics at enqueue time. It shows both sample times, the previous and current values and signed changes. Energy and Bandwidth changes from the same sample appear in one message if both qualify. The 「查询地址详情」 button opens the monitored address on TRONSCAN.
+The same resource subscription receives all four alert types. A sample notice freezes its qualifying metrics at enqueue time. Energy notices show the signed change (current minus previous), the current available Energy and the time of the sample that detected the change. Bandwidth-only notices retain both sample times, the previous and current values and the signed change. If both qualify, the notice includes the Bandwidth values and signed change below the Energy lines and shows the detection time once. The 「查询地址详情」 button opens the monitored address on TRONSCAN.
 
 The worker compares chain alert times strictly against `resource_started_at` at enqueue and again before delivery. A missing block time suppresses private delivery. Chain notices can arrive before the first resource sample.
 

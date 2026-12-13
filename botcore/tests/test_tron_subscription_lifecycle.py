@@ -265,10 +265,10 @@ class TronSubscriptionDeliveryWorkflowTests(TestCase):
         snapshot_time = timezone.localtime(observed_at + timedelta(seconds=1))
         self.assertEqual(resource, (
             "🔔账户变化 → [ 能量 减少 ]\n\n"
-            f"📪监听地址：\n{address_value}\n\n"
-            "⚡可用能量：20 → 18（-2）\n\n"
-            f"⏰上次采样：{timezone.localtime(observed_at):%Y-%m-%d %H:%M:%S}\n"
-            f"⏰本次采样：{snapshot_time:%Y-%m-%d %H:%M:%S}"
+            f"📪监听地址：\n\n{address_value}\n\n"
+            "⚡变动能量：-2\n\n"
+            "⚡可用能量：18\n\n"
+            f"⏰变化时间：{snapshot_time:%Y-%m-%d %H:%M:%S}"
         ))
         self.assertEqual(messages[1].kwargs["reply_markup"], {"inline_keyboard": [[{
             "text": "查询地址详情", "url": f"https://tronscan.org/#/address/{address_value}",
