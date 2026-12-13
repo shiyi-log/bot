@@ -110,7 +110,7 @@ def _monitor_command(context: MessageContext) -> None:
 @command_registry.register("/shop_recharge")
 def _shop_recharge_command(context: MessageContext) -> None:
     """在已启用商城的私聊提交外部充值的交易凭证。"""
-    from botcore.bot.commerce_menu import recharge_command_reply
+    from botcore.bot.recharge_input import recharge_command_reply
 
     context.replies.append(recharge_command_reply(context.message, context.bot, context.telegram_bot_id))
 

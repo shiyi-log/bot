@@ -145,6 +145,42 @@ class TelegramUpdateReceiptMigrationTests(TransactionTestCase):
 
 
 class TelegramBotSchemaCompatibilityTests(TransactionTestCase):
+    def test_wallet_upgrade_preserves_accounts_and_rollback_disables_only_new_modules(self):
+        previous = [("botcore", "0027_trc10_transfer_alert")]
+        latest = [("botcore", "0028_wallet_buttons_and_recharge_draft")]
+        self.addCleanup(TelegramUpdateReceiptMigrationTests.restore_latest_schema)
+        old = MigrationExecutor(connection).migrate(previous).apps
+        bot = old.get_model("botcore", "TelegramBot").objects.create(name="钱包测试")
+        user = old.get_model("botcore", "TelegramUser").objects.create(telegram_id=42)
+        account = old.get_model("botcore", "ShopAccount").objects.create(
+            bot=bot, telegram_bot_id=123, user=user, trx_balance_sun=1234567,
+        )
+        receipt = old.get_model("botcore", "ShopRechargeRequest").objects.create(
+            account=account, tx_id="ab" * 32, receiving_address="T" * 34,
+        )
+        buttons = old.get_model("botcore", "TelegramBotButton").objects
+        buttons.create(bot=bot, text="个人中心", module="profile")
+        after = MigrationExecutor(connection).migrate(latest).apps
+        for position, module in enumerate(("orders", "recharge", "balance"), start=2):
+            after.get_model("botcore", "TelegramBotButton").objects.create(
+                bot_id=bot.pk, text=module, module=module, position=position,
+            )
+        drafts = after.get_model("botcore", "ShopRechargeDraft").objects
+        drafts.create(
+            bot_id=bot.pk, telegram_bot_id=123, telegram_user_id=42, module="profile",
+            button_id=buttons.get(module="profile").pk, receiving_address="T" * 34, expires_at=timezone.now(),
+        )
+        MigrationExecutor(connection).migrate(latest)
+        self.assertEqual(drafts.count(), 1)
+        MigrationExecutor(connection).migrate(previous)
+        self.assertEqual(list(buttons.filter(enabled=True).values_list("module", flat=True)), ["profile"])
+        MigrationExecutor(connection).migrate(latest)
+        self.assertFalse(drafts.exists())
+        self.assertEqual(buttons.count(), 4)
+        account.refresh_from_db()
+        receipt.refresh_from_db()
+        self.assertEqual((account.trx_balance_sun, receipt.status), (1234567, "pending"))
+
     def test_private_seen_upgrade_marks_only_existing_relationships_and_preserves_counts(self):
         previous = [("botcore", "0025_shop_accounts_orders_and_recharges")]
         target = [("botcore", "0026_telegrambotuser_private_seen")]

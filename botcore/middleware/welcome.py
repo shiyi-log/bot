@@ -51,7 +51,10 @@ def build_reply_markup(bot: TelegramBot, *, private_chat: bool = False) -> dict[
         return None
     rows: dict[int, list[dict[str, str]]] = {}
     for button in _available_buttons(bot, TelegramBotButton.Placement.INLINE):
-        if not private_chat and button.module in {TelegramBotButton.Module.PROFILE, TelegramBotButton.Module.SHOP}:
+        if not private_chat and button.module in {
+            TelegramBotButton.Module.PROFILE, TelegramBotButton.Module.SHOP, TelegramBotButton.Module.RECHARGE,
+            TelegramBotButton.Module.BALANCE, TelegramBotButton.Module.ORDERS,
+        }:
             continue
         if button.module:
             destination = {"callback_data": f"module:{button.pk}:{button.module}"}

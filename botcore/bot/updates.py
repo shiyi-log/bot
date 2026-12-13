@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 from uuid import uuid4
 
 from django.db import transaction
@@ -87,6 +87,7 @@ class Reply(TypedDict):
     chat_id: int
     text: str
     reply_markup: dict[str, Any] | None
+    entities: NotRequired[list[dict[str, Any]]]
 
 
 def _persist_user(

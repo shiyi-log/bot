@@ -186,3 +186,20 @@ class CommerceConcurrencyTests(TransactionTestCase):
         self.assertEqual(ShopLedgerEntry.objects.count(), 1)
         self.assertEqual(ShopAccount.objects.count(), 1)
         self.assertEqual(sum(shop_summary(owner).trx_balance_sun for owner in self.owners), 1)
+
+    def test_concurrent_delivery_keeps_one_timestamp_and_one_debit(self):
+        owner = self.owners[0]
+        product = ShopProduct.objects.create(bot=self.bot, name="交付商品", currency="TRX", price_sun=1)
+        credit_balance(owner, currency="TRX", amount_sun=2, reference="delivery-credit")
+        order = place_order(
+            owner, product_id=product.pk, quantity=1, expected_product_name=product.name,
+            expected_currency="TRX", expected_price_sun=1, request_id=uuid4(),
+        )
+        results = self.run_concurrently(
+            lambda _: mark_order_delivered(bot_id=self.bot.pk, public_id=order.public_id).delivered_at,
+        )
+        order.refresh_from_db()
+        self.assertIsNotNone(order.delivered_at)
+        self.assertEqual(results, [order.delivered_at, order.delivered_at])
+        self.assertEqual(shop_summary(owner).trx_balance_sun, 1)
+        self.assertEqual(ShopLedgerEntry.objects.filter(order=order).count(), 1)

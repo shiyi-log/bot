@@ -54,9 +54,17 @@ async function mountSettings(bot?: number) {
   return router;
 }
 
+function pendingSave<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((accept) => {
+    resolve = accept;
+  });
+  return { promise, resolve };
+}
+
 function button(name: string) {
   const result = [...document.querySelectorAll('button')].find(
-    (item) => item.textContent?.replace(/\s+/gu, '') === name,
+    (item) => item.textContent?.replaceAll(/\s+/gu, '') === name,
   );
   if (!result) throw new Error(`找不到按钮 ${name}`);
   return result;
@@ -212,7 +220,14 @@ describe('Telegram 按钮显示位置', () => {
   );
 
   it.each([
-    { hint: '本人监听地址数', label: '个人中心', module: 'profile' },
+    {
+      hint: '我的钱包、充值、余额明细或我的订单',
+      label: '个人中心',
+      module: 'profile',
+    },
+    { hint: '人工审核通过后入账', label: '充值', module: 'recharge' },
+    { hint: '充值入账和订单扣款', label: '余额明细', module: 'balance' },
+    { hint: '实付金额和交付状态', label: '我的订单', module: 'orders' },
     { hint: '查看储值、下单与查询订单', label: '商城', module: 'shop' },
   ])(
     '配置 $label 模块时使用默认按键文字并清空链接',
@@ -301,7 +316,7 @@ describe('Telegram 按钮显示开关', () => {
       id: 20,
       inline_buttons_visible: false,
     };
-    const operation = Promise.withResolvers<typeof visibilityBot>();
+    const operation = pendingSave<typeof visibilityBot>();
     api.getTelegramBotApi.mockImplementation((id: number) =>
       Promise.resolve(id === 19 ? visibilityBot : otherBot),
     );
@@ -460,7 +475,7 @@ describe('Telegram 按钮文案快捷编辑', () => {
       id: 31,
       text: '联系我们',
     };
-    const operation = Promise.withResolvers<TelegramBotButton>();
+    const operation = pendingSave<TelegramBotButton>();
     api.getTelegramBotApi.mockImplementation((id: number) =>
       Promise.resolve(id === otherBot.id ? otherBot : visibilityBot),
     );

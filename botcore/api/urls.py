@@ -10,6 +10,7 @@ from botcore.api.bot.views import (
     TelegramGroupViewSet,
     TelegramUserViewSet,
 )
+from botcore.api.commerce import ShopOrderViewSet
 from botcore.api.private_support import support_session, support_settings
 from botcore.api.runtime_connections import runtime_connections
 from botcore.api.system.views import (
@@ -35,6 +36,7 @@ router.register("users", TelegramUserViewSet, basename="telegram-user")
 router.register("groups", TelegramGroupViewSet, basename="telegram-group")
 router.register("members", TelegramGroupMemberViewSet, basename="telegram-group-member")
 router.register("telegram-accounts", TelegramLoginAccountViewSet, basename="telegram-login-account")
+router.register("commerce/orders", ShopOrderViewSet, basename="shop-order")
 router.register("tron/addresses", TronAddressViewSet, basename="tron-address")
 router.register("tron/events", TronTransferEventViewSet, basename="tron-transfer-event")
 router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")

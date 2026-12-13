@@ -35,6 +35,7 @@ MESSAGE_LABELS = {
     "text": "文字消息",
 }
 MODULE_LABELS = {
+    "recharge": "充值", "balance": "余额明细", "orders": "我的订单",
     "tron_monitor": "地址监听", "profile": "个人中心", "shop": "商城", "welcome": "欢迎消息", "clone": "机器人克隆",
 }
 SUBSCRIPTION_LABELS = {

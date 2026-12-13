@@ -7,6 +7,7 @@ import {
   MessageCircle,
   MessageSquareCode,
   MonitorSmartphone,
+  PackageSearch,
   Settings2,
   ShoppingCart,
   Users,
@@ -142,6 +143,17 @@ const routes: RouteRecordRaw[] = [
       icon: ShoppingCart,
       order: 47,
       title: '商城充值审核',
+    },
+  },
+  {
+    name: 'CommerceOrders',
+    path: '/admin/commerce/orders',
+    component: () => import('#/views/telegram/commerce/orders.vue'),
+    meta: {
+      authority: ['commerce.orders'],
+      icon: PackageSearch,
+      order: 48,
+      title: '商城订单',
     },
   },
 ];

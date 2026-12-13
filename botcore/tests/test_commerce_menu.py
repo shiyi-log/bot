@@ -99,6 +99,16 @@ class CommerceMenuTests(TestCase):
         self.transport.telegram_bot_id = 124
         self.assertIn("订单不存在", self.process(self.callback(detail["callback_query"]["data"]))["text"])
 
+    def test_insufficient_balance_offers_recharge_without_order_or_inventory_change(self):
+        address = hex_to_address("41" + "12" * 20)
+        ShopReceivingAddress.objects.create(bot=self.bot, telegram_bot_id=self.TELEGRAM_BOT_ID, address=address)
+        self.assertIn("余额不足", self.process(self.create_quote())["text"])
+        self.assertIn(address, self.process(self.choose("充值"))["text"])
+        self.assertFalse(ShopOrder.objects.exists())
+        self.assertFalse(ShopLedgerEntry.objects.exists())
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 5)
+
     def test_shop_confirmation_rechecks_owner_price_and_expiry(self):
         self.credit()
         confirm = self.create_quote()
