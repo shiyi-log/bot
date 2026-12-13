@@ -17,20 +17,21 @@ from . import docker_smoke
 
 @skipUnless(connection.vendor == "sqlite", "托管版本切换仅支持 SQLite。")
 class RollbackMigrationTests(TestCase):
-    def test_rollback_requires_the_applied_private_seen_migration(self):
+    def test_rollback_requires_all_applied_bot_migrations(self):
         load_disk = MigrationLoader.load_disk
 
         def load_baseline(loader):
-            # 用项目保留的 0025 及更早迁移模拟 v1.0.0，离线测试无需历史 Git 标签。
+            # 用本地迁移文件模拟不同旧版本缺少的迁移，离线测试无需历史 Git 标签。
             load_disk(loader)
             for app, name in list(loader.disk_migrations):
-                if app == "botcore" and name >= "0026":
+                if app == "botcore" and name >= missing_from:
                     del loader.disk_migrations[app, name]
 
         with patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])):
             self.assertEqual(migration_check("rollback"), 0)
-            with patch.object(MigrationLoader, "load_disk", load_baseline):
-                self.assertEqual(migration_check("rollback"), 2)
+            for missing_from in ("0026", "0028", "0029", "0030", "0031", "0032"):
+                with self.subTest(missing_from=missing_from), patch.object(MigrationLoader, "load_disk", load_baseline):
+                    self.assertEqual(migration_check("rollback"), 2)
             self.assertEqual(migration_check("rollback"), 0)
 
 
@@ -38,10 +39,10 @@ class SmokeScenarioTests(SimpleTestCase):
     def test_candidate_must_match_the_committed_version(self):
         with (
             patch.object(docker_smoke.subprocess, "check_output", side_effect=[
-                "a" * 40, '[project]\nversion = "1.0.2"',
+                "a" * 40, '[project]\nversion = "1.1.0"',
             ]),
             patch.object(docker_smoke, "candidate_release") as synthetic,
-            self.assertRaisesMessage(RuntimeError, "与冒烟候选 1.1.0 不一致"),
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 1.2.0 不一致"),
         ):
             docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
         synthetic.assert_not_called()
@@ -82,11 +83,12 @@ class SmokeScenarioTests(SimpleTestCase):
             docker_smoke.smoke(2002, Path("dist"), "")
 
         self.assertEqual(versions, [
-            ("1.0.2", "1.1.0", "upgrade"),
-            ("1.1.0", "1.1.1", "switch"),
-            ("1.1.0", "1.0.2", "incompatible"),
-            ("1.1.0", "1.0.0", "incompatible"),
-            ("1.1.0", "0.8.1", "incompatible"),
-            ("1.1.0", "1.1.2", "corrupt"),
-            ("1.1.0", "1.1.3", "migration"),
+            ("1.1.0", "1.2.0", "upgrade"),
+            ("1.2.0", "1.2.1", "switch"),
+            ("1.2.0", "1.1.0", "incompatible"),
+            ("1.2.0", "1.0.2", "incompatible"),
+            ("1.2.0", "1.0.0", "incompatible"),
+            ("1.2.0", "0.8.1", "incompatible"),
+            ("1.2.0", "1.2.2", "corrupt"),
+            ("1.2.0", "1.2.3", "migration"),
         ])
