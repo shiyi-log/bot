@@ -284,6 +284,21 @@ class TronAssetDeliveryTests(TestCase):
         for message in messages.values():
             self.assertNotIn("cd" * 32, message.args[1])
 
+    def test_damaged_group_hash_cannot_restore_a_paused_transfer(self):
+        sub = self.subscribe(201, resource_started_at=self.started)
+        self.provider.block["transactions"] = [transaction(
+            native(10_000_000), permission_update(), tx_id=TX_ID,
+        )]
+        self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 1)
+        notice, = self.store.records("notifications")
+        self.assertEqual(notice["kind"], "transfer")
+        notice.pop("group_tx_id")
+        self.store.atomic(lambda txn: txn.put("notifications", notice["id"], notice))
+        TronSubscription.objects.filter(pk=sub.pk).update(transfer_started_at=None)
+        self.assertEqual(self.deliver()["sent"], 1)
+        self.transport.send_message.assert_called_once()
+        self.assertEqual(self.transport.send_message.call_args.args[1], notice["tx_parts"][0]["text"])
+
     def test_long_transaction_keeps_whole_sections_and_one_button_in_one_message(self):
         self.subscribe(201)
         transfers = []

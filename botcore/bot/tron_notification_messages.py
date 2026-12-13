@@ -75,8 +75,11 @@ class _Notice:
 
 def notification_message(record: _Record, subscription: TronSubscription, source: _Record | None) -> _Message:
     """旧队列或来源不匹配时保留原正文，不根据当前阈值重算历史提醒。"""
-    if source and "parts" in source and (tx_id := normalized_tx_id(record.get("group_tx_id"))):
-        return _grouped_message(tx_id, record["observed_at"], subscription, source["parts"])
+    if source and source.get("parts"):
+        if tx_id := normalized_tx_id(record.get("group_tx_id")):
+            return _grouped_message(tx_id, record["observed_at"], subscription, source["parts"])
+        # 分组标识损坏时无法确认各段属于同笔交易，只回退至第一条仍在监听的原文。
+        return _one_message(source["parts"][0][0], subscription, None)
     return _one_message(record, subscription, source)
 
 
