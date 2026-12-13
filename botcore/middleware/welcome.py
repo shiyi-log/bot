@@ -71,7 +71,8 @@ def build_reply_markup(bot: TelegramBot, *, private_chat: bool = False) -> dict[
 
 def build_keyboard_markup(bot: TelegramBot) -> dict[str, Any] | None:
     if not bot.reply_keyboard_visible:
-        return {"remove_keyboard": True}
+        # 只有已下发过键盘的私聊才需要收起，统一由下方布局比对决定。
+        return None
     rows: dict[int, list[dict[str, str]]] = {}
     for button in _available_buttons(bot, TelegramBotButton.Placement.KEYBOARD):
         rows.setdefault(button.row, []).append({"text": button.text})
@@ -81,7 +82,7 @@ def build_keyboard_markup(bot: TelegramBot) -> dict[str, Any] | None:
 
 
 def build_welcome_markup(bot: TelegramBot, *, private_chat: bool) -> dict[str, Any] | None:
-    """私聊优先展示或收起底部键盘，未配置底部键时兼容原有消息按钮。"""
+    """私聊优先展示底部键盘，无可用按键时兼容原有消息按钮。"""
     if private_chat:
         keyboard = build_keyboard_markup(bot)
         if keyboard is not None:
@@ -116,7 +117,7 @@ def _sync_private_keyboard(context: MessageContext) -> None:
     if context.welcome_users:
         reply = context.replies[-1]
         markup = reply["reply_markup"]
-        if markup and ("keyboard" in markup or "remove_keyboard" in markup):
+        if markup and "keyboard" in markup:
             return
     else:
         if not context.bot.welcome_enabled:
@@ -132,7 +133,7 @@ def _sync_private_keyboard(context: MessageContext) -> None:
     digest = _keyboard_digest(context.telegram_bot_id, markup)
     links = TelegramBotUser.objects.filter(bot=context.bot, user=context.user)
     if links.exclude(keyboard_digest=digest).exists():
-        # 删除最后一键时先收起用户已有的键盘。下次欢迎再恢复仅有的消息按钮。
+        # 隐藏或删除最后一键时先收起用户已有的键盘。下次欢迎再恢复消息按钮。
         reply["reply_markup"] = markup if digest else {"remove_keyboard": True}
 
 

@@ -264,19 +264,40 @@ class ReplyKeyboardTests(TestCase):
             call(chat_id=-123, text="欢迎 新成员", reply_markup=markup),
         ])
 
-    def test_hidden_keyboard_is_removed_by_the_private_welcome_and_groups_keep_inline_buttons(self):
+    def test_hidden_keyboard_keeps_inline_welcome_for_users_who_never_received_a_keyboard(self):
         TelegramBotButton.objects.create(bot=self.bot, text="网页", url="https://example.com")
-        self.keyboard_button("说明", url="https://example.com/manual")
         self.bot.reply_keyboard_visible = False
         self.bot.save(update_fields=["reply_keyboard_visible"])
 
         handle_update(self.update(1, "你好"), self.transport, self.bot)
-        handle_update(self.update(2, "/start", chat_type="supergroup"), self.transport, self.bot)
+        self.keyboard_button("说明", url="https://example.com/manual")
+        handle_update(self.update(2, "/start"), self.transport, self.bot)
+        handle_update(self.update(3, "/start", chat_type="supergroup"), self.transport, self.bot)
 
         inline = {"inline_keyboard": [[{"text": "网页", "url": "https://example.com"}]]}
         self.assertEqual(self.transport.send_message.call_args_list, [
-            call(chat_id=42, text="欢迎 测试用户", reply_markup={"remove_keyboard": True}),
+            call(chat_id=42, text="欢迎 测试用户", reply_markup=inline),
+            call(chat_id=42, text="欢迎 测试用户", reply_markup=inline),
             call(chat_id=-123, text="欢迎 测试用户", reply_markup=inline),
+        ])
+
+    def test_hiding_a_delivered_keyboard_removes_it_once_then_restores_inline_welcome(self):
+        TelegramBotButton.objects.create(bot=self.bot, text="网页", url="https://example.com")
+        self.keyboard_button("说明", url="https://example.com/manual")
+        handle_update(self.update(1, "/start"), self.transport, self.bot)
+        self.assertTrue(self.bot.users.get().keyboard_digest)
+        self.transport.reset_mock()
+        self.bot.reply_keyboard_visible = False
+        self.bot.save(update_fields=["reply_keyboard_visible"])
+
+        handle_update(self.update(2, "/start"), self.transport, self.bot)
+        self.assertEqual(self.bot.users.get().keyboard_digest, "")
+        handle_update(self.update(3, "/start"), self.transport, self.bot)
+        self.assertEqual(self.transport.send_message.call_args_list, [
+            call(chat_id=42, text="欢迎 测试用户", reply_markup={"remove_keyboard": True}),
+            call(chat_id=42, text="欢迎 测试用户", reply_markup={
+                "inline_keyboard": [[{"text": "网页", "url": "https://example.com"}]],
+            }),
         ])
 
     def test_inline_visibility_can_be_disabled_independently_of_the_keyboard(self):
