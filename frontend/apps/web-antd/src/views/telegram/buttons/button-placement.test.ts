@@ -235,6 +235,11 @@ describe('Telegram 按钮显示位置', () => {
 
   it.each([
     {
+      hint: '买入和卖出 USDT 的人民币场外参考价',
+      label: '实时 U 价',
+      module: 'usdt_price',
+    },
+    {
       hint: '我的钱包、充值、余额明细或我的订单',
       label: '个人中心',
       module: 'profile',
@@ -372,6 +377,47 @@ describe('Telegram 按钮显示开关', () => {
 });
 
 describe('Telegram 按钮回调文案', () => {
+  it('编辑实时 U 价消息按钮时回显模块并保留动态报价占位符', async () => {
+    const quoteButton: TelegramBotButton = {
+      ...keyboardButton,
+      module: 'usdt_price',
+      placement: 'inline',
+      text: '查询行情',
+      url: '',
+    };
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([quoteButton]));
+    api.updateTelegramBotButtonApi.mockResolvedValue({});
+    await mountSettings(visibilityBot.id);
+
+    await vi.waitFor(() =>
+      expect(document.querySelector('tbody')?.textContent).toContain(
+        '实时 U 价',
+      ),
+    );
+    button('编辑').click();
+    await vi.waitFor(() =>
+      expect(field('按钮类型').textContent).toContain('/uprice'),
+    );
+    expect(field('回调文案').textContent).toContain('文案显示在模块内容前');
+    const copy = '场外行情\n{content}';
+    await enterText('回调文案', copy);
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.updateTelegramBotButtonApi).toHaveBeenCalledWith(
+        quoteButton.id,
+        expect.objectContaining({
+          callback_text: copy,
+          module: 'usdt_price',
+          placement: 'inline',
+          submenu: {},
+          url: '',
+        }),
+        originalVersion,
+      ),
+    );
+  });
+
   it('在编辑中分别修改名称与回调文案，保存失败后保留输入并可重试', async () => {
     const record: TelegramBotButton = {
       ...keyboardButton,

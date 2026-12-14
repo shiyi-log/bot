@@ -107,6 +107,15 @@ def _monitor_command(context: MessageContext) -> None:
     context.replies.append({"chat_id": message.chat_id, "text": text, "reply_markup": None})
 
 
+@command_registry.register("/uprice")
+def _price_command(context: MessageContext) -> None:
+    """接收人民币金额，由报价模块处理买卖方向和换算。"""
+    from botcore.bot.usdt_price import price_command
+
+    parts = context.message.text.split(maxsplit=1)
+    context.replies.append(price_command(context.message.chat_id, parts[1] if len(parts) > 1 else ""))
+
+
 @command_registry.register("/shop_recharge")
 def _shop_recharge_command(context: MessageContext) -> None:
     """在已启用商城的私聊提交外部充值的交易凭证。"""

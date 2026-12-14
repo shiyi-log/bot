@@ -63,6 +63,7 @@ export type TelegramBotButtonModule =
   | 'recharge'
   | 'shop'
   | 'tron_monitor'
+  | 'usdt_price'
   | 'welcome';
 export type TelegramBotButtonPlacement = 'inline' | 'keyboard';
 

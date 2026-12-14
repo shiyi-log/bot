@@ -29,7 +29,7 @@ class RollbackMigrationTests(TestCase):
 
         with patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])):
             self.assertEqual(migration_check("rollback"), 0)
-            for missing_from in ("0026", "0028", "0029", "0030", "0031", "0032"):
+            for missing_from in ("0026", "0028", "0029", "0030", "0031", "0032", "0033"):
                 with self.subTest(missing_from=missing_from), patch.object(MigrationLoader, "load_disk", load_baseline):
                     self.assertEqual(migration_check("rollback"), 2)
             self.assertEqual(migration_check("rollback"), 0)
@@ -39,10 +39,10 @@ class SmokeScenarioTests(SimpleTestCase):
     def test_candidate_must_match_the_committed_version(self):
         with (
             patch.object(docker_smoke.subprocess, "check_output", side_effect=[
-                "a" * 40, '[project]\nversion = "1.1.0"',
+                "a" * 40, '[project]\nversion = "1.2.0"',
             ]),
             patch.object(docker_smoke, "candidate_release") as synthetic,
-            self.assertRaisesMessage(RuntimeError, "与冒烟候选 1.2.0 不一致"),
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 1.3.0 不一致"),
         ):
             docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
         synthetic.assert_not_called()
@@ -83,12 +83,13 @@ class SmokeScenarioTests(SimpleTestCase):
             docker_smoke.smoke(2002, Path("dist"), "")
 
         self.assertEqual(versions, [
-            ("1.1.0", "1.2.0", "upgrade"),
-            ("1.2.0", "1.2.1", "switch"),
-            ("1.2.0", "1.1.0", "incompatible"),
-            ("1.2.0", "1.0.2", "incompatible"),
-            ("1.2.0", "1.0.0", "incompatible"),
-            ("1.2.0", "0.8.1", "incompatible"),
-            ("1.2.0", "1.2.2", "corrupt"),
-            ("1.2.0", "1.2.3", "migration"),
+            ("1.2.0", "1.3.0", "upgrade"),
+            ("1.3.0", "1.3.1", "switch"),
+            ("1.3.0", "1.2.0", "incompatible"),
+            ("1.3.0", "1.1.0", "incompatible"),
+            ("1.3.0", "1.0.2", "incompatible"),
+            ("1.3.0", "1.0.0", "incompatible"),
+            ("1.3.0", "0.8.1", "incompatible"),
+            ("1.3.0", "1.3.2", "corrupt"),
+            ("1.3.0", "1.3.3", "migration"),
         ])

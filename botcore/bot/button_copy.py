@@ -13,11 +13,16 @@ if TYPE_CHECKING:
 
 def with_callback_text(button: TelegramBotButton, reply: Reply) -> Reply:
     """只处理正常入口，保留实时数据、确认提示、菜单和可复制字段。"""
-    template = button.callback_text.strip()
+    return render_callback_text(button.module, button.callback_text, reply)
+
+
+def render_callback_text(module: str, template: str, reply: Reply) -> Reply:
+    """允许发送前取数的回复复用回执保存的文案和实体偏移规则。"""
+    template = template.strip()
     if not template:
         return reply
-    prefix, placeholder, suffix = template.partition(button.CALLBACK_CONTENT)
-    if not placeholder and button.module in {button.Module.TRON_MONITOR, button.Module.WELCOME}:
+    prefix, placeholder, suffix = template.partition(TelegramBotButton.CALLBACK_CONTENT)
+    if not placeholder and module in {TelegramBotButton.Module.TRON_MONITOR, TelegramBotButton.Module.WELCOME}:
         return {"chat_id": reply["chat_id"], "text": template, "reply_markup": reply["reply_markup"]}
     if not placeholder:
         prefix += "\n\n"
