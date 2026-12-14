@@ -96,6 +96,10 @@ const buttonModules: Record<
     hint: '在私聊中选择频道，或转发带来源的频道消息查询 ID。',
     label: '查询频道 ID',
   },
+  notifications: {
+    hint: '在私聊中查看本人通知设置，可逐项关闭提醒。也可发送 /notifications 打开。',
+    label: '通知管理',
+  },
   profile: {
     hint: '在私聊查看个人资料、本人监听地址数、商城余额和订单数，打开我的钱包、充值、余额明细或我的订单。',
     label: '个人中心',
@@ -893,6 +897,7 @@ onBeforeUnmount(() => {
             <Select
               v-model:value="form.module"
               :options="moduleOptions"
+              :virtual="false"
               @change="changeModule(form.module)"
             />
           </FormItem>

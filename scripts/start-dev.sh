@@ -193,6 +193,15 @@ if ((WITH_BOT)); then
   debug_log launcher.child_started 'Telegram 私聊任务进程已创建。' 'service=Telegram私聊' "pid=$!"
 fi
 
+# 进程环境优先，本地配置文件交给 Django 读取。未启用时命令直接退出。
+if [[ "${ENABLE_PRIVATE_NOTICE_NETWORK:-}" == 1 ]] ||
+   [[ -z "${ENABLE_PRIVATE_NOTICE_NETWORK+x}" && "${PYTHON_DOTENV_DISABLED:-}" != 1 && -f .env ]]; then
+  "${PYTHON[@]}" -u manage.py deliver_private_notices --local-launcher --verbosity "${verbosity}" &
+  pids+=("$!")
+  services+=(私聊通知)
+  debug_log launcher.child_started '第三方私聊通知进程已创建。' 'service=私聊通知' "pid=$!"
+fi
+
 "${PYTHON[@]}" -u manage.py scan_tron_blocks --local-launcher --verbosity "${verbosity}" &
 pids+=("$!")
 services+=(TRON)
@@ -220,6 +229,13 @@ while true; do
     if ! kill -0 "${pid}" 2>/dev/null; then
       status=0
       wait "${pid}" || status=$?
+      if [[ "${services[i]}" == 私聊通知 ]]; then
+        if ((status)); then
+          runtime_log WARNING launcher.private_notice_exited '第三方私聊通知进程异常退出。' "exit_code=${status}" >&2
+        fi
+        unset 'pids[i]'
+        continue
+      fi
       if [[ "${services[i]}" == TRON ]]; then
         if ((status)); then
           runtime_log WARNING launcher.tron_scan_exited 'TRON 扫块进程异常退出。' "exit_code=${status}" >&2

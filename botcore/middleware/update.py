@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 CHAT_LABELS = {"private": "私聊", "group": "群组", "supergroup": "超级群组", "channel": "频道"}
 COMMAND_LABELS = {
+    "/notify": "私聊通知", "/notifications": "通知管理",
     "/uprice": "查询实时 U 价",
     "/start": "开始会话", "/id": "查询用户 ID", "/chatid": "查询会话 ID", "/monitor": "查询监听快照",
     "/shop_recharge": "商城充值", "/cancel": "取消操作",
@@ -37,6 +38,7 @@ MESSAGE_LABELS = {
     "text": "文字消息",
 }
 MODULE_LABELS = {
+    "notifications": "通知管理",
     "user_id": "查询用户 ID", "group_id": "查询群组 ID", "channel_id": "查询频道 ID",
     "usdt_price": "实时 U 价",
     "recharge": "充值", "balance": "余额明细", "orders": "我的订单",

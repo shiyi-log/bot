@@ -251,6 +251,7 @@ describe('Telegram 按钮显示位置', () => {
       label: '个人中心',
       module: 'profile',
     },
+    { hint: '逐项关闭提醒', label: '通知管理', module: 'notifications' },
     { hint: '人工审核通过后入账', label: '充值', module: 'recharge' },
     { hint: '充值入账和订单扣款', label: '余额明细', module: 'balance' },
     { hint: '实付金额和交付状态', label: '我的订单', module: 'orders' },
@@ -387,6 +388,11 @@ describe('Telegram 按钮回调文案', () => {
   it.each([
     ...idModules,
     { hint: '/uprice', label: '实时 U 价', module: 'usdt_price' as const },
+    {
+      hint: '/notifications',
+      label: '通知管理',
+      module: 'notifications' as const,
+    },
   ])('编辑 $label 时保留动态文案', async ({ hint, label, module }) => {
     const queryButton: TelegramBotButton = {
       ...keyboardButton,

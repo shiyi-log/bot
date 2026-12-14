@@ -32,6 +32,8 @@ from botcore.models import (
     TelegramUpdateReceipt,
     TelegramUser,
 )
+from botcore.private_notices.callbacks import NoticeCallback, notice_reply, parse_notice_callback
+from botcore.private_notices.incoming import process_business_update
 
 
 # Keep the component name used by existing runtime log readers.
@@ -280,12 +282,14 @@ def _record_update(
 
 @transaction.atomic
 def _record_button_callback(
-    callback: ButtonCallback | SupportCallback, bot: TelegramBot, telegram_bot_id: int, update_id: int,
+    callback: ButtonCallback | SupportCallback | NoticeCallback, bot: TelegramBot, telegram_bot_id: int, update_id: int,
 ) -> TelegramUpdateReceipt:
     # 模块操作和待发回复一并提交，发送失败时只重试回复。
     receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
     if created:
-        if isinstance(callback, SupportCallback):
+        if isinstance(callback, NoticeCallback):
+            receipt.pending_replies = [notice_reply(callback, bot, telegram_bot_id)]
+        elif isinstance(callback, SupportCallback):
             receipt.pending_replies = support_callback_replies(callback, bot, telegram_bot_id)
         else:
             receipt.pending_replies = module_replies(callback, bot, telegram_bot_id)
@@ -355,7 +359,19 @@ def handle_update(
     bot: TelegramBot | None = None,
 ) -> UpdateResult:
     """记录消息或按钮的处理结果，并续发尚未确认的回复。"""
-    callback = parse_button_callback(update) or parse_support_callback(update)
+    if "business_connection" in update or "business_message" in update:
+        update_id = update.get("update_id")
+        if not is_valid_update_id(update_id):
+            raise ValueError("无效的 Telegram 更新编号")
+        bot = bot or TelegramBot.load_default()
+        telegram_bot_id = _public_bot_id(transport)
+        with transaction.atomic():
+            _, created = _get_update_receipt(bot, telegram_bot_id, update_id)
+            if created:
+                process_business_update(bot, telegram_bot_id, update)
+        return UpdateResult()
+
+    callback = parse_button_callback(update) or parse_support_callback(update) or parse_notice_callback(update)
     if callback is not None:
         update_id = update.get("update_id")
         if not is_valid_update_id(update_id):

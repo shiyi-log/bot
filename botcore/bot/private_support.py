@@ -260,6 +260,14 @@ def private_message_replies(
     chat_id = message.private_user_id
     if chat_id is None:
         return None
+    if message.command in {"/notify", "/notifications"}:
+        return None
+    # 误粘、转发或媒体说明中的配置命令也不能进入客服复制和地址备注。
+    if any(
+        isinstance(value, str) and re.search(r"/notify(?:@|\s|$)", value, re.IGNORECASE)
+        for value in (message.message.get("text"), message.message.get("caption"))
+    ):
+        return _reply(chat_id, "请本人在私聊中直接发送 /notify 设置通知，勿转发绑定信息。")
     shared = is_id_share(message.message)
     if receipt_id is None or user is None or not is_valid_update_id(telegram_bot_id):
         if shared:

@@ -28,6 +28,7 @@ class ModuleCallbackUpdateTests(TestCase):
             },
         }
 
+    @patch.dict("os.environ", ENABLE_PRIVATE_NOTICE_NETWORK="0")
     def test_transport_subscribes_to_callbacks_and_acknowledges_them(self):
         transport = TelegramBotAPITransport("123:synthetic-module-token")
         with patch.object(transport, "_request", side_effect=[[], True]) as request:
@@ -35,7 +36,7 @@ class ModuleCallbackUpdateTests(TestCase):
             transport.answer_callback_query("synthetic-click")
 
         update_payload = request.call_args_list[0].args[1]
-        self.assertEqual(json.loads(update_payload["allowed_updates"]), ["message", "callback_query"])
+        self.assertEqual(json.loads(update_payload["allowed_updates"]), ["message", "callback_query", "business_connection"])
         self.assertEqual(update_payload["offset"], 5)
         request.assert_called_with("answerCallbackQuery", {"callback_query_id": "synthetic-click"})
 

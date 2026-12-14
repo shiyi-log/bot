@@ -58,6 +58,10 @@ class Runtime:
                     commands.append(command)
         if self.env.get("ENABLE_TRON_NETWORK") == "1":
             commands.extend(("monitor_tron", "scan_tron_blocks"))
+        if self.env.get("ENABLE_PRIVATE_NOTICE_NETWORK") == "1" and (
+            release / "botcore/management/commands/deliver_private_notices.py"
+        ).is_file():
+            commands.append("deliver_private_notices")
         return commands
 
     def command(self, release: Path, *args: str) -> list[str]:

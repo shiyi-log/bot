@@ -288,6 +288,10 @@ def _module_action_replies(
 
     if not private_chat:
         return _reply(chat_id, "请在机器人私聊中使用此功能。")
+    if button.module == TelegramBotButton.Module.NOTIFICATIONS:
+        from botcore.private_notices.switches import switches_reply
+
+        return [with_callback_text(button, switches_reply(source, telegram_bot_id, chat_id))]
     if button.module == TelegramBotButton.Module.TRON_MONITOR:
         return _monitor_menu_replies(button, telegram_bot_id, chat_id, callback)
     if account_action and account_action.action == "back":

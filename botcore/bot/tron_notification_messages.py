@@ -9,6 +9,7 @@ from django.utils import timezone
 from botcore.bot.tron_permission_summary import permission_summary
 from botcore.commerce.services import format_sun
 from botcore.models import TronAlert, TronNotification, TronSubscription
+from botcore.private_notices.switches import allows
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.approval_history import approval_key
 from botcore.tron.notification_events import (
@@ -214,10 +215,12 @@ def _asset_message(
     usage = record.get("asset_usage")
     if not isinstance(available, dict) or not isinstance(usage, dict):
         return None
-    # 等待投递期间暂停或重新启用资源监听时，只保留仍然生效的转账。
+    # 资源消耗合在转账段内，关闭资源通知或重开后不展示旧明细，转账金额照常汇总。
+    observed_at = datetime.fromisoformat(record["observed_at"])
     if (
         direction != "支出" or not subscription.resource_started_at
-        or subscription.resource_started_at >= datetime.fromisoformat(record["observed_at"])
+        or subscription.resource_started_at >= observed_at
+        or not allows(getattr(subscription, "notice_rules", {}), "resource", observed_at)
     ):
         usage = {}
     resources = {
