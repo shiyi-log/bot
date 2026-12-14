@@ -183,10 +183,14 @@ def _single_transfer(event: _Record, direction: str, amount: int, available: obj
     message.transfer_addresses(event["from_address"], event["to_address"])
     message.paragraph(f"💵交易金额：{_amount(amount, currency)}")
     if isinstance(available, dict):
+        has_balance = False
         for symbol in ("TRX", "USDT"):
             balance = available.get(symbol)
             if type(balance) is int and 0 <= balance < 1 << 63:
-                message.paragraph(f"💵可用 {symbol}：{_amount(balance, symbol)}")
+                message.paragraph(f"💵{symbol}可用余额：{_amount(balance, symbol)}")
+                has_balance = True
+        if has_balance:
+            message.append("\n")
     return message.transaction(event["block_timestamp"], event["tx_id"])
 
 
@@ -239,7 +243,7 @@ def _asset_message(
         if type(balance) is int and balance >= 0:
             message.paragraph(f"💵可用 {currency}：{_asset_amount(balance, currency)}")
     for field, consumed in resources.items():
-        _resource_lines(message, field, -consumed, available.get(field))
+        _resource_lines(message, field, delta=-consumed, available=available.get(field))
     return message.transaction(record["observed_at"], tx_id, label="变化时间")
 
 
@@ -247,10 +251,13 @@ def _asset_amount(sun: int, currency: str) -> str:
     return f"{format_sun(sun)} TRX" if currency == "TRX" else _amount(sun, currency)
 
 
-def _resource_lines(message: _Notice, field: str, delta: int, available: int | None) -> None:
+def _resource_lines(
+    message: _Notice, field: str, *, delta: int | None = None, available: int | None = None,
+) -> None:
     metric = RESOURCE_METRICS[field][0]
     icon = "⚡" if field == "energy_available" else "🌐"
-    message.paragraph(f"{icon}变动{metric}：{delta:+d}")
+    if delta is not None:
+        message.paragraph(f"{icon}变动{metric}：{delta:+d}")
     if type(available) is int and available >= 0:
         message.paragraph(f"{icon}可用{metric}：{available}")
 
@@ -280,9 +287,13 @@ def _sample(record: _Record, subscription: TronSubscription, alert: _Record) -> 
         title = "能量与带宽 变化"
     message = _Notice(title)
     message.address("监听地址", subscription.address.address, blank_line=True)
-    for field in fields:
+    # 入队顺序用于校验旧记录，展示时先列变动量，再列可用量。
+    display_fields = [field for field in ("bandwidth_available", "energy_available") if field in fields]
+    for field in display_fields:
         before, after = changes[field]
-        _resource_lines(message, field, after - before, after)
+        _resource_lines(message, field, delta=after - before)
+    for field in display_fields:
+        _resource_lines(message, field, available=changes[field][1])
     message.paragraph(f"⏰变化时间：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
     return message.with_button("查询地址详情", f"address/{subscription.address.address}")
 
