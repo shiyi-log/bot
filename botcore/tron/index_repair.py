@@ -109,7 +109,7 @@ def repair_tron_indexes(store: TronRedisStore, *, apply: bool, report: Callable[
     """按交易或告警键聚合来源编号，避免跨页重复记录被先到的一个占用。"""
     pending = defaultdict(list)
     for pk, tx_id, address in ShopRechargeRequest.objects.filter(
-        status=ShopRechargeRequest.Status.PENDING,
+        status=ShopRechargeRequest.Status.PENDING, expected_amount_sun__isnull=True,
     ).values_list("pk", "tx_id", "receiving_address").iterator():
         pending[normalized_tx_id(tx_id), address].append(pk)
 

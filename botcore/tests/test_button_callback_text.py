@@ -10,7 +10,6 @@ from botcore.models import (
     ShopReceivingAddress, TelegramBot, TelegramBotButton, TelegramModuleClone, TelegramUser, TronSubscriptionDraft,
 )
 from botcore.tron.addresses import hex_to_address
-from botcore.tron.address_lookup import telegram_text_length
 
 
 class CallbackTextTests(TestCase):
@@ -88,7 +87,7 @@ class CallbackTextTests(TestCase):
         self.change(module="", url="https://example.org/", callback_text="请打开以下页面")
         self.assertEqual(self.click(message="监控")["text"], "请打开以下页面\n\nhttps://example.org/")
 
-    def test_dynamic_content_keeps_entities_and_recharge_guard(self):
+    def test_dynamic_content_keeps_currency_selection_and_recharge_guard(self):
         self.change(module="recharge", callback_text="🔔 充值须知\n{content}\n请核对")
         self.assertTrue(self.click()["text"].startswith("当前机器人暂未开放充值"))
         address = hex_to_address("41" + "22" * 20)
@@ -96,12 +95,12 @@ class CallbackTextTests(TestCase):
         entry = self.click()
         self.assertTrue(entry["text"].startswith("🔔 充值须知\n钱包充值"))
         self.assertTrue(entry["text"].endswith("请核对"))
-        self.assertEqual(entry["entities"][0]["offset"], telegram_text_length(entry["text"].split(address)[0]))
-        self.assertIn("提交交易哈希", self.controls(entry))
+        self.assertNotIn(address, entry["text"])
+        self.assertIn("TRX", self.controls(entry))
         self.change(callback_text="多" * 4096)
         fallback = self.click()
         self.assertTrue(fallback["text"].startswith("钱包充值"))
-        self.assertIn(address, fallback["text"])
+        self.assertIn("USDT", self.controls(fallback))
 
     def test_personal_and_shop_menus_keep_data_and_original_routes(self):
         self.change(module="profile", callback_text="账户信息", submenu={

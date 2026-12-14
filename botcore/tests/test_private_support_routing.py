@@ -187,7 +187,7 @@ class PrivateSupportRoutingTests(TestCase):
         link = self.support_link()
         button = self.bot.buttons.create(module="recharge", text="充值")
         ShopReceivingAddress.objects.create(bot=self.bot, telegram_bot_id=self.bot.telegram_id, address=self.ADDRESS)
-        self.process(self.callback(f"w:r:{button.pk}:add:{self.ADDRESS}"))
+        self.process(self.callback(f"w:r:{button.pk}:trx:{self.ADDRESS}"))
         self.assertTrue(ShopRechargeDraft.objects.exists())
         self.process(self.message("ab" * 32, user_id=self.ADMIN, reply_to_message={"message_id": link.admin_message_id}))
         self.assertFalse(ShopRechargeRequest.objects.exists())
@@ -196,7 +196,7 @@ class PrivateSupportRoutingTests(TestCase):
         self.process(self.callback(f"support:reply:{link.forward_task.reference.hex}"))
         self.assertFalse(ShopRechargeDraft.objects.exists())
         self.assertTrue(SupportReplyDraft.objects.exists())
-        self.process(self.callback(f"w:r:{button.pk}:add:{self.ADDRESS}"))
+        self.process(self.callback(f"w:r:{button.pk}:trx:{self.ADDRESS}"))
         self.assertFalse(SupportReplyDraft.objects.exists())
         self.assertTrue(ShopRechargeDraft.objects.exists())
 

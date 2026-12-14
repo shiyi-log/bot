@@ -1,26 +1,52 @@
-"""为商城收款分支从区块中筛选可人工复核的转账。"""
+"""在扫块事务内登记商城候选收款，保留自动核验任务直到处理完成。"""
 
 from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 from django.db import connection
+from django.db.models import Q
 
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT
+from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable
 from botcore.tron.transaction_indexes import normalized_tx_id
 
 
 SHOP_ASSETS = {("TRX", ""), ("USDT", DEFAULT_USDT_CONTRACT)}
 SHOP_USDT_CONTRACTS = frozenset(contract for currency, contract in SHOP_ASSETS if currency == "USDT")
+_RETRY_SECONDS = (15, 30, 60, 120, 240, 300)
+_UNCREDITED = Q(
+    expected_amount_sun__gt=0,
+    status__in=(ShopRechargeRequest.Status.PENDING, ShopRechargeRequest.Status.EXPIRED),
+)
+
+
+@dataclass
+class ShopReceiptMatches:
+    observed: set[tuple[str, int]] = field(default_factory=set)
+    automatic: set[tuple[str, int]] = field(default_factory=set)
 
 
 def is_shop_receipt(currency: str, contract_address: str, amount_sun: int, sender: str, recipient: str) -> bool:
-    """商城只接受正额主网 TRX 或标准 TRC20 USDT 入账作为复核候选。"""
+    """商城仅接收正额主网 TRX 或标准 TRC20 USDT 的非自转账。"""
     return (currency, contract_address) in SHOP_ASSETS and amount_sun > 0 and sender != recipient
 
 
-def match_shop_receipts(events: Iterable[dict[str, Any]]) -> set[tuple[str, int]]:
-    """读取收款配置与待审核地址，并筛选即将提交的区块事件。"""
+def earliest_recharge_start(*, after: datetime | None = None) -> datetime | None:
+    """根据尚未扫描的区块时间排除已经完整扫过的付款窗口。"""
+    orders = ShopRechargeRequest.objects.filter(_UNCREDITED)
+    if after is not None:
+        orders = orders.filter(expires_at__gt=after)
+    return orders.order_by("created_at").values_list("created_at", flat=True).first()
+
+
+def match_shop_receipts(
+    events: Iterable[dict[str, Any]], *, automatic_only: bool = False,
+) -> ShopReceiptMatches:
+    """按同一区块的时间筛选。已开订单沿用发单时的地址，兼容原有人工申请。"""
+    matches = ShopReceiptMatches()
     candidates = [
         (tx_id, event) for event in events
         if (tx_id := normalized_tx_id(event["tx_id"])) and is_shop_receipt(
@@ -28,23 +54,123 @@ def match_shop_receipts(events: Iterable[dict[str, Any]]) -> set[tuple[str, int]
         )
     ]
     if not candidates:
-        return set()
+        return matches
 
-    recipients = sorted({event["to_address"] for _, event in candidates})
-    enabled = ShopReceivingAddress.objects.filter(enabled=True).order_by("pk").in_bulk(
-        recipients, field_name="address",
-    )
-    hashes = sorted({tx_id for tx_id, event in candidates if event["to_address"] not in enabled})
-    pending = set()
-    # 给待审核状态预留一个参数，避免大区块超过 SQLite 的绑定上限。
-    batch_size = (connection.features.max_query_params or 1000) - 1
-    for offset in range(0, len(hashes), batch_size):
-        pending.update(ShopRechargeRequest.objects.filter(
-            status=ShopRechargeRequest.Status.PENDING, tx_id__in=hashes[offset:offset + batch_size],
-        ).values_list("tx_id", "receiving_address").order_by())
+    enabled = {}
+    if not automatic_only:
+        recipients = sorted({event["to_address"] for _, event in candidates})
+        enabled = ShopReceivingAddress.objects.filter(enabled=True).order_by("pk").in_bulk(
+            recipients, field_name="address",
+        )
+    observed_at = candidates[0][1]["block_timestamp"]
+    window = _UNCREDITED
+    if observed_at is not None:
+        window &= Q(created_at__lte=observed_at, expires_at__gt=observed_at)
 
-    return {
-        (event["tx_id"], event["event_index"])
-        for tx_id, event in candidates
-        if event["to_address"] in enabled or (tx_id, event["to_address"]) in pending
-    }
+    # 每个候选最多占用一个地址和一个交易哈希参数，另给状态与时间范围预留参数。
+    batch_size = ((connection.features.max_query_params or 1000) - 8) // 2
+    for offset in range(0, len(candidates), batch_size):
+        batch = candidates[offset:offset + batch_size]
+        addresses = {event["to_address"] for _, event in batch}
+        condition = window & Q(receiving_address__in=addresses)
+        if not automatic_only:
+            hashes = {tx_id for tx_id, event in batch if event["to_address"] not in enabled}
+            condition |= Q(status=ShopRechargeRequest.Status.PENDING, tx_id__in=hashes)
+        orders = ShopRechargeRequest.objects.filter(condition).order_by().values_list(
+            "tx_id", "receiving_address", "currency", "expected_amount_sun",
+        )
+        legacy = set()
+        automatic = set()
+        for tx_id, address, currency, amount in orders:
+            if amount is None:
+                legacy.add((tx_id, address))
+            else:
+                automatic.add((address, currency, amount))
+        for tx_id, event in batch:
+            key = (event["tx_id"], event["event_index"])
+            address = event["to_address"]
+            # 固化核验仅接受直接转账的第一个合约，其他索引仍按原规则保留观察记录。
+            if event["event_index"] == 0 and (address, event["currency"], event["amount_sun"]) in automatic:
+                if observed_at is None:
+                    raise ValueError("自动充值候选缺少区块时间，暂时无法核对。")
+                matches.automatic.add(key)
+                matches.observed.add(key)
+            elif address in enabled or (tx_id, address) in legacy:
+                matches.observed.add(key)
+    return matches
+
+
+def queue_recharge_check(txn: TronRedisTransaction, event_id: int, created_at: str) -> None:
+    """主扫块引用同一事务中新建的事件。"""
+    event = txn.get("events", event_id)
+    if not event or event.get("id") != event_id:
+        raise TronRedisUnavailable("自动充值缺少来源事件。")
+    _queue_check(txn, event, created_at, {"event_id": event_id})
+
+
+def queue_solid_recharge_check(txn: TronRedisTransaction, event: dict[str, Any], created_at: str) -> None:
+    """补扫独立保存固化候选，避免提前占用普通订阅的转账索引。"""
+    snapshot = {**event, "block_timestamp": event["block_timestamp"].isoformat()}
+    _queue_check(txn, event, created_at, {"snapshot": snapshot})
+
+
+def _queue_check(
+    txn: TronRedisTransaction, event: dict[str, Any], created_at: str, source: dict[str, Any],
+) -> None:
+    tx_id = normalized_tx_id(event["tx_id"])
+    if not tx_id:
+        raise TronRedisUnavailable("自动充值候选交易编号异常。")
+    key = f'{tx_id}:{event["event_index"]}'
+    existing = txn.get("recharge_by_transfer", key)
+    if existing is not None:
+        if type(existing.get("id")) is not int or existing["id"] < 1:
+            raise TronRedisUnavailable("充值核对索引无效。")
+        return
+    check_id = txn.next_id("recharge_checks")
+    txn.put("recharge_checks", check_id, {"id": check_id, "attempts": 0, "next_attempt_at": created_at, **source})
+    txn.put("recharge_by_transfer", key, {"id": check_id})
+
+
+def due_recharge_checks(store: TronRedisStore, *, now: datetime, limit: int) -> list[dict[str, Any]]:
+    """非破坏性读取。进程退出或并发核验时允许重放，由入账事务按事件去重。"""
+    events = []
+    for check_id in store.due_recharge_checks(now, limit):
+        check = store.get("recharge_checks", check_id)
+        if check is None:
+            # 另一进程在读取到期索引后已提交入账并完成出队。
+            continue
+        event_id = check.get("event_id")
+        event = store.get("events", event_id) if event_id is not None else check.get("snapshot")
+        if check.get("id") != check_id or not isinstance(event, dict) or not event or event.get("id") != event_id:
+            retry_recharge_check(store, check_id, now=now)
+            raise TronRedisUnavailable("充值核对任务引用的扫块记录异常。")
+        # 消费者只按独立任务编号确认。即使普通事件和补扫任务编号相同，也互不覆盖。
+        events.append({**event, "id": check_id})
+    return events
+
+
+def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
+    """仅在确认已提交或已排除该事件时删除核对任务，保留原始事件及其索引。"""
+    store.atomic(lambda txn: txn.delete("recharge_checks", check_id))
+
+
+def retry_recharge_check(store: TronRedisStore, check_id: int, *, now: datetime) -> None:
+    """无法核验时无限重试。延迟到达的重试不能恢复已完成的任务或重复延后。"""
+    def defer(txn: TronRedisTransaction) -> None:
+        check = txn.get("recharge_checks", check_id)
+        if check is None:
+            return
+        try:
+            ready = datetime.fromisoformat(check["next_attempt_at"])
+            if ready.utcoffset() is None or type(check["attempts"]) is not int or check["attempts"] < 0:
+                raise ValueError
+        except (TypeError, ValueError, KeyError):
+            raise TronRedisUnavailable("充值核对任务重试记录无效。") from None
+        if ready > now:
+            return
+        delay = _RETRY_SECONDS[min(check["attempts"], len(_RETRY_SECONDS) - 1)]
+        check["attempts"] += 1
+        check["next_attempt_at"] = (now + timedelta(seconds=delay)).isoformat()
+        txn.put("recharge_checks", check_id, check)
+
+    store.atomic(defer)

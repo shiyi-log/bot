@@ -126,12 +126,12 @@ class UsdtPriceTelegramTests(TransactionTestCase):
         for uid, placement in enumerate(("inline", "keyboard"), 1):
             button = self.bot.buttons.create(text="查价", module="usdt_price", placement=placement)
             with transaction.atomic():
-                begin_recharge(owner, deposit, "测试地址")
+                begin_recharge(owner, deposit, "测试地址", "TRX")
             self.process(message(uid, "查价") if placement == "keyboard" else click(uid, f"module:{button.pk}:usdt_price"))
             self.assertFalse(ShopRechargeDraft.objects.exists())
             markup = self.transport.send_message.call_args.kwargs["reply_markup"]
             with transaction.atomic():
-                begin_recharge(owner, deposit, "测试地址")
+                begin_recharge(owner, deposit, "测试地址", "TRX")
             self.process(click(20 + uid, markup["inline_keyboard"][0][1]["callback_data"], markup))
             self.assertTrue(ShopRechargeDraft.objects.exists())
 

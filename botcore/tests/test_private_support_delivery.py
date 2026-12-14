@@ -339,6 +339,7 @@ class PrivateSupportCommandTests(TransactionTestCase):
         self.assertEqual([call.kwargs["lookup_lane"] for call in calls], [False, True])
         self.assertIn("队列=客服转发", output.getvalue())
         self.assertIn("队列=地址查询", output.getvalue())
+        self.assertIn("队列=充值到账", output.getvalue())
 
     def test_lookup_waiting_does_not_block_the_relay_loop(self):
         stop = Event()
@@ -351,7 +352,7 @@ class PrivateSupportCommandTests(TransactionTestCase):
                 if not relay_finished.wait(2):
                     raise AssertionError("relay blocked by lookup")
                 stopping.set()
-            else:
+            elif lane == "relay":
                 if not lookup_started.wait(2):
                     raise AssertionError("lookup lane not started")
                 relay_finished.set()

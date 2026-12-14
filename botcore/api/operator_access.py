@@ -25,7 +25,7 @@ _OPERATOR_CAPABILITIES = _READ_ONLY_CAPABILITIES | {
 _GROUP_CAPABILITIES = {
     READ_ONLY_GROUP: _READ_ONLY_CAPABILITIES,
     OPERATOR_GROUP: _OPERATOR_CAPABILITIES,
-    COMMERCE_REVIEWER_GROUP: frozenset({"dashboard.read", "commerce.review"}),
+    COMMERCE_REVIEWER_GROUP: frozenset({"dashboard.read", "commerce.review", "commerce.recharges"}),
 }
 _LOCAL_CAPABILITIES = _OPERATOR_CAPABILITIES | {
     "bots.manage", "accounts.manage", "tron.manage", "logs.manage", "settings.manage",
@@ -98,10 +98,10 @@ def backoffice_user_capabilities(user) -> frozenset[str]:
         return frozenset()
     if user.is_superuser:
         # 订单查询和交付沿用 Django 管理后台的员工超管要求，不能由本地调试身份代替。
-        return _LOCAL_CAPABILITIES | {"commerce.orders"} if user.is_staff else _LOCAL_CAPABILITIES
+        return _LOCAL_CAPABILITIES | {"commerce.orders", "commerce.recharges"} if user.is_staff else _LOCAL_CAPABILITIES
     groups = _backoffice_group_names(user, BACKOFFICE_ROLE_PERMISSIONS)
     capabilities = frozenset().union(*(_GROUP_CAPABILITIES[name] for name in groups))
-    return capabilities if user.is_staff else capabilities - {"commerce.review"}
+    return capabilities if user.is_staff else capabilities - {"commerce.review", "commerce.recharges"}
 
 
 def backoffice_request_capabilities(request: HttpRequest) -> frozenset[str]:

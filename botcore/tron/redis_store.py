@@ -20,6 +20,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 _Result = TypeVar("_Result")
 _Record = dict[str, Any]
 _TRANSACTION_RETRIES = 8
+_DUE_COLLECTIONS = {"notifications", "recharge_checks"}
 _ACCESS_ERRORS = (AuthenticationError, AuthorizationError, NoPermissionError)
 _TRANSPORT_ERRORS = (RedisConnectionError, RedisTimeoutError)
 
@@ -76,7 +77,7 @@ class TronRedisTransaction:
         self._prefix = prefix
         self._records: dict[str, dict[str, str | None]] = {}
         self._ids: dict[str, int] = {}
-        self._due: dict[str, float | None] = {}
+        self._due: dict[str, dict[str, float | None]] = {}
 
     def get(self, collection: str, key: int | str) -> _Record | None:
         field = str(key)
@@ -86,21 +87,21 @@ class TronRedisTransaction:
 
     def put(self, collection: str, key: int | str, record: _Record) -> None:
         value = json.dumps(record, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        if collection == "notifications":
+        if collection in _DUE_COLLECTIONS:
             # 同一到期时间按数字编号排序，租约存续期间不把任务交给另一发送者。
             member = f"{int(key):020d}"
             score = None
-            if record["status"] == "pending":
+            if collection == "recharge_checks" or record["status"] == "pending":
                 score = _score(record["next_attempt_at"])
                 if record.get("lease_until"):
                     score = max(score, _score(record["lease_until"]))
-            self._due[member] = score
+            self._due.setdefault(collection, {})[member] = score
         self._records.setdefault(collection, {})[str(key)] = value
 
     def delete(self, collection: str, key: int | str) -> None:
-        """删除记录及可能残留的通知到期索引，保留来源去重索引。"""
-        if collection == "notifications":
-            self._due[f"{int(key):020d}"] = None
+        """删除记录及其到期索引，保留来源去重索引。"""
+        if collection in _DUE_COLLECTIONS:
+            self._due.setdefault(collection, {})[f"{int(key):020d}"] = None
         self._records.setdefault(collection, {})[str(key)] = None
 
     def _last_id(self, collection: str) -> int:
@@ -130,10 +131,9 @@ class TronRedisTransaction:
         }
         if self._ids:
             hashes[f"{self._prefix}:sequences"] = self._ids
-        due_key = f"{self._prefix}:notifications:due"
+        indexes = {f"{self._prefix}:{collection}:due": values for collection, values in self._due.items()}
         key_types = dict.fromkeys(hashes, "hash")
-        if self._due:
-            key_types[due_key] = "zset"
+        key_types.update(dict.fromkeys(indexes, "zset"))
         if key_types:
             # EXEC 不会回滚执行阶段的类型错误。先观察键，再核对类型，防止校验后被改写。
             self._pipeline.watch(*key_types)
@@ -150,12 +150,13 @@ class TronRedisTransaction:
                 self._pipeline.hset(key, mapping=writes)
             if deleted:
                 self._pipeline.hdel(key, *deleted)
-        due = {member: score for member, score in self._due.items() if score is not None}
-        finished = [member for member, score in self._due.items() if score is None]
-        if due:
-            self._pipeline.zadd(due_key, due)
-        if finished:
-            self._pipeline.zrem(due_key, *finished)
+        for due_key, scores in indexes.items():
+            due = {member: score for member, score in scores.items() if score is not None}
+            finished = [member for member, score in scores.items() if score is None]
+            if due:
+                self._pipeline.zadd(due_key, due)
+            if finished:
+                self._pipeline.zrem(due_key, *finished)
         if not hashes:
             return None
         revision = uuid4().hex
@@ -193,15 +194,22 @@ class TronRedisStore:
             raise _redis_io_error(error, "无法扫描 TRON Redis 记录。") from None
 
     def due_notifications(self, now: datetime, limit: int) -> list[int]:
+        return self._due_ids("notifications", now, limit)
+
+    def due_recharge_checks(self, now: datetime, limit: int) -> list[int]:
+        return self._due_ids("recharge_checks", now, limit)
+
+    def _due_ids(self, collection: str, now: datetime, limit: int) -> list[int]:
         if limit <= 0:
             return []
         try:
             keys = self._client.zrangebyscore(
-                f"{self._prefix}:notifications:due", "-inf", now.timestamp(), start=0, num=limit,
+                f"{self._prefix}:{collection}:due", "-inf", now.timestamp(), start=0, num=limit,
             )
             return [int(key) for key in keys]
         except (RedisError, ValueError) as error:
-            raise _redis_io_error(error, "无法读取 TRON Redis 待发通知。") from None
+            message = "无法读取 TRON Redis 待发通知。" if collection == "notifications" else "无法读取 TRON Redis 充值核对任务。"
+            raise _redis_io_error(error, message) from None
 
     def atomic(self, callback: Callable[[TronRedisTransaction], _Result]) -> _Result:
         """冲突时重读并重试。回调不得执行不可重试的外部操作。"""

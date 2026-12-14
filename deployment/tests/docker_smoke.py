@@ -29,12 +29,12 @@ from build_fuwu_release import (
     validate_path,
 )
 
-BASELINE = "1.2.0"
-INCOMPATIBLE = ("1.1.0", "1.0.2", "1.0.0", "0.8.1")
-CANDIDATE = "1.3.0"
-COMPATIBLE = "1.3.1"
-CORRUPT = "1.3.2"
-BROKEN = "1.3.3"
+BASELINE = "1.3.0"
+INCOMPATIBLE = ("1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1")
+CANDIDATE = "1.4.0"
+COMPATIBLE = "1.4.1"
+CORRUPT = "1.4.2"
+BROKEN = "1.4.3"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -371,7 +371,8 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                         private_seen=True, keyboard_digest="legacy",
                     )
                     TelegramBotButton.objects.create(bot=bot, placement="keyboard", module="profile", text="个人中心")
-                    # 1.2.0 已有分机器人目录，升级后仍应保留全局和单机器人计数的差异。
+                    TelegramBotButton.objects.create(bot=bot, text="实时 U 价", placement="inline", module="usdt_price")
+                    # 升级后仍应保留全局和单机器人计数的差异。
                     group = TelegramGroup.objects.create(
                         telegram_id=-30003, group_type="group", title="升级测试群", message_count=4,
                     )
@@ -401,7 +402,32 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
             ]
             run([*browser, BASELINE, CANDIDATE, "upgrade"], timeout=240)
             run([*shell, textwrap.dedent("""\
-                from botcore.models import TelegramBotButton, TelegramBotUser, TelegramUser
+                from datetime import timedelta
+
+                from django.utils import timezone
+                from botcore.commerce.auto_recharge import credit_confirmed_recharge
+                from botcore.commerce.recharges import ShopRechargeRequest
+                from botcore.models import TelegramBotUser, TelegramUser
+                from botcore.tron.addresses import hex_to_address
+                from botcore.tron.confirmed_receipts import ConfirmedReceipt
+
+                legacy = ShopRechargeRequest.objects.get()
+                assert legacy.order_number == f"RCL{legacy.pk}" and not legacy.is_automatic
+                assert legacy.status == ShopRechargeRequest.Status.CREDITED
+                # 隔离账本用合成固化凭证验证新订单、余额和待发通知可以一起跨版本保留。
+                order = legacy.account.recharges.create(
+                    receiving_address=legacy.receiving_address, currency="TRX",
+                    requested_amount_sun=1_000_000, expected_amount_sun=1_000_100,
+                    expires_at=timezone.now() + timedelta(minutes=30),
+                )
+                receipt = ConfirmedReceipt(
+                    tx_id="cd" * 32, event_index=0, block_number=101, block_timestamp=timezone.now(),
+                    currency=order.currency, contract_address="", from_address=hex_to_address("41" + "00" * 20),
+                    to_address=order.receiving_address, amount_sun=order.expected_amount_sun,
+                )
+                first = credit_confirmed_recharge(receipt)
+                replay = credit_confirmed_recharge(receipt)
+                assert first == order and replay is None
 
                 old = TelegramBotUser.objects.get(user__telegram_id=20002)
                 assert old.private_seen and old.message_count == 8
@@ -415,12 +441,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 button.submenu = {"home": {"text": "钱包", "row": 1, "position": 1, "enabled": True}}
                 button.full_clean()
                 button.save()
-                assert not old.bot.buttons.filter(module="usdt_price").exists()
-                price = TelegramBotButton(
-                    bot=old.bot, text="实时 U 价", placement="inline", module="usdt_price",
-                )
-                price.full_clean()
-                price.save()
+                assert old.bot.buttons.get(placement="inline", module="usdt_price").text == "实时 U 价"
                 old.keyboard_digest = "a" * 64
                 old.save(update_fields=["keyboard_digest"])
                 user = TelegramUser.objects.create(telegram_id=20003)
@@ -442,10 +463,16 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 from botcore.commerce.recharges import ShopRechargeRequest
                 from botcore.models import TelegramBotUser
 
-                recharge = ShopRechargeRequest.objects.get()
-                assert recharge.status == ShopRechargeRequest.Status.CREDITED
-                assert recharge.account.trx_balance_sun == {RECEIPT_AMOUNT_SUN}
-                assert ShopLedgerEntry.objects.count() == 1
+                legacy = ShopRechargeRequest.objects.get(tx_id="ab" * 32)
+                assert legacy.order_number == f"RCL{{legacy.pk}}" and not legacy.is_automatic
+                assert legacy.status == ShopRechargeRequest.Status.CREDITED
+                order = ShopRechargeRequest.objects.get(tx_id="cd" * 32)
+                assert order.status == ShopRechargeRequest.Status.CREDITED and order.is_automatic
+                assert order.account_id == legacy.account_id
+                assert order.expected_amount_sun == order.amount_sun == 1_000_100
+                assert order.account.trx_balance_sun == order.notification.balance_sun == {RECEIPT_AMOUNT_SUN} + 1_000_100
+                assert order.notification.status == "pending" and order.notification.attempts == 0
+                assert ShopLedgerEntry.objects.count() == 2
                 old = TelegramBotUser.objects.get(user__telegram_id=20002)
                 assert old.private_seen and old.message_count == 8
                 assert not TelegramBotUser.objects.get(user__telegram_id=20003).private_seen
@@ -457,7 +484,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 assert button.submenu == {{"home": {{"text": "钱包", "row": 1, "position": 1, "enabled": True}}}}
                 price = old.bot.buttons.get(placement="inline", module="usdt_price")
                 assert price.text == "实时 U 价" and price.enabled
-                print("回退和故障恢复后，U 价按钮、私聊标记、键盘配置和分机器人目录保留，审核入账仍只保留一笔。")
+                print("回退和故障恢复后，U 价按钮、私聊标记、键盘配置和分机器人目录保留，旧申请和自动订单各入账一次，待发通知保留。")
             """)])
         except (OSError, RuntimeError, subprocess.SubprocessError):
             run([*compose, "logs", "--tail", "100", "bot"], check=False)

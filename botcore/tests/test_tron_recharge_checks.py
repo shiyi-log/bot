@@ -1,0 +1,158 @@
+"""验证自动充值的区块筛选、待核对队列和重启恢复。"""
+
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.test import TestCase
+from django.utils import timezone
+
+from botcore.commerce.chain_receipts import due_recharge_checks, finish_recharge_check, retry_recharge_check
+from botcore.commerce.models import ShopAccount
+from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
+from botcore.models import TelegramBot, TelegramUser
+from botcore.tests.test_tron_notification_events import (
+    RECIPIENT_HEX, FakeTransferBlockProvider, native_transfer, usdt_transfer,
+)
+from botcore.tests.tron_store_fake import MemoryTronStore
+from botcore.tron.addresses import hex_to_address
+from botcore.tron.redis_store import TronRedisUnavailable
+from botcore.tron.scan_cursor import load_scan_cursor
+from botcore.tron.scanner import scan_blocks
+
+
+class RechargeCheckTests(TestCase):
+    amount = 1_000_100
+    tx_id = "ab" * 32
+
+    def setUp(self):
+        self.store = MemoryTronStore()
+        self.start = timezone.now().replace(microsecond=0) - timedelta(minutes=40)
+        self.end = self.start + timedelta(minutes=30)
+        bot = TelegramBot.objects.create(name="收款", telegram_id=101, enabled=True)
+        user = TelegramUser.objects.create(telegram_id=201)
+        account = ShopAccount.objects.create(bot=bot, telegram_bot_id=101, user=user)
+        self.address = ShopReceivingAddress.objects.create(
+            bot=bot, telegram_bot_id=101, address=hex_to_address(RECIPIENT_HEX),
+        )
+        with patch("django.utils.timezone.now", return_value=self.start):
+            self.order = ShopRechargeRequest.objects.create(
+                account=account, receiving_address=self.address.address, currency="TRX", requested_amount_sun=1_000_000,
+                expected_amount_sun=self.amount, expires_at=self.end, status=ShopRechargeRequest.Status.EXPIRED,
+            )
+        self.transfer = {**native_transfer(amount=self.amount), "txID": self.tx_id.upper()}
+        self.block = FakeTransferBlockProvider(self.transfer, self.start)
+
+    def due(self, *, now=None, limit=10):
+        return due_recharge_checks(self.store, now=now or timezone.now(), limit=limit)
+
+    def test_scan_and_check_commit_together_and_do_not_requeue_after_completion(self):
+        load_scan_cursor(self.store, 100)
+        with patch.object(self.store, "_commit", side_effect=RuntimeError("模拟提交失败")):
+            with self.assertRaisesRegex(RuntimeError, "模拟提交失败"):
+                scan_blocks(self.block, store=self.store)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+        self.assertFalse(self.store.records("events"))
+        self.assertFalse(self.due())
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        self.assertEqual(self.store.get("events", event["id"]), event)
+        self.assertEqual(self.due(), [event])
+        self.assertEqual(self.due(limit=0), [])
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 101)
+        finish_recharge_check(self.store, event["id"])
+        finish_recharge_check(self.store, event["id"])
+        retry_recharge_check(self.store, event["id"], now=timezone.now())
+        self.block.height += 1
+        self.transfer["txID"] = self.tx_id
+        scan_blocks(self.block, store=self.store)
+        self.assertFalse(self.due())
+        self.assertEqual(self.store.records("events"), [event])
+        self.assertEqual(self.store.get("events_by_tx", self.tx_id), {"event_ids": [event["id"]]})
+
+    def test_delayed_verification_retains_tasks_with_capped_backoff_and_does_not_starve_later_events(self):
+        load_scan_cursor(self.store, 100)
+        self.block.block["transactions"].append({**self.transfer, "txID": "cd" * 32})
+        scan_blocks(self.block, store=self.store)
+        now = timezone.now()
+        first, second = self.due(now=now)
+        self.assertEqual(self.due(now=now, limit=1), [first])
+        for seconds in (15, 30, 60, 120, 240, 300, 300):
+            retry_recharge_check(self.store, first["id"], now=now)
+            retry_recharge_check(self.store, first["id"], now=now)
+            self.assertEqual(self.due(now=now + timedelta(seconds=seconds - 1)), [second])
+            now += timedelta(seconds=seconds)
+            self.assertEqual(self.due(now=now), [second, first])
+
+    def test_payment_window_asset_amount_and_explicit_success_all_required(self):
+        load_scan_cursor(self.store, 100)
+        wrong_amount = {**native_transfer(amount=self.amount - 1), "txID": "c1" * 32}
+        wrong_asset = {**usdt_transfer(amount=self.amount), "txID": "c2" * 32}
+        failed = {**self.transfer, "txID": "c3" * 32, "ret": [{"contractRet": "REVERT"}]}
+        wrong_address = {**native_transfer("41" + "02" * 20, amount=self.amount), "txID": "c4" * 32}
+        self.block.block["transactions"].extend([wrong_amount, wrong_asset, failed, wrong_address])
+        scan_blocks(self.block, store=self.store)
+        for height, when in [(101, self.start - timedelta(milliseconds=1)), (102, self.end)]:
+            block = FakeTransferBlockProvider({**self.transfer, "txID": f"{height:064x}"}, when, height=height)
+            scan_blocks(block, store=self.store)
+        self.assertEqual([row["tx_id"] for row in self.due()], [self.tx_id.upper()])
+        self.assertEqual(len(self.store.records("events")), 5)
+
+    def test_missing_event_is_deferred_and_can_resume_after_storage_recovers(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.delete("events", event["id"]))
+        with self.assertRaisesMessage(TronRedisUnavailable, "扫块记录异常"):
+            self.due(now=now)
+        self.assertFalse(self.due(now=now))
+        self.store.atomic(lambda txn: txn.put("events", event["id"], event))
+        self.assertEqual(self.due(now=now + timedelta(seconds=15)), [event])
+
+    def test_disabled_address_keeps_only_matching_opened_usdt_order(self):
+        load_scan_cursor(self.store, 100)
+        ShopReceivingAddress.objects.update(enabled=False)
+        ShopRechargeRequest.objects.update(currency="USDT")
+        self.block.block["transactions"].append({**usdt_transfer(amount=self.amount), "txID": "cd" * 32})
+        scan_blocks(self.block, store=self.store)
+        self.assertEqual(self.due(), self.store.records("events"))
+        self.assertEqual([row["currency"] for row in self.due()], ["USDT"])
+
+    def test_missing_block_time_never_advances_past_an_order_candidate(self):
+        load_scan_cursor(self.store, 100)
+        del self.block.block["block_header"]
+        with self.assertRaisesRegex(ValueError, "区块时间"):
+            scan_blocks(self.block, store=self.store)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+        self.assertFalse(self.due())
+
+    def block_at_height(self, height):
+        when = self.start + timedelta(seconds=3 * (height - 100))
+        return FakeTransferBlockProvider(self.transfer, when, height=height).block
+
+    def test_lookup_failure_preserves_existing_or_unset_cursor(self):
+        self.block.height = 200
+        for resume in (None, 25):
+            with self.subTest(resume=resume):
+                if resume is not None:
+                    load_scan_cursor(self.store, resume)
+                initial = self.store.get("cursor", "mainnet")
+                with patch.object(self.block, "get_block", side_effect=TimeoutError("模拟节点超时")):
+                    with self.assertRaises(TimeoutError):
+                        scan_blocks(self.block, store=self.store, single_block=True, skip_startup_backlog=True)
+                self.assertEqual(self.store.get("cursor", "mainnet"), initial)
+                self.assertFalse(self.store.records("events"))
+
+    def test_first_scan_starts_at_opening_then_restart_excludes_only_unrelated_heights(self):
+        self.block.height = 200
+        with patch.object(self.block, "get_block", side_effect=self.block_at_height):
+            for resume, skipped in [(None, 0), (25, 75), (125, 0), (701, 99)]:
+                with self.subTest(resume=resume):
+                    self.store = MemoryTronStore()
+                    self.block.height = 800 if resume == 701 else 200
+                    if resume is not None:
+                        load_scan_cursor(self.store, resume)
+                    result = scan_blocks(self.block, store=self.store, single_block=True, skip_startup_backlog=True)
+                    self.assertEqual(result.get("skipped", 0), skipped)
+                    self.assertEqual(result["last_scanned_block"], resume + skipped if resume else 100)
+                    self.assertEqual(len(self.due()), 0 if resume == 701 else 1)

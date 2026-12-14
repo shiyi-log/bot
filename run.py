@@ -18,7 +18,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--with-bot", action="store_true",
-        help="显式启动轮询和私聊任务（含待处理客服消息和实时查链），包括 Web 服务使用非回环地址时。",
+        help="显式启动轮询和私聊任务（含客服消息、实时查链和充值到账通知），包括 Web 服务使用非回环地址时。",
     )
     parser.add_argument("--with-tron-notifications", action="store_true", help="启动 TRON 通知投递，包括已到期的积压提醒。")
     parser.add_argument("--debug", action="store_true", help="打印端口检查、服务进程和后台任务的调试日志。")

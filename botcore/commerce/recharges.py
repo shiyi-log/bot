@@ -1,6 +1,8 @@
-"""复用扫块观测，人工核对到账后为商城账户记账。"""
+"""商城收款地址、充值订单及升级前交易哈希申请的兼容处理。"""
 
+import secrets
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from django.conf import settings
@@ -49,12 +51,13 @@ class ObservedRechargeReceipt:
     to_address: str
     amount_sun: int
     sql_event_id: int | None = None
+    block_timestamp: datetime | None = None
 
     @classmethod
     def from_sql(cls, event: "TronTransferEvent") -> "ObservedRechargeReceipt":
         return cls(
             event.event_index, event.block_number, event.currency, event.contract_address,
-            event.from_address, event.to_address, event.amount_sun, event.pk,
+            event.from_address, event.to_address, event.amount_sun, event.pk, event.block_timestamp,
         )
 
     @classmethod
@@ -70,9 +73,14 @@ class ObservedRechargeReceipt:
                 ))
             ):
                 raise ValueError
+            stamp = row.get("block_timestamp")
+            if stamp is not None:
+                stamp = datetime.fromisoformat(stamp)
+                if timezone.is_naive(stamp):
+                    raise ValueError
             return cls(
                 row["event_index"], row["block_number"], row["currency"], row["contract_address"],
-                row["from_address"], row["to_address"], row["amount_sun"],
+                row["from_address"], row["to_address"], row["amount_sun"], block_timestamp=stamp,
             )
         except (AttributeError, KeyError, TypeError, ValueError):
             raise RechargeError("扫块记录格式无效，暂时无法审核该事件。") from None
@@ -95,43 +103,96 @@ class ShopReceivingAddress(models.Model):
             raise ValidationError({"address": "请输入有效的 TRON 主网地址。"})
 
 
+def new_recharge_number() -> str:
+    return "RC" + secrets.token_hex(10).upper()
+
+
+def _legacy_recharge_state() -> models.Q:
+    common = models.Q(
+        requested_amount_sun__isnull=True, expected_amount_sun__isnull=True, expires_at__isnull=True,
+        tx_id__isnull=False, credited_at__isnull=True, block_timestamp__isnull=True, block_number__isnull=True,
+    )
+    reviewed = models.Q(reviewed_by__isnull=False, reviewed_at__isnull=False)
+    credit = models.Q(
+        status="credited", currency__in=["TRX", "USDT"], amount_sun__isnull=False, amount_sun__gt=0,
+    ) & reviewed & (
+        models.Q(event__isnull=False, redis_event_index__isnull=True)
+        | models.Q(event__isnull=True, redis_event_index__isnull=False)
+    )
+    unpaid = models.Q(event__isnull=True, redis_event_index__isnull=True, currency="", amount_sun__isnull=True)
+    return common & (credit | (unpaid & (
+        models.Q(status="pending", reviewed_by__isnull=True, reviewed_at__isnull=True)
+        | (models.Q(status="rejected") & reviewed)
+    )))
+
+
+def _automatic_recharge_state() -> models.Q:
+    common = models.Q(
+        currency__in=["TRX", "USDT"], requested_amount_sun__isnull=False, requested_amount_sun__gt=0,
+        expected_amount_sun__isnull=False, expected_amount_sun__gt=models.F("requested_amount_sun"),
+        expires_at__isnull=False, expires_at__gt=models.F("created_at"),
+        reviewed_by__isnull=True, reviewed_at__isnull=True, event__isnull=True,
+    )
+    unpaid = models.Q(
+        status__in=["pending", "expired"], tx_id__isnull=True, amount_sun__isnull=True,
+        redis_event_index__isnull=True, credited_at__isnull=True, block_timestamp__isnull=True, block_number__isnull=True,
+    )
+    credit = models.Q(
+        status="credited", tx_id__isnull=False, redis_event_index__isnull=False, credited_at__isnull=False,
+        amount_sun__isnull=False, amount_sun=models.F("expected_amount_sun"), block_timestamp__isnull=False,
+        block_timestamp__gte=models.F("created_at"), block_timestamp__lt=models.F("expires_at"),
+        block_number__isnull=False, block_number__gt=0,
+    )
+    return common & (unpaid | credit)
+
+
 class ShopRechargeRequest(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "待审核"
         CREDITED = "credited", "已入账"
         REJECTED = "rejected", "已拒绝"
+        EXPIRED = "expired", "已过期"
 
     account = models.ForeignKey("botcore.ShopAccount", on_delete=models.PROTECT, related_name="recharges")
-    tx_id = models.CharField(max_length=64, db_index=True)
+    order_number = models.CharField(max_length=32, unique=True, default=new_recharge_number, editable=False)
+    tx_id = models.CharField(max_length=64, db_index=True, null=True, blank=True)
     receiving_address = ExactCharField(max_length=34)
     event = models.OneToOneField("botcore.TronTransferEvent", null=True, blank=True, on_delete=models.PROTECT)
     redis_event_index = models.PositiveIntegerField(null=True, blank=True)
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
     currency = models.CharField(max_length=4, blank=True)
+    requested_amount_sun = models.PositiveBigIntegerField(null=True, blank=True)
+    expected_amount_sun = models.PositiveBigIntegerField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    block_number = models.PositiveBigIntegerField(null=True, blank=True)
+    block_timestamp = models.DateTimeField(null=True, blank=True)
+    credited_at = models.DateTimeField(null=True, blank=True)
     amount_sun = models.PositiveBigIntegerField(null=True, blank=True)
     reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT)
     reviewed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    @property
+    def is_automatic(self) -> bool:
+        return self.expected_amount_sun is not None
+
+    @property
+    def display_status(self) -> str:
+        if self.is_automatic and self.status == self.Status.PENDING:
+            return "已过期" if self.expires_at <= timezone.now() else "待到账"
+        return self.get_status_display()
+
     class Meta:
         ordering = ["-pk"]
+        indexes = [models.Index(fields=["status", "expires_at"], name="shop_recharge_expiry")]
         constraints = [
             models.UniqueConstraint(fields=["account", "tx_id"], name="unique_shop_recharge_account_tx"),
             models.UniqueConstraint(fields=["tx_id", "redis_event_index"], name="unique_shop_recharge_redis_event"),
+            models.UniqueConstraint(
+                fields=["receiving_address", "currency", "expected_amount_sun"], name="unique_shop_recharge_amount",
+            ),
             models.CheckConstraint(
-                condition=(
-                    (
-                        models.Q(status="credited", currency__in=["TRX", "USDT"], amount_sun__isnull=False,
-                                 amount_sun__gt=0, reviewed_by__isnull=False, reviewed_at__isnull=False)
-                        & (models.Q(event__isnull=False, redis_event_index__isnull=True)
-                           | models.Q(event__isnull=True, redis_event_index__isnull=False))
-                    )
-                    | models.Q(status="pending", event__isnull=True, redis_event_index__isnull=True,
-                               currency="", amount_sun__isnull=True, reviewed_by__isnull=True, reviewed_at__isnull=True)
-                    | models.Q(status="rejected", event__isnull=True, redis_event_index__isnull=True,
-                               currency="", amount_sun__isnull=True, reviewed_by__isnull=False, reviewed_at__isnull=False)
-                ),
-                name="valid_shop_recharge_review",
+                condition=_legacy_recharge_state() | _automatic_recharge_state(), name="valid_shop_recharge_state",
             ),
         ]
 
@@ -192,6 +253,8 @@ def _review_target(recharge_id: int, reviewed_by) -> ShopRechargeRequest:
     recharge = requests.select_for_update().first()
     if recharge is None:
         raise RechargeError("充值申请不存在。")
+    if recharge.is_automatic:
+        raise RechargeError("自动充值订单由固化交易确认，不能人工审核。")
     return recharge
 
 
@@ -313,6 +376,13 @@ def confirm_recharge(recharge_id: int, *, event_index: int, reviewed_by, verifie
     event = _resolve_receipt(recharge, event_index)
     if not _receiving_event(recharge, event):
         raise RechargeError("扫块事件的收款地址、来源、币种或金额无法匹配。")
+    automatic = ShopRechargeRequest.objects.filter(
+        receiving_address=event.to_address, currency=event.currency, expected_amount_sun=event.amount_sun,
+    )
+    if event.block_timestamp is not None:
+        automatic = automatic.filter(created_at__lte=event.block_timestamp, expires_at__gt=event.block_timestamp)
+    if automatic.exists():
+        raise RechargeError("该金额已分配给自动充值订单，不能用于旧申请。")
     if ShopRechargeRequest.objects.alias(prior_tx_id=Lower("event__tx_id")).filter(
         models.Q(tx_id=recharge.tx_id, redis_event_index=event_index)
         | models.Q(prior_tx_id=recharge.tx_id, event__event_index=event_index),

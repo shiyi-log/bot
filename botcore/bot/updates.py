@@ -18,6 +18,7 @@ from botcore.bot.private_support import (
 )
 from botcore.bot.transport import TelegramReplyRejected, TelegramTransport, is_valid_update_id
 from botcore.bot.usdt_price import resolve_price_reply
+from botcore.bot.wallet_menu import refresh_recharge_reply
 from botcore.middleware import MessageContext, plan_message_replies
 from botcore.middleware.commands import is_known_command
 from botcore.middleware.welcome import confirm_sent_keyboard
@@ -93,6 +94,7 @@ class Reply(TypedDict):
     entities: NotRequired[list[dict[str, Any]]]
     price_request: NotRequired[dict[str, str]]
     edit_message_id: NotRequired[int]
+    recharge_order_number: NotRequired[str]
 
 
 def _persist_user(
@@ -316,6 +318,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
                     pending_replies=[reply, *pending[index:]], send_lease_until=timezone.now() + REPLY_LEASE_DURATION,
                 ):
                     raise TelegramReplyInProgress("报价发送租约已失效")
+            reply = refresh_recharge_reply(reply, receipt.bot_id, receipt.telegram_bot_id)
             rejected_status = None
             try:
                 if "edit_message_id" in reply:
@@ -383,7 +386,7 @@ def handle_update(
         for reply in replies:
             if "price_request" in reply:
                 reply = resolve_price_reply(reply)
-            transport.send_message(**reply)
+            transport.send_message(**refresh_recharge_reply(reply, bot.pk, _public_bot_id(transport)))
         return replace(result, replies_sent=len(replies))
     if not is_valid_update_id(update_id):
         raise ValueError("Invalid Telegram update identifier")

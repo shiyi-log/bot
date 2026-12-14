@@ -26,7 +26,7 @@ CHAT_LABELS = {"private": "私聊", "group": "群组", "supergroup": "超级群�
 COMMAND_LABELS = {
     "/uprice": "查询实时 U 价",
     "/start": "开始会话", "/id": "查询用户 ID", "/chatid": "查询会话 ID", "/monitor": "查询监听快照",
-    "/shop_recharge": "提交商城充值凭证", "/cancel": "取消操作",
+    "/shop_recharge": "商城充值", "/cancel": "取消操作",
 }
 MESSAGE_LABELS = {
     "new_chat_members": "新成员加入", "left_chat_member": "成员离开", "photo": "图片消息", "video": "视频消息",

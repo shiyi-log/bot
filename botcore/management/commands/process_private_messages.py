@@ -2,12 +2,14 @@ import os
 import signal
 import threading
 from argparse import ArgumentParser
+from collections.abc import Callable
 from contextlib import nullcontext
+from functools import partial
 from queue import Empty, SimpleQueue
 from time import monotonic
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DatabaseError, close_old_connections, connections
+from django.db import DatabaseError, close_old_connections, connection, connections
 
 from botcore import local_process_lock
 from botcore.bot.private_support_delivery import (
@@ -15,6 +17,7 @@ from botcore.bot.private_support_delivery import (
     cleanup_expired_reply_links,
     cleanup_expired_support_tasks,
 )
+from botcore.bot.recharge_delivery import deliver_recharge_batch
 from botcore.runtime_logging import (
     RuntimeLogValue,
     RuntimeWarningLimiter,
@@ -26,11 +29,17 @@ from botcore.runtime_logging import (
 LOG_COMPONENT = "botcore.telegram"
 POLL_INTERVAL = 2
 CLEANUP_INTERVAL = 60
-LANES = ("relay", "lookup")
+LANES = ("relay", "lookup", "recharge")
+
+
+def _delivery(lane: str) -> Callable[..., dict[str, int]]:
+    if lane == "recharge":
+        return deliver_recharge_batch
+    return partial(PrivateSupportDelivery().deliver_batch, lookup_lane=lane == "lookup")
 
 
 class Command(BaseCommand):
-    help = "Process private Telegram support and TRON lookup tasks (network access is disabled by default)."
+    help = "处理 Telegram 私聊客服、TRON 查询及商城充值到账通知（默认禁用网络）。"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -75,7 +84,7 @@ class Command(BaseCommand):
                         if stop.is_set():
                             break
                         self._tick(
-                            PrivateSupportDelivery(), lane, stop, show_empty=True, once=True, cleanup=lane == "relay",
+                            _delivery(lane), lane, stop, show_empty=True, once=True, cleanup=lane == "relay",
                         )
                 else:
                     self._supervise(stop, verbosity >= 2)
@@ -120,7 +129,7 @@ class Command(BaseCommand):
     ) -> None:
         warnings = RuntimeWarningLimiter()
         try:
-            delivery = PrivateSupportDelivery()
+            delivery = _delivery(lane)
             next_cleanup_at = 0.0
             while not stop.is_set():
                 cleanup = lane == "relay" and monotonic() >= next_cleanup_at
@@ -143,12 +152,14 @@ class Command(BaseCommand):
             connections.close_all()
 
     def _tick(
-        self, delivery: PrivateSupportDelivery, lane: str, stop: threading.Event,
+        self, delivery: Callable[..., dict[str, int]], lane: str, stop: threading.Event,
         *, show_empty: bool, once: bool = False, cleanup: bool = False,
     ) -> None:
         started = monotonic()
-        close_old_connections()
-        counts = delivery.deliver_batch(lookup_lane=lane == "lookup", stopping=stop.is_set)
+        # 单次命令可能由已有事务的调用方执行，不能关闭正在使用的 MySQL 连接。
+        if not connection.in_atomic_block:
+            close_old_connections()
+        counts = delivery(stopping=stop.is_set)
         if cleanup and not stop.is_set():
             counts["expired_links"] = cleanup_expired_reply_links()
             counts["expired_tasks"] = cleanup_expired_support_tasks()

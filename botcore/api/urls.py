@@ -12,6 +12,7 @@ from botcore.api.bot.views import (
 )
 from botcore.api.commerce import ShopOrderViewSet
 from botcore.api.private_support import support_session, support_settings
+from botcore.api.recharges import RechargeAddressView, RechargeBotList, RechargeViewSet
 from botcore.api.runtime_connections import runtime_connections
 from botcore.api.system.views import (
     BotSettingsView,
@@ -36,12 +37,15 @@ router.register("users", TelegramUserViewSet, basename="telegram-user")
 router.register("groups", TelegramGroupViewSet, basename="telegram-group")
 router.register("members", TelegramGroupMemberViewSet, basename="telegram-group-member")
 router.register("telegram-accounts", TelegramLoginAccountViewSet, basename="telegram-login-account")
+router.register("commerce/recharges", RechargeViewSet, basename="shop-recharge")
 router.register("commerce/orders", ShopOrderViewSet, basename="shop-order")
 router.register("tron/addresses", TronAddressViewSet, basename="tron-address")
 router.register("tron/events", TronTransferEventViewSet, basename="tron-transfer-event")
 router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")
 
 urlpatterns = [
+    path("commerce/recharge-bots/", RechargeBotList.as_view(), name="shop-recharge-bots"),
+    path("commerce/recharge-bots/<int:bot_id>/address/", RechargeAddressView.as_view(), name="shop-recharge-address"),
     path("backoffice/session/", backoffice_session, name="backoffice-session"),
     path("dashboard/summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("settings/", BotSettingsView.as_view(), name="bot-settings"),

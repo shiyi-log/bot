@@ -4,6 +4,7 @@ import { createApp, nextTick } from 'vue';
 
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { button, choose, click } from './commerce-test-helpers';
 import Orders from './orders.vue';
 
 const request = vi.hoisted(() => vi.fn());
@@ -49,40 +50,6 @@ afterEach(() => {
   document.body.replaceChildren();
   request.mockReset();
 });
-
-function button(label: string) {
-  return [...document.querySelectorAll('button')].find(
-    (node) => node.textContent?.replaceAll(/\s+/gu, '') === label,
-  );
-}
-
-async function click(label: string) {
-  const element = await vi.waitFor(() => {
-    const result = button(label);
-    if (!result || result.disabled) throw new Error(`按钮不可用 ${label}`);
-    return result;
-  });
-  element.click();
-  await nextTick();
-}
-
-async function choose(label: string, text: string) {
-  const trigger = document
-    .querySelector(`[aria-label="${label}"]`)
-    ?.closest('.ant-select')
-    ?.querySelector('.ant-select-selector');
-  if (!trigger) throw new Error(`找不到筛选项 ${label}`);
-  trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-  const option = await vi.waitFor(() => {
-    const option = [
-      ...document.querySelectorAll<HTMLElement>('.ant-select-item-option'),
-    ].find((node) => node.textContent?.trim() === text);
-    if (!option) throw new Error(`找不到选项 ${text}`);
-    return option;
-  });
-  option.click();
-  await nextTick();
-}
 
 it('按机器人、状态和搜索词查询，旧请求不能覆盖已重置的列表', async () => {
   let finish!: (response: ReturnType<typeof page>) => void;

@@ -149,9 +149,11 @@ class TronNotificationEventTests(TestCase):
         block = FakeTransferBlockProvider({**native_transfer(), "txID": "ab" * 32}, self.block_time)
         block.block["transactions"].append({**native_transfer(), "txID": "cd" * 32})
 
+        # 排除首次游标定位，区块快照分别读取地址、订阅、商城收款配置和充值订单。
+        load_scan_cursor(self.store, 100)
         with (
             patch.object(self.store, "atomic", side_effect=self.atomic_replaying_without_sql),
-            self.assertNumQueries(3),
+            self.assertNumQueries(4),
         ):
             result = scan_blocks(block, confirmations=0, batch_size=1, store=self.store)
 

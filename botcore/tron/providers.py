@@ -24,6 +24,8 @@ from botcore.tron.normalization import normalize_account_permission_state, norma
 from botcore.tron.transaction_indexes import normalized_tx_id
 
 DEFAULT_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+# TIP-474 定义的主网创世块 ID。仅在核验自动充值的自定义节点时查询。
+_MAINNET_GENESIS = "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc"
 ADDRESS_LOOKUP_TIMEOUT = 30
 ADDRESS_HISTORY_LIMIT = 20
 _KEY_REJECTION_SECONDS = 60
@@ -78,6 +80,12 @@ class TronBlockProvider(Protocol):
     def get_latest_block_number(self) -> int: ...
 
     def get_block(self, number: int) -> dict[str, Any]: ...
+
+
+class TronSolidBlockProvider(Protocol):
+    """读取指定主网固化区块，传入空高度时读取最新固化区块。"""
+
+    def get_solid_block(self, number: int | None, *, deadline: float) -> dict[str, Any]: ...
 
 
 class TronConfigurationError(Exception):
@@ -249,6 +257,44 @@ def _block_number(payload: Any) -> int:
     return number
 
 
+def solid_block_number(block: dict[str, Any]) -> int:
+    """补扫依赖固化时间划定窗口，拒绝秒级或越界时间戳。"""
+    number = _block_number(block)
+    timestamp = block["block_header"]["raw_data"].get("timestamp")
+    if type(timestamp) is not int or not 10**12 <= timestamp <= 253_402_300_799_999:
+        raise ValueError("无效的 TRON 固化区块时间。")
+    return number
+
+
+def _validate_solid_transactions(block: dict[str, Any]) -> None:
+    """区块交易不能只返回哈希，缺少完整交易会导致补扫跳过有效收款。"""
+    transactions = block.get("transactions", [])
+    root = block["block_header"]["raw_data"].get("txTrieRoot")
+    if not isinstance(transactions, list) or (not transactions and root not in (None, "0" * 64)):
+        raise ValueError("无效的 TRON 固化区块交易列表。")
+    seen = set()
+    for tx in transactions:
+        tx_id = normalized_tx_id(tx.get("txID")) if isinstance(tx, dict) else None
+        if tx_id is None or tx_id in seen:
+            raise ValueError("无效或重复的 TRON 固化交易编号。")
+        seen.add(tx_id)
+        raw = tx.get("raw_data")
+        contracts = raw.get("contract") if isinstance(raw, dict) else None
+        results = tx.get("ret")
+        if (
+            not isinstance(contracts, list) or not contracts or not isinstance(results, list) or not results
+            or any(not isinstance(row, dict) or not isinstance(row.get("contractRet"), str) for row in results)
+        ):
+            raise ValueError("TRON 固化区块缺少交易原文或执行结果。")
+        for contract in contracts:
+            parameter = contract.get("parameter") if isinstance(contract, dict) else None
+            if (
+                not isinstance(parameter, dict) or not isinstance(parameter.get("value"), dict)
+                or not isinstance(contract.get("type"), str)
+            ):
+                raise ValueError("TRON 固化区块缺少交易合约参数。")
+
+
 class TronGridProvider:
     """Read-only provider for public TRON account and transaction endpoints."""
 
@@ -259,6 +305,8 @@ class TronGridProvider:
         self.api_keys = parse_tron_api_keys(api_key)
         self.usdt_contract = usdt_contract.strip() or DEFAULT_USDT_CONTRACT
         self._request_lock = Lock()
+        self._mainnet_lock = Lock()
+        self._verified_mainnet_url = ""
         self._key_index = 0
         self._rejected_until: dict[str, float] = {}
         self._rate_limited_until = 0.0
@@ -411,6 +459,53 @@ class TronGridProvider:
         return _address_lookup_object(
             self._post("/wallet/gettransactioninfobyid", {"value": tx_id}, deadline=deadline)
         )
+
+    def _solid_post(self, method: str, payload: dict[str, Any], deadline: float) -> dict[str, Any]:
+        """只对当前客户端成功校验过的自定义节点复用结果，失败留给下次重试。"""
+        if not self.api_url.startswith("https://"):
+            raise ValueError("自动充值需要可信的 HTTPS 主网节点。")
+        result = _address_lookup_object(self._post(f"/walletsolidity/{method}", payload, deadline=deadline))
+        if not result or self.api_url in ("https://api.trongrid.io", self._verified_mainnet_url):
+            return result
+        if not self._mainnet_lock.acquire(timeout=max(0, deadline - monotonic())):
+            raise TimeoutError("等待 TRON 主网校验超时。")
+        try:
+            if self._verified_mainnet_url != self.api_url:
+                genesis = result if method == "getblockbynum" and payload.get("num") == 0 else _address_lookup_object(
+                    self._post("/walletsolidity/getblockbynum", {"num": 0}, deadline=deadline)
+                )
+                if str(genesis.get("blockID", "")).lower() != _MAINNET_GENESIS:
+                    raise ValueError("无法确认当前 TRON 节点为主网。")
+                self._verified_mainnet_url = self.api_url
+        finally:
+            self._mainnet_lock.release()
+        return result
+
+    def get_solid_block(self, number: int | None, *, deadline: float) -> dict[str, Any]:
+        """读取带交易原文的主网已固化区块，不回退到未固化区块。"""
+        if number is None:
+            block = self._solid_post("getnowblock", {}, deadline)
+        else:
+            if type(number) is not int or not 0 <= number <= _MAX_SCANNABLE_BLOCK:
+                raise ValueError("无效的 TRON 固化区块高度。")
+            block = self._solid_post("getblockbynum", {"num": number}, deadline)
+        height = solid_block_number(block)
+        if number is not None and height != number:
+            raise ValueError("TRON 节点返回的固化区块高度与请求不一致。")
+        _validate_solid_transactions(block)
+        return block
+
+    def get_confirmed_transaction_receipt(self, tx_id: str, *, deadline: float) -> dict[str, Any]:
+        """读取主网已固化的交易回执。未固化时不回退到普通节点。"""
+        if normalized_tx_id(tx_id) is None:
+            raise ValueError("无效的 TRON 交易编号。")
+        return self._solid_post("gettransactioninfobyid", {"value": tx_id}, deadline)
+
+    def get_confirmed_transaction(self, tx_id: str, *, deadline: float) -> dict[str, Any]:
+        """读取固化交易原文，供核对同一笔回执的实际调用。"""
+        if normalized_tx_id(tx_id) is None:
+            raise ValueError("无效的 TRON 交易编号。")
+        return self._solid_post("gettransactionbyid", {"value": tx_id}, deadline)
 
     def get_transaction_availability(
         self, address: str, tx_id: str, block_number: int, *, deadline: float,
