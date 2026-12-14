@@ -134,7 +134,7 @@ class TelegramProfileTests(TestCase):
         )
         wallet = self.transport.send_message.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]
         handle_update(self.click(4, wallet["callback_data"]), self.transport, self.bot)
-        self.assertIn("待审核：0 笔", self.transport.send_message.call_args.kwargs["text"])
+        self.assertIn("待到账：0 笔", self.transport.send_message.call_args.kwargs["text"])
 
     def test_group_welcome_hides_profile_and_rejects_its_callback(self):
         profile = TelegramBotButton.objects.create(

@@ -11,7 +11,7 @@ from uuid import UUID
 from django.utils import timezone
 
 from botcore.bot.button_copy import with_callback_text
-from botcore.bot.button_presets import render_submenu
+from botcore.bot.button_presets import render_submenu, submenu_action_enabled
 from botcore.bot.commerce_navigation import MAX_PAGE, MISSING_IDENTITY, menu_reply, product_label, read_page
 from botcore.bot.order_menu import order_key, order_menu_reply
 from botcore.bot.transport import is_valid_update_id
@@ -173,7 +173,8 @@ def _confirm_order(owner: ShopOwner, button: TelegramBotButton, quote_id: UUID) 
         )
     except ShopError as exc:
         if exc.code == "insufficient_balance":
-            return menu_reply(owner.telegram_user_id, str(exc), [[wallet_key(button, "充值", "deposit")], back])
+            rows = [[wallet_key(button, "充值", "deposit")]] if submenu_action_enabled(button, "recharges") else []
+            return menu_reply(owner.telegram_user_id, str(exc), [*rows, back])
         return menu_reply(owner.telegram_user_id, str(exc), [back])
     text = (
         f"订单已记账。\n订单号：{order.public_id.hex}\n状态：{order.get_status_display()}\n\n"
@@ -205,5 +206,5 @@ def shop_menu_reply(
         case "detail":
             return order_menu_reply(owner, button, public_id=callback.argument)
         case "recharges":
-            return recharge_list(owner, button, callback.argument, show_address=True)
+            return recharge_list(owner, button, callback.argument, shop_entry=True)
     return menu_reply(telegram_user_id, "商城菜单已失效，请重新打开。")

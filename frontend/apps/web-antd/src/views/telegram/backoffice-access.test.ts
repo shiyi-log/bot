@@ -120,7 +120,7 @@ describe('后台 Django 会话', () => {
   });
 });
 
-it('只读只见总览、TRON 和日志，审核员另见商城审核入口', () => {
+it('只读只见总览、TRON 和日志，审核员另见充值管理入口', () => {
   const router = createRouter({ history: createMemoryHistory(), routes });
   const readOnly = createAccessMenus(accessRoutes, router, [
     'dashboard.read',
@@ -141,6 +141,10 @@ it('只读只见总览、TRON 和日志，审核员另见商城审核入口', ()
     '/admin/overview',
     '/admin/commerce/recharges',
   ]);
+  expect(router.resolve('/admin/commerce/recharges').meta).toMatchObject({
+    authority: ['commerce.review'],
+    title: '充值管理',
+  });
   expect(router.resolve('/admin/releases').meta.authority).toEqual([
     'deployment.manage',
   ]);

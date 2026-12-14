@@ -8,7 +8,13 @@ from typing import Any
 
 from django.utils import timezone
 
-from botcore.commerce.chain_receipts import SHOP_USDT_CONTRACTS, match_shop_receipts
+from botcore.commerce.chain_receipts import (
+    SHOP_USDT_CONTRACTS,
+    ShopReceiptMatches,
+    earliest_recharge_start,
+    match_shop_receipts,
+    queue_recharge_check,
+)
 from botcore.models import TronAddress, TronAlert, TronSubscription, TronTransferEvent
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.approval_history import parse_approval, resolve_revocations
@@ -137,6 +143,46 @@ def _permission_update_state(value: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
+def _recharge_start_block(provider: TronBlockProvider, first: int, target: int) -> int:
+    """跳过积压前保留未入账订单覆盖的高度。已有游标只前进，不回放旧区块。"""
+    start = earliest_recharge_start()
+    if start is None or target <= first:
+        return target
+
+    def block_time(number: int) -> datetime:
+        value = _block_timestamp(provider.get_block(number))
+        if value is None:
+            raise ValueError("区块时间缺失，无法定位充值订单起扫高度。")
+        return value
+
+    if first > 0:
+        # 旧订单的窗口可能已经扫完。只保护仍能覆盖待扫区间的订单。
+        first_time = block_time(first)
+        start = earliest_recharge_start(after=first_time)
+        if start is None:
+            return target
+        if start <= first_time:
+            return first
+
+    # 从链头向前翻倍探测，缩小近期订单的查询范围，再二分查找第一块。
+    low, high = max(1, first), target
+    step = 1
+    while low < high:
+        probe = max(low, target - step)
+        if block_time(probe) < start:
+            low = probe + 1
+            break
+        high = probe
+        step *= 2
+    while low < high:
+        middle = (low + high) // 2
+        if block_time(middle) < start:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
 def scan_blocks(
     provider: TronBlockProvider, *, confirmations: int = DEFAULT_CONFIRMATIONS, batch_size: int | None = None,
     fetch_workers: int = 1, single_block: bool = False, skip_startup_backlog: bool = False,
@@ -147,10 +193,10 @@ def scan_blocks(
     """使用 provider 读取链头和区块，扫到本次链头减去 confirmations 的高度（含）。
 
     confirmations 默认和最小值均为零，直接扫到本次链头。目标高度为负时返回链头及全零计数。
-    已有游标时从 next_block 续扫，首次扫描从目标高度开始。省略 store 时使用配置的 TRON Redis 持久存储。
+    已有游标时从 next_block 续扫，首次从最早待核对订单或目标高度开始。省略 store 时使用配置的 TRON Redis。
     batch_size 限制本次成功提交的区块数，整数值最低为一，None 表示只受目标高度和停止信号约束。
     single_block 每轮最多请求一个待扫高度，游标被其他进程推进时也在本轮结束。
-    skip_startup_backlog 允许首轮在待扫超过 50 块时直接处理本轮目标块，成功提交后报告跳过数。
+    skip_startup_backlog 允许首轮在待扫超过 50 块时跳过不涉及自动充值的积压，成功提交后报告跳过数。
     should_stop 返回真时停止取下一块。on_block_committed 在每块提交后接收该区块高度和本次目标高度。
 
     fetch_workers 仅用于可并发调用的 provider。每个请求读取一个高度，区块仍按高度逐块提交。
@@ -171,8 +217,11 @@ def scan_blocks(
         cursor = store.get("cursor", "mainnet")
         return {"latest": latest, "last_scanned_block": last_committed_height(cursor), **result}
 
-    cursor = load_scan_cursor(store, target)
-    jump_to_target = skip_startup_backlog and target - cursor["next_block"] + 1 > STARTUP_BACKLOG_LIMIT
+    cursor = load_scan_cursor(store, target, resolve_first_block=lambda: _recharge_start_block(provider, 0, target))
+    start_height = cursor["next_block"]
+    if skip_startup_backlog and target - start_height + 1 > STARTUP_BACKLOG_LIMIT:
+        start_height = _recharge_start_block(provider, start_height, target)
+    jumping = start_height > cursor["next_block"]
     limit = 1 if single_block else batch_size
     if limit is not None:
         limit = max(limit, 1)
@@ -187,7 +236,7 @@ def scan_blocks(
             if should_stop is not None and should_stop():
                 break
             expected_next_block = cursor["next_block"]
-            number = target if jump_to_target else expected_next_block
+            number = start_height if jumping else expected_next_block
             if number > target:
                 break
             if executor is None:
@@ -243,12 +292,12 @@ def scan_blocks(
 
             cursor, counts = store.atomic(commit)
             if counts is None:
-                if single_block or jump_to_target:
+                if single_block or jumping:
                     break
                 continue
-            if jump_to_target:
+            if jumping:
                 result["skipped"] = number - expected_next_block
-                jump_to_target = False
+                jumping = False
             matched, created_alerts, notifications = counts
             result["scanned"] += 1
             result["events"] += len(events)
@@ -283,7 +332,7 @@ def _prior_events(txn: TronRedisTransaction, tx_id: str) -> tuple[list[int], set
 def _write_scanned_block(
     txn: TronRedisTransaction, events: list[dict[str, Any]], alerts: list[dict[str, Any]], created_at: str, *,
     monitored: dict[str, TronAddress], subscriptions: dict[str, list[TronSubscription]],
-    monitored_contracts: set[str], shop_receipts: set[tuple[str, int]], asset_groups: AssetGroups,
+    monitored_contracts: set[str], shop_receipts: ShopReceiptMatches, asset_groups: AssetGroups,
 ) -> tuple[int, int, int]:
     matched = 0
     transfer_notices = []
@@ -292,7 +341,8 @@ def _write_scanned_block(
         monitored_transfer = event["contract_address"] in monitored_contracts and (
             event["from_address"] in monitored or event["to_address"] in monitored
         )
-        if not monitored_transfer and (event["tx_id"], event["event_index"]) not in shop_receipts:
+        event_key = (event["tx_id"], event["event_index"])
+        if not monitored_transfer and event_key not in shop_receipts.observed:
             continue
         matched += 1
         keys = event_index_keys(event["tx_id"], event["event_index"])
@@ -315,6 +365,8 @@ def _write_scanned_block(
         if tx_id:
             event_ids.append(event_id)
             txn.put("events_by_tx", tx_id, {"event_ids": event_ids})
+        if event_key in shop_receipts.automatic:
+            queue_recharge_check(txn, event_id, created_at)
         if monitored_transfer:
             notices = build_transfer_notifications(txn, TronTransferEvent(id=event_id, **event), subscriptions)
             transfer_notices.extend((notice, event) for notice in notices)

@@ -22,6 +22,9 @@ class _MemoryTransaction:
     def put(self, collection: str, key: int | str, record: _Record) -> None:
         self.rows.setdefault(collection, {})[str(key)] = deepcopy(record)
 
+    def delete(self, collection: str, key: int | str) -> None:
+        self.rows.get(collection, {}).pop(str(key), None)
+
     def next_id(self, collection: str) -> int:
         identifier = self.sequences.get(collection, 0) + 1
         self.sequences[collection] = identifier
@@ -51,11 +54,17 @@ class MemoryTronStore:
         yield from rows.items()
 
     def due_notifications(self, now: datetime, limit: int) -> list[int]:
+        return self._due_ids("notifications", now, limit)
+
+    def due_recharge_checks(self, now: datetime, limit: int) -> list[int]:
+        return self._due_ids("recharge_checks", now, limit)
+
+    def _due_ids(self, collection: str, now: datetime, limit: int) -> list[int]:
         if limit <= 0:
             return []
         due = []
-        for record in self.records("notifications"):
-            if record["status"] != "pending":
+        for record in self.records(collection):
+            if collection == "notifications" and record["status"] != "pending":
                 continue
             ready = datetime.fromisoformat(record["next_attempt_at"])
             if record.get("lease_until"):

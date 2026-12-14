@@ -204,10 +204,10 @@ def _submenu_action(callback: ButtonCallback) -> str | None:
         return None
     if isinstance(action, OrderCallback):
         return "orders" if action.action == "list" else None
-    if action.action == "home" or (
-        callback.module == TelegramBotButton.Module.PROFILE and action.action in {"deposit", "add", "ledger"}
-    ):
-        return "deposit" if action.action == "add" else action.action
+    if action.action in {"deposit", "add", "trx", "usdt"}:
+        return "deposit" if callback.module == TelegramBotButton.Module.PROFILE else "recharges"
+    if action.action == "home" or (callback.module == TelegramBotButton.Module.PROFILE and action.action == "ledger"):
+        return action.action
     return None
 
 

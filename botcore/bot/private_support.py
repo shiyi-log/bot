@@ -276,7 +276,7 @@ def private_message_replies(
             cancelled = bool(deleted and message.command == "/cancel")
         replies = subscription_message_replies(message, bot, telegram_bot_id, user)
         if message.command == "/cancel" and recharge_cancelled:
-            return _reply(chat_id, "已取消充值凭证输入。已提交的申请不受影响。")
+            return _reply(chat_id, "已取消金额输入。已创建的充值订单不受影响。")
         return _reply(chat_id, "已取消客服回复。") if replies is None and cancelled else replies
 
     if not TelegramBot.objects.filter(pk=bot.pk, enabled=True).exists():

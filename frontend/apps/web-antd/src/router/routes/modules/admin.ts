@@ -146,9 +146,10 @@ const routes: RouteRecordRaw[] = [
     component: () => import('#/views/telegram/commerce/recharges.vue'),
     meta: {
       authority: ['commerce.review'],
+      fullPathKey: false,
       icon: ShoppingCart,
       order: 47,
-      title: '商城充值审核',
+      title: '充值管理',
     },
   },
   {

@@ -71,7 +71,7 @@ class WalletMenuTests(TestCase):
         address = hex_to_address("41" + "22" * 20)
         ShopReceivingAddress.objects.create(bot=self.bot, telegram_bot_id=123, address=address)
         menu = self.click(f"module:{self.profile.pk}:profile")
-        self.assertIn(address, self.click(self.controls(menu)["充值"])["text"])
+        self.assertIn("USDT", self.controls(self.click(self.controls(menu)["充值"])))
 
     def test_history_pages_and_detail_refresh_keep_original_address_when_shop_closes(self):
         account = get_shop_account(self.owner)
@@ -150,7 +150,7 @@ class WalletMenuTests(TestCase):
             self.assertNotIn(record.tx_id, str(reply))
             self.assertNotIn(record.receiving_address, str(reply))
         wallet = self.click(self.home)
-        self.assertIn("待审核：0 笔", wallet["text"])
+        self.assertIn("待到账：0 笔", wallet["text"])
         self.assertIn("0 TRX", wallet["text"])
         self.assertNotIn("9 TRX", self.click(self.controls(wallet)["余额明细"])["text"])
         self.assertNotIn(":receipt:", str(self.click(self.controls(wallet)["充值记录"])))

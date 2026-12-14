@@ -214,10 +214,10 @@ class RechargeApprovalForm(forms.Form):
 
 @admin.register(ShopRechargeRequest)
 class ShopRechargeRequestAdmin(ShopReadOnlyAdmin):
-    list_display = ("id", "account", "tx_id", "status", "currency", "amount_sun", "created_at", "review_link")
+    list_display = ("order_number", "account", "tx_id", "display_status", "currency", "amount_sun", "created_at", "review_link")
     list_filter = ("status", "currency")
     list_select_related = ("account__bot", "account__user")
-    search_fields = ("=tx_id", "=account__user__telegram_id")
+    search_fields = ("=order_number", "=tx_id", "=account__user__telegram_id")
     readonly_fields = ("review_link",)
 
     def has_module_permission(self, request):
@@ -228,7 +228,7 @@ class ShopRechargeRequestAdmin(ShopReadOnlyAdmin):
 
     @admin.display(description="审核")
     def review_link(self, obj):
-        if obj.status != ShopRechargeRequest.Status.PENDING:
+        if obj.is_automatic or obj.status != ShopRechargeRequest.Status.PENDING:
             return "—"
         url = reverse("admin:botcore_shoprechargerequest_review", args=[obj.pk])
         return format_html('<a href="{}">审核到账申请</a>', url)
@@ -249,7 +249,7 @@ class ShopRechargeRequestAdmin(ShopReadOnlyAdmin):
             return HttpResponseNotAllowed(["GET", "POST"])
         recharge = get_object_or_404(self.get_queryset(request).select_related("account__user"), pk=object_id)
         change_url = reverse("admin:botcore_shoprechargerequest_change", args=[object_id])
-        if recharge.status != ShopRechargeRequest.Status.PENDING:
+        if recharge.is_automatic or recharge.status != ShopRechargeRequest.Status.PENDING:
             return redirect(change_url)
 
         decision = request.POST.get("decision")

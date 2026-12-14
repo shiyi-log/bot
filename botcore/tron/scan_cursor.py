@@ -1,5 +1,6 @@
 """维护主网扫块游标及其独立的恢复标记。"""
 
+from collections.abc import Callable
 from typing import Any
 
 from django.utils import timezone
@@ -46,13 +47,20 @@ def verify_established_scan_cursor(
     return current
 
 
-def load_scan_cursor(store: TronRedisStore, first_block: int) -> dict[str, Any]:
+def load_scan_cursor(
+    store: TronRedisStore, first_block: int, *, resolve_first_block: Callable[[], int] | None = None,
+) -> dict[str, Any]:
     """先保存起扫高度，确保首次读块失败重试时沿用同一位置。"""
     cursor = store.get("cursor", "mainnet")
     if cursor is not None and is_scan_cursor_established(cursor):
         initialized = store.get("meta", "initialized")
         if initialized and initialized.get(CURSOR_ESTABLISHED):
             return cursor
+    elif resolve_first_block is not None:
+        initialized = store.get("meta", "initialized")
+        if initialized and not initialized.get(CURSOR_ESTABLISHED):
+            # 首次起扫可能需要根据订单读取 SQL 与区块，放在 Redis 乐观事务之外。
+            first_block = resolve_first_block()
 
     def initialize(txn: TronRedisTransaction) -> dict[str, Any]:
         initialized = txn.get("meta", "initialized")

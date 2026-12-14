@@ -1,0 +1,439 @@
+import type {
+  CommerceRecharge,
+  RechargeAddress,
+  RechargeBot,
+} from '#/api/commerce-recharges';
+
+import { createApp, h, nextTick } from 'vue';
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
+
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { button, choose, click, input } from './commerce-test-helpers';
+import Recharges from './recharges.vue';
+
+const request = vi.hoisted(() => vi.fn());
+const can = vi.hoisted(() => vi.fn());
+vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
+vi.mock('#/store', () => ({
+  useAuthStore: () => ({
+    can,
+    session: { local_access: !can('commerce.recharges') },
+  }),
+}));
+
+const path = '/admin/commerce/recharges';
+let unmount: (() => void) | undefined;
+
+function page<T>(results: T[]) {
+  return {
+    data: { count: results.length, next: null, previous: null, results },
+  };
+}
+
+async function mountPage(query = '') {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      {
+        component: Recharges,
+        name: 'CommerceRechargeReview',
+        path,
+      },
+    ],
+  });
+  await router.push(path + query);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const app = createApp({ render: () => h(RouterView) }).use(router);
+  app.mount(host);
+  unmount = () => app.unmount();
+  return router;
+}
+
+afterEach(() => {
+  unmount?.();
+  unmount = undefined;
+  document.body.replaceChildren();
+  request.mockReset();
+  can.mockReset();
+});
+
+const bot: RechargeBot = {
+  id: 101,
+  name: '机器人测试',
+  telegram_bot_id: '9007199254740993',
+};
+const secondBot: RechargeBot = {
+  ...bot,
+  id: 102,
+  telegram_bot_id: '9007199254740994',
+};
+const address: RechargeAddress = {
+  bot: bot.id,
+  telegram_bot_id: bot.telegram_bot_id,
+  address: 'T' + 'a'.repeat(33),
+  enabled: true,
+};
+const pending: CommerceRecharge = {
+  amount: null,
+  block_number: null,
+  block_timestamp: null,
+  bot: bot.id,
+  bot_name: bot.name,
+  created_at: '2026-12-14T01:00:00+08:00',
+  credited_at: null,
+  currency: 'USDT',
+  display_status: '待到账',
+  event_index: null,
+  expected_amount: '9007199254.740994',
+  expires_at: '2026-12-14T01:30:00+08:00',
+  is_automatic: true,
+  notification: null,
+  order_number: 'RC0123456789ABCDEF0123',
+  receiving_address: address.address,
+  requested_amount: '9007199254.74',
+  reviewed_at: null,
+  status: 'pending',
+  telegram_bot_id: bot.telegram_bot_id!,
+  telegram_user_id: '9007199254740995',
+  tx_id: null,
+};
+const credited: CommerceRecharge = {
+  ...pending,
+  amount: pending.expected_amount,
+  block_number: '88899901',
+  block_timestamp: '2026-12-14T01:29:59+08:00',
+  credited_at: '2026-12-14T01:31:15+08:00',
+  display_status: '已入账',
+  event_index: 0,
+  status: 'credited',
+  tx_id: 'a'.repeat(64),
+  notification: {
+    attempts: 1,
+    balance: '9007199260.740994',
+    last_error: 'Telegram 限流',
+    next_attempt_at: '2026-12-14T01:34:15+08:00',
+    sent_at: null,
+    status: 'pending',
+  },
+};
+const botsPath = '/commerce/recharge-bots/';
+const ordersPath = '/commerce/recharges/';
+const detailPath = `${ordersPath}${pending.order_number}/`;
+const addressPath = `${botsPath}${bot.id}/address/`;
+const body = () => document.body.textContent;
+const table = () => document.querySelector('tbody')?.textContent;
+
+beforeEach(() => {
+  can.mockImplementation((code: string) => code === 'commerce.recharges');
+});
+
+it('调试身份引导登录，不加载订单和收款配置', async () => {
+  can.mockReturnValue(false);
+  await mountPage('?bot=101');
+  expect(body()).toContain('登录后查看充值记录');
+  expect(document.querySelector('a')?.getAttribute('href')).toBe(
+    `/admin/login/?next=${encodeURIComponent(path + '?bot=101')}`,
+  );
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('按机器人精确恢复，筛选使用完整字符串，重置后丢弃迟到的回包', async () => {
+  let finish!: (value: ReturnType<typeof page<CommerceRecharge>>) => void;
+  request
+    .mockResolvedValueOnce(page([bot]))
+    .mockResolvedValueOnce(page([pending]))
+    .mockResolvedValueOnce(page([pending]))
+    .mockResolvedValueOnce(page([pending]))
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce(page([credited]));
+  await mountPage('?bot=101');
+  await vi.waitFor(() => expect(table()).toContain(pending.telegram_user_id));
+  expect(request.mock.calls[0]?.[0]).toMatchObject({
+    url: botsPath,
+    params: { id: 101 },
+  });
+  expect(request.mock.calls[1]?.[0]).toMatchObject({
+    url: ordersPath,
+    params: { bot: 101 },
+  });
+  expect(table()).toContain(pending.expected_amount);
+  expect(button('收款设置')).toBeUndefined();
+  await choose('充值币种', 'USDT');
+  await choose('订单状态', '待处理');
+  await input('搜索充值订单', `  ${pending.telegram_user_id}  `);
+  await click('搜索');
+  expect(request.mock.lastCall?.[0]).toMatchObject({
+    url: ordersPath,
+    params: {
+      bot: 101,
+      page: 1,
+      page_size: 20,
+      currency: 'USDT',
+      status: 'pending',
+      search: pending.telegram_user_id,
+    },
+  });
+  await click('重置');
+  expect(request.mock.lastCall?.[0].params).toEqual({
+    bot: 101,
+    page: 1,
+    page_size: 20,
+  });
+  await vi.waitFor(() => expect(table()).toContain('已入账'));
+  finish(page([pending]));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(table()).toContain('等待重试');
+});
+
+it('未配置、机器人 ID 无效及列表归属异常时均不展示错误订单', async () => {
+  request
+    .mockResolvedValueOnce(page([]))
+    .mockResolvedValueOnce(page([bot]))
+    .mockResolvedValueOnce(page([{ ...pending, bot: secondBot.id }]))
+    .mockResolvedValueOnce(page([]));
+  const router = await mountPage();
+  await vi.waitFor(() => expect(body()).toContain('尚未添加机器人'));
+  await router.replace(path + '?bot=abc');
+  await vi.waitFor(() => expect(body()).toContain('机器人不存在'));
+  expect(request).toHaveBeenCalledTimes(1);
+  await router.replace(path + '?bot=101');
+  await vi.waitFor(() => expect(body()).toContain('充值订单加载失败'));
+  expect(body()).not.toContain(pending.order_number);
+  await click('重试');
+  await vi.waitFor(() => expect(body()).toContain('当前机器人暂无充值订单'));
+});
+
+it('刷新订单展示实际入账、链上凭证和通知结果，不出现人工入账操作', async () => {
+  request
+    .mockResolvedValueOnce(page([bot]))
+    .mockResolvedValueOnce(page([pending]))
+    .mockResolvedValueOnce({ data: credited })
+    .mockResolvedValueOnce(page([credited]))
+    .mockResolvedValueOnce({
+      data: {
+        ...credited,
+        notification: {
+          ...credited.notification,
+          last_error: '',
+          sent_at: credited.credited_at,
+          status: 'sent',
+        },
+      },
+    })
+    .mockResolvedValueOnce(page([credited]));
+  await mountPage();
+  await click('详情');
+  await vi.waitFor(() => expect(body()).toContain('Telegram 限流'));
+  expect(request.mock.calls[2]?.[0]).toMatchObject({
+    url: detailPath,
+    params: { bot: 101 },
+  });
+  expect(table()).toContain('已入账');
+  expect(body()).toContain(credited.notification!.balance);
+  expect(body()).toContain(credited.telegram_bot_id);
+  expect(body()).toContain(credited.tx_id);
+  expect(body()).toContain(credited.block_number);
+  expect(
+    document.querySelector('a[target="_blank"]')?.getAttribute('href'),
+  ).toBe(`https://tronscan.org/#/transaction/${credited.tx_id}`);
+  expect(body()).not.toContain('审核');
+  await click('刷新进度');
+  await vi.waitFor(() => expect(body()).toContain('已发送'));
+  expect(body()).not.toContain('Telegram 限流');
+  expect(request.mock.calls.every(([config]) => !config.method)).toBe(true);
+});
+
+it('切换同名机器人会关闭旧详情并拒绝串单，旧详情回包不覆盖新机器人', async () => {
+  let finish!: (value: { data: CommerceRecharge }) => void;
+  const other = {
+    ...pending,
+    order_number: 'RCBOT2',
+    bot: 102,
+    telegram_bot_id: secondBot.telegram_bot_id!,
+  };
+  request
+    .mockResolvedValueOnce(page([bot]))
+    .mockResolvedValueOnce(page([pending]))
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce(page([secondBot]))
+    .mockResolvedValueOnce(page([other]))
+    .mockResolvedValueOnce({ data: credited });
+  const router = await mountPage();
+  await click('详情');
+  await router.replace(path + '?bot=102');
+  await vi.waitFor(() => expect(table()).toContain(other.order_number));
+  expect(request.mock.calls[2]?.[0].signal.aborted).toBe(true);
+  finish({ data: credited });
+  await click('详情');
+  await vi.waitFor(() => expect(body()).toContain('与所选记录不一致'));
+  expect(body()).not.toContain(credited.tx_id);
+});
+
+it('登录的员工超管可以配置地址，核对后携带原状态和身份防止并发覆盖', async () => {
+  can.mockReturnValue(true);
+  const next = 'T' + 'b'.repeat(33);
+  let finish!: (value: { data: RechargeAddress }) => void;
+  request.mockImplementation(({ url, method }) => {
+    if (url === botsPath) return page([bot]);
+    if (url === ordersPath) return page([]);
+    if (method === 'PUT')
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    return { data: address };
+  });
+  await mountPage();
+  await click('收款设置');
+  expect(body()).toContain('初始化持久 Redis');
+  expect(body()).toContain('TRON 扫块和 Telegram 私聊任务');
+  await input('TRON 主网收款地址', 'T');
+  expect(button('核对设置')?.disabled).toBe(true);
+  await input('TRON 主网收款地址', ` ${next} `);
+  await click('核对设置');
+  expect(body()).toContain(bot.telegram_bot_id);
+  expect(body()).toContain('已创建的订单仍使用下单时的收款地址');
+  const confirm = button('确认保存')!;
+  confirm.click();
+  confirm.click();
+  await nextTick();
+  expect(
+    request.mock.calls.filter(([item]) => item.method === 'PUT'),
+  ).toHaveLength(1);
+  expect(request.mock.lastCall?.[0]).toMatchObject({
+    method: 'PUT',
+    url: addressPath,
+    data: {
+      address: next,
+      enabled: true,
+      previous_address: address.address,
+      previous_enabled: true,
+      telegram_bot_id: bot.telegram_bot_id,
+    },
+  });
+  finish({ data: { ...address, address: next } });
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="dialog"]')).toBeNull(),
+  );
+  expect(body()).toContain(next);
+  expect(body()).not.toContain(address.address);
+});
+
+it('停用地址遇到未知响应时先重新读取，不允许重复写入旧配置', async () => {
+  can.mockReturnValue(true);
+  let enabled = true;
+  request.mockImplementation(({ url, method }) => {
+    if (url === botsPath) return page([bot]);
+    if (url === ordersPath) return page([]);
+    if (method === 'PUT') {
+      enabled = false;
+      throw new Error('模拟超时');
+    }
+    return { data: { ...address, enabled } };
+  });
+  await mountPage();
+  await click('收款设置');
+  document.querySelector<HTMLButtonElement>('[aria-label="启用收款"]')!.click();
+  await nextTick();
+  await click('核对设置');
+  await click('确认保存');
+  await vi.waitFor(() => expect(body()).toContain('未能确认保存结果'));
+  expect(request.mock.lastCall?.[0].data.enabled).toBe(false);
+  expect(button('收款设置')).toBeUndefined();
+  await click('重新加载');
+  await vi.waitFor(() => expect(body()).toContain('收款已停用'));
+  expect(
+    request.mock.calls.filter(([item]) => item.method === 'PUT'),
+  ).toHaveLength(1);
+});
+
+it('仅旧版待审核申请保留原后台入口，过期自动单提示停止付款', async () => {
+  const old = {
+    ...pending,
+    currency: '',
+    display_status: '待审核',
+    expected_amount: null,
+    expires_at: null,
+    is_automatic: false,
+    requested_amount: null,
+    tx_id: 'b'.repeat(64),
+  };
+  const expired = { ...pending, status: 'expired', display_status: '已过期' };
+  request
+    .mockResolvedValueOnce(page([bot]))
+    .mockResolvedValueOnce(page([old]))
+    .mockResolvedValueOnce({ data: old })
+    .mockResolvedValueOnce(page([expired]))
+    .mockResolvedValueOnce({ data: expired });
+  await mountPage();
+  await click('详情');
+  const legacyLink = 'a[href^="/admin/botcore/shoprechargerequest/"]';
+  await vi.waitFor(() =>
+    expect(document.querySelector(legacyLink)?.getAttribute('href')).toBe(
+      `/admin/botcore/shoprechargerequest/?q=${old.order_number}`,
+    ),
+  );
+  await click('关闭');
+  await click('刷新');
+  await vi.waitFor(() => expect(table()).toContain('已过期'));
+  await click('详情');
+  await vi.waitFor(() => expect(body()).toContain('请勿继续付款'));
+  expect(document.querySelector(legacyLink)).toBeNull();
+});
+
+it('同名机器人切换时，旧身份的收款配置不得出现在新机器人表单', async () => {
+  can.mockReturnValue(true);
+  request.mockImplementation(({ url, params }) => {
+    if (url === botsPath)
+      return page(params.id ? [secondBot] : [bot, secondBot]);
+    if (url === ordersPath) return page([]);
+    return { data: address };
+  });
+  await mountPage();
+  await vi.waitFor(() => expect(body()).toContain(address.address));
+  await choose('选择机器人', '机器人测试 · #102');
+  await vi.waitFor(() => expect(body()).toContain('机器人身份已变化'));
+  expect(body()).not.toContain(address.address);
+  expect(button('收款设置')).toBeUndefined();
+});
+
+it('初次配置保留空地址与原停用状态，字段校验失败后可更正地址', async () => {
+  can.mockReturnValue(true);
+  request.mockImplementation(({ url, method }) => {
+    if (url === botsPath) return page([bot]);
+    if (url === ordersPath) return page([]);
+    if (method === 'PUT')
+      throw {
+        isAxiosError: true,
+        response: { status: 400, data: { address: ['收款地址无效。'] } },
+      };
+    return { data: { ...address, address: '', enabled: false } };
+  });
+  await mountPage();
+  await click('收款设置');
+  await input('TRON 主网收款地址', address.address);
+  await click('核对设置');
+  await click('确认保存');
+  await vi.waitFor(() => expect(body()).toContain('收款地址无效。'));
+  expect(button('核对设置')).toBeDefined();
+  expect(request.mock.lastCall?.[0]).toMatchObject({
+    url: addressPath,
+    method: 'PUT',
+    data: {
+      address: address.address,
+      enabled: true,
+      previous_address: '',
+      previous_enabled: false,
+      telegram_bot_id: bot.telegram_bot_id,
+    },
+  });
+});

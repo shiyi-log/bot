@@ -118,7 +118,7 @@ def _price_command(context: MessageContext) -> None:
 
 @command_registry.register("/shop_recharge")
 def _shop_recharge_command(context: MessageContext) -> None:
-    """在已启用商城的私聊提交外部充值的交易凭证。"""
+    """在私聊选择充值币种，或只读查询本人已有的交易。"""
     from botcore.bot.recharge_input import recharge_command_reply
 
     context.replies.append(recharge_command_reply(context.message, context.bot, context.telegram_bot_id))

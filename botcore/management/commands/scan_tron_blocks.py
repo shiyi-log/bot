@@ -8,6 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connection
 
 from botcore.local_process_lock import local_database_process_lock
+from botcore.management.recharge_worker import RechargeWorker
 from botcore.runtime_logging import (
     RuntimeLogValue,
     RuntimeWarningLimiter,
@@ -54,6 +55,12 @@ class Command(BaseCommand):
         if enabled:
             write_runtime_event(self.stdout, LOG_COMPONENT, level, event, message, **fields)
 
+    def _recharge_event(self, level: str, event: str, message: str, **fields: RuntimeLogValue) -> None:
+        if level == "WARNING":
+            write_runtime_event(self.stderr, LOG_COMPONENT, level, event, message, **fields)
+        else:
+            self._event(level, event, message, **fields)
+
     def handle(self, *args, **options):
         if not options["local_launcher"]:
             self._run(options)
@@ -95,6 +102,7 @@ class Command(BaseCommand):
         announced = False
         warnings = RuntimeWarningLimiter()
         next_progress_at = float("-inf")
+        recharges = RechargeWorker(self._recharge_event)
 
         def log_progress(last_scanned_block: int, target_height: int) -> None:
             nonlocal check_startup_backlog, next_progress_at
@@ -132,6 +140,8 @@ class Command(BaseCommand):
                             )
                         stop_event.wait(RETRY_SECONDS)
                         continue
+                    if not once:
+                        recharges.start(provider, store)
                     if not announced:
                         self._event(
                             "INFO", "tron.scan_started", "TRON 扫块已启动。",
@@ -196,6 +206,7 @@ class Command(BaseCommand):
                             self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_retry_scheduled",
                             f"TRON 扫块失败，将重试。{detail}", retry_in_s=RETRY_SECONDS, **fields,
                         )
+                    recharges.close()
                     provider = None
                     stop_event.wait(RETRY_SECONDS)
                     continue
@@ -205,7 +216,7 @@ class Command(BaseCommand):
                 if skipped and last_scanned_block is not None:
                     write_runtime_event(
                         self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_backlog_skipped",
-                        f"TRON 启动积压超过 {STARTUP_BACKLOG_LIMIT} 块，已跳至本轮最新可扫区块。",
+                        f"TRON 启动积压超过 {STARTUP_BACKLOG_LIMIT} 块，已跳至本轮需处理的区块。",
                         latest=result.get("latest"), last_scanned_block=last_scanned_block,
                         first_skipped_block=last_scanned_block - skipped, last_skipped_block=last_scanned_block - 1,
                         skipped=skipped,
@@ -216,6 +227,7 @@ class Command(BaseCommand):
                         "tron.scan_finished", "TRON 扫块完成。", duration_ms=elapsed_ms(started), **result,
                     )
                 if once:
+                    recharges.tick(provider, store, once=True)
                     return
                 # 本轮提交成功后立即读取新的链头，未提交时等待下一轮。
                 if result["scanned"]:
@@ -225,5 +237,6 @@ class Command(BaseCommand):
                 else:
                     stop_event.wait(IDLE_POLL_SECONDS)
         finally:
+            recharges.close()
             if announced:
                 self._event("INFO", "tron.scan_stopped", "TRON 扫块已停止。")

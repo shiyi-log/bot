@@ -84,4 +84,5 @@ class TelegramCommandTests(TestCase):
         submitted = message(4, f"/shop_recharge@demo_bot {tx_id}")
         self.assertEqual(self.process(submitted).replies_sent, 1)
         self.assertEqual(self.process(submitted).replies_sent, 0)
-        self.assertEqual(ShopRechargeRequest.objects.get().tx_id, tx_id.lower())
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+        self.assertIn("无需提交交易哈希", self.transport.send_message.call_args.kwargs["text"])

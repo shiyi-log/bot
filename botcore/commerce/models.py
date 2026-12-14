@@ -17,10 +17,11 @@ class ShopRechargeDraft(models.Model):
     bot = models.ForeignKey("botcore.TelegramBot", on_delete=models.CASCADE)
     telegram_bot_id = models.PositiveBigIntegerField()
     telegram_user_id = models.PositiveBigIntegerField()
-    # 入口被删除时仍需拦住本次输入，避免交易哈希退回客服转发。
+    # 入口被删除时仍需拦住本次输入，避免充值内容退回客服转发。
     button_id = models.PositiveBigIntegerField()
     module = models.CharField(max_length=16)
     receiving_address = ExactCharField(max_length=34)
+    currency = models.CharField(max_length=4, blank=True, default="", db_default="", choices=ShopCurrency.choices)
     expires_at = models.DateTimeField()
 
     class Meta:

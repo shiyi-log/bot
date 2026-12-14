@@ -165,6 +165,44 @@ class TronRedisStoreTests(SimpleTestCase):
         self.pipeline.zadd.assert_not_called()
         self.pipeline.execute.assert_not_called()
 
+    def test_recharge_checks_commit_and_retire_separately_from_ordinary_notifications(self):
+        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        due_key = f"{self.prefix}:recharge_checks:due"
+        check_key = f"{self.prefix}:records:recharge_checks"
+        member = "00000000000000000007"
+
+        def commit(transaction):
+            transaction.put("events", 7, {"id": 7})
+            transaction.put("recharge_checks", 7, {"attempts": 0, "next_attempt_at": now.isoformat()})
+            transaction.put("notifications", 7, {"status": "pending", "next_attempt_at": now.isoformat()})
+            transaction.put("cursor", "mainnet", {"next_block": 11})
+
+        self.store.atomic(commit)
+        self.pipeline.execute.assert_called_once_with()
+        self.pipeline.type.assert_any_call(due_key)
+        self.pipeline.zadd.assert_any_call(due_key, {member: now.timestamp()})
+        self.pipeline.zadd.assert_any_call(f"{self.prefix}:notifications:due", {member: now.timestamp()})
+        self.client.zrangebyscore.return_value = [member]
+        self.assertEqual(self.store.due_recharge_checks(now, 12), [7])
+        self.client.zrangebyscore.assert_called_once_with(due_key, "-inf", now.timestamp(), start=0, num=12)
+        self.store.atomic(lambda txn: txn.delete("recharge_checks", 7))
+        self.pipeline.hdel.assert_called_once_with(check_key, "7")
+        self.pipeline.zrem.assert_called_once_with(due_key, member)
+
+    def test_wrong_type_recharge_index_aborts_before_committing_event_or_progress(self):
+        due_key = f"{self.prefix}:recharge_checks:due"
+        self.pipeline.type.side_effect = lambda key: "string" if key == due_key else "hash"
+
+        def commit(transaction):
+            transaction.put("cursor", "mainnet", {"next_block": 11})
+            transaction.put("events", 7, {"id": 7})
+            transaction.put("recharge_checks", 7, {"attempts": 0, "next_attempt_at": "2026-01-01T00:00:00+00:00"})
+
+        with self.assertRaisesMessage(TronRedisUnavailable, "存储键类型异常"):
+            self.store.atomic(commit)
+        self.pipeline.multi.assert_not_called()
+        self.pipeline.execute.assert_not_called()
+
     def test_runtime_transaction_rechecks_initialization_after_store_was_opened(self):
         store = TronRedisStore(self.client, "isolated-test", require_initialized=True)
         callback = MagicMock()

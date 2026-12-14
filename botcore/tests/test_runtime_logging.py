@@ -142,7 +142,7 @@ class PrivateSupportWorkerLockTests(TestCase):
             call_command("process_private_messages", "--once", stdout=StringIO())
         lock.assert_not_called()
         supervise.assert_called_once()
-        self.assertEqual(tick.call_count, 2)
+        self.assertEqual([call.args[1] for call in tick.call_args_list], ["relay", "lookup", "recharge"])
 
 
 class LauncherLoggingTests(TestCase):
@@ -323,6 +323,7 @@ esac
             result.stdout.splitlines(),
         )
         self.assertNotIn("调试 [启动器]", result.stdout + result.stderr)
+        self.assertIn("将处理客服消息、实时查链和充值到账通知", result.stdout)
         self.assertIn("native private support network=1 -u manage.py process_private_messages --verbosity 1", result.stdout)
         self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.support-stopped").is_file())
         self.assertNotIn("native TRON delivery", result.stdout)
@@ -469,6 +470,8 @@ esac
 
 class TronCommandLoggingTests(DjangoTestCase):
     def setUp(self):
+        # 这里只测试主扫块日志。常驻充值线程由独立的事务测试覆盖，不能跨连接读取本用例的未提交配置。
+        self.enterContext(patch("botcore.management.commands.scan_tron_blocks.RechargeWorker.start"))
         settings = BotSettings.load()
         settings.tron_monitor_enabled = True
         settings.tron_api_key = "synthetic-tron-key-for-command-tests"

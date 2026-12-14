@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct, ShopRechargeDraft
 from botcore.commerce.quotes import ShopQuote
+from botcore.commerce.recharge_notifications import ShopRechargeNotification
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.crypto import decrypt_text, encrypt_text
 from botcore.db_fields import ExactCharField
