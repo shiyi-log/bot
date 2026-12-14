@@ -6,7 +6,7 @@ MySQL 部署使用 Django 标准进程并单独管理数据库备份。使用 Do
 
 ## Bark 个人通知
 
-应用迁移 `0038_bark_notifications` 后，设置 `ENABLE_BARK_NETWORK=1` 并重新创建容器以启动独立投递进程。升级已有托管容器还需更新 Compose 和托管镜像。私聊提醒另需 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`、本人登录和主动选择接收。地址监控提醒沿用已初始化的持久 Redis。旧发行版缺少该命令时托管进程跳过启动。保留原有 `CONFIG_ENCRYPTION_KEY`。详见 [个人 Bark 通知](../README.md#个人-bark-通知)。
+执行完整迁移至 `0040_merge_button_notifications` 后，设置 `ENABLE_BARK_NETWORK=1` 并重新创建容器以启动独立投递进程。升级已有托管容器还需更新 Compose 和托管镜像。私聊提醒另需 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`、本人登录和主动选择接收。地址监控提醒沿用已初始化的持久 Redis。旧发行版缺少该命令时托管进程跳过启动。保留原有 `CONFIG_ENCRYPTION_KEY`。详见 [个人 Bark 通知](../README.md#个人-bark-通知)。
 
 ## 启动本地实例
 

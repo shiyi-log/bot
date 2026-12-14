@@ -131,7 +131,12 @@ class ButtonParentMigrationTests(TransactionTestCase):
 
     def test_upgrade_preserves_buttons_and_rollback_blocks_incompatible_configuration(self):
         self.addCleanup(self.restore_schema)
-        old = MigrationExecutor(connection).migrate(self.previous).apps
+        MigrationExecutor(connection).migrate(self.previous)
+        # 两条分支同时回退后，执行器返回的中间状态可能仍含另一条分支的字段。
+        # 按实际迁移记录复核已退至共同起点，再用该节点的模型读写旧表。
+        executor = MigrationExecutor(connection)
+        self.assertEqual(executor.migration_plan(self.previous), [])
+        old = executor.loader.project_state(self.previous).apps
         bot = old.get_model("botcore", "TelegramBot").objects.create(name="旧机器人")
         user = old.get_model("botcore", "TelegramUser").objects.create(telegram_id=43)
         old_links = old.get_model("botcore", "TelegramBotUser").objects

@@ -152,7 +152,7 @@ class NoticeMigrationTests(TransactionTestCase):
             bot=bot, text="通知设置", module="notifications", enabled=False,
         )
         executor = MigrationExecutor(connection)
-        current = ("botcore", "0039_notification_switches")
+        current = ("botcore", "0037_notification_switches")
         previous = executor.loader.get_migration(*current).dependencies
         with self.assertRaisesMessage(IrreversibleError, "通知管理按钮"):
             executor.migrate(previous)
