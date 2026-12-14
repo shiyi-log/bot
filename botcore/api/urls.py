@@ -11,6 +11,7 @@ from botcore.api.bot.views import (
     TelegramUserViewSet,
 )
 from botcore.api.commerce import ShopOrderViewSet
+from botcore.api.private_notices import PrivateNoticeOverview
 from botcore.api.private_support import support_session, support_settings
 from botcore.api.recharges import RechargeAddressView, RechargeBotList, RechargeViewSet
 from botcore.api.runtime_connections import runtime_connections
@@ -47,6 +48,7 @@ urlpatterns = [
     path("commerce/recharge-bots/", RechargeBotList.as_view(), name="shop-recharge-bots"),
     path("commerce/recharge-bots/<int:bot_id>/address/", RechargeAddressView.as_view(), name="shop-recharge-address"),
     path("backoffice/session/", backoffice_session, name="backoffice-session"),
+    path("private-notices/overview/", PrivateNoticeOverview.as_view(), name="private-notice-overview"),
     path("dashboard/summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("settings/", BotSettingsView.as_view(), name="bot-settings"),
     path("runtime-connections/", runtime_connections, name="runtime-connections"),

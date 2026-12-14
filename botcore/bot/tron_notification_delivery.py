@@ -23,7 +23,8 @@ from botcore.bot.transport import (
     TelegramReplyRejected,
 )
 from botcore.bot.tron_notification_messages import notification_message
-from botcore.models import TelegramBot, TronNotification, TronSubscription
+from botcore.models import TelegramBot, TronAlert, TronNotification, TronSubscription
+from botcore.private_notices.switches import allows, load_rules
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, runtime_error_fields
 from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
 
@@ -38,6 +39,12 @@ CREDENTIAL_RECHECK_SECONDS = 300
 PAUSED_RECHECK_SECONDS = 2
 RESULTS = ("sent", "failed", "cancelled", "retried", "deferred", "skipped")
 REQUEST_ERRORS = (HTTPException, OSError, RuntimeError, ValueError)
+_ALERT_CATEGORIES = {
+    TronAlert.Type.RESOURCE_CHANGED: "resource",
+    TronAlert.Type.AUTHORIZATION_CHANGED: "authorization",
+    TronAlert.Type.PERMISSION_CHANGED: "permission",
+    TronAlert.Type.TRC10_TRANSFER: "trc10",
+}
 
 
 class NotificationTransport(Protocol):
@@ -99,12 +106,23 @@ def _subscribed(record: dict[str, Any], subscription: TronSubscription) -> bool:
         return False
     if record["kind"] == TronNotification.Kind.TRANSFER:
         started_at = subscription.transfer_started_at
+        category = "transfer"
     elif record["kind"] == TronNotification.Kind.RESOURCE:
         started_at = subscription.resource_started_at
+        # 早期队列里尚未区分链上告警的资源消息，按资源变动处理。
+        alert_type = record.get("alert_type")
+        category = _ALERT_CATEGORIES.get(alert_type, "resource") if isinstance(alert_type, str) else "resource"
     else:
         return False
     observed_at = _moment(record["observed_at"])
-    return started_at is not None and observed_at is not None and observed_at > started_at
+    if started_at is None or observed_at is None or observed_at <= started_at:
+        return False
+    # 一次复核使用同一份规则过滤主段、附加段和交易资源明细。重试及发送前均会重新取订阅实例。
+    if not hasattr(subscription, "notice_rules"):
+        subscription.notice_rules = load_rules(
+            subscription.bot_id, subscription.telegram_bot_id, subscription.user.telegram_id,
+        )
+    return allows(subscription.notice_rules, category, observed_at)
 
 
 def _active_parts(record: dict[str, Any], subscription: TronSubscription) -> list[dict[str, Any]]:

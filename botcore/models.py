@@ -410,6 +410,7 @@ class TelegramBotButton(models.Model):
 
     class Module(models.TextChoices):
         TRON_MONITOR = "tron_monitor", "TRON 地址监控"
+        NOTIFICATIONS = "notifications", "通知管理"
         USDT_PRICE = "usdt_price", "实时 U 价"
         USER_ID = "user_id", "查询用户 ID"
         GROUP_ID = "group_id", "查询群组 ID"

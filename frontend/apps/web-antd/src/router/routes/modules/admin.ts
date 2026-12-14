@@ -1,6 +1,7 @@
 import type { RouteRecordRaw } from 'vue-router';
 
 import {
+  Bell,
   LayoutDashboard,
   Link2,
   Logs,
@@ -61,6 +62,16 @@ const routes: RouteRecordRaw[] = [
           fullPathKey: false,
           icon: Link2,
           title: '按钮设置',
+        },
+      },
+      {
+        name: 'TelegramPrivateNotices',
+        path: 'private-notices',
+        component: () => import('#/views/telegram/private-notices/index.vue'),
+        meta: {
+          authority: ['settings.manage'],
+          icon: Bell,
+          title: '私聊通知',
         },
       },
     ],

@@ -60,6 +60,7 @@ export type TelegramBotButtonModule =
   | 'channel_id'
   | 'clone'
   | 'group_id'
+  | 'notifications'
   | 'orders'
   | 'profile'
   | 'recharge'
