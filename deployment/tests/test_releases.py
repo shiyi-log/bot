@@ -165,7 +165,14 @@ class ReleaseSourceTests(unittest.TestCase):
                     self.source.materialize(self.source.latest(), self.target)
                 self.assertEqual(list(self.workspace.iterdir()), [])
 
-    def test_recharge_review_template_is_available_in_installed_release(self):
+    def test_recharge_review_api_installs_without_an_admin_template(self):
+        api_path = "botcore/api/recharge_review.py"
+        self.install_fixture(fuwu_documents(create_archive(extra_files={api_path: b""})))
+        self.source.materialize(self.source.latest(), self.target)
+        self.assertTrue((self.target / api_path).is_file())
+        self.assertFalse((self.target / RECHARGE_REVIEW_TEMPLATE).exists())
+
+    def test_legacy_release_keeps_its_recharge_review_template(self):
         template = b'{% extends "admin/base_site.html" %}'
         self.install_fixture(fuwu_documents(create_archive(extra_files={RECHARGE_REVIEW_TEMPLATE: template})))
 

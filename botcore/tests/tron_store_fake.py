@@ -56,6 +56,9 @@ class MemoryTronStore:
     def due_notifications(self, now: datetime, limit: int) -> list[int]:
         return self._due_ids("notifications", now, limit)
 
+    def due_bark_notifications(self, now: datetime, limit: int) -> list[int]:
+        return self._due_ids("bark_notifications", now, limit)
+
     def due_recharge_checks(self, now: datetime, limit: int) -> list[int]:
         return self._due_ids("recharge_checks", now, limit)
 
@@ -64,7 +67,7 @@ class MemoryTronStore:
             return []
         due = []
         for record in self.records(collection):
-            if collection == "notifications" and record["status"] != "pending":
+            if collection != "recharge_checks" and record["status"] != "pending":
                 continue
             ready = datetime.fromisoformat(record["next_attempt_at"])
             if record.get("lease_until"):

@@ -156,7 +156,7 @@ const routes: RouteRecordRaw[] = [
     path: '/admin/commerce/recharges',
     component: () => import('#/views/telegram/commerce/recharges.vue'),
     meta: {
-      authority: ['commerce.review'],
+      authority: ['commerce.recharges'],
       fullPathKey: false,
       icon: ShoppingCart,
       order: 47,

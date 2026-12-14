@@ -6,20 +6,29 @@ from decimal import Decimal
 from typing import Any
 
 from django.db import connection
-from django.db.models import Q
+from django.db.models import OuterRef, Q, QuerySet, Subquery
 from django.utils import timezone
 
-from botcore.models import TronAlert, TronNotification, TronSubscription, TronTransferEvent
+from botcore.models import BarkBinding, TronAlert, TronNotification, TronSubscription, TronTransferEvent
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.block_transfers import valid_trc10_numbers
 from botcore.tron.redis_store import TronRedisTransaction, TronRedisUnavailable
 
 
+def notification_subscriptions() -> QuerySet[TronSubscription]:
+    """在原订阅查询中只取本人在当前机器人下启用的绑定版本，扫描器不接触设备密钥。"""
+    bindings = BarkBinding.objects.filter(
+        bot_id=OuterRef("bot_id"), telegram_bot_id=OuterRef("telegram_bot_id"),
+        user_id=OuterRef("user_id"), enabled=True,
+    )
+    return TronSubscription.objects.annotate(bark_version=Subquery(bindings.values("version")[:1]))
+
+
 def _notice(
-    subscription_id: int, kind: str, source_id: int, observed_at: datetime, text: str,
+    subscription: TronSubscription, kind: str, source_id: int, observed_at: datetime, text: str,
 ) -> dict:
-    return {
-        "subscription_id": subscription_id,
+    notice = {
+        "subscription_id": subscription.pk,
         "kind": kind,
         "source_id": source_id,
         "observed_at": observed_at.isoformat(),
@@ -31,6 +40,10 @@ def _notice(
         "lease_until": None,
         "finished_at": None,
     }
+    version = getattr(subscription, "bark_version", None)
+    if version is not None:
+        notice["bark_version"] = version.hex
+    return notice
 
 
 def load_block_subscriptions(
@@ -49,7 +62,7 @@ def load_block_subscriptions(
         batch_size = max(1, batch_size // 2)
     for offset in range(0, len(address_ids), batch_size):
         batch = set(address_ids[offset:offset + batch_size])
-        subscriptions = TronSubscription.objects.filter(
+        subscriptions = notification_subscriptions().filter(
             Q(address_id__in=batch & transfer_address_ids, transfer_started_at__isnull=False)
             | Q(address_id__in=batch & resource_address_ids, resource_started_at__isnull=False),
             address__enabled=True,
@@ -147,7 +160,7 @@ def build_transfer_notifications(
             continue
         # 保留旧版投递进程可直接发送的纯文本。核验过的余额在合并通知时单独入队。
         notice = _notice(
-            subscription.pk, TronNotification.Kind.TRANSFER, event.pk, event.block_timestamp, (
+            subscription, TronNotification.Kind.TRANSFER, event.pk, event.block_timestamp, (
                 f"TRON 转账提醒\n{direction} {amount:f} {event.currency}\n"
                 f"监听地址：{address}\n付款地址：{event.from_address}\n收款地址：{event.to_address}\n"
                 f"区块时间：{formatted_time}\n交易哈希：{event.tx_id}"
@@ -216,7 +229,7 @@ def build_chain_notifications(
     notices = []
     for subscription in subscriptions:
         if subscription.resource_started_at is not None and subscription.resource_started_at < observed_at:
-            notice = _notice(subscription.pk, TronNotification.Kind.RESOURCE, alert_id, observed_at, text)
+            notice = _notice(subscription, TronNotification.Kind.RESOURCE, alert_id, observed_at, text)
             notices.append({**notice, "alert_type": kind})
     return notices
 
@@ -267,7 +280,7 @@ def build_resource_notifications(
             text = "\n".join([
                 "TRON 资源变动提醒", f"监听地址：{address}", *lines.values(), f"检查时间：{formatted_time}",
             ])
-            notice = _notice(subscription.pk, TronNotification.Kind.RESOURCE, alert.pk, sampled_at, text)
+            notice = _notice(subscription, TronNotification.Kind.RESOURCE, alert.pk, sampled_at, text)
             notifications.append({**notice, "alert_type": alert.alert_type, "resource_fields": list(lines)})
     return notifications
 
@@ -302,7 +315,15 @@ def queue_notifications(transaction, notices: list[dict]) -> int:
         if any(transaction.get("notification_index", key) is not None for key in keys):
             continue
         identifier = transaction.next_id("notifications")
-        transaction.put("notifications", identifier, {**notice, "id": identifier})
+        record = {**notice, "id": identifier}
+        version = record.pop("bark_version", None)
+        transaction.put("notifications", identifier, record)
+        if version is not None:
+            # 同笔交易共用来源和去重索引，两个渠道分别持有租约与重试次数。
+            transaction.put("bark_notifications", identifier, {
+                "id": identifier, "version": version, "status": TronNotification.Status.PENDING,
+                "next_attempt_at": record["next_attempt_at"], "attempts": 0, "lease_id": None, "lease_until": None,
+            })
         for key in keys:
             transaction.put("notification_index", key, {"id": identifier})
         count += 1

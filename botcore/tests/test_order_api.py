@@ -1,15 +1,18 @@
 """验证后台查询和人工交付使用快照、现有权限与记账结果。"""
 
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from rest_framework.test import APIClient
 
 from botcore.api.operator_access import COMMERCE_REVIEWER_GROUP, OPERATOR_GROUP
-from botcore.commerce.models import ShopLedgerEntry, ShopOrder, ShopProduct
+from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.services import ShopOwner, credit_balance, place_order, shop_summary
 from botcore.models import TelegramBot, TelegramUser
 
@@ -73,7 +76,14 @@ class ShopOrderAPITests(TestCase):
         self.assertIn("commerce.orders", self.client.get(reverse("backoffice-session")).json()["capabilities"])
         ShopProduct.objects.update(name="商品改名", price_sun=1)
         TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=123)
-        order = self.client.get(self.detail).json()
+        response = self.client.get(self.detail)
+        self.assertIn("no-store", response["Cache-Control"])
+        order = response.json()
+        ledger = order.pop("ledger")
+        self.assertEqual(ledger, {
+            "amount": "-18014398509.481986", "currency": "USDT", "created_at": ledger["created_at"],
+        })
+        self.assertEqual(datetime.fromisoformat(ledger["created_at"]), self.order.ledger_entry.created_at)
         self.assertEqual(order, {
             "public_id": str(self.order.public_id), "bot": self.bot.pk, "bot_name": "订单商城",
             "telegram_bot_id": "9007199254740995", "telegram_user_id": "9007199254740993",
@@ -83,6 +93,71 @@ class ShopOrderAPITests(TestCase):
         })
         self.assertTrue(order["created_at"])
         self.assertEqual(self.client.get(self.collection).json()["results"], [order])
+
+    def test_detail_omits_missing_or_inconsistent_debit(self):
+        account = ShopAccount.objects.create(
+            bot=self.other_bot, telegram_bot_id=456, user=self.order.account.user,
+        )
+        entries = ShopLedgerEntry.objects.filter(order=self.order)
+        for changed in (
+            {"account_id": account.pk}, {"currency": "TRX"}, {"amount_sun": -1}, {"reference": uuid4().hex},
+        ):
+            with self.subTest(changed=changed):
+                entries.update(**changed)
+                self.assertIsNone(self.client.get(self.detail).json()["ledger"])
+                entries.update(**{key: getattr(self.order.ledger_entry, key) for key in changed})
+        entries.delete()
+        self.assertIsNone(self.client.get(self.detail).json()["ledger"])
+
+    def test_shanghai_day_range_and_filtered_summary_include_every_page_and_delivery(self):
+        midnight = datetime(2026, 12, 11, 16, tzinfo=UTC)
+        day = {"created_from": "2026-12-12", "created_to": "2026-12-12"}
+        ShopOrder.objects.filter(pk=self.order.pk).update(created_at=midnight - timedelta(microseconds=1))
+        with CaptureQueriesContext(connection) as single:
+            self.client.get(self.collection)
+        for offset, amount, currency, status in (
+            (timedelta(), 2**63 - 1, "TRX", "paid"),
+            (timedelta(hours=5), 2**63 - 1, "TRX", "paid"),
+            (timedelta(hours=9), 1, "USDT", "paid"),
+            (timedelta(days=1, microseconds=-1), 5, "TRX", "delivered"),
+            (timedelta(days=1), 1, "TRX", "paid"),
+        ):
+            order = ShopOrder.objects.create(
+                account=self.order.account, product=self.order.product, product_name="订单快照", quantity=1,
+                request_id=uuid4(), unit_price_sun=amount, total_sun=amount, currency=currency, status=status,
+                delivered_at=midnight + offset if status == "delivered" else None,
+            )
+            ShopOrder.objects.filter(pk=order.pk).update(created_at=midnight + offset)
+        with CaptureQueriesContext(connection) as many:
+            all_orders = self.client.get(self.collection, day).json()
+        self.assertEqual(len(many), len(single))
+        self.assertEqual(all_orders["count"], 4)
+        self.assertEqual(all_orders["summary"], {
+            "status_counts": {"paid": 3, "delivered": 1},
+            "amounts": {"TRX": "18446744073709.551619", "USDT": "0.000001"},
+        })
+        second = self.client.get(self.collection, {**day, "currency": "TRX", "page_size": 1, "page": 2}).json()
+        self.assertEqual(second["count"], 3)
+        self.assertEqual(len(second["results"]), 1)
+        self.assertEqual(second["summary"], {
+            "status_counts": {"paid": 2, "delivered": 1},
+            "amounts": {"TRX": "18446744073709.551619", "USDT": "0"},
+        })
+        empty = self.client.get(self.collection, {**day, "search": "基础"}).json()
+        self.assertEqual(empty["summary"], {
+            "status_counts": {"paid": 0, "delivered": 0}, "amounts": {"TRX": "0", "USDT": "0"},
+        })
+        self.assertEqual(self.client.get(self.collection, {"created_to": "2026-12-11"}).json()["count"], 1)
+        self.assertEqual(self.client.get(self.collection, {"created_from": "2026-12-13"}).json()["count"], 1)
+
+    def test_invalid_dates_and_currency_are_rejected(self):
+        for query in (
+            {"created_from": "2026-02-29"}, {"created_to": "2026-1-2"}, {"created_to": "20261214"},
+            {"created_from": "2026-12-14", "created_to": "2026-12-13"}, {"currency": "BTC"},
+            {"created_from": ""}, {"created_to": ["2026-12-13", "2026-12-14"]},
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get(self.collection, query).status_code, 400)
 
     def test_pagination_search_and_filtering(self):
         other = TelegramUser.objects.create(telegram_id=123)
@@ -136,6 +211,7 @@ class ShopOrderAPITests(TestCase):
         self.assertEqual(result["status"], "delivered")
         self.assertTrue(result["delivered_at"])
         self.assertEqual(client.post(self.delivery, data, format="json", HTTP_X_CSRFTOKEN=token).json(), result)
+        self.assertEqual(result.pop("ledger")["amount"], "-18014398509.481986")
         self.assertEqual(client.get(self.collection, {"status": "delivered"}).json()["results"], [result])
         self.assertEqual(client.get(self.collection, {"status": "paid"}).json()["count"], 0)
         self.assertEqual(shop_summary(self.owner).usdt_balance_sun, 1)

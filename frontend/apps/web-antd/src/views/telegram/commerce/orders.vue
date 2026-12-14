@@ -3,12 +3,12 @@ import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
 import type { EntityOption } from '../use-entity-options';
 
+import type { CommerceCurrency, CommerceDates } from '#/api/commerce';
 import type { CommerceOrder, OrderStatus } from '#/api/commerce-orders';
 
 import { onActivated, onDeactivated, onMounted, shallowRef } from 'vue';
 
 import { Alert, Button, Card, Select, Table, Tag } from 'ant-design-vue';
-import dayjs from 'dayjs';
 
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import { getCommerceOrdersApi } from '#/api/commerce-orders';
@@ -19,11 +19,20 @@ import ManagementPage from '../components/management-page.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
+import CommerceDateFilter from './commerce-date-filter.vue';
+import { formatCommerceTime } from './commerce-display';
+import CommerceSummary from './commerce-summary.vue';
 import OrderDetail from './order-detail.vue';
 
 const keyword = shallowRef('');
 const appliedKeyword = shallowRef('');
 const status = shallowRef<OrderStatus>();
+const currency = shallowRef<CommerceCurrency>();
+const dates = shallowRef<CommerceDates>({});
+const statuses = [
+  { label: '待交付', value: 'paid' },
+  { label: '已交付', value: 'delivered' },
+] satisfies { label: string; value: OrderStatus }[];
 const target = shallowRef<CommerceOrder>();
 const {
   hasMore,
@@ -38,19 +47,38 @@ const {
   list: getTelegramBotsApi,
 });
 
-const { failure, items, load, loading, pagination } = useLatestList(
-  (params) =>
-    getCommerceOrdersApi({
-      ...params,
-      bot: selected.value?.value,
-      search: appliedKeyword.value || undefined,
-      status: status.value,
-    }),
-  {
-    isInvalidPage: (error) =>
-      error instanceof BotApiError && error.status === 404,
-  },
-);
+const { clear, failure, items, load, loading, pagination, summary } =
+  useLatestList(
+    async (params, signal) => {
+      const bot = selected.value?.value;
+      const query = {
+        ...params,
+        ...dates.value,
+        bot,
+        currency: currency.value,
+        search: appliedKeyword.value || undefined,
+        status: status.value,
+      };
+      const result = await getCommerceOrdersApi(query, signal);
+      if (bot && result.results.some((row) => row.bot !== bot)) {
+        throw new Error('订单与所选机器人不一致');
+      }
+      if (
+        !result.summary &&
+        (query.currency || query.created_from || query.created_to)
+      ) {
+        throw new BotApiError(
+          undefined,
+          '当前服务不支持币种和日期筛选，请重置后查询。',
+        );
+      }
+      return result;
+    },
+    {
+      isInvalidPage: (error) =>
+        error instanceof BotApiError && error.status === 404,
+    },
+  );
 const columns: TableColumnsType<CommerceOrder> = [
   { key: 'product', title: '商品与订单号' },
   { key: 'bot', title: '机器人', width: 152 },
@@ -62,6 +90,7 @@ const columns: TableColumnsType<CommerceOrder> = [
 ];
 
 function search() {
+  clear();
   appliedKeyword.value = keyword.value.trim();
   pagination.page = 1;
   return load();
@@ -75,6 +104,8 @@ function selectBot(option?: EntityOption) {
 function reset() {
   keyword.value = '';
   status.value = undefined;
+  currency.value = undefined;
+  dates.value = {};
   return selectBot();
 }
 
@@ -119,14 +150,20 @@ onDeactivated(() => {
               @select="selectBot"
             />
             <Select
+              v-model:value="currency"
+              allow-clear
+              aria-label="订单币种"
+              class="w-28"
+              :options="[{ value: 'TRX' }, { value: 'USDT' }]"
+              placeholder="全部币种"
+              @change="search"
+            />
+            <Select
               v-model:value="status"
               allow-clear
               aria-label="订单状态"
               class="w-32"
-              :options="[
-                { label: '待交付', value: 'paid' },
-                { label: '已交付', value: 'delivered' },
-              ]"
+              :options="statuses"
               placeholder="全部状态"
               @change="search"
             />
@@ -140,7 +177,15 @@ onDeactivated(() => {
             @search="search"
           />
         </div>
+        <CommerceDateFilter v-model="dates" class="mt-3" @change="search" />
       </template>
+      <CommerceSummary
+        v-if="summary"
+        amount-label="实付合计"
+        :statuses="statuses"
+        :summary="summary"
+        :total="pagination.total"
+      />
       <Alert
         v-if="failure"
         :message="
@@ -160,7 +205,12 @@ onDeactivated(() => {
         :loading="loading"
         :locale="{
           emptyText:
-            selected || status || appliedKeyword
+            selected ||
+            status ||
+            currency ||
+            appliedKeyword ||
+            dates.created_from ||
+            dates.created_to
               ? '未找到符合条件的订单'
               : '暂无订单',
         }"
@@ -199,9 +249,9 @@ onDeactivated(() => {
             <Tag v-else color="success">已交付</Tag>
           </template>
           <template v-else-if="column.key === 'created_at'">
-            {{ dayjs(record.created_at).format('YYYY-MM-DD') }}
+            {{ formatCommerceTime(record.created_at, 'YYYY-MM-DD') }}
             <div class="text-muted-foreground text-xs tabular-nums">
-              {{ dayjs(record.created_at).format('HH:mm:ss') }}
+              {{ formatCommerceTime(record.created_at, 'HH:mm:ss') }}
             </div>
           </template>
           <template v-else-if="column.key === 'action'">

@@ -27,10 +27,13 @@ _GROUP_CAPABILITIES = {
     OPERATOR_GROUP: _OPERATOR_CAPABILITIES,
     COMMERCE_REVIEWER_GROUP: frozenset({"dashboard.read", "commerce.review", "commerce.recharges"}),
 }
-_LOCAL_CAPABILITIES = _OPERATOR_CAPABILITIES | {
+_ADMIN_CAPABILITIES = _OPERATOR_CAPABILITIES | {
     "bots.manage", "accounts.manage", "tron.manage", "logs.manage", "settings.manage",
-    "support.manage", "deployment.manage", "commerce.review",
+    "support.manage", "deployment.manage",
 }
+# 本机调试只开放充值查询，审核与收款配置仍要求具名员工身份。
+_LOCAL_CAPABILITIES = _ADMIN_CAPABILITIES | {"commerce.recharges"}
+_STAFF_ADMIN_CAPABILITIES = _ADMIN_CAPABILITIES | {"commerce.recharges", "commerce.review", "commerce.orders"}
 
 _PROXY_HEADER_PREFIXES = ("HTTP_X_FORWARDED_", "HTTP_X_ORIGINAL_FORWARDED_", "HTTP_CF_")
 _PROXY_HEADERS = {
@@ -98,7 +101,7 @@ def backoffice_user_capabilities(user) -> frozenset[str]:
         return frozenset()
     if user.is_superuser:
         # 订单查询和交付沿用 Django 管理后台的员工超管要求，不能由本地调试身份代替。
-        return _LOCAL_CAPABILITIES | {"commerce.orders", "commerce.recharges"} if user.is_staff else _LOCAL_CAPABILITIES
+        return _STAFF_ADMIN_CAPABILITIES if user.is_staff else _ADMIN_CAPABILITIES
     groups = _backoffice_group_names(user, BACKOFFICE_ROLE_PERMISSIONS)
     capabilities = frozenset().union(*(_GROUP_CAPABILITIES[name] for name in groups))
     return capabilities if user.is_staff else capabilities - {"commerce.review", "commerce.recharges"}

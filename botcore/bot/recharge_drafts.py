@@ -5,6 +5,7 @@ from datetime import timedelta
 from django.db.models import QuerySet
 from django.utils import timezone
 
+from botcore.bot.button_layout import private_module_entries
 from botcore.bot.button_presets import submenu_action_enabled
 from botcore.commerce.models import ShopRechargeDraft
 from botcore.commerce.services import ShopOwner
@@ -12,6 +13,7 @@ from botcore.models import SupportReplyDraft, TelegramBotButton, TelegramUser, T
 
 
 DRAFT_MINUTES = 10
+RECHARGE_MODULES = (TelegramBotButton.Module.RECHARGE, TelegramBotButton.Module.SHOP)
 
 
 def recharge_drafts(bot_id: int, telegram_bot_id: int, user_id: int) -> QuerySet[ShopRechargeDraft]:
@@ -28,9 +30,8 @@ def deposit_enabled(button: TelegramBotButton) -> bool:
 
 def recharge_entry(owner: ShopOwner) -> TelegramBotButton | None:
     """保留原商城充值入口，也允许只启用独立充值按钮。"""
-    entries = TelegramBotButton.objects.filter(
-        bot_id=owner.bot_id, bot__telegram_id=owner.telegram_bot_id, bot__enabled=True, enabled=True,
-        module__in=[TelegramBotButton.Module.RECHARGE, TelegramBotButton.Module.SHOP],
+    entries = private_module_entries(
+        owner.bot_id, bot__telegram_id=owner.telegram_bot_id, module__in=RECHARGE_MODULES,
     )
     return next((button for button in entries if deposit_enabled(button)), None)
 

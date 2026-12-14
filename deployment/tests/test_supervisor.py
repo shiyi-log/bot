@@ -294,6 +294,31 @@ class RuntimeWorkerTests(unittest.TestCase):
             spawn.assert_any_call(release, "manage.py", "deliver_tron_notifications")
             spawn.assert_called_with(release, "manage.py", "process_private_messages")
 
+    def test_bark_worker_requires_its_own_flag_and_a_supported_release(self):
+        with (
+            TemporaryDirectory() as working,
+            patch.dict("os.environ", {}, clear=True),
+            patch.object(Runtime, "spawn") as spawn,
+            redirect_stdout(StringIO()),
+        ):
+            release = Path(working)
+            runtime = Runtime(release / "data/db.sqlite3")
+            runtime.env["ENABLE_BARK_NETWORK"] = "1"
+            runtime.start_workers(release)
+            spawn.assert_not_called()
+
+            command = release / "botcore/management/commands/deliver_bark_notifications.py"
+            command.parent.mkdir(parents=True)
+            command.touch()
+            del runtime.env["ENABLE_BARK_NETWORK"]
+            runtime.env["ENABLE_TELEGRAM_ACCOUNT_NETWORK"] = "1"
+            runtime.start_workers(release)
+            spawn.assert_not_called()
+            runtime.env.update(ENABLE_BARK_NETWORK="1", ENABLE_TELEGRAM_ACCOUNT_NETWORK="0")
+            runtime.start_workers(release)
+            self.assertEqual(runtime.worker_commands, ["deliver_bark_notifications"])
+            spawn.assert_called_once_with(release, "manage.py", "deliver_bark_notifications")
+
     def test_exited_worker_restarts_after_delay_without_touching_healthy_siblings(self):
         release = Path("/bot/releases/0.8.1")
         monitor = Mock()

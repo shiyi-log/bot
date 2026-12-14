@@ -20,6 +20,7 @@ _LEVEL_LABELS = {
 }
 _COMPONENT_LABELS = {
     "botcore.telegram": "Telegram",
+    "botcore.bark": "Bark",
     "botcore.tron": "TRON",
     "launcher": "启动器",
 }

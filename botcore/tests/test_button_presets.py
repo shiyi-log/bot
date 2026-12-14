@@ -60,6 +60,24 @@ class ButtonPresetTests(TestCase):
         self.assertEqual(cloned_button.submenu, {"resource": CUSTOM})
         self.assertEqual(self.client.get(PRESETS_URL).json(), presets)
 
+    def test_bark_preserves_legacy_monitor_overrides_in_its_new_default_slot(self):
+        layout = {"resource": {**CUSTOM, "position": 1}}
+        response = self.create_button(submenu=layout)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["submenu"], layout)
+        self.assertEqual(response.data["submenu_presets"]["bark"]["row"], 5)
+        button = TelegramBotButton.objects.get(pk=response.data["id"])
+        self.assertEqual(render_submenu(button, {"resource": "a", "bark": "b"}), [
+            [{"text": "资源变化", "callback_data": "a"}],
+            [{"text": "Bark 通知", "callback_data": "b"}],
+        ])
+        presets = self.client.get(PRESETS_URL).json()["tron_monitor"]
+        self.assertEqual(presets["bark"]["row"], 4)
+        conflict = self.client.patch(f"/api/bot-buttons/{button.pk}/", {
+            "submenu": {**layout, "bark": presets["bark"]},
+        }, format="json")
+        self.assertEqual(conflict.status_code, 400)
+
     def test_module_changes_drop_old_actions_and_legacy_requests_use_defaults(self):
         created = self.create_button(module="profile")
         self.assertEqual(created.data["submenu"], {})

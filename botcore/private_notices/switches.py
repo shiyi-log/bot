@@ -112,7 +112,10 @@ def switches_reply(bot: TelegramBot, telegram_bot_id: int, user_id: int, data: s
     reply["text"] = "\n\n".join(filter(None, (
         "🔔 通知管理", note,
         "✅ 已允许　🔕 已关闭\n点击对应按钮即可单独开关。设置只影响本人在此机器人的提醒。",
-        "地址提醒沿用原有监听范围和阈值，重新开启不补发旧消息。私聊提醒还需在 /notify 授权并开启渠道。",
+        "地址提醒沿用原有监听范围和阈值，重新开启不补发旧消息。",
+        "私聊提醒可任选一种方式开启，避免重复通知。"
+        "\n后台已登录的 Telegram 账号请用 /bark 开启私聊提醒。"
+        "\n使用秘书模式请用 /notify 授权并选择渠道。",
     )))
     reply["reply_markup"] = {"inline_keyboard": rows}
     return reply

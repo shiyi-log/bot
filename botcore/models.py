@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct, ShopRechargeDraft
@@ -10,7 +11,7 @@ from botcore.commerce.quotes import ShopQuote
 from botcore.commerce.recharge_notifications import ShopRechargeNotification
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.crypto import decrypt_text, encrypt_text
-from botcore.db_fields import ExactCharField
+from botcore.db_fields import ExactCharField, restrict_button_parent
 
 
 DEFAULT_WELCOME_MESSAGE = "欢迎 {first_name} 加入 {group_title}！"
@@ -193,6 +194,8 @@ class TelegramBotUser(models.Model):
     message_count = models.PositiveIntegerField(default=0)
     private_seen = models.BooleanField(default=False, editable=False)
     keyboard_digest = models.CharField(max_length=64, blank=True, default="", db_default="", editable=False)
+    # 仅记录已确认下发的键盘。按钮删除后仍需让下次回复识别并刷新旧键盘。
+    keyboard_parent_id = models.PositiveBigIntegerField(null=True, blank=True, editable=False)
     first_seen_at = models.DateTimeField(auto_now_add=True)
     last_seen_at = models.DateTimeField(auto_now=True)
 
@@ -327,6 +330,49 @@ class TelegramLoginAccount(models.Model):
         return self.label
 
 
+class BarkBinding(models.Model):
+    """用户在一台机器人下的个人设备。换绑或暂停后，旧任务不能改投新设备。"""
+
+    bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE)
+    telegram_bot_id = models.PositiveBigIntegerField()
+    user = models.ForeignKey(TelegramUser, on_delete=models.CASCADE)
+    device_key = models.TextField(editable=False)
+    version = models.UUIDField(default=uuid4, unique=True, editable=False)
+    enabled = models.BooleanField(default=True)
+    enabled_since = models.DateTimeField(default=timezone.now)
+    private_account = models.OneToOneField(
+        TelegramLoginAccount, null=True, on_delete=models.SET_NULL, related_name="bark_binding",
+    )
+    private_since = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["bot", "telegram_bot_id", "user"], name="unique_bark_owner"),
+            models.CheckConstraint(condition=models.Q(telegram_bot_id__gt=0), name="valid_bark_bot_identity"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.device_key = encrypt_text(self.device_key)
+        return super().save(*args, **kwargs)
+
+
+class BarkPersonalNotice(models.Model):
+    """非链上提醒只记录去重编号和投递进度。测试通知没有消息编号。"""
+
+    binding = models.ForeignKey(BarkBinding, on_delete=models.CASCADE)
+    version = models.UUIDField()
+    message_id = models.PositiveBigIntegerField(null=True)
+    received_at = models.DateTimeField(default=timezone.now, db_index=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(default=timezone.now, null=True, db_index=True)
+    lease_id = models.UUIDField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["binding", "message_id"], name="unique_bark_private_message"),
+        ]
+
+
 class BotSettings(models.Model):
     singleton_key = models.PositiveSmallIntegerField(default=1, unique=True, editable=False)
     telegram_api_id = models.CharField(max_length=32, blank=True)
@@ -403,12 +449,14 @@ class OperationLog(models.Model):
 
 class TelegramBotButton(models.Model):
     CALLBACK_CONTENT = "{content}"
+    BACK_TEXT = "↩️ 返回上级"
 
     class Placement(models.TextChoices):
         INLINE = "inline", "消息按钮"
         KEYBOARD = "keyboard", "底部键盘"
 
     class Module(models.TextChoices):
+        MENU = "menu", "自定义菜单"
         TRON_MONITOR = "tron_monitor", "TRON 地址监控"
         NOTIFICATIONS = "notifications", "通知管理"
         USDT_PRICE = "usdt_price", "实时 U 价"
@@ -424,6 +472,12 @@ class TelegramBotButton(models.Model):
         CLONE = "clone", "机器人克隆"
 
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="buttons")
+    # MySQL 对自引用外键逐行检查，整台机器人删除时无法保证先删除叶子。
+    # 同一机器人内的写入加锁校验层级，仅允许随整棵子树一同删除。
+    parent = models.ForeignKey(
+        "self", verbose_name="上级键盘或按钮", on_delete=restrict_button_parent, related_name="children",
+        blank=True, null=True, db_constraint=False,
+    )
     text = ExactCharField(max_length=64)
     callback_text = models.TextField("回调文案", max_length=4096, blank=True, default="", db_default="")
     submenu = models.JSONField("二级按钮", blank=True, default=dict, db_default={})
@@ -440,8 +494,10 @@ class TelegramBotButton(models.Model):
         ordering = ["row", "position", "id"]
         constraints = [
             models.UniqueConstraint(
-                fields=["bot", "placement", "row", "position"],
-                name="unique_telegram_bot_button_slot",
+                # 两种数据库均允许多个 NULL。把 /start 映射到保留的 0，一级按钮也受唯一约束。
+                "bot", Coalesce("parent", 0, output_field=models.BigIntegerField()), "placement", "row", "position",
+                name="unique_telegram_bot_menu_slot",
+                violation_error_message="同一上级下该显示位置的行列已被使用。",
             ),
             models.UniqueConstraint(
                 "bot",
@@ -449,6 +505,38 @@ class TelegramBotButton(models.Model):
                 name="unique_enabled_telegram_bot_keyboard_text",
             ),
         ]
+
+    @property
+    def parent_text(self) -> str:
+        return self.parent.text if self.parent_id is not None else "/start"
+
+    @classmethod
+    def parent_choices(cls):
+        return cls.objects.filter(url="", module__in=cls.Module.values, placement__in=cls.Placement.values)
+
+    def clean_parent(self) -> None:
+        """一次读取候选上级关系，检查整条路径，避免深层菜单逐级查询。"""
+        if self.pk:
+            if self.children.exclude(bot_id=self.bot_id).exists():
+                raise ValidationError({"bot": "请先移走或删除子按钮，再更换机器人。"})
+            if not self.module and self.children.exists():
+                raise ValidationError({"module": "请先移走或删除子按钮，再改为链接。"})
+        if self.parent_id is None:
+            return
+        if self.placement == self.Placement.KEYBOARD and self.text == self.BACK_TEXT:
+            raise ValidationError({"text": f"下级键盘的「{self.BACK_TEXT}」已用于返回上级。"})
+        parents = dict(
+            self.parent_choices().filter(bot_id=self.bot_id).order_by().values_list("pk", "parent_id")
+        )
+        ancestor = self.parent_id
+        seen = {self.pk}
+        while ancestor is not None:
+            if ancestor in seen:
+                raise ValidationError({"parent": "不能选择自己或下级按钮作为上级。"})
+            if ancestor not in parents:
+                raise ValidationError({"parent": "请选择当前机器人下的非链接按钮或 /start。"})
+            seen.add(ancestor)
+            ancestor = parents[ancestor]
 
     @classmethod
     def clean_callback_text(cls, value: str, *, module: str, placement: str) -> str:
@@ -477,6 +565,7 @@ class TelegramBotButton(models.Model):
 
         if bool(self.url) == bool(self.module):
             raise ValidationError({"url": "Choose exactly one button destination."})
+        self.clean_parent()
         self.callback_text = self.clean_callback_text(
             self.callback_text, module=self.module, placement=self.placement,
         )

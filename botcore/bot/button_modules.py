@@ -13,7 +13,10 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from botcore.bot.admin_operations import clone_bot
+from botcore.bot.bark_menu import BarkCallback, bark_reply, parse_bark_callback
 from botcore.bot.button_copy import with_callback_text
+from botcore.bot.button_layout import keyboard_parent, menu_path, private_module_entries
+from botcore.bot.button_navigation import attach_children, go_back
 from botcore.bot.button_presets import render_submenu, submenu_action_enabled
 from botcore.bot.commerce_menu import ShopCallback, parse_shop_callback, shop_menu_reply
 from botcore.bot.commerce_navigation import MISSING_IDENTITY
@@ -53,6 +56,7 @@ MONITOR_MENU_ACTIONS = {
     "price_888": ("888价格监听", "请输入要监听的 888 号码。"),
     "threshold": ("监听阈值设置", "请输入要设置的监听阈值。"),
     "addresses": ("地址管理", "请输入要管理的地址。"),
+    "bark": ("Bark 通知", "发送 /bark 管理自己的设备。"),
 }
 
 
@@ -71,6 +75,9 @@ class ButtonCallback:
     shop_action: ShopCallback | None = None
     account_action: WalletCallback | OrderCallback | None = None
     price_action: PriceQuery | None = None
+    menu_parent_id: int | None = None
+    back: bool = False
+    bark_action: BarkCallback | None = None
 
     @property
     def chat_id(self) -> int:
@@ -99,8 +106,30 @@ def parse_button_callback(update: dict[str, Any]) -> ButtonCallback | None:
     chat_id = chat.get("id")
     if type(chat_id) is not int or not 0 < abs(chat_id) <= MAX_TELEGRAM_IDENTIFIER:
         return None
+    if back := re.fullmatch(r"menu_back:([1-9][0-9]{0,18})", data):
+        current = int(back[1])
+        if not is_valid_update_id(current):
+            return None
+        return ButtonCallback(
+            callback_id, sender, chat, current, TelegramBotButton.Module.MENU, None, None, back=True,
+        )
+    if child := re.fullmatch(r"child:([1-9][0-9]{0,18}):([1-9][0-9]{0,18}):([a-z_]{1,16})", data):
+        parent_id, button_id = int(child[1]), int(child[2])
+        if not is_valid_update_id(parent_id) or not is_valid_update_id(button_id) or (
+            child[3] not in TelegramBotButton.Module.values
+        ):
+            return None
+        return ButtonCallback(
+            callback_id, sender, chat, button_id, child[3], None, None, menu_parent_id=parent_id,
+        )
     match = MODULE_CALLBACK_PATTERN.fullmatch(data)
     if match is None:
+        bark = parse_bark_callback(data)
+        if bark and chat["type"] == "private" and chat_id == sender["id"]:
+            return ButtonCallback(
+                callback_id, sender, chat, 0, TelegramBotButton.Module.TRON_MONITOR,
+                None, "bark", bark_action=bark,
+            )
         price = parse_price_callback(data, message)
         if price is not None:
             return ButtonCallback(
@@ -178,6 +207,8 @@ def _monitor_menu_replies(
     )
     if replies is not None:
         return replies
+    if action == "bark":
+        return [bark_reply(button.bot, telegram_bot_id, user_id)]
     if action is not None:
         label, prompt = MONITOR_MENU_ACTIONS[action]
         return _reply(user_id, f"{label}\n{prompt}")
@@ -214,6 +245,14 @@ def _submenu_action(callback: ButtonCallback) -> str | None:
 
 def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: int = 0) -> list[Reply]:
     """按机器人的当前配置验证按钮并生成模块回复。"""
+    private = callback.chat["type"] == "private" and callback.chat_id == callback.sender["id"]
+    if callback.bark_action and private:
+        return [bark_reply(bot, telegram_bot_id, callback.chat_id, callback=callback.bark_action)]
+    if callback.back:
+        source = TelegramBot.objects.filter(pk=bot.pk, enabled=True, inline_buttons_visible=True).first()
+        if not source or (callback.chat["type"] == "private" and not private):
+            return _reply(callback.chat_id, "这个按钮已失效。发送 /start 获取当前菜单。")
+        return go_back(source, callback.button_id, callback.sender, callback.chat, telegram_bot_id)
     if callback.price_action and not callback.button_id:
         # 命令与关键词触发的报价没有来源按钮。
         if not TelegramBot.objects.filter(pk=bot.pk, enabled=True).exists():
@@ -228,7 +267,12 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
         or callback.shop_action or callback.account_action or callback.price_action
     )
     if button is None or (
-        menu_entry and (button.placement != TelegramBotButton.Placement.INLINE or not button.bot.inline_buttons_visible)
+        menu_entry and (
+            button.placement != TelegramBotButton.Placement.INLINE or not button.bot.inline_buttons_visible
+            or button.parent_id != callback.menu_parent_id
+        )
+    ) or (
+        button.parent_id and menu_path(button.bot, button.parent_id, private_chat=private) is None
     ):
         return _reply(callback.chat_id, "这个按钮已失效。发送 /start 获取当前菜单。")
     if callback.price_action:
@@ -237,7 +281,10 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
     action = _submenu_action(callback)
     if action and not submenu_action_enabled(button, action):
         return _reply(callback.chat_id, "这个二级按钮已停用，请重新打开菜单。")
-    return _module_action_replies(button, callback.sender, callback.chat, telegram_bot_id, callback)
+    replies = _module_action_replies(button, callback.sender, callback.chat, telegram_bot_id, callback)
+    if menu_entry and (private or callback.chat["type"] != "private"):
+        return attach_children(button, replies, private_chat=private)
+    return replies
 
 
 def keyboard_button_replies(message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int) -> list[Reply] | None:
@@ -248,6 +295,11 @@ def keyboard_button_replies(message: MessageUpdate, bot: TelegramBot, telegram_b
         return None
     if not 1 <= len(text) <= 64 or text.startswith("/"):
         return None
+    if text == TelegramBotButton.BACK_TEXT:
+        current = keyboard_parent(bot, user_id)
+        if current:
+            source = TelegramBot.objects.filter(pk=bot.pk, enabled=True).first()
+            return go_back(source, current, message.sender, message.chat, telegram_bot_id) if source else None
     button = TelegramBotButton.objects.select_related("bot").filter(
         bot_id=bot.pk, bot__enabled=True, bot__reply_keyboard_visible=True,
         placement=TelegramBotButton.Placement.KEYBOARD, enabled=True, text=text,
@@ -257,8 +309,14 @@ def keyboard_button_replies(message: MessageUpdate, bot: TelegramBot, telegram_b
         if keyword:
             return [keyword]
         return None
+    if button.parent_id and (
+        keyboard_parent(button.bot, user_id) != button.parent_id
+        or menu_path(button.bot, button.parent_id, private_chat=True) is None
+    ):
+        return _reply(user_id, "这个按钮已失效。发送 /start 获取当前菜单。")
     if button.module:
-        return _module_action_replies(button, message.sender, message.chat, telegram_bot_id)
+        replies = _module_action_replies(button, message.sender, message.chat, telegram_bot_id)
+        return attach_children(button, replies, private_chat=True)
     return _reply(user_id, button.url, entry=button)
 
 
@@ -276,6 +334,8 @@ def _module_action_replies(
         if callback:
             TelegramUser.objects.select_for_update().filter(telegram_id=chat_id).exists()
         recharge_drafts(source.pk, telegram_bot_id, chat_id).delete()
+    if button.module == TelegramBotButton.Module.MENU:
+        return _reply(chat_id, button.text)
     if button.module in ID_MODULES:
         return [id_button_reply(button, sender["id"], chat)]
     if button.module == TelegramBotButton.Module.USDT_PRICE:
@@ -343,9 +403,7 @@ def monitor_address_reply(
     """只读查询用户明确输入的 TRON 地址的监控余额。"""
     if chat_type != "private":
         return "请在机器人私聊中查询地址监控。"
-    if not TelegramBotButton.objects.filter(
-        bot_id=bot.pk, bot__enabled=True, module=TelegramBotButton.Module.TRON_MONITOR, enabled=True,
-    ).exists():
+    if not any(private_module_entries(bot.pk, module=TelegramBotButton.Module.TRON_MONITOR)):
         return "此机器人未启用地址监控查询。"
 
     arguments = raw_text.split(maxsplit=1)

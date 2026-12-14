@@ -72,7 +72,7 @@ class ModuleCallbackUpdateTests(TestCase):
         self.assertIn("USDT：0.25", snapshot)
         self.assertNotIn("仅后台使用的标签", snapshot)
 
-    def test_monitor_menu_sends_six_entries_and_retries_the_pending_reply(self):
+    def test_monitor_menu_sends_seven_entries_and_retries_the_pending_reply(self):
         monitor = TelegramBotButton.objects.create(bot=self.bot, text="地址监听", module="tron_monitor")
         menu_data = f"module:{monitor.pk}:tron_monitor"
         menu_click = self.callback(1, menu_data)
@@ -89,11 +89,12 @@ class ModuleCallbackUpdateTests(TestCase):
         self.assertEqual(first_reply["chat_id"], 42)
 
         rows = first_reply["reply_markup"]["inline_keyboard"]
-        self.assertEqual([len(row) for row in rows], [2, 2, 2])
+        self.assertEqual([len(row) for row in rows], [2, 2, 2, 1])
         actions = (
             ("转账监听", "transfer"), ("资源监听", "resource"),
             ("gram地址监听", "gram"), ("888价格监听", "price_888"),
             ("监听阈值设置", "threshold"), ("地址管理", "addresses"),
+            ("Bark 通知", "bark"),
         )
         entries = [entry for row in rows for entry in row]
         self.assertEqual(
@@ -119,7 +120,11 @@ class ModuleCallbackUpdateTests(TestCase):
                 self.assertEqual(result.replies_sent, 1)
                 self.transport.answer_callback_query.assert_called_with(f"test-{update_id}")
                 reply = self.transport.send_message.call_args.kwargs["text"]
-                self.assertEqual(reply, input_prompts[action])
+                if action == "bark":
+                    self.assertIn("Bark 通知", reply)
+                    self.assertIn("/bark", reply)
+                else:
+                    self.assertEqual(reply, input_prompts[action])
                 self.assertEqual(handle_update(click, self.transport, self.bot).replies_sent, 0)
 
     def test_long_clone_names_fit_the_limit_without_truncating_explicit_names(self):

@@ -15,7 +15,6 @@ import {
   FormItem,
   Input,
   InputNumber,
-  Space,
   Switch,
 } from 'ant-design-vue';
 
@@ -24,6 +23,7 @@ import { getBotSettingsApi, updateBotSettingsApi } from '#/api/bot-settings';
 import { changedFields } from '../changed-fields';
 import ManagementPage from '../components/management-page.vue';
 import RuntimeConnections from './runtime-connections.vue';
+import SettingsSave from './settings-save.vue';
 
 interface BotSettingsForm extends BotSettings {
   telegram_api_hash: string;
@@ -34,7 +34,9 @@ const defaultThresholds = {
   tron_default_bandwidth_threshold: '1',
   tron_default_energy_threshold: '1',
 };
-const thresholdFields = Object.keys(defaultThresholds) as Array<keyof typeof defaultThresholds>;
+const thresholdFields = Object.keys(defaultThresholds) as Array<
+  keyof typeof defaultThresholds
+>;
 const maxThreshold = '9223372036854775807';
 const thresholdRules: FormItemProps['rules'] = [
   { required: true, message: '请输入默认阈值' },
@@ -51,12 +53,17 @@ const thresholdRules: FormItemProps['rules'] = [
   },
 ];
 
+type Section = 'telegram' | 'tron';
+
 const loading = ref(false);
-const saving = ref(false);
-const loaded = shallowRef<ReturnType<typeof editableSettings>>();
+const savedId = ref('');
+const savedTron = shallowRef<ReturnType<typeof tronSettings>>();
+const loaded = computed(() => Boolean(savedTron.value));
 const loadError = ref(false);
 const supportsThresholds = ref(false);
-const saveStatus = ref<'error' | 'saved' | 'thresholdMismatch'>();
+const status = reactive<
+  Partial<Record<Section, 'error' | 'saved' | 'saving' | 'thresholdMismatch'>>
+>({});
 const telegramApiHashDirty = shallowRef(false);
 const form = reactive<BotSettingsForm>({
   ...defaultThresholds,
@@ -66,7 +73,6 @@ const form = reactive<BotSettingsForm>({
   telegram_api_id: '',
   tron_api_key_append: '',
   tron_api_key_configured: false,
-  tron_api_key_env_var: 'TRONGRID_API_KEY',
   tron_api_key_preview: '',
   tron_api_key_previews: [],
   tron_api_key_source: null,
@@ -92,10 +98,8 @@ const telegramApiHashInput = computed({
   },
 });
 
-function editableSettings(settings: BotSettings) {
+function tronSettings(settings: BotSettings) {
   return {
-    telegram_api_id: settings.telegram_api_id.trim(),
-    tron_api_key_env_var: settings.tron_api_key_env_var.trim(),
     tron_api_url: settings.tron_api_url.trim().replace(/\/+$/, ''),
     tron_default_bandwidth_threshold: settings.tron_default_bandwidth_threshold,
     tron_default_energy_threshold: settings.tron_default_energy_threshold,
@@ -104,40 +108,59 @@ function editableSettings(settings: BotSettings) {
   };
 }
 
-function applySettings(settings: BotSettings) {
+// PATCH 会返回全部设置。只回填提交的卡片，保留其他卡片的输入和对比基准。
+function applySettings(section: Section, settings: BotSettings) {
+  if (section === 'telegram') {
+    savedId.value = settings.telegram_api_id.trim();
+    form.telegram_api_id = savedId.value;
+    form.telegram_api_hash_configured = settings.telegram_api_hash_configured;
+    form.telegram_api_hash_preview = settings.telegram_api_hash_preview;
+    form.telegram_api_hash = '';
+    telegramApiHashDirty.value = false;
+    return;
+  }
   supportsThresholds.value = thresholdFields.every(
     (field) => typeof settings[field] === 'string',
   );
-  Object.assign(form, defaultThresholds, settings, {
-    telegram_api_hash: '',
+  const current = tronSettings({ ...defaultThresholds, ...settings });
+  Object.assign(form, current, {
     tron_api_key_append: '',
+    tron_api_key_configured: settings.tron_api_key_configured,
+    tron_api_key_preview: settings.tron_api_key_preview,
+    tron_api_key_previews: settings.tron_api_key_previews,
+    tron_api_key_source: settings.tron_api_key_source,
   });
-  loaded.value = editableSettings(form);
-  telegramApiHashDirty.value = false;
+  savedTron.value = current;
 }
 
-const changes = computed<BotSettingsUpdate>(() => {
-  if (!loaded.value) return {};
+const telegramChanges = computed<BotSettingsUpdate>(() => {
+  const payload: BotSettingsUpdate = {};
+  const id = form.telegram_api_id.trim();
+  if (id !== savedId.value) payload.telegram_api_id = id;
+  if (telegramApiHashDirty.value)
+    payload.telegram_api_hash = form.telegram_api_hash;
+  return payload;
+});
+const tronChanges = computed<BotSettingsUpdate>(() => {
+  if (!savedTron.value) return {};
   const payload: BotSettingsUpdate = changedFields(
-    loaded.value,
-    editableSettings(form),
+    savedTron.value,
+    tronSettings(form),
   );
   const newApiKeys = form.tron_api_key_append.trim();
   if (newApiKeys) payload.tron_api_key_append = newApiKeys;
-  if (telegramApiHashDirty.value) {
-    payload.telegram_api_hash = form.telegram_api_hash;
-  }
   return payload;
 });
-const hasChanges = computed(() => Object.keys(changes.value).length > 0);
+const changes = { telegram: telegramChanges, tron: tronChanges };
 
 async function loadSettings() {
-  if (loading.value || saving.value) return;
+  if (loading.value || loaded.value) return;
   loading.value = true;
   loadError.value = false;
-  saveStatus.value = undefined;
   try {
-    applySettings(await getBotSettingsApi());
+    const settings = await getBotSettingsApi();
+    applySettings('telegram', settings);
+    applySettings('tron', settings);
   } catch {
     loadError.value = true;
   } finally {
@@ -145,23 +168,27 @@ async function loadSettings() {
   }
 }
 
-async function saveSettings() {
-  if (!hasChanges.value || loading.value || saving.value) return;
-  saving.value = true;
-  saveStatus.value = undefined;
+async function saveSettings(section: Section) {
+  const payload = changes[section].value;
+  if (
+    !loaded.value ||
+    loading.value ||
+    status[section] === 'saving' ||
+    Object.keys(payload).length === 0
+  )
+    return;
+  status[section] = 'saving';
   try {
-    const payload = changes.value;
     const updated = await updateBotSettingsApi(payload);
-    applySettings(updated);
-    saveStatus.value = thresholdFields.some(
-      (field) => payload[field] !== undefined && updated[field] !== payload[field],
+    applySettings(section, updated);
+    status[section] = thresholdFields.some(
+      (field) =>
+        payload[field] !== undefined && updated[field] !== payload[field],
     )
       ? 'thresholdMismatch'
       : 'saved';
   } catch {
-    saveStatus.value = 'error';
-  } finally {
-    saving.value = false;
+    status[section] = 'error';
   }
 }
 
@@ -176,33 +203,33 @@ onMounted(loadSettings);
     <Alert
       v-if="loadError"
       class="mb-4"
-      message="无法加载运行设置。请重新加载。"
+      message="无法加载运行设置，请重试。"
       show-icon
       type="error"
     >
       <template #action>
-        <Button :disabled="saving" @click="loadSettings">重新加载</Button>
+        <Button :disabled="loading" @click="loadSettings">重试</Button>
       </template>
     </Alert>
-    <Form
-      :disabled="!loaded || loading || saving"
-      :model="form"
-      layout="vertical"
-      @finish="saveSettings"
-    >
-      <div class="settings-sections">
-        <Card :loading="loading" class="settings-section">
-          <template #title>
-            <div class="settings-section-heading">
-              <span class="settings-section-icon">
-                <KeyRound :size="19" aria-hidden="true" />
-              </span>
-              <div>
-                <h2>Telegram API</h2>
-                <p>用户账号登录凭据</p>
-              </div>
+    <div class="settings-sections">
+      <Card :loading="loading" class="settings-section">
+        <template #title>
+          <div class="settings-section-heading">
+            <span class="settings-section-icon">
+              <KeyRound :size="19" aria-hidden="true" />
+            </span>
+            <div>
+              <h2>Telegram API</h2>
+              <p>用户账号登录凭据</p>
             </div>
-          </template>
+          </div>
+        </template>
+        <Form
+          :disabled="!loaded || loading || status.telegram === 'saving'"
+          :model="form"
+          layout="vertical"
+          @finish="saveSettings('telegram')"
+        >
           <FormItem
             label="Telegram API ID"
             name="telegram_api_id"
@@ -234,20 +261,33 @@ onMounted(loadSettings);
             真实账号登录还需在服务端开启
             <code>ENABLE_TELEGRAM_ACCOUNT_NETWORK</code>。
           </p>
-        </Card>
+          <SettingsSave
+            v-if="loaded"
+            label="保存 Telegram API 设置"
+            :dirty="Object.keys(telegramChanges).length > 0"
+            :status="status.telegram"
+          />
+        </Form>
+      </Card>
 
-        <Card :loading="loading" class="settings-section">
-          <template #title>
-            <div class="settings-section-heading">
-              <span class="settings-section-icon">
-                <Settings2 :size="19" aria-hidden="true" />
-              </span>
-              <div>
-                <h2>TRON 监控</h2>
-                <p>轮询、资源阈值与数据来源</p>
-              </div>
+      <Card :loading="loading" class="settings-section">
+        <template #title>
+          <div class="settings-section-heading">
+            <span class="settings-section-icon">
+              <Settings2 :size="19" aria-hidden="true" />
+            </span>
+            <div>
+              <h2>TRON 监控</h2>
+              <p>轮询、资源阈值与数据来源</p>
             </div>
-          </template>
+          </div>
+        </template>
+        <Form
+          :disabled="!loaded || loading || status.tron === 'saving'"
+          :model="form"
+          layout="vertical"
+          @finish="saveSettings('tron')"
+        >
           <div class="settings-monitor-controls">
             <FormItem
               class="settings-monitor-toggle"
@@ -262,7 +302,9 @@ onMounted(loadSettings);
             <FormItem label="地址轮询间隔（秒）" name="tron_poll_interval">
               <InputNumber
                 v-model:value="form.tron_poll_interval"
-                :disabled="!form.tron_monitor_enabled"
+                :disabled="
+                  !form.tron_monitor_enabled || status.tron === 'saving'
+                "
                 :min="5"
                 :max="3600"
                 :step="5"
@@ -277,7 +319,9 @@ onMounted(loadSettings);
             >
               <Input
                 v-model:value="form.tron_default_energy_threshold"
-                :disabled="!supportsThresholds || loading || saving"
+                :disabled="
+                  !supportsThresholds || loading || status.tron === 'saving'
+                "
                 inputmode="numeric"
               />
             </FormItem>
@@ -288,11 +332,16 @@ onMounted(loadSettings);
             >
               <Input
                 v-model:value="form.tron_default_bandwidth_threshold"
-                :disabled="!supportsThresholds || loading || saving"
+                :disabled="
+                  !supportsThresholds || loading || status.tron === 'saving'
+                "
                 inputmode="numeric"
               />
             </FormItem>
-            <p v-if="loaded && !supportsThresholds" class="settings-threshold-help">
+            <p
+              v-if="loaded && !supportsThresholds"
+              class="settings-threshold-help"
+            >
               当前后端尚不支持默认资源阈值。请完成数据库迁移并重启新版后端，再刷新页面。
             </p>
             <p v-else class="settings-threshold-help">
@@ -311,22 +360,6 @@ onMounted(loadSettings);
             <Input
               v-model:value="form.tron_api_url"
               placeholder="https://api.trongrid.io"
-            />
-          </FormItem>
-          <FormItem
-            label="API Key 环境变量"
-            name="tron_api_key_env_var"
-            :rules="[
-              { required: true, message: '请输入 API Key 环境变量名' },
-              {
-                pattern: /^[A-Z][A-Z0-9_]{2,63}$/,
-                message: '请输入大写环境变量名，例如 TRONGRID_API_KEY',
-              },
-            ]"
-          >
-            <Input
-              v-model:value="form.tron_api_key_env_var"
-              placeholder="TRONGRID_API_KEY"
             />
           </FormItem>
           <div v-if="loaded" class="settings-key-previews">
@@ -358,43 +391,15 @@ onMounted(loadSettings);
               spellcheck="false"
             />
           </FormItem>
-        </Card>
-      </div>
-      <div v-if="loaded" class="settings-actions">
-        <Alert
-          v-if="saveStatus === 'thresholdMismatch'"
-          class="settings-save-error"
-          message="后端未确认新的资源阈值，请刷新后核对。"
-          show-icon
-          type="warning"
-        />
-        <Alert
-          v-else-if="saveStatus === 'error'"
-          class="settings-save-error"
-          message="设置保存失败。修改仍在表单中，请重试。"
-          show-icon
-          type="error"
-        />
-        <p
-          v-else-if="saveStatus === 'saved' && !hasChanges"
-          class="settings-save-success"
-          role="status"
-        >
-          设置已保存
-        </p>
-        <Space v-if="!loadError" class="settings-action-buttons" wrap>
-          <Button :disabled="saving" @click="loadSettings">重新加载</Button>
-          <Button
-            html-type="submit"
-            type="primary"
-            :disabled="!hasChanges"
-            :loading="saving"
-          >
-            保存设置
-          </Button>
-        </Space>
-      </div>
-    </Form>
+          <SettingsSave
+            v-if="loaded"
+            label="保存 TRON 监控设置"
+            :dirty="Object.keys(tronChanges).length > 0"
+            :status="status.tron"
+          />
+        </Form>
+      </Card>
+    </div>
     <RuntimeConnections />
   </ManagementPage>
 </template>
@@ -402,7 +407,7 @@ onMounted(loadSettings);
 <style scoped>
 .settings-sections {
   display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: clamp(0.75rem, 2vw, 1.4rem);
   align-items: start;
 }
@@ -503,37 +508,6 @@ onMounted(loadSettings);
 
 .settings-interval {
   width: 100%;
-}
-
-.settings-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  align-items: center;
-  padding: 0.8rem 1rem;
-  margin-block-start: 1.25rem;
-  background: var(--bot-surface, var(--management-surface));
-  border: 1px solid var(--bot-border, var(--management-divider));
-  border-radius: 0.5rem;
-}
-
-.settings-save-error {
-  min-width: 0;
-}
-
-.settings-save-success {
-  margin: 0;
-  color: var(--bot-accent, var(--management-focus));
-}
-
-.settings-action-buttons {
-  margin-inline-start: auto;
-}
-
-@container (max-width: 48rem) {
-  .settings-sections {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 @container (max-width: 22rem) {

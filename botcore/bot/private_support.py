@@ -11,6 +11,7 @@ from uuid import UUID
 from django.db.models import F, QuerySet
 from django.utils import timezone
 
+from botcore.bot.bark_menu import BARK_HELP, contains_bark_input
 from botcore.bot.id_query import SELECTION_FIELDS, is_id_share, shared_id_reply
 from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.recharge_input import recharge_input_reply
@@ -22,6 +23,7 @@ from botcore.models import (
     SupportReplyDraft,
     SupportReplyLink,
     TelegramBot,
+    TelegramBotButton,
     TelegramUser,
     TronSubscriptionDraft,
 )
@@ -268,6 +270,10 @@ def private_message_replies(
         for value in (message.message.get("text"), message.message.get("caption"))
     ):
         return _reply(chat_id, "请本人在私聊中直接发送 /notify 设置通知，勿转发绑定信息。")
+    if message.command == "/bark":
+        return None
+    if contains_bark_input(message.message):
+        return _reply(chat_id, BARK_HELP)
     shared = is_id_share(message.message)
     if receipt_id is None or user is None or not is_valid_update_id(telegram_bot_id):
         if shared:
@@ -314,6 +320,8 @@ def private_message_replies(
         if drafts.filter(expires_at__gt=timezone.now()).exists():
             return _reply(chat_id, "请直接输入充值金额，或发送 /cancel 取消输入。")
         return [shared_id_reply(bot, chat_id, message.message)]
+    if raw_text == TelegramBotButton.BACK_TEXT and bot.users.filter(user=user, keyboard_parent_id__isnull=False).exists():
+        return keyboard_button_replies(message, bot, telegram_bot_id)
     replies = subscription_message_replies(message, bot, telegram_bot_id, user)
     if replies is None and support.content_type == "text":
         replies = keyboard_button_replies(message, bot, telegram_bot_id)

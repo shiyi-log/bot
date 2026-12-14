@@ -5,7 +5,7 @@ import os
 import smtplib
 import ssl
 import traceback
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
 
@@ -51,10 +51,12 @@ class PrivateNoticeProviderTests(SimpleTestCase):
 
     def test_network_requires_explicit_opt_in(self):
         os.environ.pop("ENABLE_PRIVATE_NOTICE_NETWORK")
-        for channel in ("bark", "pushplus", "email", "webhook"):
-            self.assert_error(channel, TOKEN, "disabled")
-        os.environ.update(ENABLE_PRIVATE_NOTICE_NETWORK="1", ENABLE_BARK_NETWORK="0")
-        self.assert_error("bark", TOKEN, "disabled")
+        with patch.object(providers, "bark") as bark:
+            for channel in ("bark", "pushplus", "email", "webhook"):
+                self.assert_error(channel, TOKEN, "disabled")
+            os.environ.update(ENABLE_PRIVATE_NOTICE_NETWORK="1", ENABLE_BARK_NETWORK="0")
+            self.assert_error("bark", TOKEN, "disabled")
+            bark.send_bark.assert_not_called()
         self.https.assert_not_called()
         self.ssl_smtp.assert_not_called()
 
@@ -63,8 +65,6 @@ class PrivateNoticeProviderTests(SimpleTestCase):
             ("unknown", TOKEN), ("pushplus", "bad"), ("pushplus", URL), ("email", EMAIL),
             ("webhook", URL), ("webhook", "not_registered_here"),
             ("webhook", "fernet:" + TOKEN), ("pushplus", "fernet:" + TOKEN),
-            ("bark", "fernet:" + TOKEN), ("bark", f"https://api.day.app/{TOKEN}"),
-            ("bark", "short"), ("bark", "a" * 129), ("bark", TOKEN + "/extra"),
         ):
             with self.subTest(channel=channel, value=value):
                 with self.assertRaises(ValueError) as error:
@@ -167,35 +167,20 @@ class PrivateNoticeProviderTests(SimpleTestCase):
         self.smtp.login.side_effect = TimeoutError(TOKEN)
         self.assert_error("email", bound, "network_error", retry=True)
 
-    def test_bark_posts_device_key_only_in_json_to_official_host(self):
-        self.response.read.return_value = b'{"code":200,"message":"success"}'
-        key = normalize_target("bark", f" {TOKEN} ")
-        send_notice(channel="bark", target=key, **NOTICE)
-        self.https.assert_called_once_with("api.day.app", 443, timeout=5)
-        request = self.client.request.call_args
-        self.assertEqual(request.args, ("POST", "/push"))
-        self.assertEqual(request.kwargs["headers"], {"Content-Type": "application/json"})
-        self.assertEqual(json.loads(request.kwargs["body"]), {
-            "device_key": TOKEN, "title": NOTICE["title"], "body": NOTICE["body"], "group": "Telegram 私聊",
-        })
-        self.client.close.assert_called_once()
-
-    def test_bark_requires_http_and_business_200(self):
-        for status, code, retry in (
-            (204, "rejected", False), (307, "rejected", False), (400, "rejected", False),
-            (429, "rate_limited", True), (503, "unavailable", True),
-        ):
-            self.client.reset_mock()
-            self.response.status = status
-            self.assert_error("bark", TOKEN, code, retry=retry)
-            self.response.read.assert_not_called()
-            self.response.status = 200
-            self.response.read.return_value = json.dumps({"code": status, "message": TOKEN}).encode()
-            self.assert_error("bark", TOKEN, code, retry=retry)
-        for raw in (b"[]", b"{}", b'{"code":"200"}', b'{"code":200.0}', b"x" * 8193):
-            self.response.read.return_value = raw
-            self.assert_error("bark", TOKEN, "invalid_response", retry=True)
-            self.response.read.assert_called_with(8193)
-        self.response.read.side_effect = TimeoutError(TOKEN)
-        self.assert_error("bark", TOKEN, "network_error", retry=True)
+    def test_bark_delegates_to_available_adapter_only(self):
+        with patch.object(providers, "bark", None):
+            with self.assertRaises(ValueError):
+                normalize_target("bark", TOKEN)
+            self.assert_error("bark", TOKEN, "not_configured")
+            self.assertEqual(normalize_target("pushplus", TOKEN), TOKEN)
+        adapter = Mock(BarkError=DeliveryError)
+        adapter.parse_device_key.return_value = TOKEN
+        with patch.object(providers, "bark", adapter):
+            key = normalize_target("bark", f"https://api.day.app/{TOKEN}")
+            send_notice(channel="bark", target=key, **NOTICE)
+            adapter.send_bark.assert_called_once_with(
+                device_key=TOKEN, title=NOTICE["title"], body=NOTICE["body"], group="Telegram 私聊",
+            )
+            adapter.send_bark.side_effect = DeliveryError("network_error", retryable=True)
+            self.assert_error("bark", key, "network_error", retry=True)
         self.assertEqual(DeliveryError(TOKEN, retryable=False).code, "unknown_error")

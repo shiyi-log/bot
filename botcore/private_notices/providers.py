@@ -14,6 +14,12 @@ from urllib.parse import urlsplit
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator, validate_email
 
+try:
+    from botcore.services import bark
+except ImportError:
+    bark = None
+
+
 ERROR_CODES = frozenset({
     "disabled", "invalid_target", "unavailable", "network_error", "invalid_response",
     "rate_limited", "rejected", "not_configured", "unknown_error",
@@ -69,22 +75,13 @@ def normalize_target(channel: str, value: str) -> str:
     if channel == "pushplus" and re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value):
         return value
     if channel == "bark":
-        if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", value):
-            raise ValueError("请输入 Bark 设备密钥，不要发送完整链接。")
-        return value
+        if bark is None:
+            raise ValueError("当前版本未安装 Bark 推送服务。")
+        return bark.parse_device_key(value)
     raise ValueError("通知渠道或令牌格式无效。")
 
 
-def _check_status(code: int, *, allow_2xx: bool = False) -> None:
-    if code == 429:
-        raise DeliveryError("rate_limited", retryable=True)
-    if code in (408, 425) or 500 <= code < 600:
-        raise DeliveryError("unavailable", retryable=True)
-    if code != 200 and not (allow_2xx and 200 <= code < 300):
-        raise DeliveryError("rejected", retryable=False)
-
-
-def _check_acceptance(channel: str, raw: bytes) -> None:
+def _pushplus_result(raw: bytes) -> None:
     try:
         if len(raw) > _MAX_RESPONSE:
             raise ValueError
@@ -92,9 +89,6 @@ def _check_acceptance(channel: str, raw: bytes) -> None:
         code = payload["code"]
         if type(code) is not int:
             raise ValueError
-        if channel == "bark":
-            _check_status(code)
-            return
         if code == 200:
             if not isinstance(payload.get("data"), str) or not payload["data"].strip():
                 raise ValueError
@@ -107,7 +101,7 @@ def _check_acceptance(channel: str, raw: bytes) -> None:
     raise DeliveryError("rejected", retryable=False)
 
 
-def _post(channel: str, url: str, payload: dict[str, str]) -> None:
+def _post(url: str, payload: dict[str, str], *, pushplus: bool = False) -> None:
     # 单次直连，不跟随重定向。Webhook 地址仅来自服务端配置。
     parsed = urlsplit(url)
     path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
@@ -117,9 +111,15 @@ def _post(channel: str, url: str, payload: dict[str, str]) -> None:
             headers={"Content-Type": "application/json"},
         )
         with client.getresponse() as response:
-            _check_status(response.status, allow_2xx=channel != "bark")
-            if channel != "webhook":
-                _check_acceptance(channel, response.read(_MAX_RESPONSE + 1))
+            status = response.status
+            if status == 429:
+                raise DeliveryError("rate_limited", retryable=True)
+            if status in (408, 425) or 500 <= status < 600:
+                raise DeliveryError("unavailable", retryable=True)
+            if not 200 <= status < 300:
+                raise DeliveryError("rejected", retryable=False)
+            if pushplus:
+                _pushplus_result(response.read(_MAX_RESPONSE + 1))
 
 
 def _send_email(address: str, title: str, body: str) -> None:
@@ -166,19 +166,21 @@ def send_notice(*, channel: str, target: str, title: str, body: str, event_id: s
             if expected != target:
                 raise DeliveryError("invalid_target", retryable=False)
             if channel == "webhook":
-                _post(channel, address, {"event_id": event_id, "title": title, "body": body})
+                _post(address, {"event_id": event_id, "title": title, "body": body})
             else:
                 _send_email(address, title, body)
-        elif normalize_target(channel, target) != target:
-            raise DeliveryError("invalid_target", retryable=False)
         elif channel == "bark":
-            _post(channel, "https://api.day.app/push", {
-                "device_key": target, "title": title, "body": body, "group": "Telegram 私聊",
-            })
-        elif channel == "pushplus":
-            _post(channel, "https://www.pushplus.plus/send", {
+            if bark is None:
+                raise DeliveryError("not_configured", retryable=False)
+            try:
+                bark.send_bark(device_key=target, title=title, body=body, group="Telegram 私聊")
+            except bark.BarkError as exc:
+                code = "invalid_target" if exc.code == "invalid_key" else exc.code
+                raise DeliveryError(code, retryable=exc.retryable) from None
+        elif channel == "pushplus" and normalize_target(channel, target) == target:
+            _post("https://www.pushplus.plus/send", {
                 "token": target, "title": title, "content": body, "template": "txt", "channel": "wechat",
-            })
+            }, pushplus=True)
         else:
             raise DeliveryError("invalid_target", retryable=False)
     except ValueError:

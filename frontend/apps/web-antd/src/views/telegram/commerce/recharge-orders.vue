@@ -1,16 +1,18 @@
 <script lang="ts" setup>
 import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
+import type { CommerceDates } from '#/api/commerce';
 import type {
   CommerceRecharge,
   RechargeCurrency,
+  RechargeMode,
+  RechargeNoticeFilter,
   RechargeStatus,
 } from '#/api/commerce-recharges';
 
-import { onMounted, shallowRef } from 'vue';
+import { computed, onDeactivated, onMounted, shallowRef } from 'vue';
 
 import { Alert, Button, Card, Select, Table, Tag } from 'ant-design-vue';
-import dayjs from 'dayjs';
 
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import { getRechargesApi } from '#/api/commerce-recharges';
@@ -18,6 +20,9 @@ import { getRechargesApi } from '#/api/commerce-recharges';
 import { useBotListAutoRefresh } from '../bots/use-bot-list-auto-refresh';
 import ListSearchToolbar from '../components/list-search-toolbar.vue';
 import { useLatestList } from '../use-latest-list';
+import CommerceDateFilter from './commerce-date-filter.vue';
+import { formatCommerceTime } from './commerce-display';
+import CommerceSummary from './commerce-summary.vue';
 import RechargeDetail from './recharge-detail.vue';
 import { noticeLabel } from './recharge-display';
 
@@ -26,6 +31,33 @@ const keyword = shallowRef('');
 const appliedKeyword = shallowRef('');
 const status = shallowRef<RechargeStatus>();
 const currency = shallowRef<RechargeCurrency>();
+const mode = shallowRef<RechargeMode>();
+const notice = shallowRef<RechargeNoticeFilter>();
+const dates = shallowRef<CommerceDates>({});
+const statuses = [
+  { label: '待处理', value: 'pending' },
+  { label: '已入账', value: 'credited' },
+  { label: '已过期', value: 'expired' },
+  { label: '已拒绝', value: 'rejected' },
+] satisfies { label: string; value: RechargeStatus }[];
+const noticeOptions = [
+  { label: '无通知', value: 'none' },
+  { label: '待发送', value: 'pending' },
+  { label: '发送中', value: 'sending' },
+  { label: '等待重试', value: 'retrying' },
+  { label: '已发送', value: 'sent' },
+] satisfies { label: string; value: RechargeNoticeFilter }[];
+const filtered = computed(() =>
+  Boolean(
+    currency.value ||
+    status.value ||
+    appliedKeyword.value ||
+    mode.value ||
+    notice.value ||
+    dates.value.created_from ||
+    dates.value.created_to,
+  ),
+);
 const target = shallowRef<CommerceRecharge>();
 
 const {
@@ -37,20 +69,34 @@ const {
   loading,
   pagination,
   refresh,
+  summary,
 } = useLatestList(
   async (params, signal) => {
-    const result = await getRechargesApi(
-      {
-        ...params,
-        bot: props.bot,
-        currency: currency.value,
-        search: appliedKeyword.value || undefined,
-        status: status.value,
-      },
-      signal,
-    );
+    const query = {
+      ...params,
+      ...dates.value,
+      bot: props.bot,
+      currency: currency.value,
+      mode: mode.value,
+      notification_status: notice.value,
+      search: appliedKeyword.value || undefined,
+      status: status.value,
+    };
+    const result = await getRechargesApi(query, signal);
     if (result.results.some((row) => row.bot !== props.bot)) {
       throw new Error('充值单与所选机器人不一致');
+    }
+    if (
+      !result.summary &&
+      (query.mode ||
+        query.notification_status ||
+        query.created_from ||
+        query.created_to)
+    ) {
+      throw new BotApiError(
+        undefined,
+        '当前服务不支持充值方式、通知和日期筛选，请重置后查询。',
+      );
     }
     return result;
   },
@@ -81,6 +127,9 @@ function reset() {
   keyword.value = '';
   status.value = undefined;
   currency.value = undefined;
+  mode.value = undefined;
+  notice.value = undefined;
+  dates.value = {};
   return search();
 }
 
@@ -95,6 +144,9 @@ function showDetail(id: string) {
 }
 
 onMounted(load);
+onDeactivated(() => {
+  target.value = undefined;
+});
 useBotListAutoRefresh(refresh, cancelRefresh);
 </script>
 
@@ -118,12 +170,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
             allow-clear
             aria-label="订单状态"
             class="w-32"
-            :options="[
-              { label: '待处理', value: 'pending' },
-              { label: '已入账', value: 'credited' },
-              { label: '已过期', value: 'expired' },
-              { label: '已拒绝', value: 'rejected' },
-            ]"
+            :options="statuses"
             placeholder="全部状态"
             @change="search"
           />
@@ -137,7 +184,40 @@ useBotListAutoRefresh(refresh, cancelRefresh);
           @search="search"
         />
       </div>
+      <div class="management-toolbar mt-3">
+        <div class="management-toolbar-actions">
+          <Select
+            v-model:value="mode"
+            allow-clear
+            aria-label="充值方式"
+            class="w-28"
+            :options="[
+              { label: '自动入账', value: 'automatic' },
+              { label: '历史申请', value: 'legacy' },
+            ]"
+            placeholder="充值方式"
+            @change="search"
+          />
+          <Select
+            v-model:value="notice"
+            allow-clear
+            aria-label="到账通知"
+            class="w-32"
+            :options="noticeOptions"
+            placeholder="到账通知"
+            @change="search"
+          />
+        </div>
+        <CommerceDateFilter v-model="dates" @change="search" />
+      </div>
     </template>
+    <CommerceSummary
+      v-if="summary"
+      amount-label="已入账合计"
+      :statuses="statuses"
+      :summary="summary"
+      :total="pagination.total"
+    />
     <Alert
       v-if="failure"
       :message="botApiErrorMessage(failure.cause, '充值订单加载失败，请重试。')"
@@ -154,10 +234,9 @@ useBotListAutoRefresh(refresh, cancelRefresh);
       :data-source="items"
       :loading="loading"
       :locale="{
-        emptyText:
-          currency || status || appliedKeyword
-            ? '未找到符合条件的充值订单'
-            : '当前机器人暂无充值订单',
+        emptyText: filtered
+          ? '未找到符合条件的充值订单'
+          : '当前机器人暂无充值订单',
       }"
       :pagination="{
         current: pagination.page,
@@ -210,9 +289,9 @@ useBotListAutoRefresh(refresh, cancelRefresh);
           {{ noticeLabel(record.notification) }}
         </template>
         <template v-else-if="column.key === 'created_at'">
-          {{ dayjs(record.created_at).format('YYYY-MM-DD') }}
+          {{ formatCommerceTime(record.created_at, 'YYYY-MM-DD') }}
           <div class="text-muted-foreground text-xs">
-            {{ dayjs(record.created_at).format('HH:mm:ss') }}
+            {{ formatCommerceTime(record.created_at, 'HH:mm:ss') }}
           </div>
         </template>
         <template v-else-if="column.key === 'action'">

@@ -1,9 +1,19 @@
 import re
+from collections import defaultdict, deque
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils.text import slugify
 
 from botcore.models import TelegramBot, TelegramBotButton
+from botcore.tron.persistence import reserve_sqlite_write
+
+
+def lock_button_bots(*bot_ids: int) -> set[int]:
+    """同一机器人下的层级变动串行执行，移交时按主键顺序锁定双方。"""
+    bots = TelegramBot.objects.filter(pk__in=bot_ids).order_by("pk")
+    reserve_sqlite_write(bots, "updated_at")
+    return set(bots.select_for_update().values_list("pk", flat=True))
 
 
 def clone_bot(
@@ -28,9 +38,23 @@ def clone_bot(
             clone_enabled=source.clone_enabled,
             cloned_from=source,
         )
-        TelegramBotButton.objects.bulk_create([
-            TelegramBotButton(
-                bot=clone,
+        _clone_buttons(source, clone)
+    return clone
+
+
+def _clone_buttons(source: TelegramBot, clone: TelegramBot) -> None:
+    """按父子关系复制同一次查询的结果，允许父按钮建得比子按钮晚。"""
+    children = defaultdict(list)
+    for button in source.buttons.all():
+        children[button.parent_id].append(button)
+
+    pending = deque([(None, None)])
+    leaves = []
+    while pending:
+        source_id, clone_id = pending.popleft()
+        for button in children.pop(source_id, []):
+            copied = TelegramBotButton(
+                bot=clone, parent_id=clone_id,
                 text=button.text,
                 callback_text=button.callback_text,
                 submenu=button.submenu,
@@ -41,9 +65,15 @@ def clone_bot(
                 position=button.position,
                 enabled=button.enabled,
             )
-            for button in source.buttons.all()
-        ])
-    return clone
+            if button.pk in children:
+                # MySQL 批量创建不返回主键。仅需为有子项的按钮单独取回新主键。
+                copied.save(force_insert=True)
+                pending.append((button.pk, copied.pk))
+            else:
+                leaves.append(copied)
+    if children:
+        raise ValidationError({"parent": "原机器人的按钮层级不完整，请修复后再克隆。"})
+    TelegramBotButton.objects.bulk_create(leaves)
 
 
 def _next_clone_env_var(source: TelegramBot) -> str:

@@ -10,8 +10,8 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
-from botcore.models import TronAddress, TronAlert, TronSubscription
-from botcore.tron.notification_events import build_resource_notifications, queue_notifications
+from botcore.models import TronAddress, TronAlert
+from botcore.tron.notification_events import build_resource_notifications, notification_subscriptions, queue_notifications
 from botcore.tron.persistence import reserve_sqlite_write
 from botcore.tron.providers import TronProvider, TronRateLimited, TronSnapshot
 from botcore.tron.redis_store import TronRedisStore, get_tron_store
@@ -127,7 +127,7 @@ def _record_resources(
     resources = snapshot.resource_state
     subscriptions = []
     if current.enabled:
-        subscriptions = list(TronSubscription.objects.filter(
+        subscriptions = list(notification_subscriptions().filter(
             address=current, resource_started_at__isnull=False,
         ).only("resource_started_at", "energy_threshold", "bandwidth_threshold"))
 

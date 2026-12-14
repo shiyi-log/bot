@@ -98,6 +98,7 @@ class Reply(TypedDict):
     price_request: NotRequired[dict[str, str]]
     edit_message_id: NotRequired[int]
     recharge_order_number: NotRequired[str]
+    keyboard_parent_id: NotRequired[int]
 
 
 def _persist_user(
@@ -298,6 +299,17 @@ def _record_button_callback(
     return receipt
 
 
+def _send_reply(transport: TelegramTransport, reply: Reply) -> None:
+    """菜单位置仅用于确认回执，不能作为 Bot API 的参数发送。"""
+    outgoing = reply.copy()
+    outgoing.pop("keyboard_parent_id", None)
+    if "edit_message_id" in outgoing:
+        message_id = outgoing.pop("edit_message_id")
+        transport.edit_message_text(message_id=message_id, **outgoing)
+    else:
+        transport.send_message(**outgoing)
+
+
 def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTransport) -> int:
     if not receipt.pending_replies:
         return 0
@@ -326,11 +338,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
             reply = refresh_recharge_reply(reply, receipt.bot_id, receipt.telegram_bot_id)
             rejected_status = None
             try:
-                if "edit_message_id" in reply:
-                    message_id = reply.pop("edit_message_id")
-                    transport.edit_message_text(message_id=message_id, **reply)
-                else:
-                    transport.send_message(**reply)
+                _send_reply(transport, reply)
             except TelegramReplyRejected as exc:
                 rejected_status = exc.status_code
             else:
@@ -342,7 +350,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
                 ):
                     raise TelegramReplyInProgress("Reply lease expired before the outcome could be recorded")
                 if rejected_status is None:
-                    confirm_sent_keyboard(receipt, reply)
+                    confirm_sent_keyboard(receipt.bot_id, receipt.telegram_bot_id, reply)
             if rejected_status is not None:
                 logger.error(
                     "bot.reply_rejected bot_id=%d http_status=%d Telegram 拒绝了这条回复。",
@@ -403,7 +411,10 @@ def handle_update(
         for reply in replies:
             if "price_request" in reply:
                 reply = resolve_price_reply(reply)
-            transport.send_message(**refresh_recharge_reply(reply, bot.pk, _public_bot_id(transport)))
+            telegram_bot_id = _public_bot_id(transport)
+            reply = refresh_recharge_reply(reply, bot.pk, telegram_bot_id)
+            _send_reply(transport, reply)
+            confirm_sent_keyboard(bot.pk, telegram_bot_id, reply)
         return replace(result, replies_sent=len(replies))
     if not is_valid_update_id(update_id):
         raise ValueError("Invalid Telegram update identifier")

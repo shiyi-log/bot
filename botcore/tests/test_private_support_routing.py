@@ -192,6 +192,20 @@ class PrivateSupportRoutingTests(TestCase):
         self.process(self.message("需要帮助"))
         self.assertEqual(PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.FORWARD).count(), 3)
 
+    def test_bark_input_never_uses_an_admin_quote_or_consumes_a_reply_draft(self):
+        self.process(self.message("/start", user_id=self.ADMIN))
+        link = self.support_link()
+        self.process(self.callback(f"support:reply:{link.forward_task.reference.hex}"))
+        self.process(self.message(
+            "https://api.day.app/synthetic-test-key", user_id=self.ADMIN,
+            reply_to_message={"message_id": link.admin_message_id},
+        ))
+        self.process(self.message("/bark", user_id=self.ADMIN))
+        self.assertTrue(SupportReplyDraft.objects.exists())
+        self.assertFalse(PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.REPLY).exists())
+        self.process(self.message("已处理", user_id=self.ADMIN))
+        self.assertEqual(PrivateSupportTask.objects.get(kind=PrivateSupportTask.Kind.REPLY).chat_id, self.USER)
+
     def test_native_selection_keeps_admin_reply_draft_for_the_next_message(self):
         self.process(self.message("/start", user_id=self.ADMIN))
         link = self.support_link()

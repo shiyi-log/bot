@@ -16,10 +16,7 @@ const request = vi.hoisted(() => vi.fn());
 const can = vi.hoisted(() => vi.fn());
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
-  useAuthStore: () => ({
-    can,
-    session: { local_access: !can('commerce.recharges') },
-  }),
+  useAuthStore: () => ({ can }),
 }));
 
 const path = '/admin/commerce/recharges';
@@ -52,6 +49,7 @@ async function mountPage(query = '') {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   unmount?.();
   unmount = undefined;
   document.body.replaceChildren();
@@ -129,13 +127,13 @@ beforeEach(() => {
   can.mockImplementation((code: string) => code === 'commerce.recharges');
 });
 
-it('调试身份引导登录，不加载订单和收款配置', async () => {
+it('无权查看时只提示权限不足，不加载数据或提供登录表单', async () => {
   can.mockReturnValue(false);
   await mountPage('?bot=101');
-  expect(body()).toContain('登录后查看充值记录');
-  expect(document.querySelector('a')?.getAttribute('href')).toBe(
-    `/admin/login/?next=${encodeURIComponent(path + '?bot=101')}`,
-  );
+  expect(body()).toContain('无权查看充值记录');
+  expect(document.querySelector('input[name="username"]')).toBeNull();
+  expect(document.querySelector('input[type="password"]')).toBeNull();
+  expect(document.querySelector('a[href^="/admin/login/"]')).toBeNull();
   expect(request).not.toHaveBeenCalled();
 });
 
@@ -356,7 +354,11 @@ it('停用地址遇到未知响应时先重新读取，不允许重复写入旧�
   ).toHaveLength(1);
 });
 
-it('仅旧版待审核申请保留原后台入口，过期自动单提示停止付款', async () => {
+it('仅历史待审核申请显示页内审核入口，过期自动单提示停止付款', async () => {
+  can.mockImplementation(
+    (code: string) =>
+      code === 'commerce.recharges' || code === 'commerce.review',
+  );
   const old = {
     ...pending,
     currency: '',
@@ -376,18 +378,63 @@ it('仅旧版待审核申请保留原后台入口，过期自动单提示停止�
     .mockResolvedValueOnce({ data: expired });
   await mountPage();
   await click('详情');
-  const legacyLink = 'a[href^="/admin/botcore/shoprechargerequest/"]';
-  await vi.waitFor(() =>
-    expect(document.querySelector(legacyLink)?.getAttribute('href')).toBe(
-      `/admin/botcore/shoprechargerequest/?q=${old.order_number}`,
-    ),
-  );
+  await vi.waitFor(() => expect(button('审核到账申请')).toBeDefined());
   await click('关闭');
   await click('刷新');
   await vi.waitFor(() => expect(table()).toContain('已过期'));
   await click('详情');
   await vi.waitFor(() => expect(body()).toContain('请勿继续付款'));
-  expect(document.querySelector(legacyLink)).toBeNull();
+  expect(button('审核到账申请')).toBeUndefined();
+});
+
+it('按方式、通知和下单日期筛选充值，汇总含所有页且不损失金额精度', async () => {
+  vi.setSystemTime(new Date('2026-12-13T17:05:00Z'));
+  const data = {
+    ...page([credited]).data,
+    count: 123,
+    summary: {
+      amounts: { TRX: '10.000001', USDT: '9007199254740995.123456' },
+      status_counts: { credited: 123, expired: 0, pending: 0, rejected: 0 },
+    },
+  };
+  request.mockResolvedValueOnce(page([bot])).mockResolvedValue({ data });
+  await mountPage('?bot=101');
+  await vi.waitFor(() => expect(table()).toContain(credited.order_number));
+  await choose('充值方式', '自动入账');
+  await choose('到账通知', '等待重试');
+  await click('今天');
+  expect(request.mock.lastCall?.[0].params).toEqual({
+    bot: 101,
+    created_from: '2026-12-14',
+    created_to: '2026-12-14',
+    mode: 'automatic',
+    notification_status: 'retrying',
+    page: 1,
+    page_size: 20,
+  });
+  const totals = () =>
+    document.querySelector('[aria-label="筛选结果汇总"]')?.textContent;
+  await vi.waitFor(() => expect(totals()).toContain('123 笔'));
+  expect(totals()).toMatch(/已入账\s*123/);
+  expect(totals()).toContain(data.summary.amounts.USDT);
+  expect(totals()).toContain(data.summary.amounts.TRX);
+  await click('重置');
+  expect(request.mock.lastCall?.[0].params).toEqual({
+    bot: 101,
+    page: 1,
+    page_size: 20,
+  });
+});
+
+it('旧接口不支持新筛选时提示重置，避免展示未筛选记录', async () => {
+  request.mockResolvedValueOnce(page([bot])).mockResolvedValue(page([pending]));
+  await mountPage('?bot=101');
+  await vi.waitFor(() => expect(table()).toContain(pending.order_number));
+  await choose('充值方式', '历史申请');
+  await vi.waitFor(() => expect(body()).toContain('请重置后查询'));
+  expect(body()).not.toContain(pending.order_number);
+  await click('重置');
+  await vi.waitFor(() => expect(table()).toContain(pending.order_number));
 });
 
 it('同名机器人切换时，旧身份的收款配置不得出现在新机器人表单', async () => {

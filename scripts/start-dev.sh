@@ -220,6 +220,12 @@ if ((WITH_TRON_NOTIFICATIONS)); then
   debug_log launcher.child_started 'TRON 通知投递进程已创建。' 'service=TRON通知' "pid=$!"
 fi
 
+# 由 Django 加载本地环境文件并判断 Bark 开关，未启用时命令正常退出。
+"${PYTHON[@]}" -u manage.py deliver_bark_notifications --local-launcher --verbosity "${verbosity}" &
+pids+=("$!")
+services+=(Bark)
+debug_log launcher.child_started 'Bark 通知进程已创建。' 'service=Bark' "pid=$!"
+
 runtime_log INFO launcher.waiting '按 Ctrl+C 停止本次启动的服务。'
 
 # macOS 的 Bash 3.2 没有 wait -n，轮询子进程以发现退出。
@@ -257,6 +263,13 @@ while true; do
       fi
       if [[ "${services[i]}" == TRON通知 ]]; then
         runtime_log WARNING launcher.tron_delivery_exited 'TRON 通知投递进程已退出。' "exit_code=${status}" >&2
+        unset 'pids[i]'
+        continue
+      fi
+      if [[ "${services[i]}" == Bark ]]; then
+        if ((status)); then
+          runtime_log WARNING launcher.bark_exited 'Bark 通知进程异常退出。' "exit_code=${status}" >&2
+        fi
         unset 'pids[i]'
         continue
       fi

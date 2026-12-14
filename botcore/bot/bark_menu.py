@@ -1,0 +1,128 @@
+"""在机器人私聊中管理用户自己的 Bark 绑定。"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from django.utils.crypto import constant_time_compare, salted_hmac
+
+from botcore.bot.transport import is_valid_update_id
+from botcore.models import TelegramBot
+from botcore.services.bark_bindings import perform_bark_action
+
+if TYPE_CHECKING:
+    from botcore.bot.updates import MessageUpdate, Reply
+
+
+BARK_HELP = "私聊发送 /bark 设备密钥\n也可在 /bark 和空格后粘贴 Bark 官方推送链接。请勿单独发送密钥。"
+BARK_PRIVATE = "请在机器人私聊中设置 Bark，勿在群里发送设备密钥。"
+_BARK_CALLBACK = re.compile(
+    r"bark:(status|test|pause|resume|private_on|private_off|ask|unbind):([a-f0-9]{32}):([a-f0-9]{14})",
+)
+_BARK_INPUT = re.compile(r"api\.day\.app|(?:^|\s)/bark", re.IGNORECASE)
+
+
+def contains_bark_input(message: dict[str, Any]) -> bool:
+    """避免误粘贴、转发和隐藏链接进入客服复制、回复草稿或地址备注。"""
+    values = [message.get("text"), message.get("caption")]
+    for key in ("entities", "caption_entities"):
+        entities = message.get(key)
+        if isinstance(entities, list):
+            values.extend(item.get("url") for item in entities if isinstance(item, dict))
+    return any(isinstance(value, str) and _BARK_INPUT.search(value) for value in values)
+
+
+@dataclass(frozen=True)
+class BarkCallback:
+    action: str
+    version: str
+    signature: str
+
+
+def parse_bark_callback(data: str) -> BarkCallback | None:
+    match = _BARK_CALLBACK.fullmatch(data)
+    return BarkCallback(*match.groups()) if match else None
+
+
+def _signature(bot_id: int, telegram_bot_id: int, user_id: int, action: str, version: str) -> str:
+    # 最长操作 private_off 刚好占满 Telegram 的 64 字节回调上限。
+    value = f"{bot_id}:{telegram_bot_id}:{user_id}:{action}:{version}"
+    return salted_hmac("botcore.bark.callback", value, algorithm="sha256").hexdigest()[:14]
+
+
+def bark_reply(
+    bot: TelegramBot, telegram_bot_id: int, user_id: int,
+    *, value: str = "", callback: BarkCallback | None = None,
+) -> Reply:
+    reply: Reply = {"chat_id": user_id, "text": "", "reply_markup": None}
+    if not is_valid_update_id(telegram_bot_id):
+        reply["text"] = "机器人身份尚未确认，请稍后重试。"
+        return reply
+    action = "bind" if value else "status"
+    version = ""
+    if callback:
+        version = callback.version
+        signature = _signature(bot.pk, telegram_bot_id, user_id, callback.action, version)
+        if not constant_time_compare(signature, callback.signature):
+            reply["text"] = "此按钮已失效，请发送 /bark 重新打开。"
+            return reply
+        action = callback.action
+
+    state = perform_bark_action(
+        bot=bot, telegram_bot_id=telegram_bot_id, telegram_user_id=user_id,
+        action="status" if action == "ask" else action, value=value, expected_version=version,
+    )
+    lines = ["🔔 Bark 通知"]
+    if state.message:
+        lines.append(state.message)
+    if not state.bound:
+        lines.extend(["设备状态：未绑定", BARK_HELP])
+    else:
+        lines.append("设备状态：已开启" if state.enabled else "设备状态：已暂停全部 Bark 通知")
+        if not state.private_enabled:
+            private_status = "已关闭"
+        elif not state.enabled:
+            private_status = "已随设备暂停"
+        elif not state.private_available:
+            private_status = "已暂停，请检查账号登录状态和通知设置"
+        else:
+            private_status = "已开启"
+        lines.append(f"私聊提醒：{private_status}")
+        lines.append("更换设备请重新发送 /bark 新设备密钥。")
+    lines.append(
+        "开启后，你在本机器人的监控提醒正文将发送至 Bark 官方服务。"
+        "私聊提醒仅提示本人已登录的 Telegram 账号收到新消息，不含消息正文。"
+    )
+    reply["text"] = "\n\n".join(lines)
+    if not state.bound:
+        return reply
+
+    def key(label: str, operation: str) -> dict[str, str]:
+        signature = _signature(bot.pk, telegram_bot_id, user_id, operation, state.version)
+        return {"text": label, "callback_data": f"bark:{operation}:{state.version}:{signature}"}
+
+    if action == "ask" and state.version == version:
+        reply["text"] = "确认解绑当前 Bark 设备？解绑后将停止 Bark 通知，Telegram 地址监控不受影响。"
+        rows = [[key("确认解绑", "unbind"), key("取消", "status")]]
+    else:
+        if state.enabled:
+            rows = [[key("测试推送", "test"), key("暂停通知", "pause")]]
+        else:
+            rows = [[key("恢复通知", "resume")]]
+        if state.private_enabled:
+            rows.append([key("关闭私聊提醒", "private_off")])
+        elif state.enabled:
+            rows.append([key("开启私聊提醒", "private_on")])
+        rows.append([key("解绑设备", "ask")])
+    reply["reply_markup"] = {"inline_keyboard": rows}
+    return reply
+
+
+def bark_command_reply(message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int) -> Reply:
+    user_id = message.private_user_id
+    if user_id is None:
+        return {"chat_id": message.chat_id, "text": BARK_PRIVATE, "reply_markup": None}
+    parts = message.text.split(maxsplit=1)
+    return bark_reply(bot, telegram_bot_id, user_id, value=parts[1] if len(parts) == 2 else "")

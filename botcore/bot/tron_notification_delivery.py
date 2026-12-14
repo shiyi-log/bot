@@ -125,7 +125,7 @@ def _subscribed(record: dict[str, Any], subscription: TronSubscription) -> bool:
     return allows(subscription.notice_rules, category, observed_at)
 
 
-def _active_parts(record: dict[str, Any], subscription: TronSubscription) -> list[dict[str, Any]]:
+def active_parts(record: dict[str, Any], subscription: TronSubscription) -> list[dict[str, Any]]:
     parts = [record]
     for part in record.get("tx_parts", ()):
         parts.append({**part, "observed_at": record["observed_at"]})
@@ -147,6 +147,13 @@ def _load_source(txn: TronRedisTransaction, current: dict[str, Any]) -> dict[str
     return source
 
 
+def notification_source(txn: TronRedisTransaction, record: dict[str, Any], subscription: TronSubscription):
+    """两个推送渠道共用同一笔交易的来源，发送时只组装仍在监听的段落。"""
+    if record.get("tx_parts"):
+        return {"parts": [(part, _load_source(txn, part)) for part in active_parts(record, subscription)]}
+    return _load_source(txn, record)
+
+
 def _ready(
     txn: TronRedisTransaction, lease: _Lease, now: datetime,
     *, merging_backoff: bool = False, with_recipient: bool = False,
@@ -166,7 +173,7 @@ def _ready(
             recipient_username=Coalesce("profile__username", "user__username"),
         )
     subscription = subscriptions.filter(pk=record["subscription_id"]).first()
-    if subscription is None or not _active_parts(record, subscription):
+    if subscription is None or not active_parts(record, subscription):
         lease.save(txn, record, **_finish(TronNotification.Status.CANCELLED, now))
         return None, "cancelled"
     bot = subscription.bot
@@ -368,11 +375,7 @@ class TronNotificationDelivery:
                 return None, "cancelled"
             if stopping():
                 return None, "skipped"
-            if current.get("tx_parts"):
-                # 租约属于整笔交易，投递前分别复核转账和资源订阅，保留仍然有效的段落。
-                source = {"parts": [(part, _load_source(txn, part)) for part in _active_parts(current, cfg)]}
-            else:
-                source = _load_source(txn, current)
+            source = notification_source(txn, current, cfg)
             # 发送前记录尝试次数，避免进程崩溃后无限重试结果未知的请求。
             lease.save(txn, current, lease_until=(now + LEASE_DURATION).isoformat(), attempts=current["attempts"] + 1)
             return _ReadyNotice(current, cfg, source), ""

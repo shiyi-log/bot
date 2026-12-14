@@ -22,15 +22,6 @@ const canRead = computed(() => auth.can('commerce.recharges'));
 const route = useRoute();
 const router = useRouter();
 const bot = shallowRef<RechargeBot>();
-const loginLink = computed(() => {
-  const { href } = router.resolve({
-    name: 'CommerceRechargeReview',
-    query: { bot: route.query.bot },
-  });
-  // 正式构建使用哈希路由，本地开发使用路径路由。登录后均回到原机器人。
-  const next = href.startsWith('#') ? `/${href}` : href;
-  return `/admin/login/?next=${encodeURIComponent(next)}`;
-});
 
 const {
   error,
@@ -38,9 +29,9 @@ const {
   listLoading,
   loadMore,
   options,
+  reset,
   resolve,
   search,
-  select,
   selectionLoading,
 } = useEntityOptions({
   find: async (id) => {
@@ -61,7 +52,7 @@ const hint = computed(() => {
 async function restoreBot() {
   bot.value = undefined;
   if (!canRead.value || route.name !== 'CommerceRechargeReview') {
-    select(undefined);
+    reset();
     return;
   }
   const selected = await resolve(route.query.bot, true);
@@ -77,9 +68,19 @@ function changeBot(option?: EntityOption) {
   });
 }
 
-watch([() => route.name, () => route.query.bot, canRead], restoreBot, {
-  immediate: true,
-});
+watch(
+  [
+    () => auth.session?.user?.id,
+    () => route.name,
+    () => route.query.bot,
+    canRead,
+  ],
+  ([user], [previousUser]) => {
+    if (user !== previousUser) reset();
+    return restoreBot();
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -90,13 +91,9 @@ watch([() => route.name, () => route.query.bot, canRead], restoreBot, {
     <Alert
       v-if="!canRead"
       show-icon
-      type="info"
-      message="请使用商城审核员或员工超级管理员账号登录后查看充值记录。"
-    >
-      <template v-if="auth.session?.local_access" #action>
-        <Button :href="loginLink" type="primary">登录后台</Button>
-      </template>
-    </Alert>
+      type="warning"
+      message="当前账号无权查看充值记录。"
+    />
     <template v-else>
       <Card class="mb-5">
         <div class="management-toolbar">

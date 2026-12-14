@@ -4,7 +4,9 @@ from unittest.mock import Mock, patch
 
 from django.test import TestCase
 
-from botcore.models import TelegramBot, TelegramUser, TronAddress, TronAlert, TronNotification, TronSubscription
+from botcore.models import (
+    BarkBinding, TelegramBot, TelegramUser, TronAddress, TronAlert, TronNotification, TronSubscription,
+)
 from botcore.tests.test_tron_block_transfers import OWNER, RECIPIENT, TOKEN, call, native, transaction, trigger
 from botcore.tests.test_tron_notification_events import FakeTransferBlockProvider
 from botcore.tests.tron_store_fake import MemoryTronStore
@@ -45,6 +47,10 @@ class TronChainNotificationTests(TestCase):
         subscribed = self.subscribe(
             1, resource_started_at=self.started_at, energy_threshold=10_000, bandwidth_threshold=10_000,
         )
+        binding = BarkBinding.objects.create(
+            bot=self.bot, telegram_bot_id=self.bot.telegram_id, user=subscribed.user,
+            device_key="synthetic-bark-key", enabled_since=self.started_at,
+        )
         self.subscribe(2, transfer_started_at=self.started_at)
         self.subscribe(3, resource_started_at=self.observed_at)
         self.subscribe(4, resource_started_at=None)
@@ -56,6 +62,9 @@ class TronChainNotificationTests(TestCase):
         result = scan_blocks(block, store=self.store)
         self.assertEqual((result["alerts"], result["notifications"]), (3, 1))
         notice, = self.store.records("notifications")
+        bark, = self.store.records("bark_notifications")
+        self.assertEqual((bark["id"], bark["version"]), (notice["id"], binding.version.hex))
+        self.assertNotIn("bark_version", str(notice))
         self.assertEqual(notice["subscription_id"], subscribed.pk)
         self.assertEqual(datetime.fromisoformat(notice["observed_at"]), self.observed_at)
         self.assertNotIn("后台标签", str(notice))

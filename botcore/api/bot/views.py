@@ -1,10 +1,13 @@
 import logging
 import re
 
+from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import transaction
-from django.db.models import Count, F, FilteredRelation, Q
-from django.db.models.deletion import ProtectedError
+from django.db.models import BigIntegerField, Case, Count, F, FilteredRelation, Q, When
+from django.db.models.deletion import ProtectedError, RestrictedError
 from django.db.models.functions import Coalesce
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
@@ -24,7 +27,7 @@ from botcore.api.bot.serializers import (
     update_current_button,
 )
 from botcore.api.operator_access import backoffice_request_capabilities
-from botcore.bot.admin_operations import clone_bot
+from botcore.bot.admin_operations import clone_bot, lock_button_bots
 from botcore.bot.button_presets import SUBMENU_PRESETS
 from botcore.models import (
     TelegramBot,
@@ -97,6 +100,11 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_409_CONFLICT,
             )
 
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        lock_button_bots(instance.pk)
+        super().perform_destroy(instance)
+
     @action(detail=True, methods=["post"], url_path="clone")
     def clone(self, request, *args, **kwargs):
         source = self.get_object()
@@ -115,9 +123,12 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
         if requested_env_var and TelegramBot.objects.filter(token_env_var=requested_env_var).exists():
             raise serializers.ValidationError({"token_env_var": "This environment variable name is already in use."})
 
-        clone = clone_bot(
-            source, requested_name=requested_name, requested_env_var=requested_env_var,
-        )
+        try:
+            clone = clone_bot(
+                source, requested_name=requested_name, requested_env_var=requested_env_var,
+            )
+        except ModelValidationError as exc:
+            raise serializers.ValidationError(exc.message_dict) from exc
 
         data = TelegramBotSerializer(clone, context=self.get_serializer_context()).data
         # TODO: 接入真实计费系统后，由计费服务提供计划与状态。
@@ -136,7 +147,7 @@ class TelegramBotButtonViewSet(viewsets.ModelViewSet):
         "submenu_presets": "buttons.read",
         "update": "buttons.manage", "partial_update": "buttons.manage", "destroy": "buttons.manage",
     }
-    queryset = TelegramBotButton.objects.select_related("bot")
+    queryset = TelegramBotButton.objects.select_related("bot", "parent")
     serializer_class = TelegramBotButtonSerializer
     filterset_fields = ["bot", "enabled", "placement"]
     search_fields = ["text", "url", "bot__name"]
@@ -169,9 +180,12 @@ class TelegramBotButtonViewSet(viewsets.ModelViewSet):
 
     @transaction.atomic
     def perform_destroy(self, instance):
-        # 条件更新取得写锁，确保 SQLite 也能在同一事务内安全删除已匹配的记录。
+        lock_button_bots(instance.bot_id)
         update_current_button(instance, updated_at=F("updated_at"))
-        super().perform_destroy(instance)
+        try:
+            super().perform_destroy(instance)
+        except RestrictedError as exc:
+            raise serializers.ValidationError({"detail": "请先移走或删除子按钮，再删除该按钮。"}) from exc
 
 
 def _directory_bot_id(request) -> int | None:
@@ -197,6 +211,12 @@ def _bot_directory_rows(queryset, bot_id, *identity_fields):
     )
 
 
+def _wallet_balance(field: str) -> Case:
+    # 身份未绑定时余额未知。已绑定但尚无钱包的用户与私聊个人中心一样显示零。
+    return Case(When(wallet_bot_id__gt=0, then=Coalesce(field, 0, output_field=BigIntegerField())))
+
+
+@method_decorator(never_cache, name="dispatch")
 class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
     backoffice_permissions = "directory.read"
     queryset = TelegramUser.objects.all()
@@ -210,11 +230,23 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
         users = super().get_queryset()
         if bot_id is None:
             return users
-        return _bot_directory_rows(users, bot_id, "is_bot").annotate(
+        rows = _bot_directory_rows(users, bot_id, "is_bot").annotate(
             username=Coalesce("bots__username", "username"),
             first_name=Coalesce("bots__first_name", "first_name"),
             last_name=Coalesce("bots__last_name", "last_name"),
             language_code=Coalesce("bots__language_code", "language_code"),
+        )
+        if "commerce.orders" not in backoffice_request_capabilities(self.request._request):
+            return rows
+        # 只关联当前身份的钱包，避免切换令牌后展示历史余额或重复目录行。
+        return rows.alias(
+            wallet_bot_id=F("bots__bot__telegram_id"),
+            wallet=FilteredRelation("shop_accounts", condition=Q(
+                shop_accounts__bot_id=bot_id, shop_accounts__telegram_bot_id=F("wallet_bot_id"),
+            )),
+        ).annotate(
+            trx_balance_sun=_wallet_balance("wallet__trx_balance_sun"),
+            usdt_balance_sun=_wallet_balance("wallet__usdt_balance_sun"),
         )
 
 

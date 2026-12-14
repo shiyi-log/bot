@@ -23,7 +23,6 @@ import {
   Form,
   FormItem,
   Input,
-  Space,
 } from 'ant-design-vue';
 
 import {
@@ -118,7 +117,7 @@ async function run(
         error.status === 409 ||
         ([401, 403].includes(error.status) && next === 'save')
       ) {
-        failure.value = '连接设置或会话状态已变化。请重新加载后保存。';
+        failure.value = '连接设置或会话状态已变化。请刷新页面后核对。';
         return;
       }
     }
@@ -181,7 +180,7 @@ function load() {
         throw error;
       }
     },
-    '无法加载连接设置，请重新加载。',
+    '无法加载连接设置，请重试。',
   );
 }
 
@@ -206,7 +205,7 @@ function login() {
         await readConnections();
       } catch {
         if (!controller.signal.aborted) {
-          failure.value = '已登录。无法加载连接设置，请重新加载。';
+          failure.value = '已登录。无法加载连接设置，请重试。';
         }
       }
     },
@@ -346,17 +345,15 @@ onBeforeUnmount(() => {
         <p v-else-if="!connections.restart_required" class="connection-note">
           保存后需重启服务应用连接设置。
         </p>
-        <Space wrap>
-          <Button :disabled="busy" @click="load">重新加载连接</Button>
-          <Button
-            :disabled="busy || !hasChanges"
-            :loading="operation === 'save'"
-            html-type="submit"
-            type="primary"
-          >
-            保存连接设置
-          </Button>
-        </Space>
+        <Button
+          class="ms-auto"
+          :disabled="busy || !hasChanges"
+          :loading="operation === 'save'"
+          html-type="submit"
+          type="primary"
+        >
+          保存连接设置
+        </Button>
       </div>
     </Form>
 
@@ -397,7 +394,7 @@ onBeforeUnmount(() => {
     </Form>
 
     <Button v-else-if="failure && !unavailable" :disabled="busy" @click="load">
-      重新加载连接
+      重试
     </Button>
   </Card>
 </template>

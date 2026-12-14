@@ -6,6 +6,8 @@ from uuid import UUID
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied
@@ -13,9 +15,12 @@ from rest_framework.parsers import JSONParser
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
+from botcore.api.commerce_reports import (
+    AmountField, CommerceFilters, CommercePagination, filter_commerce, ledger_snapshot,
+)
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER
-from botcore.commerce.models import ShopOrder
-from botcore.commerce.services import ShopError, format_sun, mark_order_delivered
+from botcore.commerce.models import ShopLedgerEntry, ShopOrder
+from botcore.commerce.services import ShopError, mark_order_delivered
 from botcore.tron.persistence import reserve_sqlite_write
 
 
@@ -24,8 +29,8 @@ class ShopOrderSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="account.bot.name")
     telegram_bot_id = serializers.CharField(source="account.telegram_bot_id")
     telegram_user_id = serializers.CharField(source="account.user.telegram_id")
-    unit_price = serializers.SerializerMethodField()
-    total = serializers.SerializerMethodField()
+    unit_price = AmountField(source="unit_price_sun")
+    total = AmountField(source="total_sun")
 
     class Meta:
         model = ShopOrder
@@ -34,17 +39,22 @@ class ShopOrderSerializer(serializers.ModelSerializer):
             "product_name", "quantity", "currency", "unit_price", "total", "status", "created_at", "delivered_at",
         )
 
-    def get_unit_price(self, order):
-        return format_sun(order.unit_price_sun)
 
-    def get_total(self, order):
-        return format_sun(order.total_sun)
+class ShopOrderDetailSerializer(ShopOrderSerializer):
+    ledger = serializers.SerializerMethodField()
+
+    class Meta(ShopOrderSerializer.Meta):
+        fields = (*ShopOrderSerializer.Meta.fields, "ledger")
+
+    def get_ledger(self, order):
+        return ledger_snapshot(
+            account_id=order.account_id, kind=ShopLedgerEntry.Kind.ORDER, reference=str(order.public_id),
+            order_id=order.pk, currency=order.currency, amount_sun=-order.total_sun,
+        )
 
 
-class OrderFilters(serializers.Serializer):
-    bot = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
+class OrderFilters(CommerceFilters):
     status = serializers.ChoiceField(choices=ShopOrder.Status.choices, required=False)
-    search = serializers.CharField(max_length=128, allow_blank=True, required=False)
 
 
 class DeliveryConfirmation(serializers.Serializer):
@@ -56,10 +66,12 @@ class DeliveryConfirmation(serializers.Serializer):
         return attrs
 
 
+@method_decorator(never_cache, name="dispatch")
 class ShopOrderViewSet(viewsets.ReadOnlyModelViewSet):
     backoffice_permissions = "commerce.orders"
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
+    pagination_class = CommercePagination
     serializer_class = ShopOrderSerializer
     lookup_field = "public_id"
     # Telegram 订单号省略了连字符，后台同时接受两种完整表示。
@@ -70,17 +82,17 @@ class ShopOrderViewSet(viewsets.ReadOnlyModelViewSet):
         "product_name", "quantity", "currency", "unit_price_sun", "total_sun", "status", "created_at", "delivered_at",
     )
 
+    def get_serializer_class(self):
+        if self.action in {"retrieve", "deliver"}:
+            return ShopOrderDetailSerializer
+        return super().get_serializer_class()
+
     def get_queryset(self):
         orders = super().get_queryset()
         if self.action != "list":
             return orders
-        query = OrderFilters(data=self.request.query_params)
-        query.is_valid(raise_exception=True)
-        filters = query.validated_data
-        if "bot" in filters:
-            orders = orders.filter(account__bot_id=filters["bot"])
-        if "status" in filters:
-            orders = orders.filter(status=filters["status"])
+        filters = OrderFilters.parse(self.request.query_params)
+        orders = filter_commerce(orders, filters)
         if search := filters.get("search"):
             matches = Q(product_name__icontains=search)
             if search.isascii() and search.isdecimal() and 0 < int(search) <= MAX_TELEGRAM_IDENTIFIER:

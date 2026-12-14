@@ -1,9 +1,20 @@
+import type {
+  CommerceCurrency,
+  CommerceLedgerEntry,
+  CommercePage,
+  CommerceQuery,
+} from './commerce';
 import type { DrfPaginatedResponse, PaginatedQuery } from './pagination';
 
 import { requestBotApi } from './bot-api-error';
 
 export type RechargeStatus = 'credited' | 'expired' | 'pending' | 'rejected';
-export type RechargeCurrency = 'TRX' | 'USDT';
+export type RechargeCurrency = CommerceCurrency;
+export type RechargeMode = 'automatic' | 'legacy';
+export type RechargeNoticeFilter =
+  | 'none'
+  | 'retrying'
+  | RechargeNotice['status'];
 
 export interface RechargeBot {
   id: number;
@@ -34,6 +45,7 @@ export interface CommerceRecharge {
   expected_amount: null | string;
   expires_at: null | string;
   is_automatic: boolean;
+  ledger?: CommerceLedgerEntry | null;
   notification: null | RechargeNotice;
   order_number: string;
   receiving_address: string;
@@ -48,17 +60,28 @@ export interface CommerceRecharge {
 const rechargesPath = '/commerce/recharges/';
 
 export function getRechargesApi(
-  params: PaginatedQuery & {
+  params: CommerceQuery & {
     bot: number;
-    currency?: RechargeCurrency;
+    mode?: RechargeMode;
+    notification_status?: RechargeNoticeFilter;
     status?: RechargeStatus;
   },
   signal?: AbortSignal,
 ) {
-  return requestBotApi<DrfPaginatedResponse<CommerceRecharge>>(
+  return requestBotApi<CommercePage<CommerceRecharge>>(
     rechargesPath,
     { params, signal },
-    ['bot', 'currency', 'search', 'status'],
+    [
+      'bot',
+      'currency',
+      'search',
+      'status',
+      'created_from',
+      'created_to',
+      'mode',
+      'notification_status',
+      'non_field_errors',
+    ],
   );
 }
 

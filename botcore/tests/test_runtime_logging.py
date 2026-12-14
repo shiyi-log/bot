@@ -172,6 +172,7 @@ class LauncherLoggingTests(TestCase):
             "ENABLE_TELEGRAM_NETWORK": "0",
             "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0",
             "ENABLE_TRON_NETWORK": "0",
+            "ENABLE_BARK_NETWORK": "0",
             "PYTHON_DOTENV_DISABLED": "1",
             "SQLITE_NAME": str(root / "test.sqlite3"),
             "TZ": "Asia/Shanghai",
@@ -185,6 +186,7 @@ for i in {1..30}; do
     { [[ "${EXPECT_SUPPORT:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.support-ready" ]]; } &&
     { [[ "${EXPECT_SCANNER:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.scanner-ready" ]]; } &&
     { [[ "${EXPECT_MONITOR:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.monitor-ready" ]]; } &&
+    { [[ "${EXPECT_BARK:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.bark-ready" ]]; } &&
     { [[ "${EXPECT_DELIVERY:-0}" == 0 ]] || [[ -f "$CLEANUP_TRACE.delivery-ready" ]]; }; then
     break
   fi
@@ -255,6 +257,14 @@ PY
     trap 'touch "$CLEANUP_TRACE.delivery-stopped"; exit' TERM
     touch "$CLEANUP_TRACE.delivery-ready"
     if [[ -n "${DELIVERY_STATUS:-}" ]]; then exit "$DELIVERY_STATUS"; fi
+    for i in {1..70}; do sleep 0.1; done
+    ;;
+  deliver_bark_notifications)
+    [[ "$ENABLE_BARK_NETWORK" == 1 ]] || exit 0
+    printf 'native Bark bot=%s account=%s tron=%s %s\n' "$ENABLE_TELEGRAM_NETWORK" "$ENABLE_TELEGRAM_ACCOUNT_NETWORK" "$ENABLE_TRON_NETWORK" "$*"
+    trap 'touch "$CLEANUP_TRACE.bark-stopped"; exit' TERM
+    touch "$CLEANUP_TRACE.bark-ready"
+    if [[ -n "${BARK_STATUS:-}" ]]; then exit "$BARK_STATUS"; fi
     for i in {1..70}; do sleep 0.1; done
     ;;
 esac
@@ -337,7 +347,29 @@ esac
         self.assertIn("native TRON delivery network=1 -u manage.py deliver_tron_notifications --verbosity 2", result.stdout)
         self.assertNotIn("native Telegram network=", result.stdout)
         self.assertNotIn("native private support", result.stdout)
+        self.assertNotIn("native Bark", result.stdout)
+        self.assertNotIn("Bark 通知进程异常退出", result.stderr)
         self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.delivery-stopped").is_file())
+
+    def test_bark_starts_and_stops_independently_of_telegram_and_tron(self):
+        self.env.update(ENABLE_BARK_NETWORK="1", EXPECT_BARK="1")
+        result = self._launch("--debug", through_python=True)
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn(
+            "native Bark bot=0 account=0 tron=0 -u manage.py deliver_bark_notifications --local-launcher --verbosity 2",
+            result.stdout,
+        )
+        self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.bark-stopped").is_file())
+
+    def test_failed_bark_worker_leaves_web_and_telegram_running(self):
+        self.env.update(ENABLE_BARK_NETWORK="1", EXPECT_BARK="1", BARK_STATUS="6", EXPECT_BOT="1", VITE_EXIT_DELAY="1.5")
+        result = self._launch("--with-bot")
+
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn("Bark 通知进程异常退出。 退出码=6", result.stderr)
+        self.assertIn("服务=Vite 退出码=7", result.stderr)
+        self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.bot-stopped").is_file())
 
     def test_failed_notification_delivery_does_not_stop_the_web_services(self):
         self.env.update(EXPECT_DELIVERY="1", DELIVERY_STATUS="8", VITE_EXIT_DELAY="1.5")

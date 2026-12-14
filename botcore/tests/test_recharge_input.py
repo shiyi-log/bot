@@ -8,6 +8,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from botcore.bot.recharge_drafts import recharge_entry
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, TelegramTransport
 from botcore.bot.updates import handle_update
 from botcore.bot.wallet_menu import parse_wallet_callback, wallet_key, wallet_menu_reply
@@ -282,6 +283,36 @@ class RechargeInputTests(TestCase):
         self.assertIn("停用", self.send(data=choose)["text"])
         self.assertFalse(ShopRechargeDraft.objects.exists())
         self.assertFalse(ShopRechargeRequest.objects.exists())
+
+    def test_command_skips_recharge_entries_below_disabled_ancestors(self):
+        root = self.bot.buttons.create(module="menu", text="菜单", position=2, enabled=False)
+        parent = self.bot.buttons.create(module="menu", text="子菜单", parent=root)
+        self.button.parent = parent
+        self.button.save(update_fields=["parent"])
+        self.assertIn("未启用", self.send("/shop_recharge")["text"])
+        self.bot.buttons.create(module="recharge", text="另一个停用入口", parent=root, position=2)
+        fallback = self.bot.buttons.create(module="recharge", text="直接充值", position=3)
+        with self.assertNumQueries(2):
+            self.assertEqual(recharge_entry(ShopOwner(self.bot.pk, self.bot.telegram_id, 42)), fallback)
+        guide = self.send("/shop_recharge")
+        self.send(data=self.key(guide, "TRX"))
+        self.assertEqual(ShopRechargeDraft.objects.get().button_id, fallback.pk)
+
+    def test_disabled_recharge_parent_expires_draft_even_with_another_valid_entry(self):
+        parent = self.bot.buttons.create(module="menu", text="菜单", position=2)
+        self.button.parent = parent
+        self.button.save(update_fields=["parent"])
+        self.bot.buttons.create(module="recharge", text="直接充值", position=3)
+        guide = self.send("/shop_recharge")
+        self.send(data=self.key(guide, "TRX"))
+        self.assertEqual(ShopRechargeDraft.objects.get().button_id, self.button.pk)
+        parent.enabled = False
+        parent.save(update_fields=["enabled"])
+        self.assertIn("已失效", self.send("2")["text"])
+        self.assertFalse(ShopRechargeDraft.objects.exists())
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+        self.assertIn("已失效", self.send(data=self.key(guide, "TRX"))["text"])
+        self.assertFalse(ShopRechargeDraft.objects.exists())
 
     def test_address_change_before_prompt_and_before_submission(self):
         guide = self.send("/shop_recharge")

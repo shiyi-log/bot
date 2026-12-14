@@ -13,7 +13,6 @@ import type {
   TelegramBotButton,
   TelegramBotButtonModule,
   TelegramBotButtonPayload,
-  TelegramBotButtonPlacement,
   TelegramBotButtonVersion,
   TelegramButtonPresets,
 } from '#/api/telegram-bots';
@@ -67,6 +66,8 @@ import ManagementPage from '../components/management-page.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
+import { buttonPlacements, loadButtonPages } from './button-options';
+import ButtonParentSelect from './button-parent-select.vue';
 import SubmenuEditor from './submenu-editor.vue';
 import { submenuError } from './submenu-validation';
 
@@ -76,6 +77,10 @@ const buttonModules: Record<
   { hint?: string; label: string }
 > = {
   '': { label: '自定义链接' },
+  menu: {
+    hint: '点击后显示回调文案和子按钮。保存后，可将其他按钮的上级设为此菜单。',
+    label: '自定义菜单',
+  },
   tron_monitor: {
     hint: '引导用户在 Telegram 私聊查询已监控的地址。',
     label: '地址监控',
@@ -135,10 +140,6 @@ const moduleOptions = Object.entries(buttonModules).map(
     value,
   }),
 );
-const buttonPlacements: Record<TelegramBotButtonPlacement, string> = {
-  inline: '消息按钮',
-  keyboard: '底部键盘',
-};
 const placementOptions = Object.entries(buttonPlacements).map(
   ([value, label]) => ({ label, value }),
 );
@@ -183,6 +184,7 @@ const buttonDefaults: Required<Omit<TelegramBotButtonPayload, 'bot'>> = {
   callback_text: '',
   enabled: true,
   module: '',
+  parent: null,
   placement: 'inline',
   position: 1,
   row: 1,
@@ -266,10 +268,15 @@ const modalTitle = computed(() =>
 );
 const selectedModule = computed(() => buttonModules[form.module]);
 const isKeyboard = computed(() => form.placement === 'keyboard');
+const keyboardHint = computed(() =>
+  form.parent === null
+    ? '同一机器人的键盘文字不能重复。发送 /start 可立即刷新。'
+    : '同一机器人的键盘文字不能重复。子菜单会自动添加「↩️ 返回上级」。',
+);
 const supportsCallback = computed(() => !!form.module || isKeyboard.value);
 const callbackHint = computed(() => {
   if (!form.module) return '留空时只回复链接。可用 {content} 指定链接的位置。';
-  if (form.module === 'tron_monitor' || form.module === 'welcome')
+  if (['menu', 'tron_monitor', 'welcome'].includes(form.module))
     return '填写后替换入口回复，保留菜单。可用 {content} 插入默认回复。';
   return '文案显示在模块内容前。可用 {content} 指定原有内容的位置。';
 });
@@ -304,8 +311,9 @@ const columns: TableColumnsType<TelegramBotButton> = [
     width: 180,
   },
   { title: '按钮文字', dataIndex: 'text', key: 'text', width: 180 },
+  { title: '上级', dataIndex: 'parent_text', key: 'parent', width: 180 },
   { title: '显示位置', dataIndex: 'placement', key: 'placement', width: 120 },
-  { title: '模块或链接', dataIndex: 'url', key: 'url', width: 360 },
+  { title: '模块或链接', dataIndex: 'url', key: 'url', width: 240 },
   { title: '行', dataIndex: 'row', key: 'row', width: 80 },
   { title: '列', dataIndex: 'position', key: 'position', width: 80 },
   { title: '状态', dataIndex: 'enabled', key: 'enabled', width: 100 },
@@ -397,6 +405,13 @@ async function changeVisibility(
   }
 }
 
+function changeFormBot(bot: EntityOption | undefined) {
+  if (saving.value || bot?.value === formBot.value?.value) return;
+  form.parent = null;
+  selectFormBot(bot);
+  saveError.value = '';
+}
+
 function openCreate() {
   const bot = selectedBot.value;
   if (!auth.can('buttons.manage') || !bot || buttonsBusy.value) return;
@@ -415,6 +430,7 @@ function keyboardSlot(keys: TelegramBotButton[]) {
   let lastRow = 0;
   const occupied = new Set<string>();
   for (const key of keys) {
+    if (key.parent != null) continue;
     lastRow = Math.max(lastRow, key.row);
     occupied.add(`${key.row}-${key.position}`);
   }
@@ -442,34 +458,14 @@ async function openCloneKeyboard() {
   const scope = routeRequest;
   checkingKeyboard.value = true;
   actionError.value = '';
-  const keys: TelegramBotButton[] = [];
+  let keys: TelegramBotButton[] | undefined;
   try {
-    // 独立于列表搜索和分页，切换机器人时中断旧查询，避免覆盖新表单。
-    let count: number | undefined;
-    for (let page = 1; ; page++) {
-      const result = await getTelegramBotButtonsApi({
-        bot,
-        page,
-        page_size: 100,
-        placement: 'keyboard',
-      });
-      if (scope !== routeRequest || !visibilityBot.value?.clone_enabled) return;
-      count ??= result.count;
-      keys.push(...result.results);
-      if (
-        count !== result.count ||
-        result.results.some(
-          (key) => key.bot !== bot || key.placement !== 'keyboard',
-        ) ||
-        (result.next &&
-          (result.results.length === 0 || keys.length >= count)) ||
-        (!result.next && new Set(keys.map((key) => key.id)).size !== count)
-      ) {
-        actionError.value = '底部键盘列表已变更，请重试。';
-        return;
-      }
-      if (!result.next) break;
-    }
+    keys = await loadButtonPages(
+      bot,
+      () => scope === routeRequest && !!visibilityBot.value?.clone_enabled,
+      'keyboard',
+    );
+    if (!keys || scope !== routeRequest) return;
   } catch (error) {
     if (scope === routeRequest)
       actionError.value = botApiErrorMessage(
@@ -523,6 +519,7 @@ function openEdit(id: number) {
     callback_text: record.callback_text ?? '',
     enabled: record.enabled,
     module: record.module ?? '',
+    parent: record.parent ?? null,
     placement: record.placement ?? 'inline',
     position: record.position,
     row: record.row,
@@ -562,7 +559,13 @@ async function saveButton() {
       () => true,
       () => false,
     );
-    if (!valid || !modalOpen.value || scopeRequest !== routeRequest) return;
+    if (
+      !valid ||
+      !modalOpen.value ||
+      scopeRequest !== routeRequest ||
+      target.value !== formBot.value?.value
+    )
+      return;
     saveError.value = submenuError(activePresets.value, form.submenu);
     if (saveError.value) return;
     const payload: TelegramBotButtonPayload = {
@@ -570,6 +573,7 @@ async function saveButton() {
       callback_text: supportsCallback.value ? form.callback_text.trim() : '',
       enabled: form.enabled,
       module: form.module,
+      parent: form.parent,
       placement: form.placement,
       position: form.position,
       row: form.row,
@@ -785,13 +789,19 @@ onBeforeUnmount(() => {
           showTotal: (total: number) => `共 ${total} 条`,
         }"
         row-key="id"
-        :scroll="{ x: 1240 }"
+        :scroll="{ x: 1300 }"
         sticky
         @change="handleTableChange"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'bot_name'">
             {{ record.bot_name }} #{{ record.bot }}
+          </template>
+          <template v-else-if="column.key === 'parent'">
+            <template v-if="record.parent != null">
+              {{ record.parent_text }} #{{ record.parent }}
+            </template>
+            <template v-else>/start</template>
           </template>
           <template v-else-if="column.key === 'placement'">
             {{
@@ -883,9 +893,16 @@ onBeforeUnmount(() => {
             placeholder="选择机器人"
             @load-more="loadMoreFormBots"
             @search="searchFormBots"
-            @select="selectFormBot"
+            @select="changeFormBot"
           />
         </FormItem>
+        <ButtonParentSelect
+          v-if="modalOpen && formBot"
+          :key="formBot.value"
+          v-model:value="form.parent"
+          :bot="formBot.value"
+          :editing="editingButton"
+        />
         <div class="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
           <FormItem label="显示位置" name="placement">
             <Select
@@ -905,11 +922,7 @@ onBeforeUnmount(() => {
         <FormItem
           label="按钮文字"
           name="text"
-          :extra="
-            isKeyboard
-              ? '同一机器人的键盘文字不能重复。发送 /start 可立即刷新。'
-              : undefined
-          "
+          :extra="isKeyboard ? keyboardHint : undefined"
           :rules="textRules"
         >
           <Input

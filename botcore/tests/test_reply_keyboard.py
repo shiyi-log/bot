@@ -389,7 +389,8 @@ class ReplyKeyboardTests(TestCase):
         replies = self.transport.send_message.call_args.kwargs
         self.assertIn("/monitor", replies["text"])
         rows = replies["reply_markup"]["inline_keyboard"]
-        self.assertEqual(sum(map(len, rows)), 6)
+        self.assertEqual(sum(map(len, rows)), 7)
+        self.assertEqual(rows[-1], [{"text": "Bark 通知", "callback_data": f"module:{monitor.pk}:tron_monitor:bark"}])
         self.transport.answer_callback_query.assert_not_called()
         self.assertFalse(PrivateSupportTask.objects.exists())
 

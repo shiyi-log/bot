@@ -111,7 +111,7 @@ class BackofficeAccessTests(TestCase):
 
         self.client.force_login(self.reviewer_without_staff)
         self.assertEqual(self.client.get(self.session_url).json()["capabilities"], ["dashboard.read"])
-        self.assertEqual(self.client.get("/admin/botcore/shoprechargerequest/").status_code, 302)
+        self.assertEqual(self.client.get(reverse("shop-recharge-list")).status_code, 403)
 
     def test_operator_bot_fields_are_atomic_and_credential_name_is_hidden(self):
         self.client.force_login(self.operator)

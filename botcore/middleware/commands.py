@@ -127,6 +127,14 @@ def _monitor_command(context: MessageContext) -> None:
     context.replies.append({"chat_id": message.chat_id, "text": text, "reply_markup": None})
 
 
+@command_registry.register("/bark")
+def _bark_command(context: MessageContext) -> None:
+    """只允许当前私聊管理自己的 Bark 设备。"""
+    from botcore.bot.bark_menu import bark_command_reply
+
+    context.replies.append(bark_command_reply(context.message, context.bot, context.telegram_bot_id))
+
+
 @command_registry.register("/uprice")
 def _price_command(context: MessageContext) -> None:
     """接收人民币金额，由报价模块处理买卖方向和换算。"""

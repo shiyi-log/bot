@@ -22,9 +22,8 @@ class BackofficeAdminSiteTests(TestCase):
     def test_reviewer_cannot_use_legacy_permissions_to_read_or_modify_users(self):
         self.client.force_login(self.reviewer)
         index = self.client.get(reverse("admin:index"))
-        self.assertEqual(index.status_code, 200)
-        self.assertContains(index, reverse("admin:botcore_shoprechargerequest_changelist"))
-        self.assertNotContains(index, reverse("admin:auth_user_changelist"))
+        self.assertEqual(index.status_code, 403)
+        self.assertEqual(self.client.get(reverse("admin:login")).context["available_apps"], [])
         self.assertEqual(self.client.get(reverse("admin:auth_user_changelist")).status_code, 403)
         change_user = reverse("admin:auth_user_change", args=[self.reviewer.pk])
         self.assertEqual(self.client.post(change_user, {"is_superuser": "on"}).status_code, 403)

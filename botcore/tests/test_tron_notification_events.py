@@ -6,6 +6,7 @@ from django.test import TestCase
 
 from botcore.commerce.recharges import ShopReceivingAddress
 from botcore.models import (
+    BarkBinding,
     TelegramBot,
     TelegramUser,
     TronAddress,
@@ -93,6 +94,63 @@ class TronNotificationEventTests(TestCase):
                 return callback(txn)
 
         return MemoryTronStore.atomic(self.store, run)
+
+    def test_bark_only_fans_out_to_enabled_owner_and_merges_before_queueing(self):
+        owner = self.subscribe(transfer_started_at=self.started_at)
+        other_bot = TelegramBot.objects.create(name="Bot B", telegram_id=102, enabled=True)
+        self.subscribe(bot=other_bot, transfer_started_at=self.started_at)
+        other = TelegramUser.objects.create(telegram_id=202)
+        self.subscribe(user=other, transfer_started_at=self.started_at)
+        self.subscribe(user=TelegramUser.objects.create(telegram_id=203), transfer_started_at=self.started_at)
+        binding = BarkBinding.objects.create(
+            bot=self.bot, telegram_bot_id=101, user=self.user, device_key="synthetic-bark-key",
+            enabled_since=self.started_at,
+        )
+        # 旧机器人身份和已暂停的绑定均不能收取新通知。
+        for bot_id, enabled in [(101, False), (103, True)]:
+            BarkBinding.objects.create(
+                bot=self.bot, telegram_bot_id=bot_id, user=other, device_key="fake-bark-key", enabled=enabled,
+                enabled_since=self.started_at,
+            )
+        combined = {**native_transfer(), "txID": "ab" * 32}
+        combined["raw_data"]["contract"].extend(usdt_transfer()["raw_data"]["contract"])
+        block = FakeTransferBlockProvider(combined, self.block_time)
+        with patch.object(self.store, "atomic", side_effect=self.atomic_replaying_without_sql):
+            scan_blocks(block, store=self.store)
+
+        self.assertEqual(len(self.store.records("notifications")), 4)
+        task, = self.store.records("bark_notifications")
+        telegram = self.store.get("notifications", task["id"])
+        self.assertEqual(telegram["subscription_id"], owner.pk)
+        self.assertEqual(len(telegram["asset_event_ids"]), 2)
+        self.assertNotIn("bark_version", telegram)
+        self.assertEqual(task, {
+            "id": telegram["id"], "version": binding.version.hex, "status": "pending",
+            "next_attempt_at": telegram["next_attempt_at"], "attempts": 0, "lease_id": None, "lease_until": None,
+        })
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 100, "last_scanned_block": 99}))
+        scan_blocks(block, store=self.store)
+        self.assertEqual(self.store.records("bark_notifications"), [task])
+
+    def test_resource_bark_uses_current_binding_and_obeys_subscription_threshold(self):
+        self.subscribe(resource_started_at=self.started_at, energy_threshold=5)
+        binding = BarkBinding.objects.create(
+            bot=self.bot, telegram_bot_id=101, user=self.user, device_key="synthetic-bark-key",
+            enabled_since=self.started_at,
+        )
+        with patch.object(self.store, "atomic", side_effect=self.atomic_replaying_without_sql):
+            for index, energy in enumerate([100, 99, 94, 89]):
+                if index == 3:
+                    binding.delete()
+                self.apply_resource_snapshot(
+                    TronSnapshot(balance_sun=0, resource_state={"energy_available": energy}),
+                    checked_at=self.block_time + timedelta(seconds=index),
+                )
+        first, second = self.store.records("notifications")
+        task, = self.store.records("bark_notifications")
+        self.assertEqual(task["id"], first["id"])
+        self.assertEqual(task["version"], binding.version.hex)
+        self.assertNotEqual(task["id"], second["id"])
 
     def test_confirmed_mainnet_usdt_fans_out_per_address_and_respects_time_and_threshold(self):
         second_bot = TelegramBot.objects.create(name="Bot B", telegram_id=102, enabled=True)

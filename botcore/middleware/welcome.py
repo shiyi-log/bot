@@ -5,15 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
+from botcore.bot.button_layout import build_keyboard_markup, build_reply_markup, current_keyboard
 from botcore.middleware.base import Handler, MessageContext
-from botcore.models import TelegramBotButton, TelegramBotUser
+from botcore.models import TelegramBotUser, TelegramUser
 
 if TYPE_CHECKING:
     from botcore.bot.updates import Reply
-    from botcore.models import TelegramBot, TelegramUpdateReceipt
+    from botcore.models import TelegramBot
 
 
 # 单独捕获其余花括号，保证遇到非法语法时整段回退。
@@ -38,50 +38,6 @@ def render_welcome(template: str, user: dict[str, Any], chat: dict[str, Any]) ->
         return template
 
 
-def _available_buttons(bot: TelegramBot, placement: TelegramBotButton.Placement) -> Iterator[TelegramBotButton]:
-    buttons = bot.buttons.filter(enabled=True, placement=placement).order_by("row", "position", "id")
-    for button in buttons:
-        if button.module == TelegramBotButton.Module.CLONE and not bot.clone_enabled:
-            continue
-        if button.module == TelegramBotButton.Module.WELCOME and not bot.welcome_enabled:
-            continue
-        yield button
-
-
-def build_reply_markup(bot: TelegramBot, *, private_chat: bool = False) -> dict[str, Any] | None:
-    """按行构造消息下方的链接与模块按钮。"""
-    if not bot.inline_buttons_visible:
-        return None
-    rows: dict[int, list[dict[str, str]]] = {}
-    for button in _available_buttons(bot, TelegramBotButton.Placement.INLINE):
-        if not private_chat and button.module in {
-            TelegramBotButton.Module.NOTIFICATIONS,
-            TelegramBotButton.Module.PROFILE, TelegramBotButton.Module.SHOP, TelegramBotButton.Module.RECHARGE,
-            TelegramBotButton.Module.BALANCE, TelegramBotButton.Module.ORDERS,
-        }:
-            continue
-        if button.module:
-            destination = {"callback_data": f"module:{button.pk}:{button.module}"}
-        else:
-            destination = {"url": button.url}
-        rows.setdefault(button.row, []).append({"text": button.text, **destination})
-    if not rows:
-        return None
-    return {"inline_keyboard": [rows[row] for row in sorted(rows)]}
-
-
-def build_keyboard_markup(bot: TelegramBot) -> dict[str, Any] | None:
-    if not bot.reply_keyboard_visible:
-        # 下方统一比对布局，兼容升级前可能已下发但没有投递摘要的键盘。
-        return None
-    rows: dict[int, list[dict[str, str]]] = {}
-    for button in _available_buttons(bot, TelegramBotButton.Placement.KEYBOARD):
-        rows.setdefault(button.row, []).append({"text": button.text})
-    if not rows:
-        return None
-    return {"keyboard": list(rows.values()), "resize_keyboard": True}
-
-
 def build_welcome_markup(bot: TelegramBot, *, private_chat: bool) -> dict[str, Any] | None:
     """私聊优先展示底部键盘，无可用按键时兼容原有消息按钮。"""
     if private_chat:
@@ -99,43 +55,63 @@ def _keyboard_digest(telegram_bot_id: int, markup: dict[str, Any] | None) -> str
     return hashlib.sha256(layout.encode()).hexdigest()
 
 
-def confirm_sent_keyboard(receipt: TelegramUpdateReceipt, reply: Reply) -> None:
+def confirm_sent_keyboard(bot_id: int, telegram_bot_id: int, reply: Reply) -> None:
     """仅在 Telegram 确认发送后记录私聊键盘，拒发或超时保留上一次成功布局。"""
     markup = reply.get("reply_markup")
     if not markup or ("keyboard" not in markup and "remove_keyboard" not in markup) or reply["chat_id"] <= 0:
         return
-    digest = _keyboard_digest(receipt.telegram_bot_id, markup)
-    TelegramBotUser.objects.filter(
-        bot_id=receipt.bot_id, user__telegram_id=reply["chat_id"],
-    ).exclude(keyboard_digest=digest).update(keyboard_digest=digest)
+    digest = _keyboard_digest(telegram_bot_id, markup)
+    parent_id = reply.get("keyboard_parent_id") if digest else None
+    links = TelegramBotUser.objects.filter(bot_id=bot_id, user__telegram_id=reply["chat_id"])
+    if parent_id and not links.exists():
+        # 用户可能先点击历史消息，尚无本地私聊关系。回调不增加发言数。
+        user, _ = TelegramUser.objects.get_or_create(telegram_id=reply["chat_id"])
+        TelegramBotUser.objects.get_or_create(bot_id=bot_id, user=user)
+    state = {"keyboard_digest": digest, "keyboard_parent_id": parent_id}
+    links.exclude(**state).update(**state)
 
 
 def _sync_private_keyboard(context: MessageContext) -> None:
-    """借用已有私聊回复更新键盘，保留业务回复的内联菜单。"""
+    """借用已有回复热更新当前层级，明确的切换菜单或内联操作优先。"""
     user_id = context.message.private_user_id
     if user_id is None or context.user is None or not context.replies:
         return
+    if any(
+        item["chat_id"] == user_id and ({"keyboard", "remove_keyboard"} & (item.get("reply_markup") or {}).keys())
+        for item in context.replies
+    ):
+        return
     if context.welcome_users:
         reply = context.replies[-1]
-        markup = reply["reply_markup"]
-        if markup and "keyboard" in markup:
-            return
     else:
-        if not context.bot.welcome_enabled:
-            return
         reply = next((
             item for item in reversed(context.replies)
             if item["chat_id"] == user_id and item["reply_markup"] is None
         ), None)
         if reply is None:
             return
-        markup = build_keyboard_markup(context.bot)
-
+    link = TelegramBotUser.objects.filter(bot=context.bot, user=context.user).values(
+        "keyboard_digest", "keyboard_parent_id",
+    ).first()
+    if not link:
+        return
+    previous = link["keyboard_parent_id"]
+    if context.welcome_users:
+        parent_id, markup = None, reply["reply_markup"]
+    elif context.bot.welcome_enabled or previous:
+        parent_id, markup = current_keyboard(context.bot, previous)
+    else:
+        return
     digest = _keyboard_digest(context.telegram_bot_id, markup)
-    links = TelegramBotUser.objects.filter(bot=context.bot, user=context.user)
-    if links.exclude(keyboard_digest=digest).exists():
-        # 隐藏或删除最后一键时先收起用户已有的键盘。下次欢迎再恢复消息按钮。
-        reply["reply_markup"] = markup if digest else {"remove_keyboard": True}
+    if link["keyboard_digest"] == digest and previous == parent_id:
+        return
+    if previous and markup and "inline_keyboard" in markup:
+        # 从子键盘回到只有消息按钮的首页，不能让收起键盘的指令覆盖首页入口。
+        context.replies.append({"chat_id": user_id, "text": "已返回主菜单。", "reply_markup": {"remove_keyboard": True}})
+        return
+    reply["reply_markup"] = markup if digest else {"remove_keyboard": True}
+    if parent_id:
+        reply["keyboard_parent_id"] = parent_id
 
 
 def welcome_middleware(context: MessageContext, next_handler: Handler) -> None:
