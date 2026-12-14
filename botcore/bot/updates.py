@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from functools import partial
 from typing import Any, NotRequired, TypedDict
 from uuid import uuid4
 
-from django.db import transaction
-from django.db.models import F, Q
+from django.db import OperationalError, connection, transaction
+from django.db.models import F, Q, QuerySet
 from django.utils import timezone
 
 from botcore.bot.button_modules import ButtonCallback, module_replies, parse_button_callback
@@ -310,6 +314,37 @@ def _send_reply(transport: TelegramTransport, reply: Reply) -> None:
         transport.send_message(**outgoing)
 
 
+def _retry_receipt_write(write: Callable[[], object]) -> None:
+    """只重试已结束事务的本地回执写入，发送请求始终在重试范围外。"""
+    if connection.vendor != "sqlite" or connection.in_atomic_block:
+        write()
+        return
+    deadline = time.monotonic() + 0.5
+    for delay in (0.01, 0.02, 0.04, 0.08, 0.16, 0):
+        try:
+            write()
+            return
+        except OperationalError as error:
+            # 共享缓存的表锁使用扩展错误码，低八位是 SQLite 主错误码。
+            code = getattr(error.__cause__, "sqlite_errorcode", 0)
+            if not isinstance(code, int) or (code & 0xFF) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            if not delay or time.monotonic() + delay > deadline:
+                raise
+            time.sleep(delay)
+
+
+@transaction.atomic
+def _confirm_reply(
+    owned: QuerySet[TelegramUpdateReceipt], receipt: TelegramUpdateReceipt,
+    remaining: list[Reply], sent: Reply | None,
+) -> None:
+    if not owned.update(pending_replies=remaining, send_lease_until=timezone.now() + REPLY_LEASE_DURATION):
+        raise TelegramReplyInProgress("Reply lease expired before the outcome could be recorded")
+    if sent is not None:
+        confirm_sent_keyboard(receipt.bot_id, receipt.telegram_bot_id, sent)
+
+
 def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTransport) -> int:
     if not receipt.pending_replies:
         return 0
@@ -344,20 +379,16 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
             else:
                 replies_sent += 1
             # Telegram 接收消息与本次写入之间若中断，只重发已保存的回复，业务操作由更新回执去重。
-            with transaction.atomic():
-                if not owned.update(
-                    pending_replies=pending[index:], send_lease_until=timezone.now() + REPLY_LEASE_DURATION,
-                ):
-                    raise TelegramReplyInProgress("Reply lease expired before the outcome could be recorded")
-                if rejected_status is None:
-                    confirm_sent_keyboard(receipt.bot_id, receipt.telegram_bot_id, reply)
+            _retry_receipt_write(partial(
+                _confirm_reply, owned, receipt, pending[index:], reply if rejected_status is None else None,
+            ))
             if rejected_status is not None:
                 logger.error(
                     "bot.reply_rejected bot_id=%d http_status=%d Telegram 拒绝了这条回复。",
                     receipt.bot_id, rejected_status,
                 )
     finally:
-        owned.update(send_lease_id=None, send_lease_until=None)
+        _retry_receipt_write(partial(owned.update, send_lease_id=None, send_lease_until=None))
     return replies_sent
 
 
