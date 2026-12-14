@@ -192,9 +192,60 @@ class RechargeInputTests(TestCase):
         self.assertNotIn(ShopRechargeRequest.objects.get().order_number, str(response))
         self.assertNotIn(self.address, str(response))
 
+    def test_legacy_payment_replies_are_replaced_before_retry_without_changing_other_messages(self):
+        old_button = {"text": "提交交易哈希", "callback_data": f"w:r:{self.button.pk}:add:{self.address}"}
+        previous = [
+            {
+                "text": f"专属客服\n钱包充值\n\n收款地址（点击复制）\n{self.address}",
+                "reply_markup": {"inline_keyboard": [[old_button]]},
+            },
+            {"text": f"钱包充值\n\n收款地址（点击复制）\n{self.address}\n\n转账完成后，点击下方「提交交易哈希」。"},
+            {"text": f"提交充值凭证\n\n收款地址\n{self.address}\n\n请在 10 分钟内直接发送 64 位十六进制交易哈希（TXID）。"},
+            {"text": f"充值记录 · 第 1 页\n\nTRON 主网收款地址（TRX、TRC20 USDT）\n{self.address}"},
+            {"text": (
+                f"充值与记录\nTRON 主网收款地址：{self.address}\n"
+                "支持 TRX 和 TRC20 USDT。转账后发送 /shop_recharge 交易哈希，工作人员核验后入账。"
+            )},
+            {"text": "发送 /shop_recharge 和 64 位十六进制交易哈希提交充值凭证。"},
+            {"text": "请直接发送 64 位十六进制交易哈希，或发送 /cancel 取消输入。"},
+        ]
+        unchanged = [
+            {"chat_id": 42, "text": "如需帮助，请提供提交充值凭证时显示的交易哈希。", "reply_markup": None},
+            {"chat_id": 42, "text": f"充值详情 · 已入账\n\n提交时的收款地址\n{self.address}", "reply_markup": None},
+        ]
+        receipt = TelegramUpdateReceipt.objects.create(
+            bot=self.bot, telegram_bot_id=123, update_id=1,
+            pending_replies=[
+                {"chat_id": 42, "reply_markup": None, "entities": [{"type": "code", "offset": 0, "length": 1}], **old}
+                for old in previous
+            ] + unchanged,
+        )
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.send("/shop_recharge")
+        self.assertNotIn(self.address, str(self.transport.send_message.call_args.kwargs))
+        self.transport.send_message.reset_mock(side_effect=True)
+        self.process(self.last_update)
+        replies = [call.kwargs for call in self.transport.send_message.call_args_list]
+        self.assertEqual(replies[len(previous):], unchanged)
+        for reply in replies[:len(previous)]:
+            self.assertIn("请勿重复转账", reply["text"])
+            self.assertIn("联系客服", reply["text"])
+            self.assertNotIn(self.address, str(reply))
+            self.assertNotIn("entities", reply)
+            self.assertIsNone(reply["reply_markup"])
+        receipt.refresh_from_db()
+        self.assertEqual(receipt.pending_replies, [])
+        self.process(self.last_update)
+        self.assertEqual(self.result.replies_sent, 0)
+        self.assertFalse(ShopRechargeDraft.objects.exists())
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+
     def test_currency_change_expiry_and_historical_controls(self):
         old = self.send(data=f"w:r:{self.button.pk}:add:{self.address}")
-        self.assertIn("选择充值币种", old["text"])
+        self.assertIn("请勿重复转账", old["text"])
+        self.assertIn("重新创建订单", old["text"])
+        self.assertNotIn(self.address, str(old))
         self.assertFalse(ShopRechargeDraft.objects.exists())
         self.open_input()
         self.open_input("USDT")
@@ -213,7 +264,14 @@ class RechargeInputTests(TestCase):
     def test_legacy_draft_and_disabled_profile_action_cannot_create_orders(self):
         self.open_input()
         ShopRechargeDraft.objects.update(currency="")
-        self.assertIn("失效", self.send("100")["text"])
+        reply = self.send("100")["text"]
+        self.assertIn("失效", reply)
+        self.assertIn("请勿重复转账", reply)
+        self.open_input()
+        ShopRechargeDraft.objects.update(currency="", expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertIn("请勿重复转账", self.send(self.tx_id)["text"])
+        self.assertFalse(ShopRechargeDraft.objects.exists())
+        self.assertIn("请勿重复转账", self.send(f"/shop_recharge {self.tx_id}")["text"])
         profile = self.bot.buttons.create(module="profile", text="个人中心", position=2)
         guide = self.send(data=f"w:p:{profile.pk}:deposit")
         choose = self.key(guide, "USDT")

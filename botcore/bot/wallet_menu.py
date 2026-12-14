@@ -33,6 +33,11 @@ Module = TelegramBotButton.Module
 SOURCES = {Module.PROFILE: "p", Module.SHOP: "s", Module.RECHARGE: "r", Module.BALANCE: "b"}
 MODULES = {code: module for module, code in SOURCES.items()}
 CALLBACK = re.compile(r"w:([psrb]):([1-9][0-9]{0,18}):([a-z]+)(?::([a-zA-Z0-9]+))?(?::([1-9][0-9]{0,3}))?")
+PAID_NOTICE = "如已付款，请联系客服核实，请勿重复转账。"
+LEGACY_RECHARGE_NOTICE = (
+    "充值方式已升级，旧版付款指引已失效。\n\n"
+    f"{PAID_NOTICE}\n尚未付款请打开「充值」或发送 /shop_recharge 重新创建订单。"
+)
 
 
 @dataclass(frozen=True)
@@ -258,9 +263,36 @@ def recharge_detail(
     return reply
 
 
+def _legacy_payment_prompt(reply: Reply) -> bool:
+    """旧回执没有订单号。按原按钮或完整提示格式识别，保留历史申请详情与普通客服消息。"""
+    rows = (reply.get("reply_markup") or {}).get("inline_keyboard", [])
+    for row in rows:
+        for key in row:
+            data = key.get("callback_data")
+            if not isinstance(data, str) or ":add:" not in data:
+                continue
+            callback = parse_wallet_callback(data)
+            if callback and callback.action == "add":
+                return True
+    text = reply["text"]
+    return (
+        text.startswith("提交充值凭证\n\n收款地址\n")
+        or ("收款地址（点击复制）\n" in text and "转账完成后，点击下方「提交交易哈希」。" in text)
+        or text.startswith("充值与记录\nTRON 主网收款地址：")
+        or (text.startswith("充值记录 · 第 ") and "\n\nTRON 主网收款地址（TRX、TRC20 USDT）\n" in text)
+        or text in {
+            "发送 /shop_recharge 和 64 位十六进制交易哈希提交充值凭证。",
+            "请直接发送 64 位十六进制交易哈希，或发送 /cancel 取消输入。",
+            "本次充值输入已失效，请重新打开充值并核对收款地址。",
+        }
+    )
+
+
 def refresh_recharge_reply(reply: Reply, bot_id: int, telegram_bot_id: int) -> Reply:
     """付款提示随回执重试时重新读取订单，避免过期或已入账后仍要求付款。"""
     if "recharge_order_number" not in reply:
+        if _legacy_payment_prompt(reply):
+            return menu_reply(reply["chat_id"], LEGACY_RECHARGE_NOTICE)
         return reply
     owner = ShopOwner(bot_id, telegram_bot_id, reply["chat_id"])
     record = recharge_history(owner).filter(
@@ -303,8 +335,9 @@ def wallet_menu_reply(owner: ShopOwner, button: TelegramBotButton, callback: Wal
             return with_callback_text(button, _ledger(owner, button, 1))
         return recharge_guide(owner, button, entry=True)
     match callback.action:
-        case "deposit" | "add":
-            # 旧版提交凭证按钮仅回到选币页，不能开启金额输入。
+        case "add":
+            return menu_reply(owner.telegram_user_id, LEGACY_RECHARGE_NOTICE)
+        case "deposit":
             return recharge_guide(owner, button)
         case "trx" | "usdt":
             return recharge_guide(owner, button, currency=callback.action.upper(), address_seen=callback.address)

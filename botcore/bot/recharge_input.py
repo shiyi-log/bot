@@ -9,7 +9,14 @@ from django.utils import timezone
 from botcore.bot.commerce_navigation import MISSING_IDENTITY, menu_reply
 from botcore.bot.recharge_drafts import deposit_enabled, recharge_drafts, recharge_entry
 from botcore.bot.transport import is_valid_update_id
-from botcore.bot.wallet_menu import SOURCES, recharge_detail, recharge_guide, wallet_key
+from botcore.bot.wallet_menu import (
+    LEGACY_RECHARGE_NOTICE,
+    PAID_NOTICE,
+    SOURCES,
+    recharge_detail,
+    recharge_guide,
+    wallet_key,
+)
 from botcore.commerce.auto_recharge import create_recharge_order
 from botcore.commerce.models import ShopCurrency, ShopRechargeDraft
 from botcore.commerce.recharges import TX_ID_PATTERN, RechargeError, recharge_history
@@ -23,10 +30,13 @@ if TYPE_CHECKING:
 
 def _submit(message: MessageUpdate, owner: ShopOwner, draft: ShopRechargeDraft) -> Reply | None:
     chat_id = owner.telegram_user_id
-    if draft.expires_at <= timezone.now():
+    expired = draft.expires_at <= timezone.now()
+    if not draft.currency or expired:
         draft.delete()
-        if not TX_ID_PATTERN.fullmatch(message.text) and not message.text[:1].isdigit():
+        if expired and not TX_ID_PATTERN.fullmatch(message.text) and not message.text[:1].isdigit():
             return None
+        if not draft.currency:
+            return menu_reply(chat_id, LEGACY_RECHARGE_NOTICE)
         return menu_reply(chat_id, "本次充值输入已失效，请重新打开充值。")
     button = TelegramBotButton.objects.filter(
         pk=draft.button_id, bot_id=owner.bot_id, enabled=True, module=draft.module,
@@ -87,11 +97,16 @@ def recharge_command_reply(message: MessageUpdate, bot: TelegramBot, telegram_bo
     owner = ShopOwner(bot.pk, telegram_bot_id, user_id)
     recharge_drafts(bot.pk, telegram_bot_id, user_id).delete()
     arguments = message.text.split(maxsplit=1)
-    if len(arguments) == 2 and TX_ID_PATTERN.fullmatch(arguments[1]):
+    has_hash = len(arguments) == 2 and TX_ID_PATTERN.fullmatch(arguments[1]) is not None
+    if has_hash:
         existing = _existing_receipt(owner, arguments[1])
         if existing is not None:
             return existing
     button = recharge_entry(owner)
     if button is None:
-        return menu_reply(user_id, "此机器人未启用商城或充值。")
-    return recharge_guide(owner, button)
+        reply = menu_reply(user_id, "此机器人未启用商城或充值。")
+    else:
+        reply = recharge_guide(owner, button)
+    if has_hash:
+        reply["text"] = f"未找到与此交易哈希对应的本人充值记录。{PAID_NOTICE}\n\n{reply['text']}"
+    return reply
