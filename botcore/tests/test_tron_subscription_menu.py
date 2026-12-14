@@ -283,6 +283,25 @@ class TronSubscriptionMenuTests(TestCase):
         self.assertFalse(TronSubscription.objects.exists())
         self.assertFalse(TronAddress.objects.exists())
 
+    def test_disabled_monitor_parent_expires_draft_and_command_uses_other_valid_entries(self):
+        parent = self.bot.buttons.create(module="menu", text="菜单", position=2)
+        self.button.parent = parent
+        self.button.save(update_fields=["parent"])
+        self.process(self.action("transfer"))
+        self.assertEqual(self.draft().button_id, self.button.pk)
+        parent.enabled = False
+        parent.save(update_fields=["enabled"])
+        self.process(self.message("/monitor"))
+        self.assertIn("未启用", self.last_reply()["text"])
+        self.bot.buttons.create(module="tron_monitor", text="备用入口", position=3)
+        self.process(self.message("/monitor"))
+        self.assertIn("/monitor", self.last_reply()["text"])
+        self.process(self.message(self.ADDRESS))
+        self.assertIn("已失效", self.last_reply()["text"])
+        self.assertFalse(TronSubscriptionDraft.objects.exists())
+        self.assertFalse(TronSubscription.objects.exists())
+        self.assertFalse(TronAddress.objects.exists())
+
     def test_monitor_command_limits_self_service_snapshots_to_the_private_owner(self):
         self.process(self.action("transfer"))
         self.process(self.message(self.ADDRESS))

@@ -15,7 +15,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from botcore.bot.admin_operations import clone_bot
 from botcore.bot.bark_menu import BarkCallback, bark_reply, parse_bark_callback
 from botcore.bot.button_copy import with_callback_text
-from botcore.bot.button_layout import keyboard_parent, menu_path
+from botcore.bot.button_layout import keyboard_parent, menu_path, private_module_entries
 from botcore.bot.button_navigation import attach_children, go_back
 from botcore.bot.button_presets import render_submenu, submenu_action_enabled
 from botcore.bot.commerce_menu import ShopCallback, parse_shop_callback, shop_menu_reply
@@ -403,9 +403,7 @@ def monitor_address_reply(
     """只读查询用户明确输入的 TRON 地址的监控余额。"""
     if chat_type != "private":
         return "请在机器人私聊中查询地址监控。"
-    if not TelegramBotButton.objects.filter(
-        bot_id=bot.pk, bot__enabled=True, module=TelegramBotButton.Module.TRON_MONITOR, enabled=True,
-    ).exists():
+    if not any(private_module_entries(bot.pk, module=TelegramBotButton.Module.TRON_MONITOR)):
         return "此机器人未启用地址监控查询。"
 
     arguments = raw_text.split(maxsplit=1)

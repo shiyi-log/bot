@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from django.db.models import QuerySet
 from django.utils import timezone
 
+from botcore.bot.button_layout import private_module_entries
 from botcore.bot.transport import is_valid_update_id
 from botcore.models import (
     BotSettings,
@@ -428,10 +429,9 @@ def subscription_message_replies(
     draft = owner.drafts().first()
     if draft is None:
         return None
-    button = TelegramBotButton.objects.filter(
-        pk=draft.button_id, bot_id=bot.pk, bot__enabled=True,
-        enabled=True, module=TelegramBotButton.Module.TRON_MONITOR,
-    ).first()
+    button = next(private_module_entries(
+        bot.pk, pk=draft.button_id, module=TelegramBotButton.Module.TRON_MONITOR,
+    ), None)
     if draft.expires_at <= timezone.now() or button is None:
         draft.delete()
         return _reply(owner.chat_id, EXPIRED)

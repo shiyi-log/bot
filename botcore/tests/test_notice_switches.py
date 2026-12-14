@@ -65,6 +65,8 @@ class NotificationSwitchTests(TestCase):
         btn.full_clean()
         self.assertIsNone(build_welcome_markup(self.bot, private_chat=False))
         reply = self.process(self.callback(f"module:{btn.pk}:notifications"))
+        self.assertIn("用 /bark 开启私聊提醒", reply["text"])
+        self.assertIn("用 /notify 授权并选择渠道", reply["text"])
         for name in ("TRX", "TRC10", "能量", "合约授权", "账户权限", "私聊第三方"):
             self.assertIn("ns:", self.key(reply, name))
         TelegramBotButton.objects.create(

@@ -28,17 +28,23 @@ def button_visible(bot: TelegramBot, button: TelegramBotButton, private_chat: bo
     return private_chat or button.module not in _PRIVATE_MODULES
 
 
-def menu_path(
-    bot: TelegramBot, parent_id: int | None, *, private_chat: bool,
-) -> list[TelegramBotButton] | None:
-    """从当前菜单向上校验整条路径，停用、跨机器人、断链或循环都视为过期。"""
-    if parent_id is None:
-        return []
-    parents = {
+def _menu_parents(bot: TelegramBot) -> dict[int, TelegramBotButton]:
+    return {
         item.pk: item for item in bot.buttons.filter(enabled=True).exclude(module="").order_by().only(
             "id", "bot_id", "parent_id", "placement", "module", "text", "callback_text",
         )
     }
+
+
+def menu_path(
+    bot: TelegramBot, parent_id: int | None, *, private_chat: bool,
+    parents: dict[int, TelegramBotButton] | None = None,
+) -> list[TelegramBotButton] | None:
+    """从当前菜单向上校验整条路径，停用、跨机器人、断链或循环都视为过期。"""
+    if parent_id is None:
+        return []
+    if parents is None:
+        parents = _menu_parents(bot)
     path = []
     seen = set()
     while parent_id is not None:
@@ -49,6 +55,21 @@ def menu_path(
         path.append(button)
         parent_id = button.parent_id
     return path
+
+
+def private_module_entries(bot_id: int, **filters: Any) -> Iterator[TelegramBotButton]:
+    """命令和输入草稿按当前父链筛选。多个候选共用一次上级查询，一级入口无需查询。"""
+    buttons = TelegramBotButton.objects.select_related("bot").filter(
+        bot_id=bot_id, bot__enabled=True, enabled=True, **filters,
+    )
+    parents = None
+    for button in buttons:
+        if button.parent_id is not None:
+            if parents is None:
+                parents = _menu_parents(button.bot)
+            if menu_path(button.bot, button.parent_id, private_chat=True, parents=parents) is None:
+                continue
+        yield button
 
 
 def _available_buttons(

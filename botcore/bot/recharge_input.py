@@ -6,8 +6,9 @@ from typing import TYPE_CHECKING
 
 from django.utils import timezone
 
+from botcore.bot.button_layout import private_module_entries
 from botcore.bot.commerce_navigation import MISSING_IDENTITY, menu_reply
-from botcore.bot.recharge_drafts import deposit_enabled, recharge_drafts, recharge_entry
+from botcore.bot.recharge_drafts import RECHARGE_MODULES, deposit_enabled, recharge_drafts, recharge_entry
 from botcore.bot.transport import is_valid_update_id
 from botcore.bot.wallet_menu import (
     LEGACY_RECHARGE_NOTICE,
@@ -21,7 +22,6 @@ from botcore.commerce.auto_recharge import create_recharge_order
 from botcore.commerce.models import ShopCurrency, ShopRechargeDraft
 from botcore.commerce.recharges import TX_ID_PATTERN, RechargeError, recharge_history
 from botcore.commerce.services import ShopError, ShopOwner
-from botcore.models import TelegramBotButton
 
 if TYPE_CHECKING:
     from botcore.bot.updates import MessageUpdate, Reply
@@ -38,12 +38,13 @@ def _submit(message: MessageUpdate, owner: ShopOwner, draft: ShopRechargeDraft) 
         if not draft.currency:
             return menu_reply(chat_id, LEGACY_RECHARGE_NOTICE)
         return menu_reply(chat_id, "本次充值输入已失效，请重新打开充值。")
-    button = TelegramBotButton.objects.filter(
-        pk=draft.button_id, bot_id=owner.bot_id, enabled=True, module=draft.module,
-    ).first()
+    button = next(private_module_entries(
+        owner.bot_id, bot__telegram_id=owner.telegram_bot_id, pk=draft.button_id, module=draft.module,
+    ), None)
     if (
         draft.currency not in ShopCurrency.values or button is None or button.module not in SOURCES
-        or not deposit_enabled(button) or recharge_entry(owner) is None
+        or not deposit_enabled(button)
+        or (button.module not in RECHARGE_MODULES and recharge_entry(owner) is None)
     ):
         draft.delete()
         return menu_reply(chat_id, "本次充值输入已失效，请重新打开充值。")
