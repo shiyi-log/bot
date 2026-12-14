@@ -42,7 +42,7 @@ class SmokeScenarioTests(SimpleTestCase):
                 "a" * 40, '[project]\nversion = "1.3.0"',
             ]),
             patch.object(docker_smoke, "candidate_release") as synthetic,
-            self.assertRaisesMessage(RuntimeError, "与冒烟候选 1.5.0 不一致"),
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 1.5.1 不一致"),
         ):
             docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
         synthetic.assert_not_called()
@@ -83,15 +83,15 @@ class SmokeScenarioTests(SimpleTestCase):
             docker_smoke.smoke(2002, Path("dist"), "")
 
         self.assertEqual(versions, [
-            ("1.3.0", "1.5.0", "upgrade"),
-            ("1.5.0", "1.5.1", "switch"),
-            ("1.5.0", "1.3.0", "incompatible"),
-            ("1.5.0", "1.4.0", "incompatible"),
-            ("1.5.0", "1.2.0", "incompatible"),
-            ("1.5.0", "1.1.0", "incompatible"),
-            ("1.5.0", "1.0.2", "incompatible"),
-            ("1.5.0", "1.0.0", "incompatible"),
-            ("1.5.0", "0.8.1", "incompatible"),
-            ("1.5.0", "1.5.2", "corrupt"),
-            ("1.5.0", "1.5.3", "migration"),
+            ("1.3.0", "1.5.1", "upgrade"),
+            ("1.5.1", "1.5.2", "switch"),
+            ("1.5.1", "1.3.0", "incompatible"),
+            ("1.5.1", "1.4.0", "incompatible"),
+            ("1.5.1", "1.2.0", "incompatible"),
+            ("1.5.1", "1.1.0", "incompatible"),
+            ("1.5.1", "1.0.2", "incompatible"),
+            ("1.5.1", "1.0.0", "incompatible"),
+            ("1.5.1", "0.8.1", "incompatible"),
+            ("1.5.1", "1.5.3", "corrupt"),
+            ("1.5.1", "1.5.4", "migration"),
         ])
