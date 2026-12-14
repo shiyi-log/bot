@@ -130,29 +130,46 @@ class RechargeCheckTests(TestCase):
         when = self.start + timedelta(seconds=3 * (height - 100))
         return FakeTransferBlockProvider(self.transfer, when, height=height).block
 
-    def test_lookup_failure_preserves_existing_or_unset_cursor(self):
+    def test_failed_tip_read_keeps_existing_or_newly_selected_start_height(self):
         self.block.height = 200
         for resume in (None, 25):
             with self.subTest(resume=resume):
+                self.store = MemoryTronStore()
                 if resume is not None:
                     load_scan_cursor(self.store, resume)
-                initial = self.store.get("cursor", "mainnet")
-                with patch.object(self.block, "get_block", side_effect=TimeoutError("模拟节点超时")):
+                with patch.object(self.block, "get_block", side_effect=TimeoutError("模拟节点超时")) as fetch:
                     with self.assertRaises(TimeoutError):
-                        scan_blocks(self.block, store=self.store, single_block=True, skip_startup_backlog=True)
-                self.assertEqual(self.store.get("cursor", "mainnet"), initial)
+                        scan_blocks(self.block, store=self.store, single_block=True)
+                fetch.assert_called_once_with(200)
+                self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], resume or 200)
                 self.assertFalse(self.store.records("events"))
+                self.assertFalse(self.due())
 
-    def test_first_scan_starts_at_opening_then_restart_excludes_only_unrelated_heights(self):
+    def test_open_order_never_forces_a_scan_from_its_opening(self):
+        self.start = timezone.now().replace(microsecond=0) - timedelta(minutes=5)
+        ShopRechargeRequest.objects.update(
+            status=ShopRechargeRequest.Status.PENDING,
+            created_at=self.start, expires_at=self.start + timedelta(minutes=30),
+        )
         self.block.height = 200
-        with patch.object(self.block, "get_block", side_effect=self.block_at_height):
-            for resume, skipped in [(None, 0), (25, 75), (125, 0), (701, 99)]:
-                with self.subTest(resume=resume):
-                    self.store = MemoryTronStore()
-                    self.block.height = 800 if resume == 701 else 200
-                    if resume is not None:
-                        load_scan_cursor(self.store, resume)
-                    result = scan_blocks(self.block, store=self.store, single_block=True, skip_startup_backlog=True)
-                    self.assertEqual(result.get("skipped", 0), skipped)
-                    self.assertEqual(result["last_scanned_block"], resume + skipped if resume else 100)
-                    self.assertEqual(len(self.due()), 0 if resume == 701 else 1)
+        for resume, expected_height, skipped in [(None, 200, 0), (25, 200, 175), (150, 200, 50), (151, 151, 0)]:
+            with self.subTest(resume=resume):
+                self.store = MemoryTronStore()
+                if resume is not None:
+                    load_scan_cursor(self.store, resume)
+                with patch.object(self.block, "get_block", side_effect=self.block_at_height) as fetch:
+                    result = scan_blocks(self.block, store=self.store, single_block=True)
+                fetch.assert_called_once_with(expected_height)
+                self.assertEqual(result.get("skipped", 0), skipped)
+                self.assertEqual(result["last_scanned_block"], expected_height)
+                self.assertEqual([event["block_number"] for event in self.due()], [expected_height])
+
+    def test_skip_keeps_already_queued_checks_and_does_not_replay_missed_payments(self):
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        self.block.height = 800
+        with patch.object(self.block, "get_block", side_effect=self.block_at_height) as fetch:
+            result = scan_blocks(self.block, store=self.store)
+        fetch.assert_called_once_with(800)
+        self.assertEqual(result["skipped"], 699)
+        self.assertEqual(self.due(), [event])

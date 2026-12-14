@@ -135,23 +135,155 @@ class RechargeSweepTests(TestCase):
         self.assertEqual(sweep_recharge_blocks(self, self.store), 1)
         self.assertEqual(len(self.due()), 1)
 
-    def test_long_resume_only_backlog_and_slow_search_cannot_skip_payment(self):
+    def test_expired_window_does_not_replay_deep_history_or_old_seek(self):
         self.order()
         main = load_scan_cursor(self.store, 42)
         self.period = 4
         self.opening_height = 400_000
         self.tip = self.opening_height + 3_000
         self.transactions = {self.opening_height: [self.transfer]}
-        for _ in range(8):
-            self.reads.clear()
-            sweep_recharge_blocks(self, self.store)
-            self.assertLessEqual(len(self.reads), 8)
-            self.assertEqual(len({deadline for _, deadline in self.reads}), 1)
-            if self.due():
-                break
-        event, = self.due()
-        self.assertEqual(event["block_number"], self.opening_height)
+        self.store.atomic(lambda txn: txn.put("cursor", "shop_solid", {
+            "next_block": 1, "block_timestamp": None,
+            "seek": {"opening": self.start.isoformat(), "low": 399_990, "high": 400_010},
+        }))
+        with self.assertLogs("botcore.tron.recharge_sweep", level="WARNING"):
+            self.assertEqual(sweep_recharge_blocks(self, self.store), 1)
+        self.assertEqual([height for height, _ in self.reads], [None, self.tip - 50])
+        self.assertEqual(self.cursor()["next_block"], self.tip + 1)
+        self.assertNotIn("seek", self.cursor())
+        self.assertFalse(self.due())
+        self.reads.clear()
+        self.assertEqual(sweep_recharge_blocks(self, self.store), 0)
+        self.assertFalse(self.reads)
         self.assertEqual(self.store.get("cursor", "mainnet"), main)
+
+    def test_main_jump_invalidates_inflight_solid_seek_and_waits_for_target(self):
+        self.order()
+        load_scan_cursor(self.store, 10)
+        self.store.atomic(lambda txn: txn.put("cursor", "shop_solid", {
+            "next_block": 1, "block_timestamp": None,
+            "seek": {"opening": self.start.isoformat(), "low": 100, "high": 100},
+        }))
+        ordinary = FakeTransferBlockProvider(self.transfer, self.start, height=120)
+        ordinary.block["transactions"] = []
+        read = self.get_solid_block
+
+        def jump_during_read(number, *, deadline):
+            if number is None:
+                self.assertEqual(scan_blocks(ordinary, store=self.store)["skipped"], 110)
+            return read(number, deadline=deadline)
+
+        with patch.object(self, "get_solid_block", side_effect=jump_during_read):
+            self.assertEqual(sweep_recharge_blocks(self, self.store), 0)
+        floor = {"next_block": 120, "block_timestamp": None, "skipped_to": 120}
+        self.assertEqual(self.cursor(), floor)
+        self.tip = 119
+        self.reads.clear()
+        self.assertEqual(sweep_recharge_blocks(self, self.store), 0)
+        self.assertEqual([height for height, _ in self.reads], [None])
+        self.assertFalse(self.due())
+        self.assertEqual(self.cursor(), floor)
+        self.tip = 120
+        self.transactions[120] = [{**self.transfer, "txID": "cd" * 32}]
+        self.assertEqual(sweep_recharge_blocks(self, self.store), 1)
+        self.assertEqual(self.due()[0]["block_number"], 120)
+        self.assertEqual(self.cursor()["next_block"], 121)
+        self.assertNotIn("skipped_to", self.cursor())
+
+    def test_main_jump_never_rewinds_a_newer_solid_cursor(self):
+        load_scan_cursor(self.store, 10)
+        newer = {"next_block": 126, "block_timestamp": self.start.isoformat()}
+        self.store.atomic(lambda txn: txn.put("cursor", "shop_solid", newer))
+        ordinary = FakeTransferBlockProvider(self.transfer, self.start, height=120)
+
+        self.assertEqual(scan_blocks(ordinary, store=self.store)["skipped"], 110)
+        self.assertEqual(self.cursor(), newer)
+
+    def test_main_jump_floor_survives_interrupted_window_lookup(self):
+        self.order()
+        self.tip = 105
+        self.store.atomic(lambda txn: txn.put("cursor", "shop_solid", {
+            "next_block": 90, "block_timestamp": None, "skipped_to": 90,
+        }))
+        with patch("botcore.tron.recharge_sweep._MAX_READS", 2):
+            self.assertEqual(sweep_recharge_blocks(self, self.store), 0)
+        self.assertIn("seek", self.cursor())
+        self.assertEqual(self.cursor()["skipped_to"], 90)
+        self.assertGreater(sweep_recharge_blocks(self, self.store), 0)
+        self.assertTrue(all(height is None or height >= 90 for height, _ in self.reads))
+        self.assertEqual(self.due()[0]["block_number"], 100)
+        self.assertNotIn("skipped_to", self.cursor())
+
+    def test_continuous_window_preserves_fifty_and_skips_fifty_one_atomically(self):
+        self.order()
+        self.transactions = {101: [self.transfer]}
+        self.assertEqual(sweep_recharge_blocks(self, self.store), 1)
+        self.tip = 150
+        self.reads.clear()
+        with self.assertNoLogs("botcore.tron.recharge_sweep", level="WARNING"):
+            self.assertGreater(sweep_recharge_blocks(self, self.store), 0)
+        self.assertEqual(self.reads[1][0], 101)
+        self.assertEqual(self.due()[0]["block_number"], 101)
+
+        old = self.cursor()
+        first = old["next_block"]
+        self.tip = first + 50
+        self.transactions[first] = [{**self.transfer, "txID": "ef" * 32}]
+        self.transactions[self.tip] = [{**self.transfer, "txID": "cd" * 32}]
+        with (
+            patch.object(self.store, "_commit", side_effect=RuntimeError("临时写入失败")),
+            self.assertNoLogs("botcore.tron.recharge_sweep", level="WARNING"),
+            self.assertRaisesRegex(RuntimeError, "临时写入失败"),
+        ):
+            sweep_recharge_blocks(self, self.store)
+        self.assertEqual(self.cursor(), old)
+        self.assertEqual(len(self.due()), 1)
+        self.reads.clear()
+        with self.assertLogs("botcore.tron.recharge_sweep", level="WARNING") as logs:
+            self.assertEqual(sweep_recharge_blocks(self, self.store), 1)
+        self.assertEqual([height for height, _ in self.reads], [None])
+        self.assertIn(f"first_skipped_block={first} last_skipped_block={self.tip - 1}", logs.output[0])
+        self.assertEqual(self.cursor()["next_block"], self.tip + 1)
+        self.assertEqual([event["block_number"] for event in self.due()], [101, self.tip])
+
+    def test_first_window_and_idle_gap_measure_backlog_from_opening(self):
+        self.order()
+        self.opening_height = 400_000
+        self.period = 4
+        for gap in (False, True):
+            for pending in (1, 50, 51):
+                with self.subTest(gap=gap, pending=pending):
+                    self.store = MemoryTronStore()
+                    self.reads.clear()
+                    if gap:
+                        self.store.atomic(lambda txn: txn.put("cursor", "shop_solid", {
+                            "next_block": 50, "block_timestamp": (self.start - timedelta(days=20)).isoformat(),
+                        }))
+                    self.tip = self.opening_height + pending - 1
+                    self.transactions = {self.opening_height: [self.transfer]}
+                    if pending > 50:
+                        self.transactions[self.tip] = [{**self.transfer, "txID": "cd" * 32}]
+                    for _ in range(2):
+                        self.reads.clear()
+                        sweep_recharge_blocks(self, self.store)
+                        self.assertLessEqual(len(self.reads), 8)
+                        self.assertEqual(len({deadline for _, deadline in self.reads}), 1)
+                        self.assertTrue(all(height is None or height >= self.tip - 50 for height, _ in self.reads))
+                        if self.due():
+                            break
+                    event, = self.due()
+                    self.assertEqual(event["block_number"], self.tip if pending > 50 else self.opening_height)
+
+    def test_invalid_boundary_time_cannot_skip_recent_payment(self):
+        self.order()
+        self.period = 0
+        with self.assertRaisesRegex(ValueError, "时间顺序"):
+            sweep_recharge_blocks(self, self.store)
+        self.assertIsNone(self.cursor())
+        self.assertFalse(self.due())
+        self.period = 3
+        self.assertEqual(sweep_recharge_blocks(self, self.store), 1)
+        self.assertEqual(self.due()[0]["block_number"], self.tip)
 
     def test_window_closure_excludes_late_transfer_and_ends_polling(self):
         self.order()
@@ -169,6 +301,8 @@ class RechargeSweepTests(TestCase):
 
     def test_competing_sweep_cannot_overwrite_newer_cursor_or_reopen_completed_check(self):
         self.order()
+        self.tip = 150
+        self.transactions[self.tip] = [{**self.transfer, "txID": "cd" * 32}]
         read = self.get_solid_block
 
         def concurrent_read(number, *, deadline):
@@ -179,9 +313,13 @@ class RechargeSweepTests(TestCase):
                     finish_recharge_check(self.store, event["id"])
             return read(number, deadline=deadline)
 
-        with patch.object(self, "get_solid_block", side_effect=concurrent_read):
+        with (
+            patch.object(self, "get_solid_block", side_effect=concurrent_read),
+            self.assertLogs("botcore.tron.recharge_sweep", level="WARNING") as logs,
+        ):
             self.assertEqual(sweep_recharge_blocks(self, self.store), 0)
-        self.assertEqual(self.cursor()["next_block"], 101)
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual(self.cursor()["next_block"], 151)
         self.assertFalse(self.due())
         self.assertEqual(len(self.store.records("recharge_by_transfer")), 1)
 
@@ -191,9 +329,10 @@ class RechargeSweepTests(TestCase):
             with self.assertRaisesRegex(ValueError, "时间"):
                 sweep_recharge_blocks(self, self.store)
         self.assertIsNone(self.cursor())
-        invalid = {"next_block": 101, "block_timestamp": None}
-        self.store.atomic(lambda txn: txn.put("cursor", "shop_solid", invalid))
-        with self.assertRaisesMessage(TronRedisUnavailable, "游标无效"):
-            sweep_recharge_blocks(self, self.store)
-        self.assertEqual(self.cursor(), invalid)
+        for marker in ({}, {"skipped_to": 100}, {"skipped_to": 101.0}):
+            invalid = {"next_block": 101, "block_timestamp": None, **marker}
+            self.store.atomic(lambda txn: txn.put("cursor", "shop_solid", invalid))
+            with self.assertRaisesMessage(TronRedisUnavailable, "游标无效"):
+                sweep_recharge_blocks(self, self.store)
+            self.assertEqual(self.cursor(), invalid)
         self.assertFalse(self.due())

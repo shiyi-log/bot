@@ -15,8 +15,8 @@ from botcore.tron.subscriptions import eligible_addresses
 
 
 class ScannerConnectionTests(TransactionTestCase):
-    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_TRON_SCAN_RESUME_ONLY": "0"})
-    def test_local_retry_discards_broken_connections_and_resumes_without_skipping(self):
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"})
+    def test_local_retry_discards_broken_connections_and_rechecks_backlog(self):
         store = MemoryTronStore()
         provider = Mock(spec=TronBlockProvider)
         provider.get_latest_block_number.side_effect = [100, 101, TronRateLimited(42), 250, KeyboardInterrupt]
@@ -65,6 +65,7 @@ class ScannerConnectionTests(TransactionTestCase):
 
         self.assertEqual(wait.call_args_list, [call(15), call(15), call(42)])
         self.assertEqual(attempts, 3)
-        self.assertEqual(provider.get_block.call_args_list, [call(100), call(101), call(101)])
-        self.assertEqual(store.get("cursor", "mainnet")["next_block"], 102)
+        self.assertEqual(provider.get_block.call_args_list, [call(100), call(101), call(250)])
+        self.assertEqual(store.get("cursor", "mainnet")["next_block"], 251)
+        self.assertIn("first_skipped_block=101 last_skipped_block=249 skipped=149", stderr.getvalue())
         self.assertNotIn("synthetic broken connection", stderr.getvalue())

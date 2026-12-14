@@ -1,5 +1,6 @@
 """按独立固化游标检查未入账订单的付款窗口，不改动普通扫块与订阅历史。"""
 
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from time import monotonic
@@ -10,10 +11,11 @@ from django.utils import timezone
 from botcore.commerce.chain_receipts import earliest_recharge_start, match_shop_receipts, queue_solid_recharge_check
 from botcore.tron.providers import TronSolidBlockProvider, solid_block_number
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable
-from botcore.tron.scanner import parse_block_transfers
+from botcore.tron.scan_cursor import RECHARGE_CURSOR as _CURSOR
+from botcore.tron.scanner import MAX_SCAN_BACKLOG, parse_block_transfers
 
 
-_CURSOR = "shop_solid"
+logger = logging.getLogger(__name__)
 _MAX_READS = 8
 _MAX_SECONDS = 8
 _Row = dict[str, Any]
@@ -29,9 +31,16 @@ def _position(cursor: _Row | None) -> tuple[int, datetime | None]:
     try:
         height = cursor["next_block"]
         stamp = cursor["block_timestamp"]
+        if type(height) is not int or height < 1:
+            raise ValueError
+        # 主扫跳过的目标可能尚未固化，不能用未固化时间冒充已处理时间。
+        if "skipped_to" in cursor:
+            if type(cursor["skipped_to"]) is not int or cursor["skipped_to"] != height or stamp is not None:
+                raise ValueError
+            return height, None
         previous = datetime.fromisoformat(stamp) if stamp is not None else None
         if (
-            type(height) is not int or height < 1 or (height == 1) != (previous is None)
+            (height == 1) != (previous is None)
             or (previous is not None and previous.utcoffset() is None)
         ):
             raise ValueError
@@ -87,18 +96,39 @@ def sweep_recharge_blocks(
     if tip < first or head_time < opening:
         return 0
 
-    if previous is None or opening > previous:
-        # 只在窗口间存在空档时定位。三秒仅用于首次估算探测点，跳过的范围必须由固化时间证明。
+    gap = previous is None or opening > previous
+    boundary = tip - MAX_SCAN_BACKLOG
+    jump = first <= boundary
+    if jump and gap:
+        # 首单或空档后的新单仅从开窗算积压。边界块只读时间，不解析交易。
+        edge = fetch(boundary)
+        if edge is None:
+            return 0
+        edge_time = _block_time(edge)
+        if edge_time >= head_time or (previous is not None and edge_time <= previous):
+            raise ValueError("充值固化区块时间顺序异常。")
+        jump = edge_time >= opening
+
+    start = first
+    if jump:
+        start = tip
+    elif gap:
+        # 仅在最近的可扫范围定位，旧版跨轮保存的定位点不得让补扫退回历史。
         seek = (cursor or {}).get("seek", {})
-        low, high = first, tip
+        low, high = max(first, boundary + 1), tip
         probe = max(low, tip - int((head_time - opening).total_seconds() // 3) - 1)
         if not isinstance(seek, dict):
             raise TronRedisUnavailable("充值固化定位记录无效。")
         if seek.get("opening") == opening.isoformat():
-            low, high = seek.get("low"), seek.get("high")
-            if type(low) is not int or type(high) is not int or not first <= low <= high <= tip:
+            saved_low, saved_high = seek.get("low"), seek.get("high")
+            if (
+                type(saved_low) is not int or type(saved_high) is not int
+                or not first <= saved_low <= saved_high <= tip
+            ):
                 raise TronRedisUnavailable("充值固化定位范围与当前链头不符。")
-            probe = (low + high) // 2
+            if saved_high >= low:
+                low, high = max(low, saved_low), saved_high
+                probe = (low + high) // 2
         while low < high:
             block = fetch(probe)
             if block is None:
@@ -112,14 +142,16 @@ def sweep_recharge_blocks(
                 "next_block": first, "block_timestamp": previous.isoformat() if previous else None,
                 "seek": {"opening": opening.isoformat(), "low": low, "high": high},
             }
+            if cursor and "skipped_to" in cursor:
+                updated["skipped_to"] = first
             if not _commit(store, cursor, updated, []):
                 return 0
             cursor = updated
             probe = (low + high) // 2
-        first = low
+        start = low
 
     count = 0
-    for height in range(first, tip + 1):
+    for height in range(start, tip + 1):
         if stopped():
             break
         block = head if height == tip else fetch(height)
@@ -134,6 +166,12 @@ def sweep_recharge_blocks(
         updated = {"next_block": height + 1, "block_timestamp": stamp.isoformat()}
         if not _commit(store, cursor, updated, candidates):
             break
+        if jump:
+            logger.warning(
+                "tron.recharge_backlog_skipped first_skipped_block=%d last_skipped_block=%d latest=%d "
+                "固化充值积压超过 %d 块，已跳至最新固化块。仅需人工核对跳过区间内的订单付款窗口。",
+                first, tip - 1, tip, MAX_SCAN_BACKLOG,
+            )
         count += 1
         cursor, previous = updated, stamp
         if height == tip:

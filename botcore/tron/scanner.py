@@ -11,7 +11,6 @@ from django.utils import timezone
 from botcore.commerce.chain_receipts import (
     SHOP_USDT_CONTRACTS,
     ShopReceiptMatches,
-    earliest_recharge_start,
     match_shop_receipts,
     queue_recharge_check,
 )
@@ -33,7 +32,13 @@ from botcore.tron.notification_events import (
 )
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT, TronBlockProvider
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable, get_tron_store
-from botcore.tron.scan_cursor import CURSOR_LOST, is_scan_cursor_established, last_committed_height, load_scan_cursor
+from botcore.tron.scan_cursor import (
+    CURSOR_LOST,
+    is_scan_cursor_established,
+    last_committed_height,
+    load_scan_cursor,
+    skip_recharge_backlog,
+)
 from botcore.tron.subscriptions import eligible_addresses
 from botcore.tron.transaction_assets import AssetGroups, merge_asset_notices, prepare_asset_groups, transaction_notices
 from botcore.tron.transaction_indexes import alert_index_keys, event_index_keys, normalized_tx_id
@@ -41,7 +46,7 @@ from botcore.tron.transaction_indexes import alert_index_keys, event_index_keys,
 
 DEFAULT_CONFIRMATIONS = 0
 MAX_FETCH_WORKERS = 4
-STARTUP_BACKLOG_LIMIT = 50
+MAX_SCAN_BACKLOG = 50
 
 
 def _block_timestamp(block: dict[str, Any]) -> datetime | None:
@@ -143,49 +148,9 @@ def _permission_update_state(value: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
-def _recharge_start_block(provider: TronBlockProvider, first: int, target: int) -> int:
-    """跳过积压前保留未入账订单覆盖的高度。已有游标只前进，不回放旧区块。"""
-    start = earliest_recharge_start()
-    if start is None or target <= first:
-        return target
-
-    def block_time(number: int) -> datetime:
-        value = _block_timestamp(provider.get_block(number))
-        if value is None:
-            raise ValueError("区块时间缺失，无法定位充值订单起扫高度。")
-        return value
-
-    if first > 0:
-        # 旧订单的窗口可能已经扫完。只保护仍能覆盖待扫区间的订单。
-        first_time = block_time(first)
-        start = earliest_recharge_start(after=first_time)
-        if start is None:
-            return target
-        if start <= first_time:
-            return first
-
-    # 从链头向前翻倍探测，缩小近期订单的查询范围，再二分查找第一块。
-    low, high = max(1, first), target
-    step = 1
-    while low < high:
-        probe = max(low, target - step)
-        if block_time(probe) < start:
-            low = probe + 1
-            break
-        high = probe
-        step *= 2
-    while low < high:
-        middle = (low + high) // 2
-        if block_time(middle) < start:
-            low = middle + 1
-        else:
-            high = middle
-    return low
-
-
 def scan_blocks(
     provider: TronBlockProvider, *, confirmations: int = DEFAULT_CONFIRMATIONS, batch_size: int | None = None,
-    fetch_workers: int = 1, single_block: bool = False, skip_startup_backlog: bool = False,
+    fetch_workers: int = 1, single_block: bool = False,
     should_stop: Callable[[], bool] | None = None,
     store: TronRedisStore | None = None,
     on_block_committed: Callable[[int, int], None] | None = None,
@@ -193,10 +158,10 @@ def scan_blocks(
     """使用 provider 读取链头和区块，扫到本次链头减去 confirmations 的高度（含）。
 
     confirmations 默认和最小值均为零，直接扫到本次链头。目标高度为负时返回链头及全零计数。
-    已有游标时从 next_block 续扫，首次从最早待核对订单或目标高度开始。省略 store 时使用配置的 TRON Redis。
+    首次从目标高度开始。每轮待扫超过 50 块时直接处理目标区块，否则从 next_block 续扫。
     batch_size 限制本次成功提交的区块数，整数值最低为一，None 表示只受目标高度和停止信号约束。
     single_block 每轮最多请求一个待扫高度，游标被其他进程推进时也在本轮结束。
-    skip_startup_backlog 允许首轮在待扫超过 50 块时跳过不涉及自动充值的积压，成功提交后报告跳过数。
+    超过积压上限时，跳过的高度不补发通知。仅在目标区块成功提交后返回 skipped。
     should_stop 返回真时停止取下一块。on_block_committed 在每块提交后接收该区块高度和本次目标高度。
 
     fetch_workers 仅用于可并发调用的 provider。每个请求读取一个高度，区块仍按高度逐块提交。
@@ -217,11 +182,9 @@ def scan_blocks(
         cursor = store.get("cursor", "mainnet")
         return {"latest": latest, "last_scanned_block": last_committed_height(cursor), **result}
 
-    cursor = load_scan_cursor(store, target, resolve_first_block=lambda: _recharge_start_block(provider, 0, target))
-    start_height = cursor["next_block"]
-    if skip_startup_backlog and target - start_height + 1 > STARTUP_BACKLOG_LIMIT:
-        start_height = _recharge_start_block(provider, start_height, target)
-    jumping = start_height > cursor["next_block"]
+    cursor = load_scan_cursor(store, target)
+    # 包含目标块。上次提交 100 时，目标 150 仍从 101 续扫，目标 151 直接扫 151。
+    jumping = target - cursor["next_block"] + 1 > MAX_SCAN_BACKLOG
     limit = 1 if single_block else batch_size
     if limit is not None:
         limit = max(limit, 1)
@@ -229,14 +192,14 @@ def scan_blocks(
     pending: dict[int, Future[dict[str, Any]]] = {}
     with ExitStack() as stack:
         executor = None
-        if workers > 1 and cursor["next_block"] < target and (limit is None or limit > 1):
+        if not jumping and workers > 1 and cursor["next_block"] < target and (limit is None or limit > 1):
             executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tron-block")
             stack.callback(executor.shutdown, cancel_futures=True)
         while limit is None or result["scanned"] < limit:
             if should_stop is not None and should_stop():
                 break
             expected_next_block = cursor["next_block"]
-            number = start_height if jumping else expected_next_block
+            number = target if jumping else expected_next_block
             if number > target:
                 break
             if executor is None:
@@ -281,6 +244,8 @@ def scan_blocks(
                     raise TronRedisUnavailable(CURSOR_LOST)
                 if expected_next_block != current["next_block"]:
                     return current, None
+                if jumping:
+                    skip_recharge_backlog(txn, number)
                 updated_at = timezone.now().isoformat()
                 counts = _write_scanned_block(
                     txn, events, alerts, updated_at, monitored=monitored, subscriptions=subscriptions,
