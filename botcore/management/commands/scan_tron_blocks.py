@@ -99,6 +99,8 @@ class Command(BaseCommand):
         confirmations = options["confirmations"]
         check_startup_backlog = not once and os.getenv("BOT_TRON_SCAN_RESUME_ONLY") != "1"
         provider = None
+        store = None
+        reload_config = True
         announced = False
         warnings = RuntimeWarningLimiter()
         next_progress_at = float("-inf")
@@ -122,12 +124,17 @@ class Command(BaseCommand):
                 # 常驻命令没有 HTTP 请求边界，重试前也要回收失效连接，保留调用方事务。
                 if not once and not connection.in_atomic_block:
                     close_old_connections()
-                if provider is None:
+                if reload_config:
                     try:
-                        configured_provider, _ = configure_tron_provider()
-                        store = get_tron_store()
-                        provider = configured_provider
+                        if provider is None:
+                            configured_provider, _ = configure_tron_provider()
+                        else:
+                            configured_provider, _ = configure_tron_provider(previous=provider)
+                        configured_store = get_tron_store()
                     except (TronConfigurationError, TronRedisUnavailable, DatabaseError) as error:
+                        # 无法确认配置有效时，停止使用上次的节点和存储。
+                        recharges.close()
+                        provider = store = None
                         message = "无法读取 TRON 配置。" if isinstance(error, DatabaseError) else str(error)
                         if stop_event is None:
                             raise CommandError(format_runtime_event(
@@ -140,8 +147,10 @@ class Command(BaseCommand):
                             )
                         stop_event.wait(RETRY_SECONDS)
                         continue
-                    if not once:
-                        recharges.start(provider, store)
+                    if not once and (provider is not configured_provider or store is not configured_store):
+                        recharges.start(configured_provider, configured_store)
+                    provider, store = configured_provider, configured_store
+                    reload_config = False
                     if not announced:
                         self._event(
                             "INFO", "tron.scan_started", "TRON 扫块已启动。",
@@ -197,7 +206,7 @@ class Command(BaseCommand):
                             stop_event.wait(rate_limit.retry_after)
                         continue
                     fields = {"duration_ms": elapsed_ms(started), **runtime_error_fields(error)}
-                    if stop_event is None:
+                    if once:
                         raise CommandError(format_runtime_event(
                             LOG_COMPONENT, "ERROR", "tron.scan_failed", f"TRON 扫块失败。{detail}", **fields,
                         )) from None
@@ -206,9 +215,12 @@ class Command(BaseCommand):
                             self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_retry_scheduled",
                             f"TRON 扫块失败，将重试。{detail}", retry_in_s=RETRY_SECONDS, **fields,
                         )
-                    recharges.close()
-                    provider = None
-                    stop_event.wait(RETRY_SECONDS)
+                    # 普通扫块失败时，固化核对和过期处理仍可继续。下轮只在配置变更时换线程。
+                    reload_config = True
+                    if stop_event is None:
+                        time.sleep(RETRY_SECONDS)
+                    else:
+                        stop_event.wait(RETRY_SECONDS)
                     continue
                 check_startup_backlog = False
                 skipped = result.pop("skipped", None)

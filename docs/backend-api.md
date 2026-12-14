@@ -341,7 +341,7 @@ Cleanup checks current state in each Redis transaction, including when a concurr
 
 For each successful direct TRX or standard mainnet USDT transfer, the scanner compares the original destination, currency and exact smallest-unit amount against pending and expired automatic orders. The block time must fall in `[created_at, expires_at)`. An in-window payment remains eligible after a restart, an address change or order expiry. A matching transfer with no block time holds the cursor for retry. Legacy claims and ordinary monitored transfers continue to produce observations independently.
 
-The main scan commits new candidates together with the ordinary event, its indexes and its cursor. A separate solidified scan covers payments added by a reorganization or delayed by a main scanner backlog. It works independently of the main cursor, startup skip and `BOT_TRON_SCAN_RESUME_ONLY`. It never writes ordinary events, subscription notices or their indexes. Both paths share the following keys under `<TRON_REDIS_PREFIX>:tron:v1`, without TTL.
+The main scan commits new candidates together with the ordinary event, its indexes and its cursor. A separate solidified scan covers payments added by a reorganization or delayed by a main scanner backlog. It works independently of the main cursor, startup skip and `BOT_TRON_SCAN_RESUME_ONLY`. During regular scan retries, the continuous scanner keeps the existing recharge worker running. It replaces the worker when the provider or store changes and stops it if configuration validation fails. It never writes ordinary events, subscription notices or their indexes. Both paths share the following keys under `<TRON_REDIS_PREFIX>:tron:v1`, without TTL.
 
 | Key | Role and retention |
 | --- | --- |

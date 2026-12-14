@@ -28,9 +28,10 @@ class ScannerConnectionTests(TransactionTestCase):
             nonlocal broken
             broken = False
 
-        def configure():
+        def configure(*, previous=None):
             nonlocal attempts, broken
             attempts += 1
+            self.assertIs(previous, provider if attempts == 3 else None)
             # 首次读取配置和第二个区块读取地址时各断连一次，未回收时重试仍会失败。
             if attempts == 1 or broken:
                 broken = True
