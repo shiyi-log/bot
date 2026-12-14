@@ -29,12 +29,12 @@ from build_fuwu_release import (
     validate_path,
 )
 
-BASELINE = "1.1.0"
-INCOMPATIBLE = ("1.0.2", "1.0.0", "0.8.1")
-CANDIDATE = "1.2.0"
-COMPATIBLE = "1.2.1"
-CORRUPT = "1.2.2"
-BROKEN = "1.2.3"
+BASELINE = "1.2.0"
+INCOMPATIBLE = ("1.1.0", "1.0.2", "1.0.0", "0.8.1")
+CANDIDATE = "1.3.0"
+COMPATIBLE = "1.3.1"
+CORRUPT = "1.3.2"
+BROKEN = "1.3.3"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -257,6 +257,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         "DJANGO_SUPERUSER_EMAIL": "smoke@example.invalid",
         "DJANGO_SUPERUSER_PASSWORD": secrets.token_urlsafe(24),
         "ENABLE_TELEGRAM_NETWORK": "0",
+        "ENABLE_USDT_PRICE_NETWORK": "0",
         "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0",
         "ENABLE_TRON_NETWORK": "0",
         "DATABASE_URL": "",
@@ -358,20 +359,26 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                     from botcore.commerce.models import ShopAccount
                     from botcore.commerce.recharges import ShopRechargeRequest
                     from botcore.models import (
-                        TelegramBot, TelegramBotButton, TelegramBotUser, TelegramGroup,
+                        TelegramBot, TelegramBotButton, TelegramBotGroup, TelegramBotUser, TelegramGroup,
                         TelegramGroupMember, TelegramUser, TronTransferEvent,
                     )
                     from botcore.tron.addresses import hex_to_address
 
                     bot = TelegramBot.objects.create(name={RECORD!r}, enabled=False, telegram_id=10001)
                     user = TelegramUser.objects.create(telegram_id=20002, first_name="升级用户")
-                    TelegramBotUser.objects.create(bot=bot, user=user, message_count=8, private_seen=True)
+                    TelegramBotUser.objects.create(
+                        bot=bot, user=user, first_name=user.first_name, message_count=8,
+                        private_seen=True, keyboard_digest="legacy",
+                    )
                     TelegramBotButton.objects.create(bot=bot, placement="keyboard", module="profile", text="个人中心")
-                    # 有一条群消息无法归属，升级时仅根据发言记录回填机器人群组。
+                    # 1.2.0 已有分机器人目录，升级后仍应保留全局和单机器人计数的差异。
                     group = TelegramGroup.objects.create(
                         telegram_id=-30003, group_type="group", title="升级测试群", message_count=4,
                     )
                     TelegramGroupMember.objects.create(bot=bot, group=group, user=user, message_count=3)
+                    TelegramBotGroup.objects.create(
+                        bot=bot, group=group, title=group.title, group_type=group.group_type, message_count=3,
+                    )
                     account = ShopAccount.objects.create(bot=bot, telegram_bot_id=10001, user=user)
                     tx_id = "ab" * 32
                     address = hex_to_address("41" + "00" * 19 + "01")
@@ -394,7 +401,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
             ]
             run([*browser, BASELINE, CANDIDATE, "upgrade"], timeout=240)
             run([*shell, textwrap.dedent("""\
-                from botcore.models import TelegramBotUser, TelegramUser
+                from botcore.models import TelegramBotButton, TelegramBotUser, TelegramUser
 
                 old = TelegramBotUser.objects.get(user__telegram_id=20002)
                 assert old.private_seen and old.message_count == 8
@@ -408,6 +415,12 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 button.submenu = {"home": {"text": "钱包", "row": 1, "position": 1, "enabled": True}}
                 button.full_clean()
                 button.save()
+                assert not old.bot.buttons.filter(module="usdt_price").exists()
+                price = TelegramBotButton(
+                    bot=old.bot, text="实时 U 价", placement="inline", module="usdt_price",
+                )
+                price.full_clean()
+                price.save()
                 old.keyboard_digest = "a" * 64
                 old.save(update_fields=["keyboard_digest"])
                 user = TelegramUser.objects.create(telegram_id=20003)
@@ -442,7 +455,9 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 button = old.bot.buttons.get(placement="keyboard", module="profile")
                 assert button.callback_text == "欢迎查看个人中心"
                 assert button.submenu == {{"home": {{"text": "钱包", "row": 1, "position": 1, "enabled": True}}}}
-                print("回退和故障恢复后，私聊标记、键盘配置和分机器人目录保留，审核入账仍只保留一笔。")
+                price = old.bot.buttons.get(placement="inline", module="usdt_price")
+                assert price.text == "实时 U 价" and price.enabled
+                print("回退和故障恢复后，U 价按钮、私聊标记、键盘配置和分机器人目录保留，审核入账仍只保留一笔。")
             """)])
         except (OSError, RuntimeError, subprocess.SubprocessError):
             run([*compose, "logs", "--tail", "100", "bot"], check=False)

@@ -89,7 +89,7 @@ def _parse_offers(payload: object, side: str) -> tuple[Offer, ...]:
 def _fetch_book(side: str) -> PriceBook:
     request = Request(BOOKS_URL.format(side=side), headers={
         "Accept": "application/json", "Accept-Encoding": "gzip",
-        "User-Agent": "Telegram-TRON-Bot/1.2 (USDT-CNY quotes)",
+        "User-Agent": "Telegram-TRON-Bot (USDT-CNY quotes)",
     })
     try:
         with urlopen(request, timeout=TIMEOUT) as response:
