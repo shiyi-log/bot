@@ -31,6 +31,7 @@ SUBMENU_PRESETS = {
         ("transfer", "转账监听"), ("resource", "资源监听"),
         ("gram", "gram地址监听"), ("price_888", "888价格监听"),
         ("threshold", "监听阈值设置"), ("addresses", "地址管理"),
+        ("bark", "Bark 通知"),
     ),
     "profile": _preset(
         ("home", "我的钱包"), ("deposit", "充值"),
@@ -42,6 +43,19 @@ SUBMENU_PRESETS = {
     ),
     "clone": _preset(("confirm", "确认克隆")),
 }
+
+
+def submenu_presets(module: str, overrides: dict[str, SubmenuItem]) -> dict[str, SubmenuItem]:
+    """旧菜单可能已经使用新增入口的默认位置，按实际空位补到后面。"""
+    presets = SUBMENU_PRESETS.get(module, {})
+    if module != "tron_monitor" or "bark" in overrides:
+        return presets
+    bark = presets["bark"]
+    occupied = {item["row"] for item in overrides.values() if item["position"] == bark["position"]}
+    if bark["row"] not in occupied:
+        return presets
+    row = next(row for row in range(bark["row"] + 1, 21) if row not in occupied)
+    return {**presets, "bark": {**bark, "row": row}}
 
 
 def clean_submenu(module: str, data: object) -> dict[str, SubmenuItem]:
@@ -68,7 +82,7 @@ def clean_submenu(module: str, data: object) -> dict[str, SubmenuItem]:
         if normalized != preset:
             changes[action] = normalized
 
-    effective = presets | changes
+    effective = submenu_presets(module, data) | changes
     if effective and not any(item["enabled"] for item in effective.values()):
         raise ValidationError({"submenu": "请至少启用一个二级按钮。"})
     slots = {(item["row"], item["position"]) for item in effective.values()}
@@ -78,7 +92,7 @@ def clean_submenu(module: str, data: object) -> dict[str, SubmenuItem]:
 
 
 def _submenu_item(button: TelegramBotButton, action: str) -> SubmenuItem | None:
-    preset = SUBMENU_PRESETS.get(button.module, {}).get(action)
+    preset = submenu_presets(button.module, button.submenu).get(action)
     if preset is None:
         return None
     return button.submenu.get(action, preset)

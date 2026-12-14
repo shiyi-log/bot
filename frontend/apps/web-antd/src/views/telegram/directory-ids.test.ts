@@ -4,7 +4,7 @@ import type {
   TelegramUser,
 } from '#/api/telegram-directory';
 
-import { createApp, h, nextTick } from 'vue';
+import { createApp, h, nextTick, shallowRef } from 'vue';
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -21,15 +21,32 @@ const api = vi.hoisted(() => ({
   getTelegramGroupsApi: vi.fn(),
   getTelegramUsersApi: vi.fn(),
 }));
+const can = vi.hoisted(() => vi.fn());
 
 vi.mock('#/api/telegram-bots', () => api);
 vi.mock('#/api/telegram-directory', () => api);
+vi.mock('#/store', () => ({ useAuthStore: () => ({ can }) }));
 
 const largeUserId = '9007199254740993';
 const largeGroupId = '-9007199254740993';
 const membersPath = '/admin/telegram-group-members';
 const bot = { id: 101, name: '主要机器人' };
 const otherBot = { id: 202, name: '另一机器人' };
+const user: TelegramUser = {
+  bot: bot.id,
+  bot_name: bot.name,
+  first_name: '测试用户',
+  first_seen_at: null,
+  id: 1,
+  is_active: true,
+  is_bot: false,
+  language_code: '',
+  last_name: '',
+  last_seen_at: null,
+  message_count: 1,
+  telegram_id: 42,
+  username: 'safe_id',
+};
 const group: TelegramGroup = {
   bot: bot.id,
   bot_name: bot.name,
@@ -122,21 +139,6 @@ it(
   '同时逐字显示数字用户 ID 与超出 JavaScript 安全范围的字符串用户 ID',
   { timeout: 30_000 },
   async () => {
-    const user: TelegramUser = {
-      bot: bot.id,
-      bot_name: bot.name,
-      first_name: '测试用户',
-      first_seen_at: null,
-      id: 1,
-      is_active: true,
-      is_bot: false,
-      language_code: '',
-      last_name: '',
-      last_seen_at: null,
-      message_count: 1,
-      telegram_id: 42,
-      username: 'safe_id',
-    };
     api.getTelegramUsersApi.mockResolvedValue(
       page([
         user,
@@ -151,11 +153,62 @@ it(
           expect.arrayContaining([bot.name, '42', largeUserId]),
         ),
       );
+      expect(host.textContent).not.toContain('余额');
     } finally {
       unmount();
     }
   },
 );
+
+it('用户余额保留完整精度，区分零和未知，权限撤销后隐藏两列', async () => {
+  const allowed = shallowRef(true);
+  can.mockImplementation(
+    (capability: string) => capability === 'commerce.orders' && allowed.value,
+  );
+  api.getTelegramUsersApi.mockResolvedValue(
+    page<TelegramUser>([
+      { ...user, trx_balance: '0.000001', usdt_balance: '9007199254.740993' },
+      { ...user, id: 2, telegram_id: 43, trx_balance: '0', usdt_balance: '0' },
+    ]),
+  );
+  const { host, router, unmount } = await mountDirectory(
+    '/admin/telegram-users',
+  );
+  try {
+    await vi.waitFor(() =>
+      expect(tableCells(host)).toContain('9007199254.740993'),
+    );
+    expect(host.textContent).toContain('TRX 余额');
+    expect(host.textContent).toContain('USDT 余额');
+    expect(tableCells(host)).toContain('0.000001');
+    expect(tableCells(host).filter((text) => text === '0')).toHaveLength(2);
+    allowed.value = false;
+    await vi.waitFor(() => expect(host.textContent).not.toContain('余额'));
+    expect(host.textContent).not.toContain('9007199254.740993');
+    expect(host.textContent).not.toContain('0.000001');
+
+    api.getTelegramUsersApi.mockResolvedValue(
+      page<TelegramUser>([
+        {
+          ...user,
+          bot: otherBot.id,
+          bot_name: otherBot.name,
+          trx_balance: null,
+          usdt_balance: null,
+        },
+      ]),
+    );
+    await router.replace('/admin/telegram-users?bot=202');
+    await vi.waitFor(() => expect(tableCells(host)).toContain(otherBot.name));
+    allowed.value = true;
+    await vi.waitFor(() =>
+      expect(tableCells(host).filter((text) => text === '—')).toHaveLength(2),
+    );
+    expect(tableCells(host)).not.toContain('0');
+  } finally {
+    unmount();
+  }
+});
 
 it(
   '原样显示负群组 ID，并用本地群组主键深链加载成员',

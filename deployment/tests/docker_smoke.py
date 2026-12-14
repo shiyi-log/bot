@@ -24,7 +24,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from build_fuwu_release import (
     REQUIRED_FILES,
     RUNTIME_ROOTS,
-    RUNTIME_TEMPLATES,
     build_release,
     validate_path,
 )
@@ -69,7 +68,7 @@ def candidate_release(
     )
     for relative in sorted(set(filter(None, tracked_paths))):
         path = PurePosixPath(relative)
-        included = relative in REQUIRED_FILES | RUNTIME_TEMPLATES or (
+        included = relative in REQUIRED_FILES or (
             path.parts[0] in RUNTIME_ROOTS and path.suffix == ".py"
         )
         if not included or "tests" in path.parts or path.name.startswith("test_"):
@@ -259,6 +258,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         "ENABLE_TELEGRAM_NETWORK": "0",
         "ENABLE_USDT_PRICE_NETWORK": "0",
         "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0",
+        "ENABLE_BARK_NETWORK": "0",
         "ENABLE_TRON_NETWORK": "0",
         "DATABASE_URL": "",
         "REDIS_URL": "",
@@ -353,9 +353,8 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 ],
             )
             shell = [*manage, "bot", "python", "-m", "bot_deploy", "manage", "shell", "-v0", "-c"]
-            receipt_path = run(
+            receipt_ids = run(
                 [*shell, textwrap.dedent(f"""\
-                    from django.urls import reverse
                     from botcore.commerce.models import ShopAccount
                     from botcore.commerce.recharges import ShopRechargeRequest
                     from botcore.models import (
@@ -389,12 +388,14 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                         from_address=hex_to_address("41" + "00" * 20), to_address=address,
                         amount_sun={RECEIPT_AMOUNT_SUN},
                     )
-                    print(reverse("admin:botcore_shoprechargerequest_review", args=[recharge.pk]))
+                    print(bot.pk, recharge.pk)
                 """)], capture_output=True, text=True,
-            ).stdout.strip()
-            if not receipt_path.startswith("/admin/botcore/shoprechargerequest/"):
-                raise RuntimeError("未能生成商城到账申请审核地址。")
-            env["BOT_SMOKE_REVIEW_PATH"] = receipt_path
+            ).stdout.split()
+            if len(receipt_ids) != 2 or not all(value.isdecimal() and int(value) > 0 for value in receipt_ids):
+                raise RuntimeError("未能读取升级前的机器人和充值申请编号。")
+            # 0034 迁移根据旧申请主键生成订单号，升级后在指定机器人的充值页核对。
+            env["BOT_SMOKE_REVIEW_BOT"] = receipt_ids[0]
+            env["BOT_SMOKE_REVIEW_ORDER"] = f"RCL{receipt_ids[1]}"
             browser = [
                 "node",
                 str(Path(__file__).with_name("docker_smoke_browser.mjs")),

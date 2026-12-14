@@ -2,13 +2,12 @@ import type { DrfPaginatedResponse } from '#/api/pagination';
 
 import { reactive, shallowRef } from 'vue';
 
-// Keep one request version per table, as in the robot list. An older request
-// cannot change the displayed rows, total, or the newest request's spinner.
-export function useLatestList<T>(
+// 行、总数和可选的跨页汇总共用一次版本判断，避免旧请求覆盖新筛选结果。
+export function useLatestList<T, Summary = never>(
   query: (
     params: { page: number; page_size: number },
     signal?: AbortSignal,
-  ) => Promise<DrfPaginatedResponse<T>>,
+  ) => Promise<DrfPaginatedResponse<T> & { summary?: Summary }>,
   options: {
     isInvalidPage?: (error: unknown) => boolean;
     onError?: (error: unknown) => void;
@@ -17,6 +16,7 @@ export function useLatestList<T>(
 ) {
   const failure = shallowRef<{ cause: unknown }>();
   const items = shallowRef<T[]>([]);
+  const summary = shallowRef<Summary>();
   const loading = shallowRef(false);
   const pagination = reactive({ page: 1, pageSize: 20, total: 0 });
   let latestRequest = 0;
@@ -33,6 +33,7 @@ export function useLatestList<T>(
     latestRequest += 1;
     failure.value = undefined;
     items.value = [];
+    summary.value = undefined;
     pagination.total = 0;
     loading.value = false;
   }
@@ -51,6 +52,7 @@ export function useLatestList<T>(
       if (request === latestRequest && !background?.signal.aborted) {
         failure.value = undefined;
         items.value = result.results;
+        summary.value = result.summary;
         pagination.total = result.count;
       }
     } catch (error) {
@@ -92,5 +94,6 @@ export function useLatestList<T>(
     loading,
     pagination,
     refresh,
+    summary,
   };
 }

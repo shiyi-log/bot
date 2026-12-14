@@ -112,7 +112,7 @@ class AutomaticOrderTests(RechargeFixture, TestCase):
             reject_recharge(order.pk, reviewed_by=admin)
         self.client.force_login(admin)
         response = self.client.post(f"/admin/botcore/shoprechargerequest/{order.pk}/review/", {"decision": "reject"})
-        self.assertIn(response.status_code, (302, 403, 404))
+        self.assertEqual(response.status_code, 404)
         order.refresh_from_db()
         self.assertEqual(order.status, "pending")
         self.assertFalse(ShopLedgerEntry.objects.exists())

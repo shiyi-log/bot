@@ -165,6 +165,29 @@ class TronRedisStoreTests(SimpleTestCase):
         self.pipeline.zadd.assert_not_called()
         self.pipeline.execute.assert_not_called()
 
+    def test_bark_uses_independent_lease_and_due_index_in_the_same_commit(self):
+        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        lease = now.replace(minute=1)
+        record = {"status": "pending", "next_attempt_at": now.isoformat()}
+        due_key = f"{self.prefix}:bark_notifications:due"
+        member = "00000000000000000007"
+
+        def commit(transaction):
+            transaction.put("notifications", 7, record)
+            transaction.put("bark_notifications", 7, {**record, "lease_until": lease.isoformat()})
+
+        self.store.atomic(commit)
+        self.pipeline.execute.assert_called_once_with()
+        self.pipeline.zadd.assert_any_call(f"{self.prefix}:notifications:due", {member: now.timestamp()})
+        self.pipeline.zadd.assert_any_call(due_key, {member: lease.timestamp()})
+        self.client.zrangebyscore.return_value = [member]
+        self.assertEqual(self.store.due_bark_notifications(lease, 2), [7])
+        self.client.zrangebyscore.assert_called_once_with(due_key, "-inf", lease.timestamp(), start=0, num=2)
+        self.store.atomic(lambda txn: txn.put("bark_notifications", 7, {"status": "sent"}))
+        self.pipeline.zrem.assert_called_once_with(due_key, member)
+        self.store.atomic(lambda txn: txn.delete("bark_notifications", 7))
+        self.pipeline.hdel.assert_called_once_with(f"{self.prefix}:records:bark_notifications", "7")
+
     def test_recharge_checks_commit_and_retire_separately_from_ordinary_notifications(self):
         now = datetime(2026, 1, 1, tzinfo=timezone.utc)
         due_key = f"{self.prefix}:recharge_checks:due"

@@ -65,6 +65,14 @@ describe('Bot API errors', () => {
     });
     request.mockRejectedValueOnce({
       isAxiosError: true,
+      response: { data: { parent: ['上级按钮不可用。'] }, status: 400 },
+    });
+    await expect(update()).rejects.toMatchObject({
+      detail: '上级按钮不可用。',
+      status: 400,
+    });
+    request.mockRejectedValueOnce({
+      isAxiosError: true,
       response: { status: 409 },
     });
     await expect(update()).rejects.toMatchObject({ status: 409 });

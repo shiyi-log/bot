@@ -20,7 +20,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 _Result = TypeVar("_Result")
 _Record = dict[str, Any]
 _TRANSACTION_RETRIES = 8
-_DUE_COLLECTIONS = {"notifications", "recharge_checks"}
+_DUE_COLLECTIONS = {"notifications", "bark_notifications", "recharge_checks"}
 _ACCESS_ERRORS = (AuthenticationError, AuthorizationError, NoPermissionError)
 _TRANSPORT_ERRORS = (RedisConnectionError, RedisTimeoutError)
 
@@ -196,6 +196,9 @@ class TronRedisStore:
     def due_notifications(self, now: datetime, limit: int) -> list[int]:
         return self._due_ids("notifications", now, limit)
 
+    def due_bark_notifications(self, now: datetime, limit: int) -> list[int]:
+        return self._due_ids("bark_notifications", now, limit)
+
     def due_recharge_checks(self, now: datetime, limit: int) -> list[int]:
         return self._due_ids("recharge_checks", now, limit)
 
@@ -208,7 +211,11 @@ class TronRedisStore:
             )
             return [int(key) for key in keys]
         except (RedisError, ValueError) as error:
-            message = "无法读取 TRON Redis 待发通知。" if collection == "notifications" else "无法读取 TRON Redis 充值核对任务。"
+            message = {
+                "notifications": "无法读取 TRON Redis 待发通知。",
+                "bark_notifications": "无法读取 TRON Redis 待发 Bark 通知。",
+                "recharge_checks": "无法读取 TRON Redis 充值核对任务。",
+            }[collection]
             raise _redis_io_error(error, message) from None
 
     def atomic(self, callback: Callable[[TronRedisTransaction], _Result]) -> _Result:

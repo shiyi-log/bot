@@ -1,13 +1,17 @@
 import re
+from copy import copy
 from datetime import timedelta
 
+from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import APIException, NotFound
 
+from botcore.api.recharges import AmountField
 from botcore.api.telegram_ids import TelegramIdField
-from botcore.bot.button_presets import SUBMENU_PRESETS, clean_submenu
+from botcore.bot.admin_operations import lock_button_bots
+from botcore.bot.button_presets import clean_submenu, submenu_presets
 from botcore.bot.transport import telegram_bot_id_from_token
 from botcore.crypto import encrypt_text
 from botcore.models import (
@@ -135,20 +139,25 @@ def update_current_button(button: TelegramBotButton, **changes) -> None:
 
 class TelegramBotButtonSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True)
+    parent = serializers.IntegerField(
+        source="parent_id", required=False, allow_null=True, min_value=1, max_value=2**63 - 1,
+    )
+    parent_text = serializers.CharField(read_only=True)
     placement_label = serializers.CharField(source="get_placement_display", read_only=True)
     submenu_presets = serializers.SerializerMethodField()
 
     class Meta:
         model = TelegramBotButton
         fields = [
-            "id", "bot", "bot_name", "text", "callback_text", "url", "module", "placement", "placement_label",
+            "id", "bot", "bot_name", "parent", "parent_text", "text", "callback_text", "url", "module",
+            "placement", "placement_label",
             "row", "position", "enabled", "submenu", "submenu_presets", "created_at", "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
         validators = []
 
     def get_submenu_presets(self, button):
-        return SUBMENU_PRESETS.get(button.module, {})
+        return submenu_presets(button.module, button.submenu)
 
     def validate(self, attrs):
         """合并原值与更新值后校验按钮目标。"""
@@ -171,32 +180,48 @@ class TelegramBotButtonSerializer(serializers.ModelSerializer):
             attrs["submenu"] = clean_submenu(module, attrs["submenu"])
         elif module != button.module and button.submenu:
             attrs["submenu"] = {}
-        self._validate_layout(attrs)
+        candidate = self._candidate(attrs)
+        candidate.clean_parent()
+        self._validate_layout(candidate)
         return attrs
 
-    def _validate_layout(self, attrs):
-        button = self.instance or TelegramBotButton()
-        placement = attrs.get("placement", button.placement)
-        text = attrs.get("text", button.text)
-        is_keyboard = placement == TelegramBotButton.Placement.KEYBOARD
-        if is_keyboard and text.lstrip().startswith("/"):
+    def _candidate(self, attrs):
+        button = copy(self.instance) if self.instance is not None else TelegramBotButton()
+        for field, value in attrs.items():
+            setattr(button, field, value)
+        return button
+
+    @staticmethod
+    def _validate_layout(button):
+        is_keyboard = button.placement == TelegramBotButton.Placement.KEYBOARD
+        if is_keyboard and button.text.lstrip().startswith("/"):
             raise serializers.ValidationError({"text": "底部键盘文字不能以 / 开头。"})
 
         buttons = TelegramBotButton.objects.filter(
-            bot=attrs.get("bot", button.bot_id), placement=placement,
+            bot_id=button.bot_id, placement=button.placement,
         ).exclude(pk=button.pk)
-        if buttons.filter(row=attrs.get("row", button.row), position=attrs.get("position", button.position)).exists():
-            raise serializers.ValidationError({"position": "该显示位置的行列已被使用。"})
-        if is_keyboard and attrs.get("enabled", button.enabled) and buttons.filter(text=text, enabled=True).exists():
+        if buttons.filter(parent_id=button.parent_id, row=button.row, position=button.position).exists():
+            raise serializers.ValidationError({"position": "同一上级下该显示位置的行列已被使用。"})
+        if is_keyboard and button.enabled and buttons.filter(text=button.text, enabled=True).exists():
             raise serializers.ValidationError({"text": "该机器人已启用相同文字的底部键盘按钮。"})
 
     def save(self, **kwargs):
+        candidate = self._candidate({**self.validated_data, **kwargs})
+        bot_ids = {candidate.bot_id}
+        if self.instance is not None:
+            bot_ids.add(self.instance.bot_id)
         try:
             with transaction.atomic():
+                if lock_button_bots(*bot_ids) != bot_ids:
+                    raise NotFound()
+                # 从表单校验到保存期间，上级可能已被移交、改成链接、删除或挂到本按钮下。
+                candidate.clean_parent()
                 return super().save(**kwargs)
+        except ModelValidationError as exc:
+            raise serializers.ValidationError(exc.message_dict) from exc
         except IntegrityError:
             # 事务回滚后重新检查数据库，给并发占用返回对应的表单错误。
-            self._validate_layout({**self.validated_data, **kwargs})
+            self._validate_layout(candidate)
             raise
 
     def update(self, instance, validated_data):
@@ -222,12 +247,15 @@ class TelegramUserSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(read_only=True)
     telegram_id = TelegramIdField(read_only=True)
     display_name = serializers.SerializerMethodField()
+    trx_balance = AmountField(source="trx_balance_sun", read_only=True)
+    usdt_balance = AmountField(source="usdt_balance_sun", read_only=True)
 
     class Meta:
         model = TelegramUser
         fields = [
             "id", "bot", "bot_name", "telegram_id", "username", "first_name", "last_name", "display_name",
             "language_code", "is_bot", "is_active", "message_count", "first_seen_at", "last_seen_at",
+            "trx_balance", "usdt_balance",
         ]
         read_only_fields = fields
 

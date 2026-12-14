@@ -94,6 +94,26 @@ def _start_command(context: MessageContext) -> None:
     context.welcome_users = [context.message.sender, *context.welcome_users]
 
 
+@command_registry.register("/notify")
+def _notify_command(context: MessageContext) -> None:
+    """由用户本人管理第三方私信提醒。"""
+    from botcore.private_notices.menu import command_reply
+
+    context.replies.append(command_reply(context))
+
+
+@command_registry.register("/notifications")
+def _notification_settings(context: MessageContext) -> None:
+    """逐项设置当前机器人发给本人的提醒。"""
+    from botcore.private_notices.switches import switches_reply
+
+    message = context.message
+    if message.private_user_id is None:
+        context.replies.append({"chat_id": message.chat_id, "text": "请在机器人私聊中管理通知。", "reply_markup": None})
+        return
+    context.replies.append(switches_reply(context.bot, context.telegram_bot_id, message.private_user_id))
+
+
 @command_registry.register("/monitor")
 def _monitor_command(context: MessageContext) -> None:
     """查询用户输入的地址在当前私聊中可见的快照。"""
@@ -105,6 +125,14 @@ def _monitor_command(context: MessageContext) -> None:
         telegram_bot_id=context.telegram_bot_id, telegram_user_id=message.private_user_id,
     )
     context.replies.append({"chat_id": message.chat_id, "text": text, "reply_markup": None})
+
+
+@command_registry.register("/bark")
+def _bark_command(context: MessageContext) -> None:
+    """只允许当前私聊管理自己的 Bark 设备。"""
+    from botcore.bot.bark_menu import bark_command_reply
+
+    context.replies.append(bark_command_reply(context.message, context.bot, context.telegram_bot_id))
 
 
 @command_registry.register("/uprice")

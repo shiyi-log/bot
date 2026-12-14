@@ -51,13 +51,20 @@ class Runtime:
 
     def _worker_commands(self, release: Path) -> list[str]:
         commands = []
+        commands_dir = release / "botcore/management/commands"
         if self.env.get("ENABLE_TELEGRAM_NETWORK") == "1":
             commands.append("run_bot")
             for command in ("deliver_tron_notifications", "process_private_messages"):
-                if (release / "botcore/management/commands" / f"{command}.py").is_file():
+                if (commands_dir / f"{command}.py").is_file():
                     commands.append(command)
         if self.env.get("ENABLE_TRON_NETWORK") == "1":
             commands.extend(("monitor_tron", "scan_tron_blocks"))
+        if self.env.get("ENABLE_PRIVATE_NOTICE_NETWORK") == "1" and (
+            release / "botcore/management/commands/deliver_private_notices.py"
+        ).is_file():
+            commands.append("deliver_private_notices")
+        if self.env.get("ENABLE_BARK_NETWORK") == "1" and (commands_dir / "deliver_bark_notifications.py").is_file():
+            commands.append("deliver_bark_notifications")
         return commands
 
     def command(self, release: Path, *args: str) -> list[str]:

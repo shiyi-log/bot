@@ -29,7 +29,7 @@ class RollbackMigrationTests(TestCase):
 
         with patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])):
             self.assertEqual(migration_check("rollback"), 0)
-            for missing_from in ("0026", "0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036"):
+            for missing_from in ("0026", "0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036", "0037", "0038", "0039"):
                 with self.subTest(missing_from=missing_from), patch.object(MigrationLoader, "load_disk", load_baseline):
                     self.assertEqual(migration_check("rollback"), 2)
             self.assertEqual(migration_check("rollback"), 0)
@@ -57,6 +57,8 @@ class SmokeScenarioTests(SimpleTestCase):
         def run(command, **options):
             if command[0] == "node":
                 original, target, scenario = command[-3:]
+                self.assertEqual(options["env"]["BOT_SMOKE_REVIEW_BOT"], "7")
+                self.assertEqual(options["env"]["BOT_SMOKE_REVIEW_ORDER"], "RCL42")
                 versions.append((original, target, scenario))
                 catalog = json.loads((fixture_root / "versions.json").read_text())
                 available = [row["version"] for row in catalog["versions"]]
@@ -64,7 +66,7 @@ class SmokeScenarioTests(SimpleTestCase):
                 self.assertIn(target, available)
                 if scenario != "incompatible":
                     self.assertEqual(available[0], target)
-            return CompletedProcess(command, 0, stdout="/admin/botcore/shoprechargerequest/1/review/")
+            return CompletedProcess(command, 0, stdout="7 42\n")
 
         def candidate(temporary, fixture, dist, env):
             nonlocal fixture_root

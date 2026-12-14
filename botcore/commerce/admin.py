@@ -1,29 +1,13 @@
-"""在 Django 后台管理商城，以及按专用权限审核到账申请。"""
+"""在 Django 后台管理商品和订单，查阅商城账户和流水。"""
 
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.utils import unquote
 from django.core import signing
-from django.core.exceptions import PermissionDenied
 from django.db import connection, transaction
-from django.http import HttpResponseBadRequest, HttpResponseNotAllowed
-from django.shortcuts import get_object_or_404, redirect
-from django.template.response import TemplateResponse
-from django.urls import path, reverse
-from django.utils.html import format_html
 
-from botcore.api.operator_access import can_review_commerce
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
-from botcore.commerce.recharges import (
-    MAX_EVENT_INDEX,
-    RechargeError,
-    ShopReceivingAddress,
-    ShopRechargeRequest,
-    confirm_recharge,
-    recharge_receipt_options,
-    reject_recharge,
-)
-from botcore.commerce.services import ShopError, format_sun, mark_order_delivered
+from botcore.commerce.services import ShopError, mark_order_delivered
 from botcore.tron.persistence import reserve_sqlite_write
 
 
@@ -150,135 +134,3 @@ class ShopOrderAdmin(ShopReadOnlyAdmin):
                 self.message_user(request, f"订单 {order.public_id}：{exc}", messages.ERROR)
             else:
                 self.message_user(request, f"订单 {order.public_id} 已标记交付。", messages.SUCCESS)
-
-
-class ReceivingAddressForm(forms.ModelForm):
-    class Meta:
-        model = ShopReceivingAddress
-        fields = "__all__"
-        help_texts = {"address": "启用后，TRON 扫块器将匹配发往此地址的商城入账。"}
-
-    def clean(self):
-        cleaned = super().clean()
-        bot = cleaned.get("bot", getattr(self.instance, "bot", None))
-        telegram_bot_id = cleaned.get("telegram_bot_id", self.instance.telegram_bot_id)
-        if cleaned.get("enabled") and bot is not None and bot.telegram_id != telegram_bot_id:
-            self.add_error(None, "Telegram 机器人 ID 必须与所选机器人的当前 ID 一致。")
-        return cleaned
-
-
-@admin.register(ShopReceivingAddress)
-class ShopReceivingAddressAdmin(ShopAdmin):
-    form = ReceivingAddressForm
-    list_display = ("address", "bot", "telegram_bot_id", "enabled")
-    list_filter = ("bot", "enabled")
-    search_fields = ("=address",)
-
-    def get_readonly_fields(self, request, obj=None):
-        return ("bot", "telegram_bot_id") if obj is not None else ()
-
-
-class RechargeApprovalForm(forms.Form):
-    event_index = forms.TypedChoiceField(label="扫块转账记录", coerce=int)
-    verified = forms.BooleanField(label="我已核验链上实际到账及申请人归属")
-
-    def __init__(self, *args, recharge, **kwargs):
-        super().__init__(*args, **kwargs)
-        try:
-            events, historical_lookup = recharge_receipt_options(recharge)
-        except RechargeError as error:
-            self.storage_error = str(error)
-            self.has_events = False
-            self.historical_lookup = False
-            return
-        self.storage_error = None
-        self.historical_lookup = historical_lookup
-        if historical_lookup:
-            self.fields["event_index"] = forms.IntegerField(
-                label="历史合约索引", min_value=0, max_value=MAX_EVENT_INDEX,
-                help_text="旧扫块记录按原合约索引查询，请填写已核验的交易合约索引。",
-            )
-        choices = [
-            (
-                event.event_index,
-                f"索引 {event.event_index}，区块 {event.block_number}，"
-                f"{format_sun(event.amount_sun)} {event.currency}，"
-                f"{event.from_address} → {event.to_address}",
-            )
-            for event in events
-        ]
-        if not historical_lookup:
-            self.fields["event_index"].choices = [("", "请选择已核验的事件"), *choices]
-        self.has_events = historical_lookup or bool(choices)
-
-
-@admin.register(ShopRechargeRequest)
-class ShopRechargeRequestAdmin(ShopReadOnlyAdmin):
-    list_display = ("order_number", "account", "tx_id", "display_status", "currency", "amount_sun", "created_at", "review_link")
-    list_filter = ("status", "currency")
-    list_select_related = ("account__bot", "account__user")
-    search_fields = ("=order_number", "=tx_id", "=account__user__telegram_id")
-    readonly_fields = ("review_link",)
-
-    def has_module_permission(self, request):
-        return can_review_commerce(request.user)
-
-    def has_view_permission(self, request, obj=None):
-        return can_review_commerce(request.user)
-
-    @admin.display(description="审核")
-    def review_link(self, obj):
-        if obj.is_automatic or obj.status != ShopRechargeRequest.Status.PENDING:
-            return "—"
-        url = reverse("admin:botcore_shoprechargerequest_review", args=[obj.pk])
-        return format_html('<a href="{}">审核到账申请</a>', url)
-
-    def get_urls(self):
-        return [
-            path(
-                "<int:object_id>/review/", self.admin_site.admin_view(self.review),
-                name="botcore_shoprechargerequest_review",
-            ),
-            *super().get_urls(),
-        ]
-
-    def review(self, request, object_id):
-        if not self.has_view_permission(request):
-            raise PermissionDenied
-        if request.method not in {"GET", "POST"}:
-            return HttpResponseNotAllowed(["GET", "POST"])
-        recharge = get_object_or_404(self.get_queryset(request).select_related("account__user"), pk=object_id)
-        change_url = reverse("admin:botcore_shoprechargerequest_change", args=[object_id])
-        if recharge.is_automatic or recharge.status != ShopRechargeRequest.Status.PENDING:
-            return redirect(change_url)
-
-        decision = request.POST.get("decision")
-        if request.method == "POST" and decision not in {"confirm", "reject"}:
-            return HttpResponseBadRequest("无效的审核操作。")
-        if decision == "reject":
-            try:
-                reject_recharge(recharge.pk, reviewed_by=request.user)
-            except RechargeError as exc:
-                self.message_user(request, str(exc), messages.ERROR)
-            else:
-                self.message_user(request, "已驳回到账申请。", messages.SUCCESS)
-            return redirect(change_url)
-
-        form = RechargeApprovalForm(request.POST if request.method == "POST" else None, recharge=recharge)
-        if request.method == "POST" and not form.storage_error and form.is_valid():
-            try:
-                confirm_recharge(recharge.pk, reviewed_by=request.user, **form.cleaned_data)
-            except RechargeError as exc:
-                form.add_error(None, str(exc))
-            else:
-                self.message_user(request, "已确认到账并记入储值余额。", messages.SUCCESS)
-                return redirect(change_url)
-
-        return TemplateResponse(request, "admin/botcore/shoprechargerequest/review.html", {
-            **self.admin_site.each_context(request),
-            "opts": self.model._meta,
-            "title": "审核到账申请",
-            "recharge": recharge,
-            "change_url": change_url,
-            "form": form,
-        })

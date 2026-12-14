@@ -1,4 +1,9 @@
-import type { DrfPaginatedResponse, PaginatedQuery } from './pagination';
+import type {
+  CommerceCurrency,
+  CommerceLedgerEntry,
+  CommercePage,
+  CommerceQuery,
+} from './commerce';
 
 import { requestBotApi } from './bot-api-error';
 
@@ -8,8 +13,9 @@ export interface CommerceOrder {
   bot: number;
   bot_name: string;
   created_at: string;
-  currency: 'TRX' | 'USDT';
+  currency: CommerceCurrency;
   delivered_at: null | string;
+  ledger?: CommerceLedgerEntry | null;
   product_name: string;
   public_id: string;
   quantity: number;
@@ -23,12 +29,21 @@ export interface CommerceOrder {
 const ordersPath = '/commerce/orders/';
 
 export function getCommerceOrdersApi(
-  params: PaginatedQuery & { bot?: number; status?: OrderStatus },
+  params: CommerceQuery & { bot?: number; status?: OrderStatus },
+  signal?: AbortSignal,
 ) {
-  return requestBotApi<DrfPaginatedResponse<CommerceOrder>>(
+  return requestBotApi<CommercePage<CommerceOrder>>(
     ordersPath,
-    { params },
-    ['bot', 'search', 'status'],
+    { params, signal },
+    [
+      'bot',
+      'search',
+      'status',
+      'currency',
+      'created_from',
+      'created_to',
+      'non_field_errors',
+    ],
   );
 }
 

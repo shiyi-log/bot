@@ -4,6 +4,10 @@ Docker 托管进程从 Fuwu 安装 Bot 的 Python 发行包及随包的 Vben 静
 
 MySQL 部署使用 Django 标准进程并单独管理数据库备份。使用 Docker 托管在线升级和回退时，应用数据库使用 SQLite，Compose 环境中的 `DATABASE_URL` 需留空。若独立启动用的 `.env` 配置了 MySQL，可通过 `docker compose --env-file` 为托管实例指定单独的环境文件。 [独立部署 MySQL 配置](../README.md#mysql-配置)
 
+## Bark 个人通知
+
+应用迁移 `0038_bark_notifications` 后，设置 `ENABLE_BARK_NETWORK=1` 并重新创建容器以启动独立投递进程。升级已有托管容器还需更新 Compose 和托管镜像。私聊提醒另需 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`、本人登录和主动选择接收。地址监控提醒沿用已初始化的持久 Redis。旧发行版缺少该命令时托管进程跳过启动。保留原有 `CONFIG_ENCRYPTION_KEY`。详见 [个人 Bark 通知](../README.md#个人-bark-通知)。
+
 ## 启动本地实例
 
 1. 在部署的 `.env` 中设置并保留 `BOT_SECRET_KEY` 和 `CONFIG_ENCRYPTION_KEY`。新实例可运行两次 `openssl rand -hex 32`，分别生成签名密钥和加密密钥。Compose 将 `BOT_SECRET_KEY` 交给 Django 作为 `SECRET_KEY`，并设置 `DJANGO_ENV=production` 和 `DEBUG=0`。升级已有实例时沿用原 `CONFIG_ENCRYPTION_KEY`。原配置若使用 `SECRET_KEY` 派生凭据密钥，先将原值原样填入 `CONFIG_ENCRYPTION_KEY`，验证旧凭据可读后再轮换 `BOT_SECRET_KEY`。
@@ -17,7 +21,7 @@ MySQL 部署使用 Django 标准进程并单独管理数据库备份。使用 Do
 
 4. 在 Vben 侧栏打开「版本管理」，在模块内使用 Django 超级管理员登录。如果当前发行版还没有该菜单，在同一端口访问 `/version-management/#/admin/releases`，即可打开镜像中的同一个 Vben 模块。
 
-正式后台使用 Django 同源会话与角色授权。通过 HTTPS 反代对外提供界面时，在 Compose 环境配置 `BOT_ALLOWED_HOSTS` 和 `CSRF_TRUSTED_ORIGINS`。在 Django Admin 的用户页给运营、只读和商城审核分配对应组。商城审核员还需 Django 的 staff 标志以进入专用审单入口，通用账号管理仍由超管执行。 [权限矩阵](access-control-matrix.md)
+正式后台使用 Django 同源会话与角色授权。通过 HTTPS 反代对外提供界面时，在 Compose 环境配置 `BOT_ALLOWED_HOSTS` 和 `CSRF_TRUSTED_ORIGINS`。在 Django Admin 的用户页给运营、只读和商城审核分配对应组。商城审核员还需 Django 的 staff 标志，登录 Bot 控制台后在「充值管理」查询和复核历史申请。通用账号管理仍由超管执行。 [权限矩阵](access-control-matrix.md)
 
 Telegram Bot、Telegram 个人账号和 TRON 网络开关默认关闭。需要运行受托管的 `run_bot` 或 TRON 监控时，再显式设置对应开关。在线切换期间，由容器在切换前停止并在切换成功后重启这些进程。同一卷由一个托管容器管理。维护命令使用 `docker compose exec bot python -m bot_deploy manage …`，使数据库操作与版本切换互斥。
 
@@ -56,7 +60,7 @@ TRON 私聊通知由 `deliver_tron_notifications` 发送。使用包含新版监
 
 在模块内核对当前版本和目标版本，经确认后提交。升级目标取自 Fuwu 的 `stable` 指针，回退选项取自 Fuwu 项目的历史发行目录。更新器在执行前复核目标和 SHA256，准备好发行归档和锁定依赖后才暂停服务。模块在当前页面显示任务进度，并在短暂 `503` 或连接中断后自动重连。
 
-旧托管镜像的解包器不识别商城到账审核模板。安装包含该模板的发行包前，保留现有数据卷并用 `docker compose up -d --build --wait` 更新托管镜像。
+充值申请复核已移到 Vben 充值管理页，新版归档无需 Django 审核模板。解包器仍兼容含原审核模板的旧版归档。升级前保留现有数据卷，使用 `docker compose up -d --build --wait` 更新托管镜像。
 
 首次升级到正式四角色版本前，检查 Django Admin 的组列表。若已有 `Bot 只读`、`Bot 运营` 或 `Bot 商城审核` 同名组，先给旧组另起名称并保留其成员和权限。初始化遇到冲突会终止本次升级。更名后重试，再由超管把确认过的账号分配到新建的角色组。
 
@@ -86,7 +90,7 @@ Fuwu 的 `stable` 渠道由发行流程管理。实例切换只使用匿名下�
 
 Chrome 验证从 `1.3.0` 升到候选 `1.5.1`，再升级到合成的同迁移图 `1.5.2` 并回退至候选。随后验证拒绝缺少所需迁移的 `1.4.0`、`1.3.0`、`1.2.0`、`1.1.0`、`1.0.2`、`1.0.0` 和 `0.8.1`，拒绝损坏归档 `1.5.3`，以及 `1.5.4` 迁移中途失败后的恢复。合成版本仅用于本地演练。
 
-基线版本写入旧键盘、实时 U 价按钮和群发言，升级后核对分机器人资料和群消息计数，保存自定义回调文案、二级菜单和键盘摘要。超管在候选版本审核一笔升级前的合成申请。脚本另用一笔合成固化凭证重复核对同一笔自动订单，验证两笔充值各入账一次及自动订单的待发通知保留。脚本在回退与恢复后核对私聊标记、键盘配置、目录、SQLite 余额、流水和所选版本的前端首页。三个业务网络开关均关闭。演练完成后清理测试容器和测试卷。
+基线版本写入旧键盘、实时 U 价按钮和群发言，升级后核对分机器人资料和群消息计数，保存自定义回调文案、二级菜单和键盘摘要。超管在候选版本的 Vben「充值管理」复核一笔升级前的合成申请。脚本另用一笔合成固化凭证重复核对同一笔自动订单，验证两笔充值各入账一次及自动订单的待发通知保留。脚本在回退与恢复后核对私聊标记、键盘配置、目录、SQLite 余额、流水和所选版本的前端首页。三个业务网络开关均关闭。演练完成后清理测试容器和测试卷。
 
 ```bash
 pnpm --dir frontend --filter @vben/web-antd build

@@ -60,6 +60,8 @@ export type TelegramBotButtonModule =
   | 'channel_id'
   | 'clone'
   | 'group_id'
+  | 'menu'
+  | 'notifications'
   | 'orders'
   | 'profile'
   | 'recharge'
@@ -86,6 +88,8 @@ export interface TelegramBotButton {
   enabled: boolean;
   id: number;
   module?: TelegramBotButtonModule;
+  parent?: null | number;
+  readonly parent_text?: string;
   placement?: TelegramBotButtonPlacement;
   position: number;
   row: number;
@@ -101,6 +105,7 @@ export interface TelegramBotButtonPayload {
   callback_text?: string;
   enabled: boolean;
   module?: TelegramBotButtonModule;
+  parent?: null | number;
   placement: TelegramBotButtonPlacement;
   position: number;
   row: number;
@@ -183,6 +188,7 @@ export function getTelegramButtonPresetsApi() {
 const buttonValidationFields = [
   'non_field_errors',
   'bot',
+  'parent',
   'text',
   'callback_text',
   'submenu',

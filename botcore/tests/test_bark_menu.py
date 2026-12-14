@@ -1,0 +1,165 @@
+"""从真实更新入口验证私聊 Bark 菜单，所有外部传输使用替身。"""
+
+import os
+from itertools import count
+from unittest.mock import Mock, patch
+
+from django.test import TestCase
+
+from botcore.bot.transport import TelegramTransport
+from botcore.bot.updates import handle_update
+from botcore.crypto import decrypt_text
+from botcore.middleware.update import build_update_pipeline
+from botcore.models import (
+    BarkBinding, BarkPersonalNotice, BotSupportSettings, PrivateSupportTask, TelegramBot, TelegramBotButton,
+    TelegramLoginAccount, TelegramUpdateReceipt,
+)
+
+
+@patch.dict(os.environ, ENABLE_BARK_NETWORK="1")
+class BarkMenuTests(TestCase):
+    KEY = "Synthetic-Key_ForBark"
+    USER = 42
+
+    def setUp(self):
+        self.bot = TelegramBot.objects.create(
+            name="测试", enabled=True, telegram_id=901, username="testbot", welcome_enabled=False,
+        )
+        BotSupportSettings.objects.create(bot=self.bot, telegram_bot_id=901, admin_chat_ids=["51"])
+        self.update_ids = count(1)
+        self.transport = Mock(spec=TelegramTransport)
+        self.transport.telegram_bot_id = 901
+        self.emit = Mock()
+        self.handler = build_update_pipeline(handle_update, emit=self.emit)
+
+    def message(self, text, *, user_id=USER, chat=None, **fields):
+        pk = next(self.update_ids)
+        return {
+            "update_id": pk,
+            "message": {
+                "message_id": pk, "from": {"id": user_id, "is_bot": False},
+                "chat": chat or {"id": user_id, "type": "private"}, "text": text, **fields,
+            },
+        }
+
+    def click(self, data, *, user_id=USER):
+        pk = next(self.update_ids)
+        return {
+            "update_id": pk,
+            "callback_query": {
+                "id": str(pk), "data": data, "from": {"id": user_id},
+                "message": {"message_id": pk, "chat": {"id": user_id, "type": "private"}},
+            },
+        }
+
+    def process(self, update):
+        self.transport.send_message.reset_mock()
+        self.handler(update, self.transport, bot=self.bot)
+        self.transport.send_message.assert_called_once()
+        reply = self.transport.send_message.call_args.kwargs
+        self.assertNotIn(self.KEY, str(reply))
+        self.assertNotIn(self.KEY, str(self.emit.call_args_list))
+        return reply
+
+    def buttons(self, reply):
+        rows = reply["reply_markup"]["inline_keyboard"]
+        entries = {entry["text"]: entry["callback_data"] for row in rows for entry in row}
+        self.assertTrue(all(len(data.encode()) <= 64 for data in entries.values()))
+        return entries
+
+    def test_private_url_binding_test_pause_and_unbind_are_receipt_safe(self):
+        self.assertIn("未绑定", self.process(self.message("/bark"))["text"])
+        update = self.message(f"/Bark@TestBot https://api.day.app/{self.KEY}/标题/内容")
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.handler(update, self.transport, bot=self.bot)
+        receipt = TelegramUpdateReceipt.objects.get(update_id=update["update_id"])
+        self.assertNotIn(self.KEY, str(receipt.pending_replies))
+        binding = BarkBinding.objects.get()
+        self.assertNotIn(self.KEY, binding.device_key)
+        self.assertEqual(decrypt_text(binding.device_key), self.KEY)
+        self.transport.send_message.side_effect = None
+        keys = self.buttons(self.process(update))
+        self.assertEqual(BarkBinding.objects.get().version, binding.version)
+        self.assertFalse(BarkPersonalNotice.objects.exists())
+        test = self.click(keys["测试推送"])
+        self.assertIn("队列", self.process(test)["text"])
+        self.assertEqual(self.handler(test, self.transport, bot=self.bot).replies_sent, 0)
+        self.assertEqual(BarkPersonalNotice.objects.get().binding, binding)
+        paused = self.buttons(self.process(self.click(keys["暂停通知"])))
+        self.assertFalse(BarkBinding.objects.get().enabled)
+        self.assertNotIn("测试推送", paused)
+        active = self.buttons(self.process(self.click(paused["恢复通知"])))
+        self.assertTrue(BarkBinding.objects.get().enabled)
+        confirm = self.buttons(self.process(self.click(active["解绑设备"])))
+        self.assertTrue(BarkBinding.objects.exists())
+        active = self.buttons(self.process(self.click(confirm["取消"])))
+        self.assertTrue(BarkBinding.objects.exists())
+        confirm = self.buttons(self.process(self.click(active["解绑设备"])))
+        self.assertIn("已解除", self.process(self.click(confirm["确认解绑"]))["text"])
+        self.assertFalse(BarkBinding.objects.exists())
+
+    def test_old_tampered_other_user_and_cross_bot_clicks_do_not_manage_another_device(self):
+        keys = self.buttons(self.process(self.message(f"/bark {self.KEY}")))
+        self.assertIn("失效", self.process(self.click(keys["测试推送"], user_id=43))["text"])
+        self.assertIn("失效", self.process(self.click(keys["测试推送"].replace(":test:", ":unbind:")))["text"])
+        self.transport.telegram_bot_id = 902
+        self.assertIn("失效", self.process(self.click(keys["测试推送"]))["text"])
+        self.transport.telegram_bot_id = 901
+        self.assertFalse(BarkPersonalNotice.objects.exists())
+        confirm = self.buttons(self.process(self.click(keys["解绑设备"])))
+        self.process(self.message("/bark OtherSynthetic-Key"))
+        self.assertIn("失效", self.process(self.click(confirm["确认解绑"]))["text"])
+        self.assertEqual(decrypt_text(BarkBinding.objects.get().device_key), "OtherSynthetic-Key")
+
+    @patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="1")
+    def test_private_chat_toggle_requires_matching_logged_in_account_and_is_opt_in(self):
+        keys = self.buttons(self.process(self.message(f"/bark {self.KEY}")))
+        self.assertFalse(BarkBinding.objects.get().private_account_id)
+        account = TelegramLoginAccount.objects.create(
+            phone="synthetic", label="合成账号", telegram_id=43,
+            status=TelegramLoginAccount.Status.LOGGED_IN, session_string="synthetic-session",
+        )
+        self.assertIn("本人", self.process(self.click(keys["开启私聊提醒"]))["text"])
+        self.assertFalse(BarkBinding.objects.get().private_account_id)
+        account.telegram_id = self.USER
+        account.save(update_fields=["telegram_id"])
+        active = self.buttons(self.process(self.click(keys["开启私聊提醒"])))
+        self.assertEqual(BarkBinding.objects.get().private_account, account)
+        self.assertIn("私聊提醒：已开启", self.process(self.message("/bark"))["text"])
+        account.status = TelegramLoginAccount.Status.SESSION_EXPIRED
+        account.save(update_fields=["status"])
+        self.assertIn("私聊提醒：已暂停", self.process(self.message("/bark"))["text"])
+        self.process(self.click(active["关闭私聊提醒"]))
+        self.assertIsNone(BarkBinding.objects.get().private_account)
+
+    def test_malformed_pasted_and_forwarded_inputs_never_reach_customer_support(self):
+        url = f"https://api.day.app/{self.KEY}"
+        for update in (
+            self.message(f"/bark {self.KEY}", chat={"id": -201, "type": "group"}),
+            self.message(f"/bark {self.KEY}", chat={"id": 43, "type": "private"}),
+            self.message(f"/bark {self.KEY}", forward_origin={"type": "user", "sender_user": {"id": 44}}),
+            self.message(f"/bark@ {self.KEY}"),
+            self.message(f"/bark https://example.invalid/{self.KEY}"),
+            self.message(url),
+            self.message("链接", entities=[{"type": "text_link", "url": url}]),
+            self.message("", photo=[{"file_id": "synthetic"}], caption=url),
+            self.message("", photo=[{"file_id": "synthetic"}], caption="链接", caption_entities=[{"url": url}]),
+        ):
+            self.process(update)
+        wrong_bot = self.message(f"/bark@otherbot {self.KEY}")
+        self.assertEqual(self.handler(wrong_bot, self.transport, bot=self.bot).replies_sent, 0)
+        self.assertFalse(BarkBinding.objects.exists())
+        self.assertFalse(PrivateSupportTask.objects.exists())
+        self.handler(self.message("普通客服消息"), self.transport, bot=self.bot)
+        self.assertEqual(PrivateSupportTask.objects.get().kind, PrivateSupportTask.Kind.FORWARD)
+
+    def test_monitor_submenu_can_be_disabled_without_removing_the_private_command(self):
+        button = TelegramBotButton.objects.create(bot=self.bot, module="tron_monitor", text="地址监控")
+        self.process(self.message("/bark"))
+        entry = f"module:{button.pk}:tron_monitor:bark"
+        self.assertIn("未绑定", self.process(self.click(entry))["text"])
+        button.submenu = {"bark": {"text": "设备", "row": 4, "position": 1, "enabled": False}}
+        button.save(update_fields=["submenu"])
+        self.assertIn("已停用", self.process(self.click(entry))["text"])
+        self.assertIn("未绑定", self.process(self.message("/bark"))["text"])

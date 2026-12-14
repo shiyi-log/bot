@@ -1,6 +1,8 @@
+from django import forms
 from django.contrib import admin
 from django.db import connection, transaction
 
+from botcore.bot.admin_operations import lock_button_bots
 from botcore.commerce.admin import ReadOnlyAdmin
 from botcore.tron.persistence import reserve_sqlite_write
 from botcore.tron.subscriptions import delete_managed_addresses, update_managed_address
@@ -21,12 +23,69 @@ from .models import (
 
 admin.site.register([
     TelegramBot,
-    TelegramBotButton,
     TelegramBotUser,
     TelegramGroup,
     TelegramGroupMember,
     BotSettings,
 ])
+
+
+class ButtonParentField(forms.ModelChoiceField):
+    def label_from_instance(self, obj):
+        return f"{obj.bot.name} #{obj.bot_id} · {obj.get_placement_display()} · {obj.text} #{obj.pk}"
+
+
+class TelegramBotButtonForm(forms.ModelForm):
+    parent = ButtonParentField(
+        label="上级键盘或按钮", empty_label="/start", required=False,
+        queryset=TelegramBotButton.parent_choices().select_related("bot"),
+    )
+
+    class Meta:
+        model = TelegramBotButton
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.pk and "parent" in self.fields:
+            field = self.fields["parent"]
+            field.queryset = field.queryset.filter(bot_id=self.instance.bot_id).exclude(pk=self.instance.pk)
+
+    def clean(self):
+        data = super().clean()
+        if "bot" in data and connection.in_atomic_block:
+            # Django 在提交表单时已开启事务，先锁住双方，再由模型校验完整层级。
+            ids = {data["bot"].pk}
+            if self.instance.pk:
+                ids.add(self.instance.bot_id)
+            if lock_button_bots(*ids) != ids:
+                raise forms.ValidationError("机器人已删除，请刷新后重试。")
+        return data
+
+
+@admin.register(TelegramBotButton)
+class TelegramBotButtonAdmin(admin.ModelAdmin):
+    form = TelegramBotButtonForm
+    list_display = ("text", "bot", "parent_label", "placement", "row", "position", "enabled")
+    list_select_related = ("bot", "parent")
+
+    @admin.display(description="上级键盘或按钮")
+    def parent_label(self, obj):
+        return obj.parent_text
+
+    @transaction.atomic
+    def changelist_view(self, request, extra_context=None):
+        # 让批量删除的关系检查与删除本身也在同一事务中。
+        return super().changelist_view(request, extra_context)
+
+    def get_deleted_objects(self, objs, request):
+        if request.method == "POST":
+            lock_button_bots(*(obj.bot_id for obj in objs))
+        deleted, counts, permissions, protected = super().get_deleted_objects(objs, request)
+        # 即便批量选中了父、子，也需先处理子按钮。整台机器人删除仍由 Django 收集级联关系。
+        if not protected and TelegramBotButton.objects.filter(parent_id__in=[obj.pk for obj in objs]).exists():
+            protected.append("请先移走或删除子按钮，再删除该按钮。")
+        return deleted, counts, permissions, protected
 
 
 @admin.register(TelegramUser)

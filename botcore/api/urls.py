@@ -1,4 +1,4 @@
-from django.urls import include, path
+from django.urls import include, path, re_path
 from rest_framework.routers import APIRootView, DefaultRouter
 
 from botcore.api.accounts.views import TelegramLoginAccountViewSet
@@ -11,7 +11,9 @@ from botcore.api.bot.views import (
     TelegramUserViewSet,
 )
 from botcore.api.commerce import ShopOrderViewSet
+from botcore.api.private_notices import PrivateNoticeOverview
 from botcore.api.private_support import support_session, support_settings
+from botcore.api.recharge_review import RechargeReviewView
 from botcore.api.recharges import RechargeAddressView, RechargeBotList, RechargeViewSet
 from botcore.api.runtime_connections import runtime_connections
 from botcore.api.system.views import (
@@ -44,9 +46,14 @@ router.register("tron/events", TronTransferEventViewSet, basename="tron-transfer
 router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")
 
 urlpatterns = [
+    re_path(
+        r"^commerce/recharges/(?P<order_number>[A-Z0-9]{1,32})/review/$",
+        RechargeReviewView.as_view(), name="shop-recharge-review",
+    ),
     path("commerce/recharge-bots/", RechargeBotList.as_view(), name="shop-recharge-bots"),
     path("commerce/recharge-bots/<int:bot_id>/address/", RechargeAddressView.as_view(), name="shop-recharge-address"),
     path("backoffice/session/", backoffice_session, name="backoffice-session"),
+    path("private-notices/overview/", PrivateNoticeOverview.as_view(), name="private-notice-overview"),
     path("dashboard/summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("settings/", BotSettingsView.as_view(), name="bot-settings"),
     path("runtime-connections/", runtime_connections, name="runtime-connections"),

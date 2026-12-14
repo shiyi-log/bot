@@ -2,6 +2,11 @@ from django.db import models
 from django.db.models.lookups import IContains
 
 
+def restrict_button_parent(collector, field, sub_objs, using):
+    """保留 RESTRICT 的子项保护，避免添加按钮表依赖自身的排序环，确保先删按钮再删机器人。"""
+    collector.add_restricted_objects(field, sub_objs)
+
+
 class ExactCharField(models.CharField):
     """在 MySQL 保留标识和按钮文字的精确比较。"""
 

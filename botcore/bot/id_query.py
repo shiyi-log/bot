@@ -6,6 +6,7 @@ from hashlib import blake2s
 from typing import TYPE_CHECKING, Any
 
 from botcore.bot.button_copy import with_callback_text
+from botcore.bot.button_layout import current_keyboard, keyboard_parent, menu_path
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
 from botcore.models import TelegramBot, TelegramBotButton
 from botcore.tron.telegram_message import telegram_text_length
@@ -48,12 +49,12 @@ def _result(chat_id: int, module: str, identifier: Any) -> Reply:
 def _request_id(button: TelegramBotButton, user_id: int) -> int:
     # chat_shared 不含会话类型，用原按钮匹配类型。这个编号仅关联选择器，不授予任何权限。
     binding = f"{button.bot_id}:{button.pk}:{button.placement}:{button.module}:{user_id}"
+    if button.parent_id:
+        binding += f":{button.parent_id}"
     return int.from_bytes(blake2s(binding.encode(), digest_size=4).digest(), "big", signed=True)
 
 
 def id_button_reply(button: TelegramBotButton, user_id: int, chat: dict[str, Any]) -> Reply:
-    from botcore.middleware.welcome import build_keyboard_markup
-
     chat_id = chat["id"]
     module = button.module
     if chat["type"] != "private":
@@ -73,7 +74,10 @@ def id_button_reply(button: TelegramBotButton, user_id: int, chat: dict[str, Any
     else:
         selector["request_chat"] = {"request_id": request_id, "chat_is_channel": module == Module.CHANNEL_ID}
         reply = _notice(chat_id, f"🔎ID 查询 → [ {label} ]\n\n请点击下方「选择{label}」，确认分享后即可查看 ID。")
-    keyboard = build_keyboard_markup(button.bot) or {"keyboard": [], "resize_keyboard": True}
+    parent_id, markup = current_keyboard(button.bot, keyboard_parent(button.bot, chat_id))
+    if parent_id:
+        reply["keyboard_parent_id"] = parent_id
+    keyboard = markup or {"keyboard": [], "resize_keyboard": True}
     keyboard["keyboard"].insert(0, [selector])
     keyboard["one_time_keyboard"] = True
     reply["reply_markup"] = keyboard
@@ -90,7 +94,9 @@ def _selection(bot: TelegramBot, chat_id: int, field: str, data: dict[str, Any])
         placements.append(TelegramBotButton.Placement.KEYBOARD)
     buttons = bot.buttons.filter(enabled=True, placement__in=placements, module__in=modules)
     matches = [button for button in buttons if _request_id(button, chat_id) == request_id]
-    if type(request_id) is not int or len(matches) != 1:
+    if type(request_id) is not int or len(matches) != 1 or (
+        menu_path(bot, matches[0].parent_id, private_chat=True) is None
+    ):
         return _notice(chat_id, "选择已失效，请重新点击查询按钮。")
     if field == "users_shared":
         users = data.get("users")
@@ -109,14 +115,14 @@ def _chat_source(chat_id: int, source: dict[str, Any]) -> Reply:
 
 def shared_id_reply(bot: TelegramBot, chat_id: int, message: dict[str, Any]) -> Reply:
     """只读取 Telegram 提供的来源。隐藏来源时不可退回转发者或联系人信息。"""
-    from botcore.middleware.welcome import build_keyboard_markup
-
     for field in SELECTION_FIELDS:
         if field in message:
             # 轮询中的实例可能早于后台刚保存的显隐设置，校验和恢复键盘使用同一份当前配置。
             bot = TelegramBot.objects.get(pk=bot.pk)
             reply = _selection(bot, chat_id, field, _object(message[field]))
-            keyboard = build_keyboard_markup(bot) if bot.enabled else None
+            parent_id, keyboard = current_keyboard(bot, keyboard_parent(bot, chat_id)) if bot.enabled else (None, None)
+            if parent_id:
+                reply["keyboard_parent_id"] = parent_id
             reply["reply_markup"] = keyboard or {"remove_keyboard": True}
             return reply
 

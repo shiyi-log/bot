@@ -1,0 +1,150 @@
+"""在 Telegram 更新回执的事务内管理本人的 Bark 设备，不进行网络调用。"""
+
+import os
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import uuid4
+
+from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
+
+from botcore.crypto import decrypt_text
+from botcore.models import BarkBinding, BarkPersonalNotice, TelegramBot, TelegramLoginAccount, TelegramUser
+from botcore.private_notices.switches import is_allowed
+from botcore.services.bark import parse_device_key
+
+
+@dataclass(frozen=True)
+class BarkState:
+    bound: bool = False
+    enabled: bool = False
+    private_enabled: bool = False
+    private_available: bool = False
+    version: str = ""
+    message: str = ""
+
+
+def _state(binding: BarkBinding | None, message: str = "") -> BarkState:
+    if binding is None:
+        return BarkState(message=message)
+    opted_in = bool(binding.private_account_id and binding.private_since)
+    available = (
+        opted_in and os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1"
+        and TelegramLoginAccount.objects.filter(
+            pk=binding.private_account_id, telegram_id=binding.user.telegram_id,
+            status=TelegramLoginAccount.Status.LOGGED_IN,
+        ).exclude(session_string="").exists()
+    )
+    if available and not is_allowed(
+        bot_id=binding.bot_id, telegram_bot_id=binding.telegram_bot_id, owner_id=binding.user.telegram_id,
+        category="private", observed_at=timezone.now(),
+    ):
+        available = False
+        message = "\n\n".join(filter(None, (message, "私聊提醒已在 /notifications 中关闭。")))
+    return BarkState(
+        bound=True, enabled=binding.enabled, version=binding.version.hex,
+        private_enabled=opted_in, private_available=available, message=message,
+    )
+
+
+def _enable_private(binding: BarkBinding) -> str:
+    if os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") != "1":
+        return "服务端尚未开启 Telegram 账号网络。"
+    account = TelegramLoginAccount.objects.select_for_update().filter(
+        telegram_id=binding.user.telegram_id, status=TelegramLoginAccount.Status.LOGGED_IN,
+    ).exclude(session_string="").order_by("pk").first()
+    if account is None:
+        return "后台没有与本人 ID 一致的已登录 Telegram 账号。"
+    if binding.private_account_id == account.pk and binding.private_since:
+        return "已开启私聊提醒。"
+    # 同一 Telegram 身份可能有多条登录记录。只能有一个有效目标，允许接替已停用的机器人。
+    others = BarkBinding.objects.filter(user=binding.user, private_account__isnull=False).exclude(pk=binding.pk)
+    if others.filter(
+        bot__enabled=True, bot__telegram_id=F("telegram_bot_id"), private_account__telegram_id=binding.user.telegram_id,
+        private_account__status=TelegramLoginAccount.Status.LOGGED_IN,
+    ).exists():
+        return "本人已在另一台机器人开启私聊提醒，请先在那里关闭。"
+    others.update(private_account=None, private_since=None)
+    # 后台同一行重新登录为其他身份后，原身份的授权不能转给新账号。
+    BarkBinding.objects.filter(private_account=account).exclude(user=binding.user).update(
+        private_account=None, private_since=None,
+    )
+    binding.private_account = account
+    binding.private_since = timezone.now()
+    binding.save(update_fields=["private_account", "private_since"])
+    return "已开启私聊提醒，只提示收到新消息，不发送正文。"
+
+
+@transaction.atomic
+def perform_bark_action(
+    *, bot: TelegramBot, telegram_bot_id: int, telegram_user_id: int,
+    action: str, value: str = "", expected_version: str = "",
+) -> BarkState:
+    if telegram_bot_id <= 0 or telegram_user_id <= 0 or not TelegramBot.objects.filter(
+        pk=bot.pk, enabled=True, telegram_id=telegram_bot_id,
+    ).exists():
+        return BarkState(message="机器人身份已变化，请重新打开菜单。")
+    # 同一个人并发操作不同机器人时，也要串行核对唯一的私聊提醒目标。
+    user = TelegramUser.objects.select_for_update().filter(
+        telegram_id=telegram_user_id, is_active=True, is_bot=False,
+    ).first()
+    if user is None or not user.bots.filter(bot=bot, private_seen=True).exists():
+        return BarkState(message="请本人在机器人私聊中发送 /bark。")
+    owner = dict(bot=bot, telegram_bot_id=telegram_bot_id, user=user)
+    binding = BarkBinding.objects.select_for_update().filter(**owner).first()
+    if expected_version and (not binding or binding.version.hex != expected_version):
+        return _state(binding, "此按钮已失效，请使用最新的 Bark 菜单。")
+    if action == "unbind" and binding:
+        binding.delete()
+        return BarkState(message="已解除 Bark 绑定，Telegram 监控提醒不受影响。")
+    if action == "private_off" and binding:
+        binding.private_account = binding.private_since = None
+        binding.save(update_fields=["private_account", "private_since"])
+        return _state(binding, "已关闭私聊提醒。")
+    if action == "pause" and binding:
+        if binding.enabled:
+            binding.enabled = False
+            binding.version = uuid4()
+            binding.save(update_fields=["enabled", "version"])
+        return _state(binding, "已暂停 Bark 推送。")
+    if os.getenv("ENABLE_BARK_NETWORK") != "1":
+        return _state(binding, "服务端尚未启用 Bark 推送。")
+    if action == "bind":
+        try:
+            key = parse_device_key(value)
+        except ValueError:
+            return _state(binding, "设备密钥或官方 Bark 链接格式无效，原设置未变。")
+        if binding and decrypt_text(binding.device_key) == key:
+            return _state(binding, "该设备已绑定。")
+        binding = binding or BarkBinding(**owner)
+        binding.device_key = key
+        binding.version = uuid4()
+        binding.enabled = True
+        binding.enabled_since = timezone.now()
+        # 新设备需要本人重新选择是否接收私聊提醒。
+        binding.private_account = binding.private_since = None
+        binding.save()
+        return _state(binding, "绑定成功。请删除含设备密钥的聊天消息，并点击测试推送。")
+    if not binding or action == "status":
+        return _state(binding)
+    if action == "resume":
+        if not binding.enabled:
+            binding.version = uuid4()
+            binding.enabled = True
+            binding.enabled_since = timezone.now()
+            binding.save(update_fields=["enabled", "enabled_since", "version"])
+        return _state(binding, "已恢复 Bark 推送。")
+    if not binding.enabled:
+        return _state(binding, "请先恢复 Bark 推送。")
+    if action == "private_on":
+        return _state(binding, _enable_private(binding))
+    if action == "test":
+        now = timezone.now()
+        if BarkPersonalNotice.objects.filter(
+            binding=binding, message_id__isnull=True, received_at__gt=now - timedelta(seconds=30),
+        ).exists():
+            return _state(binding, "请间隔 30 秒再测试。")
+        BarkPersonalNotice.objects.create(binding=binding, version=binding.version, received_at=now, next_attempt_at=now)
+        return _state(binding, "测试通知已加入队列，请在 Bark 查看。")
+    return _state(binding, "请重新打开 Bark 菜单。")

@@ -228,7 +228,6 @@ const legacySettings = {
   telegram_api_hash_preview: '***',
   telegram_api_id: '123',
   tron_api_key_configured: false,
-  tron_api_key_env_var: 'TRONGRID_API_KEY',
   tron_api_key_preview: '',
   tron_api_key_previews: [],
   tron_api_key_source: null,
@@ -242,6 +241,57 @@ const settings: BotSettings = {
   tron_default_bandwidth_threshold: '30',
   tron_default_energy_threshold: '9007199254740993',
 };
+
+function saveButton(section: 'telegram' | 'tron') {
+  const field = section === 'telegram' ? 'Telegram API ID' : 'TRON API 地址';
+  const save = input(field)
+    .closest('form')
+    ?.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (!save) throw new Error(`找不到 ${section} 的保存按钮`);
+  return save;
+}
+
+it('TRON 环境变量只提示密钥来源，保存设置和追加密钥均不提交变量名', async () => {
+  const fromEnvironment = {
+    ...settings,
+    tron_api_key_configured: true,
+    tron_api_key_env_var: 'CUSTOM_TRON_KEY',
+    tron_api_key_previews: ['env***key'],
+    tron_api_key_source: 'environment',
+  };
+  const updated = { ...fromEnvironment, tron_api_url: 'https://node.test' };
+  settingsApi.getBotSettingsApi.mockResolvedValue(fromEnvironment);
+  settingsApi.updateBotSettingsApi
+    .mockResolvedValueOnce(updated)
+    .mockResolvedValueOnce({
+      ...updated,
+      tron_api_key_previews: ['syn***key'],
+      tron_api_key_source: 'stored',
+    });
+  await mountPage(Settings);
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('来自环境变量的 TRON API Key'),
+  );
+  expect(document.body.textContent).toContain('env***key');
+  expect(document.body.textContent).not.toContain('API Key 环境变量');
+  expect(
+    [...document.querySelectorAll('input')].map((field) => field.value),
+  ).not.toContain('CUSTOM_TRON_KEY');
+  await type('TRON API 地址', updated.tron_api_url);
+  saveButton('tron').click();
+  await vi.waitFor(() => expect(saveButton('tron').disabled).toBe(true));
+  await type('新增 TRON API Key', 'synthetic-key');
+  saveButton('tron').click();
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('已保存的 TRON API Key'),
+  );
+  expect(document.body.textContent).toContain('syn***key');
+  expect(document.body.textContent).not.toContain('env***key');
+  expect(settingsApi.updateBotSettingsApi.mock.calls).toEqual([
+    [{ tron_api_url: updated.tron_api_url }],
+    [{ tron_api_key_append: 'synthetic-key' }],
+  ]);
+});
 
 it('默认资源阈值保留整数精度，每次只提交改动项并按回包更新', async () => {
   const saved = {
@@ -259,12 +309,12 @@ it('默认资源阈值保留整数精度，每次只提交改动项并按回包�
   );
   expect(input('默认带宽阈值').value).toBe('30');
   await type('默认能量阈值', '9223372036854775807');
-  button('保存设置').click();
+  saveButton('tron').click();
   await vi.waitFor(() => expect(input('默认带宽阈值').value).toBe('20'));
-  expect(button('保存设置').disabled).toBe(true);
+  expect(saveButton('tron').disabled).toBe(true);
   await type('默认带宽阈值', '0');
-  button('保存设置').click();
-  await vi.waitFor(() => expect(button('保存设置').disabled).toBe(true));
+  saveButton('tron').click();
+  await vi.waitFor(() => expect(saveButton('tron').disabled).toBe(true));
   expect(input('默认带宽阈值').value).toBe('0');
   expect(settingsApi.updateBotSettingsApi.mock.calls).toEqual([
     [{ tron_default_energy_threshold: '9223372036854775807' }],
@@ -278,7 +328,7 @@ it('设置保存时后端未确认新阈值，显示提示且不误报成功', a
   await mountPage(Settings);
   await vi.waitFor(() => expect(input('默认带宽阈值').value).toBe('30'));
   await type('默认带宽阈值', '500');
-  button('保存设置').click();
+  saveButton('tron').click();
   await vi.waitFor(() =>
     expect(document.body.textContent).toContain('后端未确认新的资源阈值'),
   );
@@ -293,7 +343,7 @@ it.each(['', '01', '-1', '1.5', '1e3', '9223372036854775808'])(
     await mountPage(Settings);
     await vi.waitFor(() => expect(input('默认带宽阈值').value).toBe('30'));
     await type('默认带宽阈值', value);
-    button('保存设置').click();
+    saveButton('tron').click();
     await vi.waitFor(() =>
       expect(
         input('默认带宽阈值').closest('.ant-form-item')?.textContent,
@@ -316,26 +366,26 @@ it('运行设置按首次加载和每次保存的回包比较，追加密钥不�
   expect(input('默认能量阈值').disabled).toBe(true);
   expect(input('默认带宽阈值').disabled).toBe(true);
   expect(document.body.textContent).toContain('当前后端尚不支持默认资源阈值');
-  expect(button('保存设置').disabled).toBe(true);
+  expect(saveButton('tron').disabled).toBe(true);
   await type('Telegram API ID', '321');
   await type('Telegram API ID', '123');
-  expect(button('保存设置').disabled).toBe(true);
+  expect(saveButton('telegram').disabled).toBe(true);
   await type('新增 TRON API Key', ' synthetic-key ');
-  button('保存设置').click();
+  saveButton('tron').click();
   await vi.waitFor(() =>
     expect(settingsApi.updateBotSettingsApi).toHaveBeenCalledExactlyOnceWith({
       tron_api_key_append: 'synthetic-key',
     }),
   );
   expect(input('新增 TRON API Key').value).toBe('');
-  expect(button('保存设置').disabled).toBe(true);
+  expect(saveButton('tron').disabled).toBe(true);
   const toggle = document.querySelector<HTMLButtonElement>(
     'button[aria-label="启用 TRON 地址监控"]',
   );
   expect(toggle?.getAttribute('aria-checked')).toBe('false');
   toggle?.click();
   await nextTick();
-  button('保存设置').click();
+  saveButton('tron').click();
   await vi.waitFor(() =>
     expect(settingsApi.updateBotSettingsApi).toHaveBeenLastCalledWith({
       tron_monitor_enabled: true,
@@ -351,12 +401,12 @@ it('设置保存失败保留输入，重试只写新凭据，主动清空时提�
   await mountPage(Settings);
   await vi.waitFor(() => expect(input('Telegram API ID').value).toBe('123'));
   await type('Telegram API Hash', 'synthetic-hash');
-  button('保存设置').click();
+  saveButton('telegram').click();
   await vi.waitFor(() =>
     expect(document.body.textContent).toContain('设置保存失败'),
   );
   expect(input('Telegram API Hash').value).toBe('synthetic-hash');
-  button('保存设置').click();
+  saveButton('telegram').click();
   await vi.waitFor(() => expect(input('Telegram API Hash').value).toBe(''));
   expect(settingsApi.updateBotSettingsApi.mock.calls).toEqual([
     [{ telegram_api_hash: 'synthetic-hash' }],
@@ -366,11 +416,104 @@ it('设置保存失败保留输入，重试只写新凭据，主动清空时提�
   await type('Telegram API Hash', 'discarded');
   await type('Telegram API Hash', '');
   await type('Telegram API ID', '');
-  button('保存设置').click();
+  saveButton('telegram').click();
   await vi.waitFor(() =>
     expect(settingsApi.updateBotSettingsApi).toHaveBeenLastCalledWith({
       telegram_api_hash: '',
       telegram_api_id: '',
     }),
   );
+});
+
+it('每张卡片独立校验和保存，其他卡片的未提交字段和凭据原样保留', async () => {
+  settingsApi.getBotSettingsApi.mockResolvedValue(settings);
+  settingsApi.updateBotSettingsApi
+    .mockResolvedValueOnce({
+      ...settings,
+      telegram_api_id: '456',
+      tron_default_bandwidth_threshold: '2',
+    })
+    .mockResolvedValueOnce({
+      ...settings,
+      tron_default_bandwidth_threshold: '5',
+    });
+  await mountPage(Settings);
+  await vi.waitFor(() => expect(input('Telegram API ID').value).toBe('123'));
+  expect(document.body.textContent).not.toContain('重新加载');
+  expect(
+    saveButton('telegram').closest('.settings-section')?.textContent,
+  ).toContain('Telegram API');
+  expect(
+    saveButton('tron').closest('.settings-section')?.textContent,
+  ).toContain('TRON 监控');
+  await type('默认带宽阈值', '-1');
+  await type('新增 TRON API Key', 'synthetic-tron');
+  expect(saveButton('telegram').disabled).toBe(true);
+  await type('Telegram API ID', '456');
+  saveButton('telegram').click();
+  await vi.waitFor(() => expect(saveButton('telegram').disabled).toBe(true));
+  expect(input('默认带宽阈值').value).toBe('-1');
+  expect(input('新增 TRON API Key').value).toBe('synthetic-tron');
+  await type('默认带宽阈值', '5');
+  await type('Telegram API Hash', 'synthetic-hash');
+  await type('Telegram API ID', 'bad-id');
+  saveButton('tron').click();
+  await vi.waitFor(() => expect(input('新增 TRON API Key').value).toBe(''));
+  expect(input('Telegram API Hash').value).toBe('synthetic-hash');
+  expect(input('Telegram API ID').value).toBe('bad-id');
+  expect(saveButton('telegram').disabled).toBe(false);
+  expect(settingsApi.updateBotSettingsApi.mock.calls).toEqual([
+    [{ telegram_api_id: '456' }],
+    [
+      {
+        tron_api_key_append: 'synthetic-tron',
+        tron_default_bandwidth_threshold: '5',
+      },
+    ],
+  ]);
+});
+
+it('两张卡片同时保存、回包乱序时只应用本卡片的回包', async () => {
+  settingsApi.getBotSettingsApi.mockResolvedValue(settings);
+  let finishTelegram!: (settings: BotSettings) => void;
+  const waiting = new Promise<BotSettings>((resolve) => {
+    finishTelegram = resolve;
+  });
+  settingsApi.updateBotSettingsApi
+    .mockReturnValueOnce(waiting)
+    .mockResolvedValueOnce({
+      ...settings,
+      tron_default_bandwidth_threshold: '7',
+    });
+  await mountPage(Settings);
+  await vi.waitFor(() => expect(input('Telegram API ID').value).toBe('123'));
+  await type('Telegram API ID', '456');
+  saveButton('telegram').click();
+  await vi.waitFor(() =>
+    expect(settingsApi.updateBotSettingsApi).toHaveBeenCalledTimes(1),
+  );
+  expect(input('默认带宽阈值').disabled).toBe(false);
+  await type('默认带宽阈值', '7');
+  saveButton('tron').click();
+  await vi.waitFor(() => expect(saveButton('tron').disabled).toBe(true));
+  finishTelegram({ ...settings, telegram_api_id: '456' });
+  await vi.waitFor(() =>
+    expect(document.querySelectorAll('[role="status"]')).toHaveLength(2),
+  );
+  expect(input('Telegram API ID').value).toBe('456');
+  expect(input('默认带宽阈值').value).toBe('7');
+  expect(saveButton('telegram').disabled).toBe(true);
+  expect(saveButton('tron').disabled).toBe(true);
+});
+
+it('初次加载失败只显示重试，重试恢复后卡片中均无重新加载入口', async () => {
+  settingsApi.getBotSettingsApi
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(settings);
+  await mountPage(Settings);
+  await vi.waitFor(() => expect(button('重试')).toBeDefined());
+  button('重试').click();
+  await vi.waitFor(() => expect(input('Telegram API ID').value).toBe('123'));
+  expect(document.body.textContent).not.toContain('重新加载');
+  expect(document.body.textContent).not.toContain('重试');
 });

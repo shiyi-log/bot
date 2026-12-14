@@ -5,7 +5,6 @@ export interface BotSettings {
   telegram_api_hash_preview: string;
   telegram_api_id: string;
   tron_api_key_configured: boolean;
-  tron_api_key_env_var: string;
   tron_api_key_preview: string;
   tron_api_key_previews: string[];
   tron_api_key_source: 'environment' | 'stored' | null;
@@ -22,7 +21,6 @@ export interface BotSettingsUpdate {
   telegram_api_id?: string;
   tron_api_key?: string;
   tron_api_key_append?: string;
-  tron_api_key_env_var?: string;
   tron_api_url?: string;
   tron_default_bandwidth_threshold?: string;
   tron_default_energy_threshold?: string;

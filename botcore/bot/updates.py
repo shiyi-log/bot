@@ -32,6 +32,8 @@ from botcore.models import (
     TelegramUpdateReceipt,
     TelegramUser,
 )
+from botcore.private_notices.callbacks import NoticeCallback, notice_reply, parse_notice_callback
+from botcore.private_notices.incoming import process_business_update
 
 
 # Keep the component name used by existing runtime log readers.
@@ -96,6 +98,7 @@ class Reply(TypedDict):
     price_request: NotRequired[dict[str, str]]
     edit_message_id: NotRequired[int]
     recharge_order_number: NotRequired[str]
+    keyboard_parent_id: NotRequired[int]
 
 
 def _persist_user(
@@ -280,18 +283,31 @@ def _record_update(
 
 @transaction.atomic
 def _record_button_callback(
-    callback: ButtonCallback | SupportCallback, bot: TelegramBot, telegram_bot_id: int, update_id: int,
+    callback: ButtonCallback | SupportCallback | NoticeCallback, bot: TelegramBot, telegram_bot_id: int, update_id: int,
 ) -> TelegramUpdateReceipt:
     # 模块操作和待发回复一并提交，发送失败时只重试回复。
     receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
     if created:
-        if isinstance(callback, SupportCallback):
+        if isinstance(callback, NoticeCallback):
+            receipt.pending_replies = [notice_reply(callback, bot, telegram_bot_id)]
+        elif isinstance(callback, SupportCallback):
             receipt.pending_replies = support_callback_replies(callback, bot, telegram_bot_id)
         else:
             receipt.pending_replies = module_replies(callback, bot, telegram_bot_id)
         if receipt.pending_replies:
             receipt.save(update_fields=["pending_replies"])
     return receipt
+
+
+def _send_reply(transport: TelegramTransport, reply: Reply) -> None:
+    """菜单位置仅用于确认回执，不能作为 Bot API 的参数发送。"""
+    outgoing = reply.copy()
+    outgoing.pop("keyboard_parent_id", None)
+    if "edit_message_id" in outgoing:
+        message_id = outgoing.pop("edit_message_id")
+        transport.edit_message_text(message_id=message_id, **outgoing)
+    else:
+        transport.send_message(**outgoing)
 
 
 def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTransport) -> int:
@@ -322,11 +338,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
             reply = refresh_recharge_reply(reply, receipt.bot_id, receipt.telegram_bot_id)
             rejected_status = None
             try:
-                if "edit_message_id" in reply:
-                    message_id = reply.pop("edit_message_id")
-                    transport.edit_message_text(message_id=message_id, **reply)
-                else:
-                    transport.send_message(**reply)
+                _send_reply(transport, reply)
             except TelegramReplyRejected as exc:
                 rejected_status = exc.status_code
             else:
@@ -338,7 +350,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
                 ):
                     raise TelegramReplyInProgress("Reply lease expired before the outcome could be recorded")
                 if rejected_status is None:
-                    confirm_sent_keyboard(receipt, reply)
+                    confirm_sent_keyboard(receipt.bot_id, receipt.telegram_bot_id, reply)
             if rejected_status is not None:
                 logger.error(
                     "bot.reply_rejected bot_id=%d http_status=%d Telegram 拒绝了这条回复。",
@@ -355,7 +367,19 @@ def handle_update(
     bot: TelegramBot | None = None,
 ) -> UpdateResult:
     """记录消息或按钮的处理结果，并续发尚未确认的回复。"""
-    callback = parse_button_callback(update) or parse_support_callback(update)
+    if "business_connection" in update or "business_message" in update:
+        update_id = update.get("update_id")
+        if not is_valid_update_id(update_id):
+            raise ValueError("无效的 Telegram 更新编号")
+        bot = bot or TelegramBot.load_default()
+        telegram_bot_id = _public_bot_id(transport)
+        with transaction.atomic():
+            _, created = _get_update_receipt(bot, telegram_bot_id, update_id)
+            if created:
+                process_business_update(bot, telegram_bot_id, update)
+        return UpdateResult()
+
+    callback = parse_button_callback(update) or parse_support_callback(update) or parse_notice_callback(update)
     if callback is not None:
         update_id = update.get("update_id")
         if not is_valid_update_id(update_id):
@@ -387,7 +411,10 @@ def handle_update(
         for reply in replies:
             if "price_request" in reply:
                 reply = resolve_price_reply(reply)
-            transport.send_message(**refresh_recharge_reply(reply, bot.pk, _public_bot_id(transport)))
+            telegram_bot_id = _public_bot_id(transport)
+            reply = refresh_recharge_reply(reply, bot.pk, telegram_bot_id)
+            _send_reply(transport, reply)
+            confirm_sent_keyboard(bot.pk, telegram_bot_id, reply)
         return replace(result, replies_sent=len(replies))
     if not is_valid_update_id(update_id):
         raise ValueError("Invalid Telegram update identifier")

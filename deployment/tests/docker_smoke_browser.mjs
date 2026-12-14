@@ -72,6 +72,31 @@ function waitForPost(page, path) {
     response.request().method() === 'POST' && new URL(response.url()).pathname === path);
 }
 
+async function reviewLegacyRecharge(page) {
+  const bot = process.env.BOT_SMOKE_REVIEW_BOT;
+  const order = process.env.BOT_SMOKE_REVIEW_ORDER;
+  await page.goto(`/#/admin/commerce/recharges?bot=${bot}`);
+  const row = page.getByRole('row').filter({ has: page.getByText(order, { exact: true }) });
+  await row.getByRole('button', { name: /^详\s*情$/ }).click();
+  const detail = page.getByRole('dialog', { name: '充值详情' });
+  await detail.getByText(order, { exact: true }).waitFor({ state: 'visible' });
+  await stayInModule(page, async () => {
+    await detail.getByRole('button', { name: '审核到账申请', exact: true }).click();
+    await detail.getByRole('radio', { name: /索引\s*4\b/ }).check();
+    await detail.getByRole('button', { name: '核对入账', exact: true }).click();
+    await detail.getByLabel('我已核验链上实际到账及申请人归属').check();
+    const submitted = waitForPost(page, `/api/commerce/recharges/${order}/review/`);
+    await detail.getByRole('button', { name: '确认入账', exact: true }).click();
+    const response = await submitted;
+    assert.equal(response.status(), 200);
+    const result = await response.json();
+    assert.equal(result.bot, Number(bot));
+    assert.equal(result.order_number, order);
+    assert.equal(result.status, 'credited');
+    await detail.getByText('已入账 · 历史申请', { exact: true }).waitFor({ state: 'visible' });
+  });
+}
+
 async function waitForCurrentVersion(page, version) {
   await page.getByTestId('current-version').filter({ hasText: version }).waitFor({ state: 'visible' });
 }
@@ -140,12 +165,7 @@ try {
     assert.equal(session.authenticated, true);
     assert.ok(session.capabilities.includes('deployment.manage'));
     if (scenario === 'upgrade') {
-      const reviewPath = process.env.BOT_SMOKE_REVIEW_PATH;
-      assert.equal((await page.goto(reviewPath)).status(), 200);
-      await page.getByLabel('扫块转账记录').selectOption('4');
-      await page.getByLabel('我已核验链上实际到账及申请人归属').check();
-      await page.getByRole('button', { name: '确认到账并记账', exact: true }).click();
-      await page.getByText('已确认到账并记入储值余额。', { exact: true }).waitFor({ state: 'visible' });
+      await reviewLegacyRecharge(page);
     }
     await page.goto('/#/admin/overview');
     const releaseMenu = page.getByRole('menuitem', { name: '版本管理', exact: true });

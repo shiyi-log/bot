@@ -64,6 +64,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "django_filters",
     "botcore",
+    "botcore.private_notices",
 ]
 
 MIDDLEWARE = [

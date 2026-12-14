@@ -23,7 +23,8 @@ from botcore.bot.transport import (
     TelegramReplyRejected,
 )
 from botcore.bot.tron_notification_messages import notification_message
-from botcore.models import TelegramBot, TronNotification, TronSubscription
+from botcore.models import TelegramBot, TronAlert, TronNotification, TronSubscription
+from botcore.private_notices.switches import allows, load_rules
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, runtime_error_fields
 from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
 
@@ -38,6 +39,12 @@ CREDENTIAL_RECHECK_SECONDS = 300
 PAUSED_RECHECK_SECONDS = 2
 RESULTS = ("sent", "failed", "cancelled", "retried", "deferred", "skipped")
 REQUEST_ERRORS = (HTTPException, OSError, RuntimeError, ValueError)
+_ALERT_CATEGORIES = {
+    TronAlert.Type.RESOURCE_CHANGED: "resource",
+    TronAlert.Type.AUTHORIZATION_CHANGED: "authorization",
+    TronAlert.Type.PERMISSION_CHANGED: "permission",
+    TronAlert.Type.TRC10_TRANSFER: "trc10",
+}
 
 
 class NotificationTransport(Protocol):
@@ -99,15 +106,26 @@ def _subscribed(record: dict[str, Any], subscription: TronSubscription) -> bool:
         return False
     if record["kind"] == TronNotification.Kind.TRANSFER:
         started_at = subscription.transfer_started_at
+        category = "transfer"
     elif record["kind"] == TronNotification.Kind.RESOURCE:
         started_at = subscription.resource_started_at
+        # 早期队列里尚未区分链上告警的资源消息，按资源变动处理。
+        alert_type = record.get("alert_type")
+        category = _ALERT_CATEGORIES.get(alert_type, "resource") if isinstance(alert_type, str) else "resource"
     else:
         return False
     observed_at = _moment(record["observed_at"])
-    return started_at is not None and observed_at is not None and observed_at > started_at
+    if started_at is None or observed_at is None or observed_at <= started_at:
+        return False
+    # 一次复核使用同一份规则过滤主段、附加段和交易资源明细。重试及发送前均会重新取订阅实例。
+    if not hasattr(subscription, "notice_rules"):
+        subscription.notice_rules = load_rules(
+            subscription.bot_id, subscription.telegram_bot_id, subscription.user.telegram_id,
+        )
+    return allows(subscription.notice_rules, category, observed_at)
 
 
-def _active_parts(record: dict[str, Any], subscription: TronSubscription) -> list[dict[str, Any]]:
+def active_parts(record: dict[str, Any], subscription: TronSubscription) -> list[dict[str, Any]]:
     parts = [record]
     for part in record.get("tx_parts", ()):
         parts.append({**part, "observed_at": record["observed_at"]})
@@ -129,6 +147,13 @@ def _load_source(txn: TronRedisTransaction, current: dict[str, Any]) -> dict[str
     return source
 
 
+def notification_source(txn: TronRedisTransaction, record: dict[str, Any], subscription: TronSubscription):
+    """两个推送渠道共用同一笔交易的来源，发送时只组装仍在监听的段落。"""
+    if record.get("tx_parts"):
+        return {"parts": [(part, _load_source(txn, part)) for part in active_parts(record, subscription)]}
+    return _load_source(txn, record)
+
+
 def _ready(
     txn: TronRedisTransaction, lease: _Lease, now: datetime,
     *, merging_backoff: bool = False, with_recipient: bool = False,
@@ -148,7 +173,7 @@ def _ready(
             recipient_username=Coalesce("profile__username", "user__username"),
         )
     subscription = subscriptions.filter(pk=record["subscription_id"]).first()
-    if subscription is None or not _active_parts(record, subscription):
+    if subscription is None or not active_parts(record, subscription):
         lease.save(txn, record, **_finish(TronNotification.Status.CANCELLED, now))
         return None, "cancelled"
     bot = subscription.bot
@@ -350,11 +375,7 @@ class TronNotificationDelivery:
                 return None, "cancelled"
             if stopping():
                 return None, "skipped"
-            if current.get("tx_parts"):
-                # 租约属于整笔交易，投递前分别复核转账和资源订阅，保留仍然有效的段落。
-                source = {"parts": [(part, _load_source(txn, part)) for part in _active_parts(current, cfg)]}
-            else:
-                source = _load_source(txn, current)
+            source = notification_source(txn, current, cfg)
             # 发送前记录尝试次数，避免进程崩溃后无限重试结果未知的请求。
             lease.save(txn, current, lease_until=(now + LEASE_DURATION).isoformat(), attempts=current["attempts"] + 1)
             return _ReadyNotice(current, cfg, source), ""

@@ -420,6 +420,9 @@ class TronSubscriptionMenuTests(TestCase):
 
         self.process(edit_remark)
         draft = self.draft()
+        self.process(self.message("https://api.day.app/synthetic-test-key"))
+        self.assertIn("/bark", self.last_reply()["text"])
+        self.assertEqual(self.draft().nonce, draft.nonce)
         for invalid in ("测" * 81, "跨\n行", "空\x00字节", "分\u2028行"):
             with self.subTest(invalid=invalid):
                 self.process(self.message(invalid))

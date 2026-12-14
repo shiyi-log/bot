@@ -12,13 +12,15 @@ import {
   Spin,
   Tag,
 } from 'ant-design-vue';
-import dayjs from 'dayjs';
 
 import { botApiErrorMessage } from '#/api/bot-api-error';
 import {
   deliverCommerceOrderApi,
   getCommerceOrderApi,
 } from '#/api/commerce-orders';
+
+import { formatCommerceTime } from './commerce-display';
+import CommerceLedger from './commerce-ledger.vue';
 
 const props = defineProps<{ target: CommerceOrder }>();
 const emit = defineEmits<{ close: []; updated: [] }>();
@@ -31,7 +33,10 @@ const lifetime = new AbortController();
 
 function matchesTarget(order: CommerceOrder) {
   return (
-    order.public_id === props.target.public_id && order.bot === props.target.bot
+    order.public_id === props.target.public_id &&
+    order.bot === props.target.bot &&
+    order.telegram_bot_id === props.target.telegram_bot_id &&
+    order.telegram_user_id === props.target.telegram_user_id
   );
 }
 
@@ -137,11 +142,14 @@ onBeforeUnmount(() => lifetime.abort());
         <DescriptionsItem label="实付金额">
           <strong>{{ detail.total }} {{ detail.currency }}</strong>
         </DescriptionsItem>
+        <DescriptionsItem v-if="detail.ledger !== undefined" label="余额流水">
+          <CommerceLedger :ledger="detail.ledger" />
+        </DescriptionsItem>
         <DescriptionsItem label="下单时间">
-          {{ dayjs(detail.created_at).format('YYYY-MM-DD HH:mm:ss Z') }}
+          {{ formatCommerceTime(detail.created_at) }}
         </DescriptionsItem>
         <DescriptionsItem v-if="detail.delivered_at" label="交付时间">
-          {{ dayjs(detail.delivered_at).format('YYYY-MM-DD HH:mm:ss Z') }}
+          {{ formatCommerceTime(detail.delivered_at) }}
         </DescriptionsItem>
       </Descriptions>
       <Alert

@@ -1,4 +1,5 @@
 import { createApp, nextTick } from 'vue';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import RuntimeConnections from './runtime-connections.vue';
@@ -26,10 +27,7 @@ function mountSettings() {
 }
 
 function jsonResponse(value: Record<string, unknown>, status = 200) {
-  return new Response(JSON.stringify(value), {
-    headers: { 'Content-Type': 'application/json' },
-    status,
-  });
+  return Response.json(value, { status });
 }
 
 function input(label: string) {
@@ -84,6 +82,7 @@ describe('运行设置的数据库连接', () => {
     mountSettings();
 
     await vi.waitFor(() => expect(input(mysqlLabel).disabled).toBe(true));
+    expect(document.body.textContent).not.toContain('重新加载连接');
     expect(input(mysqlLabel).value).toBe('');
     expect(input(redisLabel).type).toBe('password');
     expect(button('保存连接设置').disabled).toBe(true);

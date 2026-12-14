@@ -56,6 +56,9 @@ def _prune_collection(
                 continue
             if collection == "notifications" and not _has_dedupe_entry(txn, record):
                 continue
+            if collection == "notifications" and txn.get("bark_notifications", field):
+                # Bark 任务引用同编号的原文，清理来源时一并清除过期任务和到期索引。
+                txn.delete("bark_notifications", field)
             txn.delete(collection, field)
             removed += 1
         return removed

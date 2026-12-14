@@ -11,7 +11,7 @@ from typing import Any, Awaitable, TypeVar
 from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
 
-from botcore.models import BotSettings
+from botcore.models import BotSettings, TelegramLoginAccount
 
 
 OPERATION_TIMEOUT_SECONDS = 20.0
@@ -119,6 +119,16 @@ def sign_in_with_password(password: str, session_string: str) -> LoginResult:
 def check_session(session_string: str) -> SessionCheckResult:
     client = _prepare_client(session_string)
     return _run(_check_session(client))
+
+
+def prepare_listener_client(account: TelegramLoginAccount) -> TelegramClient:
+    """沿用账号网络开关和已登录会话，核对本人身份后再由监听器订阅更新。"""
+    if account.status != TelegramLoginAccount.Status.LOGGED_IN or not account.telegram_id:
+        raise TelegramAccountError("账号尚未登录。", code="session_invalid")
+    session = account.session_string_plain
+    if not session:
+        raise TelegramAccountError("Telegram 会话无效，请重新登录。", code="session_invalid")
+    return _prepare_client(session)
 
 
 def _prepare_client(session_string: str) -> TelegramClient:

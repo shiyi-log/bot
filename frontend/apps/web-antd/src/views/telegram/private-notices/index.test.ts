@@ -1,0 +1,125 @@
+import type { PrivateNoticeOverview } from '#/api/private-notices';
+
+import { createApp, nextTick } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
+
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { createAccessMenus } from '#/router/access';
+import { accessRoutes, routes } from '#/router/routes';
+
+import PrivateNotices from './index.vue';
+
+const request = vi.hoisted(() => vi.fn());
+vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
+vi.mock('#/locales', () => ({ $t: (key: string) => key }));
+
+const overview: PrivateNoticeOverview = {
+  channels: [
+    { channel: 'bark', enabled: 8, failed_24h: 2, pending: 1, sent_24h: 32 },
+    { channel: 'pushplus', enabled: 0, failed_24h: 0, pending: 0, sent_24h: 0 },
+    { channel: 'email', enabled: 6, failed_24h: 0, pending: 3, sent_24h: 10 },
+    { channel: 'webhook', enabled: 3, failed_24h: 0, pending: 0, sent_24h: 9 },
+  ],
+  connections: 17,
+  last_delivery_at: '2026-12-14T14:44:08+08:00',
+  network_enabled: true,
+  subscribers: 11,
+};
+
+let unmount: (() => void) | undefined;
+function mountPage() {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const app = createApp(PrivateNotices);
+  app.mount(host);
+  unmount = () => app.unmount();
+  return host;
+}
+
+afterEach(() => {
+  unmount?.();
+  unmount = undefined;
+  document.body.replaceChildren();
+  request.mockReset();
+});
+
+it('只给运行设置管理员显示私聊通知，刷新直达地址沿用同一权限', () => {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  const path = '/admin/private-notices';
+  function menusFor(capabilities: string[]) {
+    return createAccessMenus(accessRoutes, router, capabilities)
+      .find((item) => item.path === '/admin')
+      ?.children?.map((item) => item.path);
+  }
+  expect(menusFor(['bots.read', 'directory.read'])).not.toContain(path);
+  expect(menusFor(['settings.manage'])).toContain(path);
+  expect(router.resolve(path)).toMatchObject({
+    meta: { authority: ['settings.manage'], title: '私聊通知' },
+    name: 'TelegramPrivateNotices',
+  });
+});
+
+it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
+  let resolve!: (result: { data: PrivateNoticeOverview }) => void;
+  request.mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  const host = mountPage();
+  await nextTick();
+  expect(host.textContent).toContain('正在读取投递统计');
+  const refresh = host.querySelector('button');
+  expect(refresh).toBeTruthy();
+  refresh?.click();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledWith({
+    pageHandlesError: true,
+    responseReturn: 'raw',
+    url: '/private-notices/overview/',
+  });
+  resolve({ data: overview });
+  await vi.waitFor(() => expect(host.textContent).toContain('PushPlus'));
+  expect(
+    [...host.querySelectorAll('dd')]
+      .map((field) => field.textContent?.trim())
+      .slice(0, 3),
+  ).toEqual(['17', '11', '已开启']);
+  expect(host.querySelector('time')?.dateTime).toBe(overview.last_delivery_at);
+  expect(
+    [...host.querySelectorAll('tbody tr[data-row-key="bark"] td')].map((cell) =>
+      cell.textContent?.trim(),
+    ),
+  ).toEqual(['Bark', '8', '1', '32', '2']);
+  expect(host.textContent).toContain('邮件');
+  expect(host.textContent).toContain('Webhook');
+});
+
+it('统计读取失败时可恢复，空记录与网络停用均有明确提示', async () => {
+  request
+    .mockRejectedValueOnce(new Error('不应展示原始错误'))
+    .mockResolvedValueOnce({
+      data: {
+        channels: [],
+        connections: 0,
+        last_delivery_at: null,
+        network_enabled: false,
+        subscribers: 0,
+      },
+    });
+  const host = mountPage();
+  await vi.waitFor(() =>
+    expect(host.textContent).toContain('无法加载私聊通知统计'),
+  );
+  expect(host.textContent).not.toContain('不应展示原始错误');
+  expect(host.textContent).not.toContain('暂无渠道统计');
+  host.querySelector('button')?.click();
+  await vi.waitFor(() => expect(host.textContent).toContain('暂无渠道统计'));
+  expect(host.textContent).toContain('暂无成功记录');
+  expect(host.textContent).toContain('已关闭');
+  expect(host.textContent).toContain('/notify');
+  expect(host.textContent).toContain('/notifications');
+  expect(host.textContent).not.toContain('无法加载私聊通知统计');
+  expect(request).toHaveBeenCalledTimes(2);
+});

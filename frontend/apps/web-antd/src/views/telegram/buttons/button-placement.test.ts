@@ -127,10 +127,18 @@ function field(labelText: string) {
   return result;
 }
 
-async function chooseOption(label: string, name: string) {
+function openSelect(label: string) {
   const trigger = field(label).querySelector('.ant-select-selector');
   if (!trigger) throw new Error(`找不到选择器 ${label}`);
   trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+}
+
+async function chooseOption(label: string, name: string) {
+  openSelect(label);
+  await clickOption(name);
+}
+
+async function clickOption(name: string) {
   const option = await vi.waitFor(() => {
     const result = [
       ...document.querySelectorAll<HTMLElement>('.ant-select-item-option'),
@@ -203,6 +211,7 @@ describe('Telegram 按钮显示位置', () => {
         expect.objectContaining({
           bot: 19,
           callback_text: '帮助文档\n{content}',
+          parent: null,
           placement: 'keyboard',
           text: '帮助',
         }),
@@ -251,6 +260,7 @@ describe('Telegram 按钮显示位置', () => {
       label: '个人中心',
       module: 'profile',
     },
+    { hint: '逐项关闭提醒', label: '通知管理', module: 'notifications' },
     { hint: '人工审核通过后入账', label: '充值', module: 'recharge' },
     { hint: '充值入账和订单扣款', label: '余额明细', module: 'balance' },
     { hint: '实付金额和交付状态', label: '我的订单', module: 'orders' },
@@ -387,6 +397,11 @@ describe('Telegram 按钮回调文案', () => {
   it.each([
     ...idModules,
     { hint: '/uprice', label: '实时 U 价', module: 'usdt_price' as const },
+    {
+      hint: '/notifications',
+      label: '通知管理',
+      module: 'notifications' as const,
+    },
   ])('编辑 $label 时保留动态文案', async ({ hint, label, module }) => {
     const queryButton: TelegramBotButton = {
       ...keyboardButton,
@@ -872,7 +887,12 @@ describe('Telegram 二级按钮与克隆键盘', () => {
       ...visibilityBot,
       clone_enabled: true,
     });
-    api.getTelegramBotButtonsApi.mockResolvedValue(page([keyboardButton]));
+    api.getTelegramBotButtonsApi.mockResolvedValue(
+      page([
+        keyboardButton,
+        { ...keyboardButton, id: 24, parent: 22, row: 20 },
+      ]),
+    );
     api.getTelegramButtonPresetsApi.mockResolvedValue({
       clone: { confirm: confirmation },
     });
@@ -892,6 +912,7 @@ describe('Telegram 二级按钮与克隆键盘', () => {
         expect.objectContaining({
           bot: visibilityBot.id,
           module: 'clone',
+          parent: null,
           placement: 'keyboard',
           row: keyboardButton.row + 1,
           submenu: {},
@@ -1032,4 +1053,210 @@ describe('Telegram 二级按钮与克隆键盘', () => {
       expect(document.body.textContent).not.toContain('添加克隆键盘');
     },
   );
+});
+
+describe('Telegram 按钮上级', () => {
+  const fieldName = '上级键盘或按钮';
+  const root = '/start（一级菜单）';
+  const menu: TelegramBotButton = {
+    ...keyboardButton,
+    id: 41,
+    module: 'menu',
+    parent: null,
+    parent_text: '/start',
+    text: '常用功能',
+    url: '',
+  };
+  const profile: TelegramBotButton = {
+    ...menu,
+    id: 42,
+    module: 'profile',
+    parent: menu.id,
+    parent_text: menu.text,
+    placement: 'inline',
+    text: '我的资料',
+  };
+
+  async function openEditor(record?: TelegramBotButton) {
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockResolvedValueOnce(
+      page(record ? [record] : []),
+    );
+    await mountSettings(visibilityBot.id);
+    const action = record ? '编辑' : '新增按钮';
+    await vi.waitFor(() => expect(button(action).disabled).toBe(false));
+    button(action).click();
+    await vi.waitFor(() => expect(field(fieldName)).toBeDefined());
+  }
+
+  it(
+    '新增默认 /start，跨页选中消息按钮并保存子菜单键盘及文案',
+    { timeout: 45_000 },
+    async () => {
+      await openEditor();
+      expect(field(fieldName).textContent).toContain(root);
+      const links = Array.from({ length: 99 }, (_, index) => ({
+        ...keyboardButton,
+        id: index + 100,
+      }));
+      api.getTelegramBotButtonsApi
+        .mockResolvedValueOnce({
+          ...page([menu, ...links]),
+          count: 101,
+          next: '?page=2',
+        })
+        .mockResolvedValueOnce({ ...page([profile]), count: 101 })
+        .mockResolvedValueOnce(
+          page([
+            { ...menu, id: 43, parent: profile.id, parent_text: profile.text },
+          ]),
+        );
+      api.createTelegramBotButtonApi.mockResolvedValue({});
+      await chooseOption(fieldName, '常用功能 › 我的资料 · 消息按钮 #42');
+      for (const number of [1, 2]) {
+        expect(api.getTelegramBotButtonsApi).toHaveBeenCalledWith({
+          bot: menu.bot,
+          page: number,
+          page_size: 100,
+        });
+      }
+      await chooseOption('显示位置', '底部键盘');
+      expect(field('按钮文字').textContent).toContain('↩️ 返回上级');
+      await chooseOption('按钮类型', '自定义菜单');
+      await enterText('按钮文字', '我的菜单');
+      await enterText('回调文案', '请选择一个入口');
+      button('保存').click();
+      await vi.waitFor(() =>
+        expect(api.createTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            bot: menu.bot,
+            callback_text: '请选择一个入口',
+            module: 'menu',
+            parent: profile.id,
+            placement: 'keyboard',
+            position: 1,
+            row: 1,
+            text: '我的菜单',
+            url: '',
+          }),
+        ),
+      );
+      await vi.waitFor(() =>
+        expect(document.querySelector('tbody')?.textContent).toContain(
+          '我的资料 #42',
+        ),
+      );
+    },
+  );
+
+  it('编辑回显原上级，排除链接、自身和全部子孙，可移回一级', async () => {
+    await openEditor(profile);
+    expect(field(fieldName).textContent).toContain('常用功能 #41');
+    const sub = { ...menu, id: 43, parent: profile.id, text: '下一级' };
+    const desc = { ...menu, id: 44, parent: sub.id, text: '更深一级' };
+    api.getTelegramBotButtonsApi.mockResolvedValue(
+      page([keyboardButton, desc, profile, { ...menu, enabled: false }, sub]),
+    );
+    api.updateTelegramBotButtonApi.mockResolvedValue({});
+    openSelect(fieldName);
+    await vi.waitFor(() => {
+      const labels = [
+        ...document.querySelectorAll('.ant-select-item-option'),
+      ].map((item) => item.textContent?.trim());
+      expect(labels).toEqual([root, '常用功能 · 底部键盘 #41（已停用）']);
+    });
+    await clickOption(root);
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.updateTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+        profile.id,
+        expect.objectContaining({ bot: menu.bot, parent: null }),
+        originalVersion,
+      ),
+    );
+  });
+
+  it('原上级已不可用时保留当前选择，主动修改后才能保存', async () => {
+    await openEditor(profile);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([profile]));
+    api.updateTelegramBotButtonApi.mockResolvedValue({});
+    openSelect(fieldName);
+    await vi.waitFor(() =>
+      expect(field(fieldName).textContent).toContain('原上级已不可用'),
+    );
+    expect(field(fieldName).textContent).toContain('常用功能 #41');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(
+        field(fieldName).querySelector('.ant-form-item-explain-error')
+          ?.textContent,
+      ).toContain('原上级已不可用'),
+    );
+    expect(api.updateTelegramBotButtonApi).not.toHaveBeenCalled();
+    await clickOption(root);
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.updateTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+        profile.id,
+        expect.objectContaining({ parent: null }),
+        originalVersion,
+      ),
+    );
+  });
+
+  it('切换表单机器人清空旧上级，旧请求晚到不能覆盖新候选', async () => {
+    const target = { id: 20, name: '另一台机器人' };
+    const other = { ...menu, bot: target.id, id: 61, text: '新入口' };
+    const late = pendingSave<ReturnType<typeof page<TelegramBotButton>>>();
+    api.getTelegramBotsApi.mockResolvedValue(page([target]));
+    await openEditor(profile);
+    api.getTelegramBotButtonsApi
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(page([other]))
+      .mockResolvedValue(page([]));
+    api.updateTelegramBotButtonApi.mockResolvedValue({});
+    openSelect(fieldName);
+    await vi.waitFor(() =>
+      expect(api.getTelegramBotButtonsApi).toHaveBeenCalledTimes(2),
+    );
+    await chooseOption('机器人', '另一台机器人 #20');
+    expect(field(fieldName).textContent).toContain(root);
+    await chooseOption(fieldName, '新入口 · 底部键盘 #61');
+    expect(api.getTelegramBotButtonsApi).toHaveBeenLastCalledWith({
+      bot: target.id,
+      page: 1,
+      page_size: 100,
+    });
+    late.resolve(page([menu]));
+    await late.promise;
+    await nextTick();
+    expect(field(fieldName).textContent).toContain('新入口');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.updateTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+        profile.id,
+        expect.objectContaining({ bot: target.id, parent: other.id }),
+        originalVersion,
+      ),
+    );
+  });
+
+  it('续页混入其他机器人时丢弃整批候选，重试后可选底部键盘', async () => {
+    await openEditor();
+    api.getTelegramBotButtonsApi
+      .mockResolvedValueOnce({ ...page([menu]), count: 2, next: '?page=2' })
+      .mockResolvedValueOnce({ ...page([{ ...profile, bot: 20 }]), count: 2 })
+      .mockResolvedValueOnce(page([menu]));
+    openSelect(fieldName);
+    await vi.waitFor(() =>
+      expect(field(fieldName).textContent).toContain('按钮列表已变更'),
+    );
+    expect(
+      document.querySelector('.ant-select-dropdown')?.textContent,
+    ).not.toContain(menu.text);
+    button('重新加载').click();
+    await clickOption('常用功能 · 底部键盘 #41');
+    expect(field(fieldName).textContent).not.toContain('按钮列表已变更');
+    expect(field(fieldName).textContent).toContain(menu.text);
+  });
 });

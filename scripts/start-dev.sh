@@ -193,6 +193,15 @@ if ((WITH_BOT)); then
   debug_log launcher.child_started 'Telegram 私聊任务进程已创建。' 'service=Telegram私聊' "pid=$!"
 fi
 
+# 进程环境优先，本地配置文件交给 Django 读取。未启用时命令直接退出。
+if [[ "${ENABLE_PRIVATE_NOTICE_NETWORK:-}" == 1 ]] ||
+   [[ -z "${ENABLE_PRIVATE_NOTICE_NETWORK+x}" && "${PYTHON_DOTENV_DISABLED:-}" != 1 && -f .env ]]; then
+  "${PYTHON[@]}" -u manage.py deliver_private_notices --local-launcher --verbosity "${verbosity}" &
+  pids+=("$!")
+  services+=(私聊通知)
+  debug_log launcher.child_started '第三方私聊通知进程已创建。' 'service=私聊通知' "pid=$!"
+fi
+
 "${PYTHON[@]}" -u manage.py scan_tron_blocks --local-launcher --verbosity "${verbosity}" &
 pids+=("$!")
 services+=(TRON)
@@ -211,6 +220,12 @@ if ((WITH_TRON_NOTIFICATIONS)); then
   debug_log launcher.child_started 'TRON 通知投递进程已创建。' 'service=TRON通知' "pid=$!"
 fi
 
+# 由 Django 加载本地环境文件并判断 Bark 开关，未启用时命令正常退出。
+"${PYTHON[@]}" -u manage.py deliver_bark_notifications --local-launcher --verbosity "${verbosity}" &
+pids+=("$!")
+services+=(Bark)
+debug_log launcher.child_started 'Bark 通知进程已创建。' 'service=Bark' "pid=$!"
+
 runtime_log INFO launcher.waiting '按 Ctrl+C 停止本次启动的服务。'
 
 # macOS 的 Bash 3.2 没有 wait -n，轮询子进程以发现退出。
@@ -220,6 +235,13 @@ while true; do
     if ! kill -0 "${pid}" 2>/dev/null; then
       status=0
       wait "${pid}" || status=$?
+      if [[ "${services[i]}" == 私聊通知 ]]; then
+        if ((status)); then
+          runtime_log WARNING launcher.private_notice_exited '第三方私聊通知进程异常退出。' "exit_code=${status}" >&2
+        fi
+        unset 'pids[i]'
+        continue
+      fi
       if [[ "${services[i]}" == TRON ]]; then
         if ((status)); then
           runtime_log WARNING launcher.tron_scan_exited 'TRON 扫块进程异常退出。' "exit_code=${status}" >&2
@@ -241,6 +263,13 @@ while true; do
       fi
       if [[ "${services[i]}" == TRON通知 ]]; then
         runtime_log WARNING launcher.tron_delivery_exited 'TRON 通知投递进程已退出。' "exit_code=${status}" >&2
+        unset 'pids[i]'
+        continue
+      fi
+      if [[ "${services[i]}" == Bark ]]; then
+        if ((status)); then
+          runtime_log WARNING launcher.bark_exited 'Bark 通知进程异常退出。' "exit_code=${status}" >&2
+        fi
         unset 'pids[i]'
         continue
       fi

@@ -20,6 +20,7 @@ class TronNotificationRetentionTests(SimpleTestCase):
         self.pipeline.type.return_value = "none"
         self.store = TronRedisStore(self.client, "retention", require_initialized=True)
         self.notifications = "retention:tron:v1:records:notifications"
+        self.bark = "retention:tron:v1:records:bark_notifications"
         self.bot_retries = "retention:tron:v1:records:notification_bot_retry"
         self.notification_index = "retention:tron:v1:records:notification_index"
         self.due = "retention:tron:v1:notifications:due"
@@ -30,6 +31,7 @@ class TronNotificationRetentionTests(SimpleTestCase):
             "retention:tron:v1:records:meta": {"initialized": {"version": 1}},
             self.notifications: {},
             self.bot_retries: {},
+            self.bark: {},
             self.notification_index: {},
             "retention:tron:v1:records:events": {"43": {"id": 43}},
         }
@@ -53,6 +55,14 @@ class TronNotificationRetentionTests(SimpleTestCase):
             "status": "sent", "finished_at": self.old, **fields,
         }
         self.records[self.notification_index][f"12:transfer:{source_id}"] = {"id": identifier}
+
+    def test_pruning_a_source_also_removes_only_its_bark_task(self):
+        self.notice(1)
+        self.notice(2, status="pending", finished_at=None)
+        self.records[self.bark] = {"1": {"id": 1}, "2": {"id": 2}}
+        self.assertEqual(self.prune(), (1, 0))
+        self.pipeline.hdel.assert_any_call(self.bark, "1")
+        self.pipeline.zrem.assert_any_call("retention:tron:v1:bark_notifications:due", f"{1:020d}")
 
     def test_removes_old_finished_records_and_due_members_but_preserves_dedupe(self):
         self.notice(1)

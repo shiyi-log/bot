@@ -1,7 +1,8 @@
 """商城收款地址、充值订单及升级前交易哈希申请的兼容处理。"""
 
+import json
 import secrets
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -11,6 +12,7 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare, salted_hmac
 
 from botcore.api.operator_access import can_review_commerce
 from botcore.db_fields import ExactCharField
@@ -243,13 +245,26 @@ def submit_recharge(
         return account.recharges.create(tx_id=tx_id, receiving_address=receiving_address)
 
 
+def review_snapshot(
+    recharge: ShopRechargeRequest, reviewer_id: int, event: ObservedRechargeReceipt | None = None,
+) -> str:
+    """把本次核对的用户、交易和可选凭证绑定到审核员，避免提交时依据已变化。"""
+    account = recharge.account
+    snapshot = [
+        reviewer_id, recharge.pk, recharge.order_number, recharge.tx_id, recharge.receiving_address,
+        account.pk, account.bot_id, account.telegram_bot_id, account.user.telegram_id,
+        astuple(event) if event else None,
+    ]
+    return salted_hmac("botcore.shop.review", json.dumps(snapshot, default=str), algorithm="sha256").hexdigest()
+
+
 def _review_target(recharge_id: int, reviewed_by) -> ShopRechargeRequest:
     requests = ShopRechargeRequest.objects.filter(pk=recharge_id)
     reserve_sqlite_write(requests.filter(pk__isnull=True), "status")
     # 审核事务锁住当前审核员、组成员关系及所用角色标记至交易提交。
     reviewer = get_user_model().objects.select_for_update().filter(pk=reviewed_by.pk, is_active=True).first()
-    if reviewer is None or (not reviewer.is_superuser and not can_review_commerce(reviewer, lock=True)):
-        raise RechargeError("只有启用的超级管理员或商城审核员可以审核充值。")
+    if reviewer is None or not can_review_commerce(reviewer, lock=True):
+        raise RechargeError("只有启用的员工超级管理员或商城审核员可以审核充值。", code="permission_denied")
     recharge = requests.select_for_update().first()
     if recharge is None:
         raise RechargeError("充值申请不存在。")
@@ -295,18 +310,22 @@ def _redis_receipts_for_tx(store: TronRedisStore, tx_id: str) -> list[ObservedRe
     return events
 
 
-def recharge_receipt_options(recharge: ShopRechargeRequest) -> tuple[list[ObservedRechargeReceipt], bool]:
+def recharge_receipt_options(
+    recharge: ShopRechargeRequest, *, event_index: int | None = None,
+) -> tuple[list[ObservedRechargeReceipt], bool]:
     """列出指定交易的可审核事件；缺少新索引时允许按历史合约索引查找。"""
     from botcore.models import TronTransferEvent
 
+    historical_lookup = False
     if settings.TRON_REDIS_URL:
         try:
             store = get_tron_store()
             candidates = _redis_receipts_for_tx(store, recharge.tx_id)
             if candidates is None:
-                return [], True
+                historical_lookup = True
+                candidates = [] if event_index is None else [_resolve_receipt(recharge, event_index)]
         except TronRedisUnavailable:
-            raise RechargeError("TRON 事件存储暂时不可用，请稍后审核。") from None
+            raise RechargeError("TRON 事件存储暂时不可用，请稍后审核。", code="storage_unavailable") from None
     else:
         candidates = [
             ObservedRechargeReceipt.from_sql(event)
@@ -314,10 +333,12 @@ def recharge_receipt_options(recharge: ShopRechargeRequest) -> tuple[list[Observ
                 normalized_tx_id=recharge.tx_id, to_address=recharge.receiving_address,
             )
         ]
+    if event_index is not None:
+        candidates = [event for event in candidates if event.event_index == event_index]
     return sorted(
         (event for event in candidates if _receiving_event(recharge, event)),
         key=lambda event: event.event_index,
-    ), False
+    ), historical_lookup
 
 
 def _resolve_receipt(recharge: ShopRechargeRequest, event_index: int) -> ObservedRechargeReceipt:
@@ -343,7 +364,7 @@ def _resolve_receipt(recharge: ShopRechargeRequest, event_index: int) -> Observe
                 if any(event.event_index != event_index for event in candidates):
                     raise RechargeError("扫块事件索引格式无效，暂时无法审核该事件。")
         except TronRedisUnavailable:
-            raise RechargeError("TRON 事件存储暂时不可用，请稍后审核。") from None
+            raise RechargeError("TRON 事件存储暂时不可用，请稍后审核。", code="storage_unavailable") from None
     else:
         candidates = [
             ObservedRechargeReceipt.from_sql(event)
@@ -357,7 +378,9 @@ def _resolve_receipt(recharge: ShopRechargeRequest, event_index: int) -> Observe
 
 
 @transaction.atomic
-def confirm_recharge(recharge_id: int, *, event_index: int, reviewed_by, verified: bool) -> ShopRechargeRequest:
+def confirm_recharge(
+    recharge_id: int, *, event_index: int, reviewed_by, verified: bool, snapshot: str | None = None,
+) -> ShopRechargeRequest:
     from botcore.commerce.services import ShopError, ShopOwner, credit_balance
 
     if verified is not True:
@@ -376,6 +399,8 @@ def confirm_recharge(recharge_id: int, *, event_index: int, reviewed_by, verifie
     event = _resolve_receipt(recharge, event_index)
     if not _receiving_event(recharge, event):
         raise RechargeError("扫块事件的收款地址、来源、币种或金额无法匹配。")
+    if snapshot is not None and not constant_time_compare(snapshot, review_snapshot(recharge, reviewed_by.pk, event)):
+        raise RechargeError("申请或扫块凭证已变化，请刷新后重新核验。")
     automatic = ShopRechargeRequest.objects.filter(
         receiving_address=event.to_address, currency=event.currency, expected_amount_sun=event.amount_sun,
     )
@@ -412,12 +437,14 @@ def confirm_recharge(recharge_id: int, *, event_index: int, reviewed_by, verifie
 
 
 @transaction.atomic
-def reject_recharge(recharge_id: int, *, reviewed_by) -> ShopRechargeRequest:
+def reject_recharge(recharge_id: int, *, reviewed_by, snapshot: str | None = None) -> ShopRechargeRequest:
     recharge = _review_target(recharge_id, reviewed_by)
     if recharge.status == ShopRechargeRequest.Status.REJECTED:
         return recharge
     if recharge.status != ShopRechargeRequest.Status.PENDING:
         raise RechargeError("已入账的申请无法拒绝。")
+    if snapshot is not None and not constant_time_compare(snapshot, review_snapshot(recharge, reviewed_by.pk)):
+        raise RechargeError("申请已变化，请刷新后重新核验。")
     recharge.status = ShopRechargeRequest.Status.REJECTED
     recharge.reviewed_by = reviewed_by
     recharge.reviewed_at = timezone.now()
