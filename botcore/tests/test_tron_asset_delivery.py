@@ -83,6 +83,77 @@ class TronAssetDeliveryTests(TestCase):
             addresses.append(encoded[2 * start:2 * (start + length)].decode("utf-16-le"))
         return addresses
 
+    def test_single_transfer_shares_verified_balances_across_subscriptions_and_retries(self):
+        self.subscribe(201, address=self.recipient)
+        self.subscribe(202, address=self.recipient, resource_started_at=self.started)
+        self.provider.block["transactions"] = [transaction(native(1_500_000), tx_id=TX_ID)]
+        self.provider.get_transaction_balances = Mock(return_value={"USDT": 1_500_000, "TRX": 1_500_000})
+        self.provider.get_transaction_availability = Mock()
+        self.provider.get_transaction_receipt = Mock()
+        with patch("botcore.tron.transaction_assets.monotonic", return_value=100):
+            self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 2)
+        self.provider.get_transaction_balances.assert_called_once_with(
+            self.recipient.address, TX_ID.lower(), self.provider.height, deadline=108,
+        )
+        self.provider.get_transaction_availability.assert_not_called()
+        self.provider.get_transaction_receipt.assert_not_called()
+        self.transport.send_message.side_effect = [TimeoutError(), None, None]
+        self.assertEqual(self.deliver()["retried"], 1)
+        self.now += timedelta(minutes=1)
+        self.provider.get_transaction_balances.return_value = {"TRX": 0}
+        self.assertEqual(self.deliver()["sent"], 1)
+        self.provider.get_transaction_balances.assert_called_once()
+        first, second, retry = self.transport.send_message.call_args_list
+        self.assertEqual(first, retry)
+        self.assertEqual(first.args[1], second.args[1])
+        self.assertEqual(first.args[1], (
+            "🔔账户变化 → [ TRX 收入 ]\n\n"
+            f"📪转账地址：\n{self.sender.address}\n\n"
+            f"📪收款地址：\n{self.recipient.address}\n\n"
+            "💵交易金额：1.50 TRX\n\n"
+            "💵可用 TRX：1.50 TRX\n\n"
+            "💵可用 USDT：1.50 USDT\n\n"
+            "⏰交易时间：2026-12-13 16:00:00"
+        ))
+        self.assertEqual(self.code_addresses(first), [self.sender.address, self.recipient.address])
+        self.assertEqual(first.kwargs["reply_markup"]["inline_keyboard"], [[{
+            "text": "查询交易详情", "url": "https://tronscan.org/#/transaction/" + TX_ID.lower(),
+        }]])
+
+    def test_self_transfer_uses_one_lookup_and_keeps_zero_and_six_decimal_balances(self):
+        self.subscribe(201, resource_started_at=self.started)
+        transfer = native(1_000_000)
+        transfer["parameter"]["value"]["to_address"] = OWNER
+        self.provider.block["transactions"] = [transaction(transfer, tx_id=TX_ID)]
+        self.provider.get_transaction_receipt = Mock()
+        self.provider.get_transaction_balances = Mock(return_value={"TRX": 0, "USDT": 1})
+        self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 1)
+        self.provider.get_transaction_receipt.assert_not_called()
+        self.provider.get_transaction_balances.assert_called_once()
+        self.assertEqual(self.deliver()["sent"], 1)
+        text = self.transport.send_message.call_args.args[1]
+        self.assertIn("[ TRX 自转账 ]", text)
+        self.assertIn("💵可用 TRX：0.00 TRX\n\n💵可用 USDT：0.000001 USDT", text)
+
+    def test_partial_or_failed_lookups_are_never_replaced_with_zero_or_other_transactions(self):
+        self.subscribe(201)
+        self.provider.block["transactions"] = [transaction(usdt(), tx_id=f"{i:064x}") for i in range(1, 5)]
+        self.provider.get_transaction_balances = Mock(side_effect=[
+            {"TRX": False, "USDT": 1_500_000}, TimeoutError(), {"TRX": 1, "USDT": -1},
+        ])
+        with patch("botcore.tron.transaction_assets.monotonic", side_effect=[100, 101, 102, 105, 108]):
+            self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 4)
+        self.assertEqual(self.provider.get_transaction_balances.call_count, 3)
+        self.assertEqual(self.deliver()["sent"], 4)
+        first, failed, third, expired = [m.args[1] for m in self.transport.send_message.call_args_list]
+        self.assertIn("💵可用 USDT：1.50 USDT", first)
+        self.assertNotIn("可用 TRX", first)
+        self.assertIn("💵可用 TRX：0.000001 TRX", third)
+        self.assertNotIn("可用 USDT", third)
+        for text in (failed, expired):
+            self.assertIn("💵交易金额：73.50 USDT", text)
+            self.assertNotIn("可用", text)
+
     def test_four_assets_share_one_notice_and_retry_without_recounting_on_block_replay(self):
         self.subscribe(201, resource_started_at=self.started, energy_threshold=218238, bandwidth_threshold=435)
         self.assertEqual(scan_blocks(self.provider, store=self.store)["notifications"], 1)
@@ -122,7 +193,13 @@ class TronAssetDeliveryTests(TestCase):
         self.subscribe(
             205, resource_started_at=self.started, trx_threshold_sun=10_000_001, usdt_threshold_sun=73_500_001,
         )
+        self.provider.get_transaction_balances = Mock(wraps=self.provider.get_transaction_availability)
+        self.provider.get_transaction_availability = Mock(wraps=self.provider.get_transaction_availability)
         scan_blocks(self.provider, store=self.store)
+        self.provider.get_transaction_balances.assert_called_once()
+        self.assertEqual(self.provider.get_transaction_balances.call_args.args[0], self.recipient.address)
+        self.provider.get_transaction_availability.assert_called_once()
+        self.assertEqual(self.provider.get_transaction_availability.call_args.args[0], self.sender.address)
         self.assertEqual(self.deliver()["sent"], 3)
         messages = {m.args[0]: m.args[1] for m in self.transport.send_message.call_args_list}
         self.assertEqual(set(messages), {202, 203, 204})
@@ -133,7 +210,8 @@ class TronAssetDeliveryTests(TestCase):
         self.assertNotIn("带宽", messages[202])
         self.assertIn("[ USDT 支出 ]", messages[203])
         self.assertIn("💵交易金额：73.50 USDT", messages[203])
-        self.assertNotIn("TRX", messages[203])
+        self.assertNotIn("交易 TRX", messages[203])
+        self.assertIn("💵可用 TRX：10.00 TRX\n\n💵可用 USDT：73.50 USDT", messages[203])
         self.assertIn("[ 资产支出 ]", messages[204])
         self.assertIn("💵交易 TRX：-10 TRX", messages[204])
         self.assertIn("⚡变动能量：-218238", messages[204])
@@ -141,14 +219,20 @@ class TronAssetDeliveryTests(TestCase):
         self.assertNotIn("USDT", messages[204])
 
     def test_pausing_resource_monitoring_before_delivery_keeps_eligible_transfers(self):
+        emit = Mock()
+        self.delivery = TronNotificationDelivery(lambda token: self.transport, store=self.store, emit=emit)
         subscription = self.subscribe(201, resource_started_at=self.started)
         single = self.subscribe(202, resource_started_at=self.started, usdt_threshold_sun=73_500_001)
         scan_blocks(self.provider, store=self.store)
         TronSubscription.objects.filter(pk__in=(subscription.pk, single.pk)).update(resource_started_at=None)
         self.assertEqual(self.deliver()["sent"], 2)
+        self.assertCountEqual(
+            [entry.kwargs["notice_event"] for entry in emit.call_args_list], ["资产支出（TRX、USDT）", "TRX 支出"],
+        )
         messages = {m.args[0]: m.args[1] for m in self.transport.send_message.call_args_list}
         self.assertIn("[ TRX 支出 ]", messages[202])
         self.assertIn("💵交易金额：10.00 TRX", messages[202])
+        self.assertIn("💵可用 TRX：10.00 TRX\n\n💵可用 USDT：73.50 USDT", messages[202])
         for text in messages.values():
             self.assertNotIn("能量", text)
             self.assertNotIn("带宽", text)
@@ -176,6 +260,7 @@ class TronAssetDeliveryTests(TestCase):
         message = self.transport.send_message.call_args
         self.assertEqual(message.args[1].count("[ TRX 支出 ]"), 1)
         self.assertIn("💵交易金额：13.000001 TRX", message.args[1])
+        self.assertIn("💵可用 TRX：10.00 TRX\n\n💵可用 USDT：73.50 USDT", message.args[1])
         self.assertEqual(self.code_addresses(message), [self.sender.address, self.recipient.address])
 
     def test_wrong_receipt_and_unavailable_balances_do_not_hide_transfers_or_invent_resource_usage(self):
@@ -210,17 +295,21 @@ class TronAssetDeliveryTests(TestCase):
         self.assertEqual(self.deliver()["sent"], 2)
         single, combined = self.transport.send_message.call_args_list
         self.assertIn("💵交易金额：10.00 TRX", single.args[1])
-        self.assertNotIn("USDT", single.args[1])
+        self.assertNotIn("交易 USDT", single.args[1])
+        self.assertIn("💵可用 USDT：73.50 USDT", single.args[1])
         self.assert_shared_details(combined, "cd" * 32)
         self.assertIn("[ TRX 支出 ]", combined.args[1])
         self.assertIn("[ USDT 支出 ]", combined.args[1])
         self.assertIn("💵交易金额：20.00 TRX", combined.args[1])
         self.assertIn("💵交易金额：73.50 USDT", combined.args[1])
+        self.assertNotIn("可用", combined.args[1])
         self.assertEqual(self.code_addresses(combined), [
             self.sender.address, hex_to_address(TOKEN), self.sender.address, self.recipient.address,
         ])
 
     def test_transfer_and_resource_parts_follow_their_own_subscription_at_delivery(self):
+        emit = Mock()
+        self.delivery = TronNotificationDelivery(lambda token: self.transport, store=self.store, emit=emit)
         full, transfers, resources, paused = [
             self.subscribe(user_id, resource_started_at=self.started) for user_id in (201, 202, 203, 204)
         ]
@@ -235,6 +324,13 @@ class TronAssetDeliveryTests(TestCase):
         TronSubscription.objects.filter(pk__in=(resources.pk, paused.pk)).update(transfer_started_at=None)
         stats = self.deliver()
         self.assertEqual((stats["sent"], stats["cancelled"]), (3, 1))
+        labels = {entry.kwargs["notification_id"]: entry.kwargs["notice_event"] for entry in emit.call_args_list}
+        self.assertEqual(len(labels), 3)
+        self.assertEqual(labels[notices[transfers.pk]["id"]], "TRX 支出")
+        self.assertNotIn("TRX", labels[notices[resources.pk]["id"]])
+        for target in (full, resources):
+            for title in ("TRC10 支出", "账户权限变动", "合约授权", "取消合约授权"):
+                self.assertIn(title, labels[notices[target.pk]["id"]].split("、"))
         messages = {m.args[0]: m for m in self.transport.send_message.call_args_list}
         self.assertEqual(set(messages), {201, 202, 203})
         for chat_id in (201, 203):
@@ -250,6 +346,7 @@ class TronAssetDeliveryTests(TestCase):
             self.assertIn("💵交易金额：10.00 TRX", messages[chat_id].args[1])
         self.assertNotIn("TRX", messages[203].args[1])
         self.assertEqual(messages[202].args[1].count("🔔"), 1)
+        self.assertIn("💵可用 TRX：10.00 TRX\n\n💵可用 USDT：73.50 USDT", messages[202].args[1])
         self.assertNotIn("TRC10", messages[202].args[1])
         self.assertNotIn("授权", messages[202].args[1])
         self.assertNotIn("权限", messages[202].args[1])

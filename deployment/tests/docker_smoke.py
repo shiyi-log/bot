@@ -30,11 +30,11 @@ from build_fuwu_release import (
 )
 
 BASELINE = "1.3.0"
-INCOMPATIBLE = ("1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1")
-CANDIDATE = "1.4.0"
-COMPATIBLE = "1.4.1"
-CORRUPT = "1.4.2"
-BROKEN = "1.4.3"
+INCOMPATIBLE = ("1.4.0", "1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1")
+CANDIDATE = "1.5.0"
+COMPATIBLE = "1.5.1"
+CORRUPT = "1.5.2"
+BROKEN = "1.5.3"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000

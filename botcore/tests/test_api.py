@@ -102,6 +102,37 @@ class ApiContractTests(TestCase):
     def setUp(self):
         self.client = APIClient()
 
+    def test_resource_defaults_round_trip_without_losing_integer_precision(self):
+        energy = "tron_default_energy_threshold"
+        bandwidth = "tron_default_bandwidth_threshold"
+        original = self.client.get("/api/settings/").json()
+        self.assertEqual((original[energy], original[bandwidth]), ("1", "1"))
+        response = self.client.patch("/api/settings/", {
+            energy: "9223372036854775807", bandwidth: 2**53 - 1,
+        }, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((response.data[energy], response.data[bandwidth]), ("9223372036854775807", "9007199254740991"))
+        response = self.client.patch("/api/settings/", {bandwidth: "0"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.client.patch("/api/settings/", {"tron_poll_interval": 45}, format="json")
+        saved = self.client.get("/api/settings/").json()
+        self.assertEqual((saved[energy], saved[bandwidth]), ("9223372036854775807", "0"))
+        self.assertEqual(saved["tron_poll_interval"], 45)
+
+    def test_invalid_resource_default_prevents_partial_update(self):
+        for invalid in (
+            True, False, None, 1.0, 1.5, -1, 2**53, "", "-1", "+1", " 1", "1 ", "01", "１２",
+            "1e3", "1.0", "abc", "9223372036854775808", "9" * 100,
+        ):
+            with self.subTest(invalid=invalid):
+                response = self.client.patch("/api/settings/", {
+                    "tron_default_energy_threshold": 210, "tron_default_bandwidth_threshold": invalid,
+                }, format="json")
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("tron_default_bandwidth_threshold", response.data)
+        saved = BotSettings.load()
+        self.assertEqual((saved.tron_default_energy_threshold, saved.tron_default_bandwidth_threshold), (1, 1))
+
     def test_settings_get_and_patch(self):
         response = self.client.get("/api/settings/")
         self.assertEqual(response.status_code, 200)

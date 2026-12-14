@@ -84,6 +84,18 @@ const buttonModules: Record<
     hint: '显示用户买入和卖出 USDT 的人民币场外参考价，也可发送 /uprice 查询。',
     label: '实时 U 价',
   },
+  user_id: {
+    hint: '查看自己的 Telegram 用户 ID。私聊转发显示来源的消息可查询原发送者的 ID。',
+    label: '查询用户 ID',
+  },
+  group_id: {
+    hint: '在群里查询当前群组的 ID，也可在私聊中选择群组。',
+    label: '查询群组 ID',
+  },
+  channel_id: {
+    hint: '在私聊中选择频道，或转发带来源的频道消息查询 ID。',
+    label: '查询频道 ID',
+  },
   profile: {
     hint: '在私聊查看个人资料、本人监听地址数、商城余额和订单数，打开我的钱包、充值、余额明细或我的订单。',
     label: '个人中心',

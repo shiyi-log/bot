@@ -24,7 +24,8 @@ class Command(BaseCommand):
         parser.add_argument("--once", action="store_true", help="Process one due batch and exit.")
 
     def _event(self, level: str, event: str, message: str, **fields: RuntimeLogValue) -> None:
-        write_runtime_event(self.stderr, LOG_COMPONENT, level, event, message, **fields)
+        stream = self.stderr if level in {"WARNING", "ERROR"} else self.stdout
+        write_runtime_event(stream, LOG_COMPONENT, level, event, message, **fields)
 
     def handle(self, *args, once: bool, verbosity: int, **options) -> None:
         if os.getenv("ENABLE_TELEGRAM_NETWORK") != "1":

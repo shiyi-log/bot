@@ -11,6 +11,7 @@ from uuid import UUID
 from django.db.models import F, QuerySet
 from django.utils import timezone
 
+from botcore.bot.id_query import SELECTION_FIELDS, is_id_share, shared_id_reply
 from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.recharge_input import recharge_input_reply
 from botcore.bot.support_config import support_admin_ids
@@ -259,13 +260,16 @@ def private_message_replies(
     chat_id = message.private_user_id
     if chat_id is None:
         return None
+    shared = is_id_share(message.message)
     if receipt_id is None or user is None or not is_valid_update_id(telegram_bot_id):
+        if shared:
+            return [shared_id_reply(bot, chat_id, message.message)] if bot.enabled else None
         return keyboard_button_replies(message, bot, telegram_bot_id)
 
     raw_text = message.message.get("text")
     text = raw_text.strip() if isinstance(raw_text, str) else ""
     drafts = recharge_drafts(bot.pk, telegram_bot_id, chat_id)
-    if text.startswith("/"):
+    if text.startswith("/") and not shared:
         recharge_cancelled = 0
         cancelled = False
         if message.command in {"/start", "/cancel"}:
@@ -283,6 +287,10 @@ def private_message_replies(
         drafts.delete()
         return subscription_message_replies(message, bot, telegram_bot_id, user)
 
+    # 原生选择器回执是服务消息，不能复制给客服用户，也不消耗已打开的回复草稿。
+    if any(field in message.message for field in SELECTION_FIELDS):
+        return [shared_id_reply(bot, chat_id, message.message)]
+
     source_message_id = message.message.get("message_id")
     support = PrivateSupportMessage(
         bot.pk, telegram_bot_id, receipt_id, chat_id,
@@ -293,6 +301,11 @@ def private_message_replies(
     replies = _admin_reply(message, support, chat_id in admins)
     if replies is not None:
         return replies
+    if shared:
+        # 转发的命令、金额、地址和按键文字都不是用户的主动输入。
+        if drafts.filter(expires_at__gt=timezone.now()).exists():
+            return _reply(chat_id, "请直接输入充值金额，或发送 /cancel 取消输入。")
+        return [shared_id_reply(bot, chat_id, message.message)]
     replies = subscription_message_replies(message, bot, telegram_bot_id, user)
     if replies is None and support.content_type == "text":
         replies = keyboard_button_replies(message, bot, telegram_bot_id)

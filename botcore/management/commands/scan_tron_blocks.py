@@ -42,7 +42,7 @@ class Command(BaseCommand):
         parser.add_argument("--batch-size", type=int, help="Limit the number of blocks for --once.")
         parser.add_argument(
             "--fetch-workers", type=int, choices=range(1, MAX_FETCH_WORKERS + 1), default=MAX_FETCH_WORKERS,
-            help="Limit concurrent single-block requests for --once. Use 1 to fetch sequentially.",
+            help="Limit concurrent block requests and blocks per continuous scan round. Use 1 to fetch sequentially.",
         )
         parser.add_argument("--local-launcher", action="store_true", help=SUPPRESS)
 
@@ -97,6 +97,7 @@ class Command(BaseCommand):
     def _run(self, options: dict, *, stop_event: threading.Event | None = None) -> None:
         once = options["once"]
         confirmations = options["confirmations"]
+        workers = options.get("fetch_workers", MAX_FETCH_WORKERS)
         provider = None
         store = None
         reload_config = True
@@ -164,9 +165,8 @@ class Command(BaseCommand):
                 try:
                     result = scan_blocks(
                         provider, confirmations=confirmations,
-                        batch_size=options["batch_size"] if once else None,
-                        fetch_workers=options["fetch_workers"] if once else 1,
-                        single_block=not once,
+                        batch_size=options["batch_size"] if once else workers,
+                        fetch_workers=workers, stop_on_conflict=not once,
                         should_stop=stop_event.is_set if stop_event is not None else None,
                         store=store, on_block_committed=None if once else log_progress,
                     )

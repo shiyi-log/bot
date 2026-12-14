@@ -1,3 +1,4 @@
+import gzip
 import json
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -7,6 +8,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, TestCase
 
 from botcore.models import TronBlockCursor
+from botcore.tests.test_tron_notification_events import native_transfer
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.providers import TronGridProvider, solid_block_number
 from botcore.tron.scanner import scan_blocks
@@ -23,11 +25,28 @@ def _response(payload: object) -> BytesIO:
     return BytesIO(json.dumps(payload).encode())
 
 
+def _full_block(number: int) -> dict:
+    return {**_block(number), "transactions": [{**native_transfer(), "txID": f"{number:064x}"}]}
+
+
+def _compressed(data: bytes) -> BytesIO:
+    response = BytesIO(data)
+    response.headers = {"Content-Encoding": "gzip"}
+    return response
+
+
 def _provider() -> TronGridProvider:
     return TronGridProvider("https://example.test", "fake-tron-key")
 
 
 class TronGridBlockProviderTests(SimpleTestCase):
+    @patch("botcore.tron.providers._MAX_DECOMPRESSED_BLOCK_BYTES", 32)
+    @patch("botcore.tron.providers.urllib.request.urlopen")
+    def test_rejects_oversized_compressed_blocks(self, request):
+        request.return_value = _compressed(gzip.compress(json.dumps(_full_block(42)).encode()))
+        with self.assertRaisesMessage(ValueError, "解压后超过大小限制"):
+            _provider().get_block(42)
+
     @patch("botcore.tron.providers.urllib.request.urlopen")
     def test_reads_block_height_from_compatible_responses(self, request):
         genesis = _block(0)
@@ -71,6 +90,7 @@ class TronGridBlockProviderTests(SimpleTestCase):
             _block(43),
             {**_block(42), "transactions": {}},
             {**_block(42), "transactions": [None]},
+            {**_block(42), "transactions": [{"txID": "ab" * 32}]},
         ):
             with self.subTest(payload=payload):
                 request.return_value = _response(payload)
@@ -183,6 +203,101 @@ class TronGridBlockCursorTests(TestCase):
     def setUp(self):
         self.store = MemoryTronStore()
         self.enterContext(patch("botcore.tron.scanner.get_tron_store", return_value=self.store))
+
+    @patch("botcore.tron.providers.urllib.request.urlopen")
+    def test_full_tip_is_processed_once_and_excluded_from_parallel_requests(self, request):
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 40, "last_scanned_block": 39}))
+        committed = []
+
+        def respond(req, timeout):
+            self.assertEqual(req.get_header("Accept-encoding"), "gzip")
+            if req.full_url.endswith("/wallet/getnowblock"):
+                return _compressed(gzip.compress(json.dumps(_full_block(43)).encode()))
+            return _response(_block(json.loads(req.data)["num"]))
+
+        request.side_effect = respond
+        result = scan_blocks(
+            _provider(), fetch_workers=4, batch_size=4,
+            on_block_committed=lambda height, target: committed.append(height),
+        )
+        self.assertEqual(committed, [40, 41, 42, 43])
+        self.assertEqual((result["scanned"], result["events"]), (4, 1))
+        self.assertCountEqual([json.loads(c.args[0].data) for c in request.call_args_list], [
+            {}, {"num": 40}, {"num": 41}, {"num": 42},
+        ])
+
+    @patch("botcore.tron.providers.urllib.request.urlopen")
+    def test_incomplete_tip_fetches_by_number_and_confirmations_never_use_newer_tip(self, request):
+        incomplete = _full_block(43)
+        del incomplete["block_header"]["raw_data"]["timestamp"]
+        no_result = _full_block(43)
+        no_result["transactions"][0]["ret"][0]["contractRet"] = ""
+        no_type = _full_block(43)
+        no_type["transactions"][0]["raw_data"]["contract"][0]["type"] = " "
+        no_amount = _full_block(43)
+        del no_amount["transactions"][0]["raw_data"]["contract"][0]["parameter"]["value"]["amount"]
+        for tip, confirmations in (
+            (_block(43), 0), (incomplete, 0), ({**_block(43), "transactions": []}, 0),
+            (no_result, 0), (no_type, 0), (no_amount, 0),
+            ({**_block(43), "transactions": [{"txID": "ab" * 32}]}, 0), (_full_block(44), 1),
+        ):
+            with self.subTest(tip=tip, confirmations=confirmations):
+                request.reset_mock()
+                request.side_effect = [_response(tip), _response(_full_block(43))]
+                result = scan_blocks(_provider(), confirmations=confirmations, store=MemoryTronStore())
+                self.assertEqual((result["last_scanned_block"], result["events"]), (43, 1))
+                self.assertEqual([json.loads(c.args[0].data) for c in request.call_args_list], [{}, {"num": 43}])
+
+    @patch("botcore.tron.providers.urllib.request.urlopen")
+    def test_bad_time_or_empty_parameters_in_both_responses_leave_block_pending(self, request):
+        bad_time = _full_block(43)
+        bad_time["block_header"]["raw_data"]["timestamp"] = 1_700_000_000
+        empty = _full_block(43)
+        empty["transactions"][0]["raw_data"]["contract"][0]["parameter"]["value"] = {}
+        for payload in (bad_time, empty):
+            with self.subTest(payload=payload):
+                request.side_effect = [_response(payload), _response(payload)]
+                with self.assertRaises(ValueError):
+                    scan_blocks(_provider())
+                self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 43)
+
+    @patch("botcore.tron.providers.urllib.request.urlopen")
+    def test_parallel_backlog_boundary_and_jump_reuse_only_current_tip(self, request):
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 101, "last_scanned_block": 100}))
+        tips = iter([150, 155])
+
+        def respond(req, timeout):
+            if req.full_url.endswith("/wallet/getnowblock"):
+                return _response(_full_block(next(tips)))
+            return _response(_block(json.loads(req.data)["num"]))
+
+        request.side_effect = respond
+        provider = _provider()
+        first = scan_blocks(provider, fetch_workers=4, batch_size=4)
+        self.assertNotIn("skipped", first)
+        self.assertEqual((first["scanned"], first["last_scanned_block"], first["events"]), (4, 104, 0))
+        self.assertCountEqual([json.loads(c.args[0].data) for c in request.call_args_list], [
+            {}, {"num": 101}, {"num": 102}, {"num": 103}, {"num": 104},
+        ])
+        request.reset_mock()
+        second = scan_blocks(provider, fetch_workers=4, batch_size=4)
+        self.assertEqual((second["scanned"], second["last_scanned_block"], second["events"]), (1, 155, 1))
+        self.assertEqual(second["skipped"], 50)
+        self.assertEqual(self.store.get("cursor", "shop_solid")["next_block"], 155)
+        request.assert_called_once()
+
+    @patch("botcore.tron.providers.urllib.request.urlopen")
+    def test_corrupt_gzip_never_advances_cursor(self, request):
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {"next_block": 43, "last_scanned_block": 42}))
+        data = gzip.compress(json.dumps(_full_block(43)).encode())
+        request.side_effect = [_compressed(data[:-4]), _response(_block(43)), _compressed(b"bad"), _compressed(data)]
+        provider = _provider()
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                scan_blocks(provider)
+            self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 43)
+        self.assertEqual(scan_blocks(provider)["events"], 1)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 44)
 
     @patch("botcore.tron.providers.urllib.request.urlopen")
     def test_out_of_range_tip_is_rejected_before_initializing_cursor(self, request):

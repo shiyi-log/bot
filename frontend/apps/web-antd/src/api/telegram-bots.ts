@@ -57,13 +57,16 @@ export interface TelegramBotPayload {
 export type TelegramBotButtonModule =
   | ''
   | 'balance'
+  | 'channel_id'
   | 'clone'
+  | 'group_id'
   | 'orders'
   | 'profile'
   | 'recharge'
   | 'shop'
   | 'tron_monitor'
   | 'usdt_price'
+  | 'user_id'
   | 'welcome';
 export type TelegramBotButtonPlacement = 'inline' | 'keyboard';
 

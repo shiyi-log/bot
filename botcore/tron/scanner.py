@@ -150,7 +150,7 @@ def _permission_update_state(value: dict[str, Any]) -> dict[str, Any] | None:
 
 def scan_blocks(
     provider: TronBlockProvider, *, confirmations: int = DEFAULT_CONFIRMATIONS, batch_size: int | None = None,
-    fetch_workers: int = 1, single_block: bool = False,
+    fetch_workers: int = 1, single_block: bool = False, stop_on_conflict: bool = False,
     should_stop: Callable[[], bool] | None = None,
     store: TronRedisStore | None = None,
     on_block_committed: Callable[[int, int], None] | None = None,
@@ -161,6 +161,7 @@ def scan_blocks(
     首次从目标高度开始。每轮待扫超过 50 块时直接处理目标区块，否则从 next_block 续扫。
     batch_size 限制本次成功提交的区块数，整数值最低为一，None 表示只受目标高度和停止信号约束。
     single_block 每轮最多请求一个待扫高度，游标被其他进程推进时也在本轮结束。
+    常驻模式启用 stop_on_conflict，发现游标已推进时丢弃本轮剩余预取，下一轮重新判断积压。
     超过积压上限时，跳过的高度不补发通知。仅在目标区块成功提交后返回 skipped。
     should_stop 返回真时停止取下一块。on_block_committed 在每块提交后接收该区块高度和本次目标高度。
 
@@ -175,7 +176,11 @@ def scan_blocks(
     """
     if store is None:
         store = get_tron_store()
-    latest = provider.get_latest_block_number()
+    # 旧适配器只提供高度，仍按高度读取所有待扫块。
+    if hasattr(type(provider), "get_scan_tip"):
+        latest, tip = provider.get_scan_tip()
+    else:
+        latest, tip = provider.get_latest_block_number(), None
     target = latest - max(confirmations, 0)
     result = {"scanned": 0, "events": 0, "matched": 0, "alerts": 0, "notifications": 0}
     if target < 0:
@@ -189,10 +194,12 @@ def scan_blocks(
     if limit is not None:
         limit = max(limit, 1)
     workers = min(max(1, fetch_workers), MAX_FETCH_WORKERS)
+    # 链头已包含完整交易时将其排除在预取窗口外，确认深度大于零时仍按目标高度取块。
+    last_fetch = target - 1 if tip is not None and target == latest else target
     pending: dict[int, Future[dict[str, Any]]] = {}
     with ExitStack() as stack:
         executor = None
-        if not jumping and workers > 1 and cursor["next_block"] < target and (limit is None or limit > 1):
+        if not jumping and workers > 1 and cursor["next_block"] < last_fetch and (limit is None or limit > 1):
             executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tron-block")
             stack.callback(executor.shutdown, cancel_futures=True)
         while limit is None or result["scanned"] < limit:
@@ -202,13 +209,15 @@ def scan_blocks(
             number = target if jumping else expected_next_block
             if number > target:
                 break
-            if executor is None:
+            if number == latest and tip is not None:
+                block = tip
+            elif executor is None:
                 block = provider.get_block(number)
             else:
                 if number not in pending:
                     for future in pending.values():
                         future.cancel()
-                    end = min(number + workers, target + 1)
+                    end = min(number + workers, last_fetch + 1)
                     if limit is not None:
                         end = min(end, number + limit - result["scanned"])
                     pending = {height: executor.submit(provider.get_block, height) for height in range(number, end)}
@@ -257,7 +266,7 @@ def scan_blocks(
 
             cursor, counts = store.atomic(commit)
             if counts is None:
-                if single_block or jumping:
+                if single_block or jumping or stop_on_conflict:
                     break
                 continue
             if jumping:

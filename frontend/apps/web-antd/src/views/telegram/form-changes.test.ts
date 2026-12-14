@@ -223,7 +223,7 @@ it('变动提醒展示 TRC10 转账并原样保留代币编号和大额数量', 
   });
 });
 
-const settings: BotSettings = {
+const legacySettings = {
   telegram_api_hash_configured: true,
   telegram_api_hash_preview: '***',
   telegram_api_id: '123',
@@ -237,15 +237,85 @@ const settings: BotSettings = {
   tron_poll_interval: 30,
   updated_at: null,
 };
+const settings: BotSettings = {
+  ...legacySettings,
+  tron_default_bandwidth_threshold: '30',
+  tron_default_energy_threshold: '9007199254740993',
+};
+
+it('默认资源阈值保留整数精度，每次只提交改动项并按回包更新', async () => {
+  const saved = {
+    ...settings,
+    tron_default_bandwidth_threshold: '20',
+    tron_default_energy_threshold: '9223372036854775807',
+  };
+  settingsApi.getBotSettingsApi.mockResolvedValue(settings);
+  settingsApi.updateBotSettingsApi
+    .mockResolvedValueOnce(saved)
+    .mockResolvedValueOnce({ ...saved, tron_default_bandwidth_threshold: '0' });
+  await mountPage(Settings);
+  await vi.waitFor(() =>
+    expect(input('默认能量阈值').value).toBe('9007199254740993'),
+  );
+  expect(input('默认带宽阈值').value).toBe('30');
+  await type('默认能量阈值', '9223372036854775807');
+  button('保存设置').click();
+  await vi.waitFor(() => expect(input('默认带宽阈值').value).toBe('20'));
+  expect(button('保存设置').disabled).toBe(true);
+  await type('默认带宽阈值', '0');
+  button('保存设置').click();
+  await vi.waitFor(() => expect(button('保存设置').disabled).toBe(true));
+  expect(input('默认带宽阈值').value).toBe('0');
+  expect(settingsApi.updateBotSettingsApi.mock.calls).toEqual([
+    [{ tron_default_energy_threshold: '9223372036854775807' }],
+    [{ tron_default_bandwidth_threshold: '0' }],
+  ]);
+});
+
+it('设置保存时后端未确认新阈值，显示提示且不误报成功', async () => {
+  settingsApi.getBotSettingsApi.mockResolvedValue(settings);
+  settingsApi.updateBotSettingsApi.mockResolvedValue(legacySettings);
+  await mountPage(Settings);
+  await vi.waitFor(() => expect(input('默认带宽阈值').value).toBe('30'));
+  await type('默认带宽阈值', '500');
+  button('保存设置').click();
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('后端未确认新的资源阈值'),
+  );
+  expect(document.body.textContent).not.toContain('设置已保存');
+  expect(input('默认带宽阈值').disabled).toBe(true);
+});
+
+it.each(['', '01', '-1', '1.5', '1e3', '9223372036854775808'])(
+  '拒绝非法的默认资源阈值「%s」，不提交设置',
+  async (value) => {
+    settingsApi.getBotSettingsApi.mockResolvedValue(settings);
+    await mountPage(Settings);
+    await vi.waitFor(() => expect(input('默认带宽阈值').value).toBe('30'));
+    await type('默认带宽阈值', value);
+    button('保存设置').click();
+    await vi.waitFor(() =>
+      expect(
+        input('默认带宽阈值').closest('.ant-form-item')?.textContent,
+      ).toContain(value ? '请输入 0 至 9223372036854775807' : '请输入默认阈值'),
+    );
+    expect(settingsApi.updateBotSettingsApi).not.toHaveBeenCalled();
+  },
+);
 
 it('运行设置按首次加载和每次保存的回包比较，追加密钥不覆盖监控配置', async () => {
   const saved = { ...settings, tron_monitor_enabled: false };
-  settingsApi.getBotSettingsApi.mockResolvedValue(settings);
+  settingsApi.getBotSettingsApi.mockResolvedValue(legacySettings);
   settingsApi.updateBotSettingsApi
     .mockResolvedValueOnce(saved)
     .mockResolvedValueOnce({ ...saved, tron_monitor_enabled: true });
   await mountPage(Settings);
   await vi.waitFor(() => expect(input('Telegram API ID').value).toBe('123'));
+  expect(input('默认能量阈值').value).toBe('1');
+  expect(input('默认带宽阈值').value).toBe('1');
+  expect(input('默认能量阈值').disabled).toBe(true);
+  expect(input('默认带宽阈值').disabled).toBe(true);
+  expect(document.body.textContent).toContain('当前后端尚不支持默认资源阈值');
   expect(button('保存设置').disabled).toBe(true);
   await type('Telegram API ID', '321');
   await type('Telegram API ID', '123');

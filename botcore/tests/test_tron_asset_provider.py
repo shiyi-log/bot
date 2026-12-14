@@ -75,6 +75,22 @@ class TransactionAssetProviderTests(SimpleTestCase):
                 self.assertEqual(self.provider.get_transaction_availability(*args, deadline=110), {})
         self.open.assert_not_called()
 
+    def test_balance_only_checks_latest_twice_without_requesting_resources(self):
+        self.responses(LATEST, {"data": [ACCOUNT]}, LATEST)
+        balances = self.provider.get_transaction_balances(ADDRESS, TX_ID, HEIGHT, deadline=110)
+        self.assertEqual(balances, {"TRX": 123, "USDT": 456})
+        path = f"/v1/accounts/{ADDRESS}"
+        self.assertEqual([urlsplit(req.args[0].full_url).path for req in self.open.call_args_list], [
+            f"{path}/transactions", path, f"{path}/transactions",
+        ])
+        for change in ({"txID": "cd" * 32}, {"blockNumber": HEIGHT + 1}):
+            other = {"data": [{**LATEST["data"][0], **change}]}
+            self.responses(other)
+            self.assertEqual(self.provider.get_transaction_balances(ADDRESS, TX_ID, HEIGHT, deadline=110), {})
+            self.open.assert_called_once()
+            self.responses(LATEST, {"data": [ACCOUNT]}, other)
+            self.assertEqual(self.provider.get_transaction_balances(ADDRESS, TX_ID, HEIGHT, deadline=110), {})
+
     def test_latest_transaction_must_match_before_and_after_collection(self):
         for other in (
             {"data": []}, {"data": [*LATEST["data"], *LATEST["data"]]},

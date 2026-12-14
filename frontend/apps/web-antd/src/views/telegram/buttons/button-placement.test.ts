@@ -112,6 +112,12 @@ const originalVersion = {
   expected_updated_at: keyboardButton.updated_at,
 };
 
+const idModules = [
+  { hint: '自己的 Telegram 用户 ID', label: '查询用户 ID', module: 'user_id' },
+  { hint: '当前群组的 ID', label: '查询群组 ID', module: 'group_id' },
+  { hint: '转发带来源的频道消息', label: '查询频道 ID', module: 'channel_id' },
+] as const;
+
 function field(labelText: string) {
   const label = [...document.querySelectorAll('label')].find(
     (item) => item.textContent?.trim() === labelText,
@@ -234,6 +240,7 @@ describe('Telegram 按钮显示位置', () => {
   );
 
   it.each([
+    ...idModules,
     {
       hint: '买入和卖出 USDT 的人民币场外参考价',
       label: '实时 U 价',
@@ -377,40 +384,42 @@ describe('Telegram 按钮显示开关', () => {
 });
 
 describe('Telegram 按钮回调文案', () => {
-  it('编辑实时 U 价消息按钮时回显模块并保留动态报价占位符', async () => {
-    const quoteButton: TelegramBotButton = {
+  it.each([
+    ...idModules,
+    { hint: '/uprice', label: '实时 U 价', module: 'usdt_price' as const },
+  ])('编辑 $label 时保留动态文案', async ({ hint, label, module }) => {
+    const queryButton: TelegramBotButton = {
       ...keyboardButton,
-      module: 'usdt_price',
+      module,
       placement: 'inline',
-      text: '查询行情',
+      text: '立即查询',
       url: '',
     };
     api.getTelegramBotApi.mockResolvedValue(visibilityBot);
-    api.getTelegramBotButtonsApi.mockResolvedValue(page([quoteButton]));
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([queryButton]));
     api.updateTelegramBotButtonApi.mockResolvedValue({});
     await mountSettings(visibilityBot.id);
 
     await vi.waitFor(() =>
-      expect(document.querySelector('tbody')?.textContent).toContain(
-        '实时 U 价',
-      ),
+      expect(document.querySelector('tbody')?.textContent).toContain(label),
     );
     button('编辑').click();
     await vi.waitFor(() =>
-      expect(field('按钮类型').textContent).toContain('/uprice'),
+      expect(field('按钮类型').textContent).toContain(hint),
     );
     expect(field('回调文案').textContent).toContain('文案显示在模块内容前');
-    const copy = '场外行情\n{content}';
+    const copy = '查询结果\n{content}';
     await enterText('回调文案', copy);
     button('保存').click();
     await vi.waitFor(() =>
       expect(api.updateTelegramBotButtonApi).toHaveBeenCalledWith(
-        quoteButton.id,
+        queryButton.id,
         expect.objectContaining({
           callback_text: copy,
-          module: 'usdt_price',
+          module,
           placement: 'inline',
           submenu: {},
+          text: '立即查询',
           url: '',
         }),
         originalVersion,

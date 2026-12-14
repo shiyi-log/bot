@@ -11,6 +11,7 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from botcore.bot.button_modules import ButtonCallback, module_replies, parse_button_callback
+from botcore.bot.id_query import is_id_share
 from botcore.bot.private_support import (
     SupportCallback,
     parse_support_callback,
@@ -180,7 +181,7 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
     text = (message.get("text") or "").strip()
     command = None
     target = ""
-    if text.startswith("/"):
+    if text.startswith("/") and not (chat.get("type") == "private" and is_id_share(message)):
         # 只有命令词内的 @ 指定机器人，处理器仍从原文读取区分大小写的参数。
         verb, mention, target = text.split(maxsplit=1)[0].lower().partition("@")
         if is_known_command(verb) and (not mention or (target and "@" not in target)):

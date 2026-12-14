@@ -174,6 +174,49 @@ class PrivateSupportRoutingTests(TestCase):
                 self.process(update)
                 self.assertFalse(PrivateSupportTask.objects.exists())
 
+    def test_forwarded_content_respects_admin_reply_and_ordinary_support_routes(self):
+        self.process(self.message("/start"))
+        link = self.support_link()
+        origin = {"type": "user", "sender_user": {"id": 800}}
+        self.process(self.message("/start", user_id=self.ADMIN, forward_origin=origin,
+                                  reply_to_message={"message_id": link.admin_message_id}))
+        self.process(self.callback(f"support:reply:{link.forward_task.reference.hex}"))
+        self.process(self.message(user_id=self.ADMIN, forward_origin=origin, photo=[{"file_id": "mock"}]))
+        queued = PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.REPLY).order_by("id")
+        self.assertEqual([(item.chat_id, item.payload["content_type"]) for item in queued],
+                         [(self.USER, "text"), (self.USER, "photo")])
+        self.assertFalse(SupportReplyDraft.objects.exists())
+        self.process(self.message("需要帮助", forward_origin=origin))
+        self.assertIn("用户 ID", self.last_reply)
+        self.assertEqual(PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.FORWARD).count(), 1)
+        self.process(self.message("需要帮助"))
+        self.assertEqual(PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.FORWARD).count(), 3)
+
+    def test_native_selection_keeps_admin_reply_draft_for_the_next_message(self):
+        self.process(self.message("/start", user_id=self.ADMIN))
+        link = self.support_link()
+        self.process(self.callback(f"support:reply:{link.forward_task.reference.hex}"))
+        button = TelegramBotButton.objects.create(bot=self.bot, text="查群", module="group_id")
+        self.process(self.callback(f"module:{button.pk}:group_id"))
+        markup = self.transport.send_message.call_args.kwargs["reply_markup"]
+        request = markup["keyboard"][0][0]["request_chat"]
+        self.process(self.message(user_id=self.ADMIN, chat_shared={"request_id": request["request_id"], "chat_id": -99}))
+        self.assertIn("-99", self.last_reply)
+        self.assertTrue(SupportReplyDraft.objects.exists())
+        self.assertFalse(PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.REPLY).exists())
+        self.process(self.message("已处理", user_id=self.ADMIN))
+        self.assertEqual(PrivateSupportTask.objects.get(kind=PrivateSupportTask.Kind.REPLY).chat_id, self.USER)
+
+    def test_forwarded_address_does_not_consume_subscription_draft(self):
+        button = TelegramBotButton.objects.create(bot=self.bot, text="监听地址", module="tron_monitor")
+        self.process(self.callback(f"module:{button.pk}:tron_monitor:transfer", user_id=self.USER))
+        self.process(self.message(self.ADDRESS, forward_origin={"type": "user", "sender_user": {"id": 800}}))
+        self.assertTrue(TronSubscriptionDraft.objects.exists())
+        self.assertFalse(TronSubscription.objects.exists())
+        self.process(self.message(self.ADDRESS))
+        self.assertTrue(TronSubscription.objects.exists())
+        self.assertFalse(PrivateSupportTask.objects.exists())
+
     def test_subscription_draft_consumes_address_before_new_routes(self):
         button = TelegramBotButton.objects.create(bot=self.bot, text="监听地址", module="tron_monitor")
         self.process(self.callback(f"module:{button.pk}:tron_monitor:transfer", user_id=self.USER))

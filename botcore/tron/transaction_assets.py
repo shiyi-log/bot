@@ -53,9 +53,9 @@ def prepare_asset_groups(
             continue
         sender, recipient = event["from_address"], event["to_address"]
         transfers[tx_id].append((sender, recipient))
-        if event["contract_address"] not in contracts or sender == recipient:
+        if event["contract_address"] not in contracts:
             continue
-        for address in (sender, recipient):
+        for address in dict.fromkeys((sender, recipient)):
             direction = transfer_direction(address, sender, recipient)
             for sub in subscriptions.get(address, ()):
                 if (
@@ -88,19 +88,19 @@ def prepare_asset_groups(
             single_pair.add(tx_id)
     read_receipt = getattr(provider, "get_transaction_receipt", None)
     read_available = getattr(provider, "get_transaction_availability", None)
+    read_balances = getattr(provider, "get_transaction_balances", read_available)
     deadline = monotonic() + _BLOCK_LOOKUP_SECONDS
     usages = {}
-    snapshots = {}
-    groups = {}
+    resources_by_group = {}
+    needs_resources = set()
     for group, matched in matches.items():
-        _, tx_id, sender, _ = group
+        _, tx_id, sender, recipient = group
         address, sub = owners[group]
         event = matched[0]
-        currencies = {item["currency"] for item in matched}
         resources = {}
         # 多对收付款方无法分摊整笔交易消耗，收款方也不能套用发送方的资源。
         if (
-            address == sender and tx_id in single_pair and callable(read_receipt)
+            address == sender and sender != recipient and tx_id in single_pair and callable(read_receipt)
             and sub.resource_started_at and sub.resource_started_at < event["block_timestamp"]
         ):
             if tx_id not in usages:
@@ -114,25 +114,36 @@ def prepare_asset_groups(
                 field: value for field, value in usages[tx_id].items()
                 if value >= getattr(sub, RESOURCE_METRICS[field][1])
             }
-        if len(currencies) + len(resources) < 2:
-            if len(matched) > 1:
-                groups[group] = {"asset_usage": {}, "asset_available": {}}
-            continue
+        resources_by_group[group] = resources
+        if resources:
+            needs_resources.add((address, tx_id))
+
+    # 同一地址可能同时有纯转账和资源订阅，先确定是否需要资源，再共享同笔查询和超时预算。
+    snapshots = {}
+    groups = {}
+    for group, matched in matches.items():
+        _, tx_id, sender, recipient = group
+        address, _ = owners[group]
+        resources = resources_by_group[group]
         key = (address, tx_id)
         if key not in snapshots:
             snapshots[key] = {}
-            if callable(read_available) and monotonic() < deadline:
+            reader = read_available if key in needs_resources and callable(read_available) else read_balances
+            if callable(reader) and monotonic() < deadline:
                 try:
-                    values = read_available(address, tx_id, event["block_number"], deadline=deadline)
+                    values = reader(address, tx_id, matched[0]["block_number"], deadline=deadline)
                     if isinstance(values, dict):
                         snapshots[key] = values
                 except _READ_ERRORS:
                     pass
         available = {
             field: value for field, value in snapshots[key].items()
-            if (field in currencies or field in resources) and type(value) is int and 0 <= value < 1 << 63
+            if (field in ("TRX", "USDT") or field in resources) and type(value) is int and 0 <= value < 1 << 63
         }
-        groups[group] = {"asset_usage": resources, "asset_available": available}
+        if sender != recipient and (len(matched) > 1 or resources):
+            groups[group] = {"asset_usage": resources, "asset_available": available}
+        elif available:
+            groups[group] = {"asset_available": available}
     return groups
 
 
@@ -145,11 +156,12 @@ def merge_asset_notices(items: list[tuple[_Record, _Record]], groups: AssetGroup
             notice["subscription_id"], normalized_tx_id(event["tx_id"]),
             event["from_address"], event["to_address"],
         )
-        if key not in groups:
-            notices.append((notice, event["tx_id"]))
+        assets = groups.get(key, {})
+        if "asset_usage" not in assets:
+            notices.append(({**notice, **assets}, event["tx_id"]))
             continue
         if key not in grouped:
-            grouped[key] = {**notice, **groups[key], "asset_event_ids": []}
+            grouped[key] = {**notice, **assets, "asset_event_ids": []}
             notices.append((grouped[key], event["tx_id"]))
         grouped[key]["asset_event_ids"].append(notice["source_id"])
     return notices

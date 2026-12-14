@@ -17,6 +17,7 @@ from botcore.bot.button_copy import with_callback_text
 from botcore.bot.button_presets import render_submenu, submenu_action_enabled
 from botcore.bot.commerce_menu import ShopCallback, parse_shop_callback, shop_menu_reply
 from botcore.bot.commerce_navigation import MISSING_IDENTITY
+from botcore.bot.id_query import ID_MODULES, id_button_reply
 from botcore.bot.order_menu import OrderCallback, order_key, order_menu_reply, parse_order_callback
 from botcore.bot.profile import profile_text
 from botcore.bot.recharge_drafts import recharge_drafts
@@ -40,7 +41,7 @@ if TYPE_CHECKING:
 
 CLONE_SIGNATURE_LENGTH = 22
 MODULE_CALLBACK_PATTERN = re.compile(
-    r"module:([1-9][0-9]{0,18}):(tron_monitor|usdt_price|profile|recharge|balance|orders|shop|welcome|clone)"
+    r"module:([1-9][0-9]{0,18}):(" + "|".join(map(re.escape, TelegramBotButton.Module.values)) + ")"
     rf"(?::(?:confirm:([0-9a-f]{{{CLONE_SIGNATURE_LENGTH}}})|([a-z][a-z0-9_]{{0,15}})))?",
 )
 MONITOR_PROMPT = "发送 /monitor TRON地址，查询这个地址已保存的监控快照。"
@@ -275,6 +276,8 @@ def _module_action_replies(
         if callback:
             TelegramUser.objects.select_for_update().filter(telegram_id=chat_id).exists()
         recharge_drafts(source.pk, telegram_bot_id, chat_id).delete()
+    if button.module in ID_MODULES:
+        return [id_button_reply(button, sender["id"], chat)]
     if button.module == TelegramBotButton.Module.USDT_PRICE:
         return [price_reply(chat_id, PriceQuery(button_id=button.pk), button.callback_text)]
     if button.module == TelegramBotButton.Module.WELCOME:

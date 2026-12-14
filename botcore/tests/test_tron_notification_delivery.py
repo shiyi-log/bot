@@ -21,7 +21,7 @@ from botcore.bot.transport import (
 )
 from botcore.bot.tron_notification_delivery import BATCH_SIZE, TronNotificationDelivery
 from botcore.crypto import encrypt_text
-from botcore.models import TelegramBot, TelegramUser, TronAddress, TronNotification, TronSubscription
+from botcore.models import TelegramBot, TelegramBotUser, TelegramUser, TronAddress, TronNotification, TronSubscription
 from botcore.tests.test_tron_notification_events import (
     RECIPIENT_HEX,
     SENDER_HEX,
@@ -475,6 +475,70 @@ class TronNotificationDeliveryTests(TransactionTestCase):
             call_command("deliver_tron_notifications", "--once", stdout=StringIO())
         delivery.assert_not_called()
 
+    def test_once_prints_each_recipient_and_event_before_the_batch_summary(self):
+        TelegramUser.objects.filter(pk=self.user.pk).update(username="other_profile")
+        TelegramBotUser.objects.create(
+            bot=self.bot, user=self.user, first_name="测试\n用户", last_name="甲", username="demo_user",
+        )
+        TronAddress.objects.filter(pk=self.address.pk).update(address=hex_to_address(RECIPIENT_HEX))
+        scan_blocks(FakeTransferBlockProvider(usdt_transfer(), self.now), store=self.store)
+        other = TronSubscription.objects.create(
+            bot=self.bot, telegram_bot_id=101, address=self.address,
+            user=TelegramUser.objects.create(telegram_id=483572998), resource_started_at=self.now - timedelta(minutes=5),
+        )
+        self.enqueue(kind=TronNotification.Kind.RESOURCE, subscription=other)
+        output, errors = StringIO(), StringIO()
+        with (
+            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": ""}),
+            patch("botcore.bot.tron_notification_delivery.get_tron_store", return_value=self.store),
+            patch("botcore.bot.tron_notification_delivery.TelegramBotAPITransport", return_value=self.transport),
+        ):
+            call_command("deliver_tron_notifications", "--once", stdout=output, stderr=errors)
+
+        self.assertEqual(errors.getvalue(), "")
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 5)
+        self.assertIn("TRON 通知已发送。", lines[1])
+        self.assertIn('通知人="「测试 用户 甲」（@demo_user）"', lines[1])
+        self.assertIn('事件="USDT 收入"', lines[1])
+        self.assertIn(f"机器人编号={self.bot.pk} 通知编号=1", lines[1])
+        self.assertIn(f'通知人="本地用户 #{other.user_id}"', lines[2])
+        self.assertIn('事件="资源提醒"', lines[2])
+        self.assertIn("本批 TRON 通知投递已结束。", lines[3])
+        self.assertIn("已发送=2", lines[3])
+        for private in ("other_profile", self.token, "私聊监控提醒", hex_to_address(RECIPIENT_HEX),
+                        str(self.user.telegram_id), str(other.user.telegram_id)):
+            self.assertNotIn(private, output.getvalue())
+
+    def test_success_log_follows_commit_and_never_parses_legacy_body(self):
+        notification = self.enqueue()
+        token_like = "123456789:" + "a" * 32
+        TelegramUser.objects.filter(pk=self.user.pk).update(
+            first_name=f"甲\n{token_like}", username="invalid\nname",
+        )
+        output = StringIO()
+        with (
+            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"}),
+            patch("botcore.bot.tron_notification_delivery.get_tron_store", return_value=self.store),
+            patch("botcore.bot.tron_notification_delivery.TelegramBotAPITransport", return_value=self.transport),
+        ):
+            for _ in range(2):
+                call_command("deliver_tron_notifications", "--once", stdout=output, stderr=StringIO())
+        sent, = [line for line in output.getvalue().splitlines() if "tron.delivery_sent " in line]
+        self.assertIn(f"notification_id={notification}", sent)
+        self.assertIn('recipient="「甲 [已隐藏]」"', sent)
+        self.assertIn('notice_event="转账提醒"', sent)
+        for private in (token_like, "invalid", self.notice(notification)["text"], str(self.user.telegram_id)):
+            self.assertNotIn(private, output.getvalue())
+
+    def test_lost_lease_after_send_does_not_log_success(self):
+        key = self.enqueue()
+        emit = Mock()
+        self.delivery = TronNotificationDelivery(self.factory, store=self.store, emit=emit)
+        self.transport.send_message.side_effect = lambda *a, **kw: self.claim(key, uuid4(), self.now + timedelta(minutes=1))
+        self.assertEqual(self.deliver()["skipped"], 1)
+        emit.assert_not_called()
+
     def test_once_logs_sanitized_identity_failure_and_persists_deferral(self):
         notification = self.enqueue()
         output = StringIO()
@@ -519,6 +583,9 @@ class TronNotificationDeliveryTests(TransactionTestCase):
         self.assertIn("信息 [Telegram] 本批 TRON 通知投递已结束。", output.getvalue())
         self.assertIn("已安排重试=1", output.getvalue())
         self.assertIn("警告 [Telegram] Telegram 通知发送失败。", errors.getvalue())
+        self.assertIn(f'通知人="本地用户 #{self.user.pk}"', errors.getvalue())
+        self.assertIn('事件="转账提醒"', errors.getvalue())
+        self.assertNotIn("TRON 通知已发送。", output.getvalue())
         self.assertIn(f"通知编号={notification}", errors.getvalue())
         self.assertIn("结果=安排重试", errors.getvalue())
         self.assertIn("HTTP 状态码=502", errors.getvalue())

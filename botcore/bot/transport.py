@@ -190,6 +190,8 @@ class TelegramBotAPITransport:
             payload["reply_markup"] = json.dumps(reply_markup)
         if entities:
             payload["entities"] = json.dumps(entities)
+            if any(entity.get("type") == "text_link" for entity in entities):
+                payload["link_preview_options"] = json.dumps({"is_disabled": True})
         return payload
 
     def copy_message(

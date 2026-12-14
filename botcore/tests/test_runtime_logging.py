@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
@@ -666,7 +667,7 @@ class TronCommandLoggingTests(DjangoTestCase):
         settings = BotSettings.load()
         settings.tron_poll_interval = 3600
         provider = Mock(spec=TronBlockProvider)
-        provider.get_latest_block_number.side_effect = [105] * 6 + [108] * 4
+        provider.get_latest_block_number.side_effect = [105, 105, 105, 108, 108, KeyboardInterrupt]
         provider.get_block.return_value = {}
         configure.return_value = provider, settings
         self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
@@ -685,19 +686,79 @@ class TronCommandLoggingTests(DjangoTestCase):
         with self.assertRaises(KeyboardInterrupt):
             call_command("scan_tron_blocks", "--batch-size", "20", "--fetch-workers", "4", stdout=stdout)
 
-        expected_calls = [call.get_latest_block_number()]
-        for number in range(101, 109):
-            if number == 106:
-                expected_calls.append(call.get_latest_block_number())
-            expected_calls.extend((call.get_block(number), call.get_latest_block_number()))
-        self.assertEqual(provider.mock_calls, expected_calls)
+        self.assertEqual(provider.get_latest_block_number.call_count, 5)
+        self.assertCountEqual(provider.get_block.call_args_list, [call(number) for number in range(101, 109)])
         self.assertEqual(idle_cursors, [105, 108])
         self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 109)
         finished = [line for line in stdout.getvalue().splitlines() if "TRON 扫块完成。" in line]
-        self.assertEqual(len(finished), 8)
-        for number, line in enumerate(finished, start=101):
-            latest = 105 if number <= 105 else 108
-            self.assertIn(f"最新区块={latest} 当前区块={number} 已扫描区块=1", line)
+        self.assertEqual(len(finished), 3)
+        self.assertIn("最新区块=105 当前区块=104 已扫描区块=4", finished[0])
+        self.assertIn("最新区块=105 当前区块=105 已扫描区块=1", finished[1])
+        self.assertIn("最新区块=108 当前区块=108 已扫描区块=3", finished[2])
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"})
+    @patch("botcore.management.commands.scan_tron_blocks.time.sleep", side_effect=KeyboardInterrupt)
+    @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
+    def test_continuous_scanner_rechecks_fifty_block_limit_after_one_parallel_batch(self, configure, sleep):
+        provider = Mock(spec=TronBlockProvider)
+        # 确认深度为 2。第一轮有 50 块待扫，提交 4 块后链头前进 5 块，第二轮积压变成 51。
+        provider.get_latest_block_number.side_effect = [152, 157, KeyboardInterrupt]
+        configure.return_value = provider, BotSettings.load()
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+            "next_block": 101, "last_scanned_block": 100,
+        }))
+        concurrent = Barrier(4, timeout=5)
+        committed = []
+        commit = self.store._commit
+
+        def fetch(number):
+            if 101 <= number <= 104:
+                concurrent.wait()
+            return {}
+
+        def record_commit(txn):
+            commit(txn)
+            height = txn.get("cursor", "mainnet")["last_scanned_block"]
+            if height > 100:
+                committed.append(height)
+
+        provider.get_block.side_effect = fetch
+        stderr = StringIO()
+        with patch.object(self.store, "_commit", side_effect=record_commit), self.assertRaises(KeyboardInterrupt):
+            call_command("scan_tron_blocks", "--confirmations", "2", stdout=StringIO(), stderr=stderr)
+
+        sleep.assert_not_called()
+        self.assertCountEqual(provider.get_block.call_args_list, [call(n) for n in (101, 102, 103, 104, 155)])
+        self.assertEqual(committed, [101, 102, 103, 104, 155])
+        self.assertIn("first_skipped_block=105 last_skipped_block=154 skipped=50", stderr.getvalue())
+
+    @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
+    @patch("botcore.management.commands.scan_tron_blocks.time.sleep", side_effect=KeyboardInterrupt)
+    @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
+    def test_continuous_scanner_discards_prefetch_when_another_scanner_commits(self, configure, sleep):
+        provider = Mock(spec=TronBlockProvider)
+        provider.get_latest_block_number.side_effect = [110, KeyboardInterrupt]
+        configure.return_value = provider, BotSettings.load()
+        self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+            "next_block": 101, "last_scanned_block": 100,
+        }))
+        concurrent = Barrier(2, timeout=5)
+
+        def fetch(number):
+            concurrent.wait()
+            if number == 101:
+                self.store.atomic(lambda txn: txn.put("cursor", "mainnet", {
+                    "next_block": 102, "last_scanned_block": 101,
+                }))
+            return {}
+
+        provider.get_block.side_effect = fetch
+        with self.assertRaises(KeyboardInterrupt):
+            call_command("scan_tron_blocks", "--fetch-workers", "2", stdout=StringIO(), stderr=StringIO())
+
+        self.assertCountEqual(provider.get_block.call_args_list, [call(101), call(102)])
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 102)
+        sleep.assert_called_once_with(3)
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"})
     @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
@@ -803,7 +864,7 @@ class TronCommandLoggingTests(DjangoTestCase):
         provider.get_block.side_effect = get_block
         with patch("botcore.management.commands.scan_tron_blocks.time.monotonic", side_effect=lambda: now[0]):
             with self.assertRaises(KeyboardInterrupt):
-                call_command("scan_tron_blocks", "--confirmations", "2", stdout=stdout)
+                call_command("scan_tron_blocks", "--confirmations", "2", "--fetch-workers", "1", stdout=stdout)
         progress = [
             line.split("TRON 扫块进行中。 ", 1)[1]
             for line in stdout.getvalue().splitlines() if "TRON 扫块进行中。" in line
@@ -839,7 +900,7 @@ class TronCommandLoggingTests(DjangoTestCase):
         self.assertEqual([item.kwargs["batch_size"] for item in scan.call_args_list], [None, 3])
         self.assertEqual([item.kwargs["confirmations"] for item in scan.call_args_list], [0, 20])
         self.assertEqual([item.kwargs["fetch_workers"] for item in scan.call_args_list], [4, 1])
-        self.assertEqual([item.kwargs["single_block"] for item in scan.call_args_list], [False, False])
+        self.assertEqual([item.kwargs["stop_on_conflict"] for item in scan.call_args_list], [False, False])
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"})
     @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
