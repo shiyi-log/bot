@@ -1,6 +1,7 @@
 import gzip
 import json
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from io import BytesIO
 from threading import Barrier
 from unittest.mock import patch
@@ -8,7 +9,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, TestCase
 
 from botcore.models import TronBlockCursor
-from botcore.tests.test_tron_notification_events import native_transfer
+from botcore.tests.test_tron_notification_events import native_transfer, usdt_transfer
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.providers import TronGridProvider, solid_block_number
 from botcore.tron.scanner import scan_blocks
@@ -247,6 +248,46 @@ class TronGridBlockCursorTests(TestCase):
                 result = scan_blocks(_provider(), confirmations=confirmations, store=MemoryTronStore())
                 self.assertEqual((result["last_scanned_block"], result["events"]), (43, 1))
                 self.assertEqual([json.loads(c.args[0].data) for c in request.call_args_list], [{}, {"num": 43}])
+
+    @patch("botcore.tron.providers.urllib.request.urlopen")
+    def test_partial_successful_transfer_refetches_and_damaged_block_keeps_cursor(self, request):
+        for factory, key, broken in (
+            (native_transfer, "amount", False),
+            (native_transfer, "to_address", "41"),
+            (native_transfer, "owner_address", " "),
+            (usdt_transfer, "data", None),
+            (usdt_transfer, "data", "a9059cbb00000000"),
+            (usdt_transfer, "data", "095ea7b3"),
+        ):
+            with self.subTest(key=key, broken=broken):
+                full = {**_block(43), "transactions": [{**factory(), "txID": "ab" * 32}]}
+                partial = deepcopy(full)
+                value = partial["transactions"][0]["raw_data"]["contract"][0]["parameter"]["value"]
+                if broken is None:
+                    del value[key]
+                else:
+                    value[key] = broken
+                request.reset_mock()
+                request.side_effect = [_response(partial), _response(full)]
+                result = scan_blocks(_provider(), store=MemoryTronStore())
+                self.assertEqual((result["last_scanned_block"], result["events"]), (43, 1))
+                self.assertEqual([json.loads(c.args[0].data) for c in request.call_args_list], [{}, {"num": 43}])
+                if broken is not None:
+                    request.side_effect = [_response(partial), _response(partial)]
+                    with self.assertRaises(ValueError):
+                        scan_blocks(_provider())
+                    self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 43)
+
+    @patch("botcore.tron.providers.urllib.request.urlopen")
+    def test_empty_contract_call_confirmed_by_height_keeps_other_transfers(self, request):
+        block = _full_block(43)
+        other = usdt_transfer("41" + "f1" * 20)
+        del other["raw_data"]["contract"][0]["parameter"]["value"]["data"]
+        block["transactions"].append({**other, "txID": "ab" * 32})
+        request.side_effect = [_response(block), _response(block)]
+        result = scan_blocks(_provider())
+        self.assertEqual((result["last_scanned_block"], result["events"]), (43, 1))
+        self.assertEqual(request.call_count, 2)
 
     @patch("botcore.tron.providers.urllib.request.urlopen")
     def test_bad_time_or_empty_parameters_in_both_responses_leave_block_pending(self, request):

@@ -225,6 +225,11 @@ class TronAddressLookupTests(SimpleTestCase):
             ({"active_permission": [{"keys": [{"weight": 2.7}]}]}, {}, {}),
             ({"balance": -1}, {}, {}),
             ({"delegated_frozenV2_balance_for_bandwidth": -1}, {}, {}),
+            ({"frozenV2": {"amount": 8_000_000}}, {}, {}),
+            ({"frozenV2": [{"amount": 8_000_000}, True]}, {}, {}),
+            ({"frozen": None}, {}, {}),
+            ({"account_resource": [{"delegated_frozenV2_balance_for_energy": 7_000_000}]}, {}, {}),
+            ({"account_resource": {"frozen_balance_for_energy": []}}, {}, {}),
             ({}, {}, {"trc20": [{DEFAULT_USDT_CONTRACT: "invalid"}]}),
             ({}, {}, {"trc20": [{DEFAULT_USDT_CONTRACT: 0}, {DEFAULT_USDT_CONTRACT: 2}]}),
         ):

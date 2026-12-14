@@ -150,13 +150,21 @@ def _usdt_balance(balances: dict[str, Any], contract: str) -> int | None:
     return value or 0
 
 
+def _stake_total(rows: Any, field: str) -> int:
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("无效的 TRON 质押明细。")
+    return sum(snapshot_integer(row.get(field, 0)) for row in rows)
+
+
 def _frozen_trx(account: dict[str, Any]) -> int:
-    stake_v2 = sum(snapshot_integer(item.get("amount", 0)) for item in _objects(account.get("frozenV2")))
-    stake_v1_bandwidth = sum(
-        snapshot_integer(item.get("frozen_balance", 0)) for item in _objects(account.get("frozen"))
-    )
-    resources = _object(account.get("account_resource"))
-    stake_v1_energy = _object(resources.get("frozen_balance_for_energy"))
+    stake_v2 = _stake_total(account.get("frozenV2", []), "amount")
+    stake_v1_bandwidth = _stake_total(account.get("frozen", []), "frozen_balance")
+    resources = account.get("account_resource", {})
+    if not isinstance(resources, dict):
+        raise ValueError("无效的 TRON 账户资源。")
+    stake_v1_energy = resources.get("frozen_balance_for_energy", {})
+    if not isinstance(stake_v1_energy, dict):
+        raise ValueError("无效的 TRON 能量质押明细。")
     # 自有质押包含已经委托给别人的份额，排除收到的委托和解锁中的份额。
     delegated = sum(
         snapshot_integer(account.get(f"delegated_{field}_balance_for_bandwidth", 0))

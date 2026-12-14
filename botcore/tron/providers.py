@@ -22,6 +22,14 @@ from typing import Any, Protocol, TypedDict
 
 from botcore.models import BotSettings
 from botcore.tron.addresses import hex_to_address, is_valid_tron_address
+from botcore.tron.block_transfers import (
+    APPROVE_METHOD_ID,
+    TRANSFER_METHOD_ID,
+    parse_hex_address,
+    parse_transfer_contract,
+    parse_trc10_transfer,
+    parse_trc20_call,
+)
 from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state, snapshot_integer
 from botcore.tron.transaction_indexes import normalized_tx_id
 
@@ -289,7 +297,42 @@ def _has_block_field(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _validate_block_transactions(block: dict[str, Any]) -> None:
+def _validate_scan_parameters(kind: str, value: dict[str, Any], *, tip: bool, usdt_contract: str) -> None:
+    """复用事件解析规则，避免将交易字段不完整的链头当成零事件区块提交。"""
+    if kind == "TransferContract":
+        if parse_transfer_contract(kind, value, frozenset()) is None:
+            raise ValueError("TRX 转账参数无效。")
+        return
+    sender = parse_hex_address(value.get("owner_address"))
+    if not sender:
+        raise ValueError("交易发起地址无效。")
+    if kind == "TransferAssetContract" and tip and parse_trc10_transfer(sender, value) is None:
+        raise ValueError("链头缺少可解析的 TRC10 转账参数。")
+    if kind != "TriggerSmartContract":
+        return
+    contract = parse_hex_address(value.get("contract_address"))
+    if not contract:
+        raise ValueError("交易合约地址无效。")
+    data = value.get("data")
+    if data is None or data == "":
+        # 合约可以合法地不带调用数据。先按高度确认，不能因此卡住其他合约的区块。
+        if tip:
+            raise ValueError("链头缺少合约调用数据。")
+        return
+    if not isinstance(data, str):
+        raise ValueError("合约调用数据类型无效。")
+    if tip and (len(data) < 8 or len(data) % 2 or not re.fullmatch("[a-fA-F0-9]+", data)):
+        raise ValueError("链头合约调用数据不完整。")
+    method = data[:8].lower()
+    if method in (TRANSFER_METHOD_ID, APPROVE_METHOD_ID) and parse_trc20_call(data, method) is None:
+        # 其他合约可能同名但参数规则不同，按高度确认后仍交给事件解析器逐项处理。
+        if tip or contract in (usdt_contract, DEFAULT_USDT_CONTRACT):
+            raise ValueError("合约转账或授权参数不完整。")
+
+
+def _validate_block_transactions(
+    block: dict[str, Any], *, tip: bool = False, usdt_contract: str | None = None,
+) -> None:
     """区块交易不能只返回哈希，缺少完整交易会导致补扫跳过有效收款。"""
     transactions = block.get("transactions", [])
     root = block["block_header"]["raw_data"].get("txTrieRoot")
@@ -309,6 +352,7 @@ def _validate_block_transactions(block: dict[str, Any]) -> None:
             or any(not isinstance(row, dict) or not _has_block_field(row.get("contractRet")) for row in results)
         ):
             raise ValueError("TRON 区块缺少交易原文或执行结果。")
+        successful = all(row["contractRet"].upper() == "SUCCESS" for row in results)
         for contract in contracts:
             if not isinstance(contract, dict) or not _has_block_field(contract.get("type")):
                 raise ValueError("TRON 区块缺少交易合约类型。")
@@ -317,6 +361,8 @@ def _validate_block_transactions(block: dict[str, Any]) -> None:
             required = _REQUIRED_CONTRACT_FIELDS.get(contract["type"], ())
             if not isinstance(value, dict) or any(value.get(key) in (None, "") for key in required):
                 raise ValueError("TRON 区块缺少交易合约参数。")
+            if required and successful and usdt_contract is not None:
+                _validate_scan_parameters(contract["type"], value, tip=tip, usdt_contract=usdt_contract)
 
 
 def _read_response_json(response: Any) -> dict[str, Any]:
@@ -700,7 +746,7 @@ class TronGridProvider:
             return number, None
         try:
             _validate_block_time(block)
-            _validate_block_transactions(block)
+            _validate_block_transactions(block, tip=True, usdt_contract=self.usdt_contract)
         except ValueError:
             return number, None
         return number, block
@@ -711,7 +757,7 @@ class TronGridProvider:
             raise ValueError("TRON 节点返回的区块高度与请求不一致。")
         if block.get("transactions"):
             _validate_block_time(block)
-        _validate_block_transactions(block)
+        _validate_block_transactions(block, usdt_contract=self.usdt_contract)
         return block
 
     def _post(self, path: str, payload: dict[str, Any], *, deadline: float | None = None) -> dict[str, Any]:
