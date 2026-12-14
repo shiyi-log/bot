@@ -315,7 +315,7 @@ class RuntimeWorkerTests(unittest.TestCase):
         self.assertEqual(spawn.call_count, 3)
         spawn.assert_called_with(release, "manage.py", "monitor_tron")
 
-    def test_scanner_respawn_resumes_cursor_until_worker_group_stops(self):
+    def test_scanner_respawn_does_not_force_catch_up(self):
         release = Path("/bot/releases/0.8.1")
         monitor = Mock(pid=1)
         monitor.poll.return_value = None
@@ -354,7 +354,7 @@ class RuntimeWorkerTests(unittest.TestCase):
             ("monitor_tron", None),
             ("scan_tron_blocks", None),
             ("scan_tron_blocks", None),
-            ("scan_tron_blocks", "1"),
+            ("scan_tron_blocks", None),
             ("monitor_tron", None),
             ("scan_tron_blocks", None),
         ])

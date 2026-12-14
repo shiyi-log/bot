@@ -795,7 +795,7 @@ class TronBlockScannerTests(TransactionTestCase):
         self.assertEqual(self.cursor()["last_scanned_block"], 132)
         self.assertEqual(self.cursor()["next_block"], 133)
 
-    def test_startup_skip_requires_more_than_fifty_eligible_blocks(self):
+    def test_skip_requires_more_than_fifty_eligible_blocks(self):
         for latest, confirmations, expected_height, skipped in (
             (150, 0, 101, 0), (151, 0, 151, 50), (151, 1, 101, 0), (152, 1, 151, 50),
         ):
@@ -806,7 +806,7 @@ class TronBlockScannerTests(TransactionTestCase):
                 provider.get_latest_block_number.return_value = latest
                 provider.get_block.return_value = {}
 
-                result = scan_blocks(provider, confirmations=confirmations, single_block=True, skip_startup_backlog=True)
+                result = scan_blocks(provider, confirmations=confirmations, single_block=True)
 
                 provider.get_block.assert_called_once_with(expected_height)
                 self.assertEqual(result["latest"], latest)
@@ -814,31 +814,31 @@ class TronBlockScannerTests(TransactionTestCase):
                 self.assertEqual(result["scanned"], 1)
                 self.assertEqual(self.cursor()["next_block"], expected_height + 1)
 
-    def test_startup_skip_preserves_cursor_until_target_commits(self):
+    def test_skip_preserves_cursor_until_current_target_commits(self):
         self.seed_cursor(101, 100)
         initial = load_scan_cursor(self.store, 151)
         provider = Mock()
-        provider.get_latest_block_number.return_value = 151
+        provider.get_latest_block_number.side_effect = [151, 152, 153]
         provider.get_block.side_effect = [TimeoutError("synthetic node timeout"), {}, {}]
         progress = Mock()
 
         with self.assertRaises(TimeoutError):
-            scan_blocks(provider, single_block=True, skip_startup_backlog=True, on_block_committed=progress)
+            scan_blocks(provider, single_block=True, on_block_committed=progress)
         self.assertEqual(self.cursor(), initial)
         with patch.object(self.store, "_commit", side_effect=RuntimeError("synthetic Redis write failure")):
             with self.assertRaisesMessage(RuntimeError, "synthetic Redis write failure"):
-                scan_blocks(provider, single_block=True, skip_startup_backlog=True, on_block_committed=progress)
+                scan_blocks(provider, single_block=True, on_block_committed=progress)
         self.assertEqual(self.cursor(), initial)
         progress.assert_not_called()
 
-        result = scan_blocks(provider, single_block=True, skip_startup_backlog=True, on_block_committed=progress)
+        result = scan_blocks(provider, single_block=True, on_block_committed=progress)
 
-        self.assertEqual(provider.get_block.call_args_list, [call(151)] * 3)
-        self.assertEqual(result["skipped"], 50)
-        progress.assert_called_once_with(151, 151)
-        self.assertEqual(self.cursor()["next_block"], 152)
+        self.assertEqual(provider.get_block.call_args_list, [call(151), call(152), call(153)])
+        self.assertEqual(result["skipped"], 52)
+        progress.assert_called_once_with(153, 153)
+        self.assertEqual(self.cursor()["next_block"], 154)
 
-    def test_startup_skip_does_not_overwrite_a_concurrently_advanced_cursor(self):
+    def test_skip_does_not_overwrite_a_concurrently_advanced_cursor(self):
         self.seed_cursor(101, 100)
         provider = Mock()
         provider.get_latest_block_number.return_value = 151
@@ -848,13 +848,21 @@ class TronBlockScannerTests(TransactionTestCase):
             return {}
 
         provider.get_block.side_effect = concurrently_advance
-        result = scan_blocks(provider, single_block=True, skip_startup_backlog=True)
+        result = scan_blocks(provider, single_block=True)
 
         provider.get_block.assert_called_once_with(151)
         self.assertEqual(result["scanned"], 0)
         self.assertNotIn("skipped", result)
         self.assertEqual(result["last_scanned_block"], 101)
         self.assertEqual(self.cursor()["next_block"], 102)
+
+        # 竞争者提交一块后仅剩 50 块，下一轮必须从新游标继续。
+        provider.get_block.side_effect = None
+        provider.get_block.return_value = {}
+        resumed = scan_blocks(provider, single_block=True)
+        provider.get_block.assert_called_with(102)
+        self.assertNotIn("skipped", resumed)
+        self.assertEqual(self.cursor()["next_block"], 103)
 
     def test_current_height_distinguishes_uncommitted_start_from_scanned_genesis(self):
         provider = Mock()
