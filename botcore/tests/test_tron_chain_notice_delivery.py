@@ -224,10 +224,10 @@ class TronChainNoticeDeliveryTests(TestCase):
         self.assertEqual(messages[201], (
             "🔔账户变化 → [ 能量与带宽 变化 ]\n\n"
             f"📪监听地址：\n\n{self.address.address}\n\n"
-            "⚡变动能量：-10\n\n"
-            "⚡可用能量：0\n\n"
             "🌐变动带宽：+25\n\n"
+            "⚡变动能量：-10\n\n"
             "🌐可用带宽：25\n\n"
+            "⚡可用能量：0\n\n"
             "⏰变化时间：2026-12-13 15:59:55"
         ))
         self.assertEqual(messages[202], (

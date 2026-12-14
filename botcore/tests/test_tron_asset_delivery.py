@@ -111,8 +111,8 @@ class TronAssetDeliveryTests(TestCase):
             f"📪转账地址：\n{self.sender.address}\n\n"
             f"📪收款地址：\n{self.recipient.address}\n\n"
             "💵交易金额：1.50 TRX\n\n"
-            "💵可用 TRX：1.50 TRX\n\n"
-            "💵可用 USDT：1.50 USDT\n\n"
+            "💵TRX可用余额：1.50 TRX\n\n"
+            "💵USDT可用余额：1.50 USDT\n\n\n"
             "⏰交易时间：2026-12-13 16:00:00"
         ))
         self.assertEqual(self.code_addresses(first), [self.sender.address, self.recipient.address])
@@ -133,7 +133,7 @@ class TronAssetDeliveryTests(TestCase):
         self.assertEqual(self.deliver()["sent"], 1)
         text = self.transport.send_message.call_args.args[1]
         self.assertIn("[ TRX 自转账 ]", text)
-        self.assertIn("💵可用 TRX：0.00 TRX\n\n💵可用 USDT：0.000001 USDT", text)
+        self.assertIn("💵TRX可用余额：0.00 TRX\n\n💵USDT可用余额：0.000001 USDT", text)
 
     def test_partial_or_failed_lookups_are_never_replaced_with_zero_or_other_transactions(self):
         self.subscribe(201)
@@ -146,12 +146,12 @@ class TronAssetDeliveryTests(TestCase):
         self.assertEqual(self.provider.get_transaction_balances.call_count, 3)
         self.assertEqual(self.deliver()["sent"], 4)
         first, failed, third, expired = [m.args[1] for m in self.transport.send_message.call_args_list]
-        self.assertIn("💵可用 USDT：1.50 USDT", first)
-        self.assertNotIn("可用 TRX", first)
-        self.assertIn("💵可用 TRX：0.000001 TRX", third)
-        self.assertNotIn("可用 USDT", third)
+        self.assertIn("💵USDT可用余额：1.50 USDT\n\n\n⏰交易时间：", first)
+        self.assertNotIn("TRX可用余额", first)
+        self.assertIn("💵TRX可用余额：0.000001 TRX\n\n\n⏰交易时间：", third)
+        self.assertNotIn("USDT可用余额", third)
         for text in (failed, expired):
-            self.assertIn("💵交易金额：73.50 USDT", text)
+            self.assertIn("💵交易金额：73.50 USDT\n\n⏰交易时间：", text)
             self.assertNotIn("可用", text)
 
     def test_four_assets_share_one_notice_and_retry_without_recounting_on_block_replay(self):
@@ -211,7 +211,7 @@ class TronAssetDeliveryTests(TestCase):
         self.assertIn("[ USDT 支出 ]", messages[203])
         self.assertIn("💵交易金额：73.50 USDT", messages[203])
         self.assertNotIn("交易 TRX", messages[203])
-        self.assertIn("💵可用 TRX：10.00 TRX\n\n💵可用 USDT：73.50 USDT", messages[203])
+        self.assertIn("💵TRX可用余额：10.00 TRX\n\n💵USDT可用余额：73.50 USDT", messages[203])
         self.assertIn("[ 资产支出 ]", messages[204])
         self.assertIn("💵交易 TRX：-10 TRX", messages[204])
         self.assertIn("⚡变动能量：-218238", messages[204])
@@ -232,7 +232,7 @@ class TronAssetDeliveryTests(TestCase):
         messages = {m.args[0]: m.args[1] for m in self.transport.send_message.call_args_list}
         self.assertIn("[ TRX 支出 ]", messages[202])
         self.assertIn("💵交易金额：10.00 TRX", messages[202])
-        self.assertIn("💵可用 TRX：10.00 TRX\n\n💵可用 USDT：73.50 USDT", messages[202])
+        self.assertIn("💵TRX可用余额：10.00 TRX\n\n💵USDT可用余额：73.50 USDT", messages[202])
         for text in messages.values():
             self.assertNotIn("能量", text)
             self.assertNotIn("带宽", text)
@@ -260,7 +260,7 @@ class TronAssetDeliveryTests(TestCase):
         message = self.transport.send_message.call_args
         self.assertEqual(message.args[1].count("[ TRX 支出 ]"), 1)
         self.assertIn("💵交易金额：13.000001 TRX", message.args[1])
-        self.assertIn("💵可用 TRX：10.00 TRX\n\n💵可用 USDT：73.50 USDT", message.args[1])
+        self.assertIn("💵TRX可用余额：10.00 TRX\n\n💵USDT可用余额：73.50 USDT", message.args[1])
         self.assertEqual(self.code_addresses(message), [self.sender.address, self.recipient.address])
 
     def test_wrong_receipt_and_unavailable_balances_do_not_hide_transfers_or_invent_resource_usage(self):
@@ -296,7 +296,7 @@ class TronAssetDeliveryTests(TestCase):
         single, combined = self.transport.send_message.call_args_list
         self.assertIn("💵交易金额：10.00 TRX", single.args[1])
         self.assertNotIn("交易 USDT", single.args[1])
-        self.assertIn("💵可用 USDT：73.50 USDT", single.args[1])
+        self.assertIn("💵USDT可用余额：73.50 USDT", single.args[1])
         self.assert_shared_details(combined, "cd" * 32)
         self.assertIn("[ TRX 支出 ]", combined.args[1])
         self.assertIn("[ USDT 支出 ]", combined.args[1])
@@ -346,7 +346,7 @@ class TronAssetDeliveryTests(TestCase):
             self.assertIn("💵交易金额：10.00 TRX", messages[chat_id].args[1])
         self.assertNotIn("TRX", messages[203].args[1])
         self.assertEqual(messages[202].args[1].count("🔔"), 1)
-        self.assertIn("💵可用 TRX：10.00 TRX\n\n💵可用 USDT：73.50 USDT", messages[202].args[1])
+        self.assertIn("💵TRX可用余额：10.00 TRX\n\n💵USDT可用余额：73.50 USDT", messages[202].args[1])
         self.assertNotIn("TRC10", messages[202].args[1])
         self.assertNotIn("授权", messages[202].args[1])
         self.assertNotIn("权限", messages[202].args[1])
