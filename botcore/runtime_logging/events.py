@@ -26,6 +26,8 @@ _COMPONENT_LABELS = {
 _FIELD_LABELS = {
     "bot_id": "机器人编号",
     "notification_id": "通知编号",
+    "recipient": "通知人",
+    "notice_event": "事件",
     "outcome": "结果",
     "bot_ids": "机器人编号列表",
     "bots": "机器人数量",

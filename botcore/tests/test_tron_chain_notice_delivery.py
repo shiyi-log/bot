@@ -205,6 +205,8 @@ class TronChainNoticeDeliveryTests(TestCase):
         ))
 
     def test_resource_sample_keeps_triggered_metrics_per_subscriber_after_threshold_edits(self):
+        emit = Mock()
+        self.delivery = TronNotificationDelivery(lambda token: self.transport, store=self.store, emit=emit)
         bandwidth_only = self.subscribe(202, resource_started_at=self.started_at, energy_threshold=11)
         for offset, energy, bandwidth in [(10, 10, 0), (5, 0, 25)]:
             snapshot = TronSnapshot(
@@ -215,6 +217,9 @@ class TronChainNoticeDeliveryTests(TestCase):
             energy_threshold=1, bandwidth_threshold=100, remark="带宽观察",
         )
         self.assertEqual(self.deliver()["sent"], 2)
+        self.assertCountEqual(
+            [entry.kwargs["notice_event"] for entry in emit.call_args_list], ["能量与带宽 变化", "带宽 增加"],
+        )
         messages = {call.args[0]: call.args[1] for call in self.transport.send_message.call_args_list}
         self.assertEqual(messages[201], (
             "🔔账户变化 → [ 能量与带宽 变化 ]\n\n"

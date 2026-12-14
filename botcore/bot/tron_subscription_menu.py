@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from botcore.bot.transport import is_valid_update_id
 from botcore.models import (
+    BotSettings,
     SupportReplyDraft,
     TelegramBotButton,
     TelegramUser,
@@ -341,8 +342,13 @@ def _begin_listening(
         return _reply(owner.chat_id, "该地址已由管理员停用，请输入其他 TRON 地址。")
 
     if entry is None:
+        defaults = BotSettings.objects.only(
+            "tron_default_energy_threshold", "tron_default_bandwidth_threshold",
+        ).filter(singleton_key=1).first() or BotSettings()
         entry = TronSubscription.objects.create(
             bot_id=owner.bot_id, telegram_bot_id=owner.telegram_bot_id, user=owner.user, address=address,
+            energy_threshold=defaults.tron_default_energy_threshold,
+            bandwidth_threshold=defaults.tron_default_bandwidth_threshold,
             **{field: timezone.now()},
         )
     elif getattr(entry, field) is None:

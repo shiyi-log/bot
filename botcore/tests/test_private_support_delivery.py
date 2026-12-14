@@ -2,7 +2,7 @@ import json
 from datetime import timedelta
 from io import StringIO
 from threading import Event
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 from django.core.management import CommandError, call_command
@@ -228,19 +228,40 @@ class PrivateSupportDeliveryTests(TestCase):
 
     def test_lookup_has_separate_lane_and_reuses_persisted_reply_after_send_timeout(self):
         task = self.enqueue(kind=Kind.LOOKUP, chat_id=self.user, payload={"address": "Tsynthetic"})
+        text = "🔔账户查询\nTsynthetic\n2 TRX"
+        markup = {"inline_keyboard": [[{"text": "链上查询详情", "url": "https://example.com/address"}]]}
+        entities = [
+            {"type": "bold", "offset": 0, "length": 6},
+            {"type": "code", "offset": 7, "length": 10},
+            {"type": "text_link", "offset": 18, "length": 5, "url": "https://example.com/transaction"},
+        ]
+        self.lookup.return_value = {"text": text, "reply_markup": markup, "entities": entities}
         self.enqueue(receipt_id=2)
         self.assertEqual(self.batch()["sent"], 1)
         self.lookup.assert_not_called()
         self.transport.send_message.side_effect = TimeoutError
         self.assertEqual(self.batch(lookup=True)["retried"], 1)
         task.refresh_from_db()
-        self.assertEqual(task.payload, {"rendered": {"text": "链上查询结果", "reply_markup": None}})
+        self.assertEqual(task.payload, {"rendered": self.lookup.return_value})
         self.assertEqual(task.attempts, 1)
         self.now = task.next_attempt_at
         self.transport.send_message.side_effect = None
-        self.assertEqual(self.batch(lookup=True)["sent"], 1)
+        restarted = PrivateSupportDelivery(self.factory, self.lookup)
+        self.assertEqual(restarted.deliver_batch(lookup_lane=True, stopping=lambda: False)["sent"], 1)
         self.lookup.assert_called_once_with("Tsynthetic")
-        self.transport.send_message.assert_called_with(self.user, "链上查询结果", None)
+        expected = call(self.user, text, markup, entities=entities)
+        self.assertEqual(self.transport.send_message.call_args_list, [expected, expected])
+        task.refresh_from_db()
+        self.assertEqual(task.payload, {})
+
+    def test_lookup_delivers_legacy_rendered_reply_without_entities(self):
+        self.enqueue(
+            kind=Kind.LOOKUP, chat_id=self.user,
+            payload={"rendered": {"text": "链上查询结果", "reply_markup": None}},
+        )
+        self.assertEqual(self.batch(lookup=True)["sent"], 1)
+        self.lookup.assert_not_called()
+        self.transport.send_message.assert_called_once_with(self.user, "链上查询结果", None)
 
     def test_lookup_failure_persists_unavailable_reply_after_bounded_attempts(self):
         task = self.enqueue(kind=Kind.LOOKUP, chat_id=self.user, payload={"address": "Tsynthetic"})

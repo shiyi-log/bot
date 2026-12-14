@@ -43,6 +43,7 @@ class SupportTransport(Protocol):
 
     def send_message(
         self, chat_id: int, text: str, reply_markup: dict[str, Any] | None = None,
+        *, entities: list[dict[str, Any]] | None = None,
     ) -> None: ...
 
     def send_message_with_id(
@@ -427,8 +428,10 @@ class PrivateSupportDelivery:
             task = self._before_request(owned, token, task.telegram_bot_id, stopping, new_attempt=True)
             if isinstance(task, str):
                 return task
+        entities = reply.get("entities")
+        options = {"entities": entities} if entities else {}
         try:
-            transport.send_message(task.chat_id, reply["text"], reply.get("reply_markup"))
+            transport.send_message(task.chat_id, reply["text"], reply.get("reply_markup"), **options)
         except NETWORK_ERRORS as error:
             return _telegram_failure(owned, task, error)
         return _finish(owned, task, Status.SENT)

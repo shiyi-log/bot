@@ -337,6 +337,8 @@ class BotSettings(models.Model):
     # Intentionally plain text per project configuration request. Never expose via API.
     tron_api_key = models.TextField(blank=True, default="")
     tron_poll_interval = models.PositiveIntegerField(default=30)
+    tron_default_energy_threshold = models.PositiveBigIntegerField(default=1, db_default=1)
+    tron_default_bandwidth_threshold = models.PositiveBigIntegerField(default=1, db_default=1)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -409,6 +411,9 @@ class TelegramBotButton(models.Model):
     class Module(models.TextChoices):
         TRON_MONITOR = "tron_monitor", "TRON 地址监控"
         USDT_PRICE = "usdt_price", "实时 U 价"
+        USER_ID = "user_id", "查询用户 ID"
+        GROUP_ID = "group_id", "查询群组 ID"
+        CHANNEL_ID = "channel_id", "查询频道 ID"
         PROFILE = "profile", "个人中心"
         RECHARGE = "recharge", "充值"
         BALANCE = "balance", "余额明细"

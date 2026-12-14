@@ -15,11 +15,13 @@ from botcore.models import (
     TelegramUpdateReceipt,
     TelegramUser,
     TronAddress,
+    TronAlert,
     TronNotification,
     TronSubscription,
     TronSubscriptionDraft,
 )
 from botcore.tron.addresses import hex_to_address
+from botcore.tron.notification_events import build_resource_notifications
 
 
 class TronSubscriptionMenuTests(TestCase):
@@ -106,6 +108,7 @@ class TronSubscriptionMenuTests(TestCase):
         self.assertEqual(subscription.address.address, self.ADDRESS)
         self.assertTrue(subscription.address.enabled)
         self.assertFalse(subscription.address.admin_managed)
+        self.assertEqual((subscription.energy_threshold, subscription.bandwidth_threshold), (1, 1))
         self.assertIsNotNone(subscription.transfer_started_at)
         self.assertIsNone(subscription.resource_started_at)
         self.assertFalse(TronSubscriptionDraft.objects.exists())
@@ -145,6 +148,68 @@ class TronSubscriptionMenuTests(TestCase):
         self.assertIsNone(subscription.transfer_started_at)
         self.assertIsNotNone(subscription.resource_started_at)
         self.assertFalse(TronSubscriptionDraft.objects.exists())
+
+    def test_new_subscriptions_snapshot_defaults_once_at_address_creation(self):
+        def change_defaults(energy, bandwidth):
+            response = self.client.patch("/api/settings/", {
+                "tron_default_energy_threshold": energy, "tron_default_bandwidth_threshold": bandwidth,
+            }, content_type="application/json")
+            self.assertEqual(response.status_code, 200)
+
+        change_defaults(25, 45)
+        self.process(self.action("transfer"))
+        self.process(self.message(self.ADDRESS))
+        first = TronSubscription.objects.get()
+        self.assertEqual((first.energy_threshold, first.bandwidth_threshold), (25, 45))
+
+        self.process(self.action("threshold"))
+        self.process(self.message(self.ADDRESS))
+        self.process(self.choose("能量变化"))
+        self.process(self.message("150"))
+        change_defaults("0", "9223372036854775807")
+        for _ in range(2):
+            self.process(self.action("resource"))
+            self.process(self.message(self.ADDRESS))
+        self.process(self.choose("管理这个地址"))
+        self.process(self.choose("暂停资源监听"))
+        self.process(self.choose("恢复资源监听"))
+        first.refresh_from_db()
+        self.assertIsNotNone(first.resource_started_at)
+        self.assertEqual((first.energy_threshold, first.bandwidth_threshold), (150, 45))
+
+        self.process(self.action("resource"))
+        self.process(self.message(self.SECOND_ADDRESS))
+        second = TronSubscription.objects.get(address__address=self.SECOND_ADDRESS)
+        self.assertEqual((second.energy_threshold, second.bandwidth_threshold), (0, 2**63 - 1))
+        self.assertEqual((second.usdt_threshold_sun, second.trx_threshold_sun), (1_000_000, 1_000_000))
+
+    def test_new_resource_defaults_filter_individual_changes_in_the_same_sample(self):
+        response = self.client.patch("/api/settings/", {
+            "tron_default_energy_threshold": "0", "tron_default_bandwidth_threshold": "20",
+        }, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        self.process(self.action("resource"))
+        self.process(self.message(self.ADDRESS))
+        subscription = TronSubscription.objects.get()
+        for energy, bandwidth, expected_fields in (
+            (100, 119, []),
+            (99, 119, ["energy_available"]),
+            (100, 80, ["bandwidth_available"]),
+            (101, 120, ["energy_available", "bandwidth_available"]),
+        ):
+            with self.subTest(energy=energy, bandwidth=bandwidth):
+                alert = TronAlert(
+                    pk=1, address=subscription.address, alert_type=TronAlert.Type.RESOURCE_CHANGED,
+                    previous_value={"energy_available": 100, "bandwidth_available": 100},
+                    current_value={"energy_available": energy, "bandwidth_available": bandwidth},
+                )
+                notifications = build_resource_notifications(
+                    alert, [subscription], previous_sampled_at=subscription.resource_started_at,
+                    sampled_at=subscription.resource_started_at + timedelta(seconds=30),
+                )
+                self.assertEqual(
+                    [item["resource_fields"] for item in notifications], [expected_fields] if expected_fields else [],
+                )
 
     def test_resource_scope_shares_one_switch_without_changing_transfers(self):
         subscription = self.subscription(self.ADDRESS)

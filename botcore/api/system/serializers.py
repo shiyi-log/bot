@@ -3,9 +3,26 @@ import re
 
 from rest_framework import serializers
 
+from botcore.api.telegram_ids import MAX_SAFE_JSON_INTEGER
 from botcore.models import BotSettings, OperationLog
 from botcore.services.bot_settings import update_bot_settings
 from botcore.tron.providers import parse_tron_api_keys, resolve_tron_api_key
+
+
+class ResourceThresholdField(serializers.Field):
+    """用十进制字符串返回资源阈值，避免浏览器读写大整数时丢失精度。"""
+
+    def to_representation(self, value):
+        return str(value)
+
+    def to_internal_value(self, data):
+        if type(data) is int and 0 <= data <= MAX_SAFE_JSON_INTEGER:
+            return data
+        if isinstance(data, str) and re.fullmatch(r"0|[1-9][0-9]{0,18}", data):
+            value = int(data)
+            if value <= 2**63 - 1:
+                return value
+        raise serializers.ValidationError("请输入 0 至 9223372036854775807 的整数，大整数请用十进制字符串。")
 
 
 class BotSettingsSerializer(serializers.ModelSerializer):
@@ -18,6 +35,8 @@ class BotSettingsSerializer(serializers.ModelSerializer):
     tron_api_key_source = serializers.SerializerMethodField()
     tron_api_key = serializers.CharField(write_only=True, required=False, allow_blank=True)
     tron_api_key_append = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    tron_default_energy_threshold = ResourceThresholdField(required=False)
+    tron_default_bandwidth_threshold = ResourceThresholdField(required=False)
 
     class Meta:
         model = BotSettings
@@ -27,7 +46,8 @@ class BotSettingsSerializer(serializers.ModelSerializer):
             "tron_monitor_enabled", "tron_api_url", "tron_api_key_env_var",
             "tron_api_key", "tron_api_key_append", "tron_api_key_configured",
             "tron_api_key_preview", "tron_api_key_previews", "tron_api_key_source",
-            "tron_poll_interval", "updated_at",
+            "tron_poll_interval", "tron_default_energy_threshold", "tron_default_bandwidth_threshold",
+            "updated_at",
         ]
         read_only_fields = [
             "telegram_api_hash_configured", "telegram_api_hash_preview",

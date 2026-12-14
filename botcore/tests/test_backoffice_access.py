@@ -74,6 +74,20 @@ class BackofficeAccessTests(TestCase):
         self.assertFalse(self.bot.enabled)
         self.assertFalse(BotSettings.objects.exists())
 
+    def test_resource_defaults_require_settings_permission(self):
+        payload = {"tron_default_energy_threshold": "300", "tron_default_bandwidth_threshold": 0}
+        for user in (self.reader, self.operator, self.reviewer):
+            with self.subTest(user=user):
+                self.client.force_login(user)
+                response = self.client.patch(_LIST_URLS["settings"], payload, format="json")
+                self.assertEqual(response.status_code, 403)
+        self.assertFalse(BotSettings.objects.exists())
+        self.client.force_login(self.admin)
+        response = self.client.patch(_LIST_URLS["settings"], payload, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["tron_default_energy_threshold"], "300")
+        self.assertEqual(response.json()["tron_default_bandwidth_threshold"], "0")
+
     def test_roles_match_each_read_endpoint_and_union(self):
         limited = {"dashboard", "addresses", "events", "alerts", "logs"}
         operating = limited | {"bots", "buttons", "users", "groups", "members"}

@@ -22,7 +22,7 @@ def snapshot_integer(value: Any) -> int:
 
 
 def normalize_tron_resource_state(payload: dict[str, Any], *, strict: bool = False) -> dict[str, Any]:
-    """快照写入前严格检查资源数值，实时查询保持原有展示规则。"""
+    """持久化快照和实时查询在使用资源数值前均启用严格校验。"""
     number = snapshot_integer if strict else _safe_int
     energy_limit = number(payload.get("EnergyLimit", 0))
     energy_used = number(payload.get("EnergyUsed", 0))

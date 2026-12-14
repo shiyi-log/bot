@@ -1,4 +1,6 @@
 <script lang="ts" setup>
+import type { FormItemProps } from 'ant-design-vue';
+
 import type { BotSettings, BotSettingsUpdate } from '#/api/bot-settings';
 
 import { computed, onMounted, reactive, ref, shallowRef } from 'vue';
@@ -28,13 +30,36 @@ interface BotSettingsForm extends BotSettings {
   tron_api_key_append: string;
 }
 
+const defaultThresholds = {
+  tron_default_bandwidth_threshold: '1',
+  tron_default_energy_threshold: '1',
+};
+const thresholdFields = Object.keys(defaultThresholds) as Array<keyof typeof defaultThresholds>;
+const maxThreshold = '9223372036854775807';
+const thresholdRules: FormItemProps['rules'] = [
+  { required: true, message: '请输入默认阈值' },
+  {
+    validator: async (_rule, value: string) => {
+      if (!value) return;
+      if (
+        !/^(?:0|[1-9]\d{0,18})$/u.test(value) ||
+        (value.length === maxThreshold.length && value > maxThreshold)
+      ) {
+        throw new Error(`请输入 0 至 ${maxThreshold} 之间的整数，不要加前导零`);
+      }
+    },
+  },
+];
+
 const loading = ref(false);
 const saving = ref(false);
 const loaded = shallowRef<ReturnType<typeof editableSettings>>();
 const loadError = ref(false);
-const saveStatus = ref<'error' | 'saved'>();
+const supportsThresholds = ref(false);
+const saveStatus = ref<'error' | 'saved' | 'thresholdMismatch'>();
 const telegramApiHashDirty = shallowRef(false);
 const form = reactive<BotSettingsForm>({
+  ...defaultThresholds,
   telegram_api_hash_configured: false,
   telegram_api_hash_preview: '',
   telegram_api_hash: '',
@@ -72,17 +97,22 @@ function editableSettings(settings: BotSettings) {
     telegram_api_id: settings.telegram_api_id.trim(),
     tron_api_key_env_var: settings.tron_api_key_env_var.trim(),
     tron_api_url: settings.tron_api_url.trim().replace(/\/+$/, ''),
+    tron_default_bandwidth_threshold: settings.tron_default_bandwidth_threshold,
+    tron_default_energy_threshold: settings.tron_default_energy_threshold,
     tron_monitor_enabled: settings.tron_monitor_enabled,
     tron_poll_interval: settings.tron_poll_interval,
   };
 }
 
 function applySettings(settings: BotSettings) {
-  loaded.value = editableSettings(settings);
-  Object.assign(form, settings, {
+  supportsThresholds.value = thresholdFields.every(
+    (field) => typeof settings[field] === 'string',
+  );
+  Object.assign(form, defaultThresholds, settings, {
     telegram_api_hash: '',
     tron_api_key_append: '',
   });
+  loaded.value = editableSettings(form);
   telegramApiHashDirty.value = false;
 }
 
@@ -120,8 +150,14 @@ async function saveSettings() {
   saving.value = true;
   saveStatus.value = undefined;
   try {
-    applySettings(await updateBotSettingsApi(changes.value));
-    saveStatus.value = 'saved';
+    const payload = changes.value;
+    const updated = await updateBotSettingsApi(payload);
+    applySettings(updated);
+    saveStatus.value = thresholdFields.some(
+      (field) => payload[field] !== undefined && updated[field] !== payload[field],
+    )
+      ? 'thresholdMismatch'
+      : 'saved';
   } catch {
     saveStatus.value = 'error';
   } finally {
@@ -208,7 +244,7 @@ onMounted(loadSettings);
               </span>
               <div>
                 <h2>TRON 监控</h2>
-                <p>轮询与数据来源</p>
+                <p>轮询、资源阈值与数据来源</p>
               </div>
             </div>
           </template>
@@ -234,6 +270,35 @@ onMounted(loadSettings);
                 class="settings-interval"
               />
             </FormItem>
+            <FormItem
+              label="默认能量阈值"
+              name="tron_default_energy_threshold"
+              :rules="thresholdRules"
+            >
+              <Input
+                v-model:value="form.tron_default_energy_threshold"
+                :disabled="!supportsThresholds || loading || saving"
+                inputmode="numeric"
+              />
+            </FormItem>
+            <FormItem
+              label="默认带宽阈值"
+              name="tron_default_bandwidth_threshold"
+              :rules="thresholdRules"
+            >
+              <Input
+                v-model:value="form.tron_default_bandwidth_threshold"
+                :disabled="!supportsThresholds || loading || saving"
+                inputmode="numeric"
+              />
+            </FormItem>
+            <p v-if="loaded && !supportsThresholds" class="settings-threshold-help">
+              当前后端尚不支持默认资源阈值。请完成数据库迁移并重启新版后端，再刷新页面。
+            </p>
+            <p v-else class="settings-threshold-help">
+              默认阈值仅用于新建地址订阅，不会覆盖已有订阅或用户自定义的阈值。可用量增减达到对应阈值时提醒，设为
+              0 时任何非零变化都会触发提醒。
+            </p>
           </div>
           <FormItem
             label="TRON API 地址"
@@ -267,7 +332,7 @@ onMounted(loadSettings);
           <div v-if="loaded" class="settings-key-previews">
             <p class="settings-key-caption">{{ apiKeyStatus }}</p>
             <ul
-              v-if="form.tron_api_key_previews.length"
+              v-if="form.tron_api_key_previews.length > 0"
               class="settings-key-list"
             >
               <li
@@ -297,7 +362,14 @@ onMounted(loadSettings);
       </div>
       <div v-if="loaded" class="settings-actions">
         <Alert
-          v-if="saveStatus === 'error'"
+          v-if="saveStatus === 'thresholdMismatch'"
+          class="settings-save-error"
+          message="后端未确认新的资源阈值，请刷新后核对。"
+          show-icon
+          type="warning"
+        />
+        <Alert
+          v-else-if="saveStatus === 'error'"
           class="settings-save-error"
           message="设置保存失败。修改仍在表单中，请重试。"
           show-icon
@@ -412,7 +484,7 @@ onMounted(loadSettings);
 
 .settings-monitor-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(7.5rem, 0.7fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.8rem;
   padding-block-end: 0.9rem;
   margin-block-end: 1rem;
@@ -421,6 +493,12 @@ onMounted(loadSettings);
 
 .settings-monitor-controls :deep(.ant-form-item) {
   margin-block-end: 0;
+}
+
+.settings-threshold-help {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--bot-muted, var(--management-secondary));
 }
 
 .settings-interval {

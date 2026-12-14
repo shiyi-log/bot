@@ -10,6 +10,8 @@ export interface BotSettings {
   tron_api_key_previews: string[];
   tron_api_key_source: 'environment' | 'stored' | null;
   tron_api_url: string;
+  tron_default_bandwidth_threshold: string;
+  tron_default_energy_threshold: string;
   tron_monitor_enabled: boolean;
   tron_poll_interval: number;
   updated_at: null | string;
@@ -22,6 +24,8 @@ export interface BotSettingsUpdate {
   tron_api_key_append?: string;
   tron_api_key_env_var?: string;
   tron_api_url?: string;
+  tron_default_bandwidth_threshold?: string;
+  tron_default_energy_threshold?: string;
   tron_monitor_enabled?: boolean;
   tron_poll_interval?: number;
 }

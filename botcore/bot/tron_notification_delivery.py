@@ -9,8 +9,11 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from urllib.error import HTTPError
 from uuid import uuid4
 
+from django.db.models import F, FilteredRelation, Q
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from botcore.bot.log_identity import telegram_log_identity
 from botcore.bot.transport import (
     DEFAULT_RATE_LIMIT_SECONDS,
     TelegramBotAPITransport,
@@ -128,16 +131,23 @@ def _load_source(txn: TronRedisTransaction, current: dict[str, Any]) -> dict[str
 
 def _ready(
     txn: TronRedisTransaction, lease: _Lease, now: datetime,
-    *, merging_backoff: bool = False,
+    *, merging_backoff: bool = False, with_recipient: bool = False,
 ) -> tuple[_ReadyNotice | None, str]:
     record = lease.read(txn)
     lease_until = _moment(record["lease_until"]) if record is not None else None
     if record is None or lease_until is None or lease_until <= now:
         return None, "skipped"
-    subscription = (
-        TronSubscription.objects.select_related("bot", "address", "user")
-        .filter(pk=record["subscription_id"]).first()
-    )
+    subscriptions = TronSubscription.objects.select_related("bot", "address", "user")
+    if with_recipient:
+        # 沿用成员列表的资料优先级。该机器人见过的空昵称不能被其他机器人的资料覆盖。
+        subscriptions = subscriptions.annotate(
+            profile=FilteredRelation("user__bots", condition=Q(user__bots__bot_id=F("bot_id"))),
+        ).annotate(
+            recipient_first_name=Coalesce("profile__first_name", "user__first_name"),
+            recipient_last_name=Coalesce("profile__last_name", "user__last_name"),
+            recipient_username=Coalesce("profile__username", "user__username"),
+        )
+    subscription = subscriptions.filter(pk=record["subscription_id"]).first()
     if subscription is None or not _active_parts(record, subscription):
         lease.save(txn, record, **_finish(TronNotification.Status.CANCELLED, now))
         return None, "cancelled"
@@ -210,10 +220,13 @@ class TronNotificationDelivery:
 
     def _report_request_failure(
         self, lease: _Lease, error: Exception, *, bot_id: int, outcome: str, stage: Literal["identity", "send"],
+        recipient: str | None = None, notice_event: str | None = None,
     ) -> None:
         if self._emit is None or outcome not in {"failed", "retried", "deferred"}:
             return
         fields = runtime_error_fields(error)
+        if recipient is not None:
+            fields.update(recipient=recipient, notice_event=notice_event)
         if isinstance(error, TelegramReplyRejected):
             fields["http_status"] = error.status_code
         elif isinstance(error, TelegramCredentialsRejected):
@@ -326,7 +339,7 @@ class TronNotificationDelivery:
 
         def reserve(txn):
             now = timezone.now()
-            renewed, outcome = _ready(txn, lease, now)
+            renewed, outcome = _ready(txn, lease, now, with_recipient=self._emit is not None)
             if renewed is None:
                 return None, outcome
             current, cfg = renewed.record, renewed.subscription
@@ -350,14 +363,24 @@ class TronNotificationDelivery:
         if reserved is None:
             return outcome
         record, subscription = reserved.record, reserved.subscription
-        text, options = notification_message(record, subscription, reserved.source)
+        message = notification_message(record, subscription, reserved.source)
+        recipient = None
+        if self._emit is not None:
+            recipient = telegram_log_identity({
+                "first_name": subscription.recipient_first_name,
+                "last_name": subscription.recipient_last_name,
+                "username": subscription.recipient_username,
+            }, fallback=f"本地用户 #{subscription.user_id}")
         try:
-            transport.send_message(subscription.user.telegram_id, text, **options)
+            transport.send_message(subscription.user.telegram_id, message.text, **message.options)
         except REQUEST_ERRORS as error:
             outcome = store.atomic(lambda txn: _handle_failure(
                 txn, lease, error, bot_id=subscription.bot_id, attempts_before_request=record["attempts"],
             ))
-            self._report_request_failure(lease, error, bot_id=subscription.bot_id, outcome=outcome, stage="send")
+            self._report_request_failure(
+                lease, error, bot_id=subscription.bot_id, outcome=outcome, stage="send",
+                recipient=recipient, notice_event=message.event_label,
+            )
             return outcome
 
         def sent(txn):
@@ -367,4 +390,12 @@ class TronNotificationDelivery:
             lease.save(txn, current, **_finish(TronNotification.Status.SENT, timezone.now()))
             return "sent"
 
-        return store.atomic(sent)
+        outcome = store.atomic(sent)
+        # 提交确认后才输出一次，避免 Redis 重试或租约被接管时误报。
+        if outcome == "sent" and self._emit is not None:
+            self._emit(
+                "INFO", "tron.delivery_sent", "TRON 通知已发送。",
+                bot_id=subscription.bot_id, notification_id=lease.notification_id,
+                recipient=recipient, notice_event=message.event_label,
+            )
+        return outcome

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -20,6 +22,14 @@ from typing import Any, Protocol, TypedDict
 
 from botcore.models import BotSettings
 from botcore.tron.addresses import hex_to_address, is_valid_tron_address
+from botcore.tron.block_transfers import (
+    APPROVE_METHOD_ID,
+    TRANSFER_METHOD_ID,
+    parse_hex_address,
+    parse_transfer_contract,
+    parse_trc10_transfer,
+    parse_trc20_call,
+)
 from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state, snapshot_integer
 from botcore.tron.transaction_indexes import normalized_tx_id
 
@@ -28,6 +38,8 @@ DEFAULT_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 _MAINNET_GENESIS = "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc"
 ADDRESS_LOOKUP_TIMEOUT = 30
 ADDRESS_HISTORY_LIMIT = 20
+# 账户流水还混有合约调用和委托操作，读取一整页后再筛选 TRX 转账。
+NATIVE_HISTORY_LIMIT = 200
 _KEY_REJECTION_SECONDS = 60
 _INITIAL_BACKOFF_SECONDS = 30
 _MAX_BACKOFF_SECONDS = 300
@@ -35,6 +47,13 @@ _MAX_RETRY_SLEEP_SECONDS = 86400
 _BLOCK_ID = re.compile(r"[0-9a-fA-F]{64}")
 # 扫描后还要把 number + 1 保存到有符号 64 位的游标字段。
 _MAX_SCANNABLE_BLOCK = (1 << 63) - 2
+_MAX_DECOMPRESSED_BLOCK_BYTES = 16 * 1024 * 1024
+_REQUIRED_CONTRACT_FIELDS = {
+    "TransferContract": ("owner_address", "to_address", "amount"),
+    "TransferAssetContract": ("owner_address", "to_address", "amount", "asset_name"),
+    "TriggerSmartContract": ("owner_address", "contract_address"),
+    "AccountPermissionUpdateContract": ("owner_address", "owner"),
+}
 
 
 class SampleTransaction(TypedDict):
@@ -172,6 +191,10 @@ def _address_lookup_object(payload: Any) -> dict[str, Any]:
     return payload
 
 
+def _matches_address(value: object, address: str) -> bool:
+    return isinstance(value, str) and (value == address or hex_to_address(value) == address)
+
+
 def _validate_address_lookup_permissions(account: dict[str, Any], *, strict: bool = False) -> None:
     active_permissions = account.get("active_permission")
     if active_permissions is None:
@@ -257,42 +280,104 @@ def _block_number(payload: Any) -> int:
     return number
 
 
+def _validate_block_time(block: dict[str, Any]) -> None:
+    timestamp = block["block_header"]["raw_data"].get("timestamp")
+    if type(timestamp) is not int or not 10**12 <= timestamp <= 253_402_300_799_999:
+        raise ValueError("无效的 TRON 区块时间。")
+
+
 def solid_block_number(block: dict[str, Any]) -> int:
     """补扫依赖固化时间划定窗口，拒绝秒级或越界时间戳。"""
     number = _block_number(block)
-    timestamp = block["block_header"]["raw_data"].get("timestamp")
-    if type(timestamp) is not int or not 10**12 <= timestamp <= 253_402_300_799_999:
-        raise ValueError("无效的 TRON 固化区块时间。")
+    _validate_block_time(block)
     return number
 
 
-def _validate_solid_transactions(block: dict[str, Any]) -> None:
+def _has_block_field(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _validate_scan_parameters(kind: str, value: dict[str, Any], *, tip: bool, usdt_contract: str) -> None:
+    """复用事件解析规则，避免将交易字段不完整的链头当成零事件区块提交。"""
+    if kind == "TransferContract":
+        if parse_transfer_contract(kind, value, frozenset()) is None:
+            raise ValueError("TRX 转账参数无效。")
+        return
+    sender = parse_hex_address(value.get("owner_address"))
+    if not sender:
+        raise ValueError("交易发起地址无效。")
+    if kind == "TransferAssetContract" and tip and parse_trc10_transfer(sender, value) is None:
+        raise ValueError("链头缺少可解析的 TRC10 转账参数。")
+    if kind != "TriggerSmartContract":
+        return
+    contract = parse_hex_address(value.get("contract_address"))
+    if not contract:
+        raise ValueError("交易合约地址无效。")
+    data = value.get("data")
+    if data is None or data == "":
+        # 合约可以合法地不带调用数据。先按高度确认，不能因此卡住其他合约的区块。
+        if tip:
+            raise ValueError("链头缺少合约调用数据。")
+        return
+    if not isinstance(data, str):
+        raise ValueError("合约调用数据类型无效。")
+    if tip and (len(data) < 8 or len(data) % 2 or not re.fullmatch("[a-fA-F0-9]+", data)):
+        raise ValueError("链头合约调用数据不完整。")
+    method = data[:8].lower()
+    if method in (TRANSFER_METHOD_ID, APPROVE_METHOD_ID) and parse_trc20_call(data, method) is None:
+        # 其他合约可能同名但参数规则不同，按高度确认后仍交给事件解析器逐项处理。
+        if tip or contract in (usdt_contract, DEFAULT_USDT_CONTRACT):
+            raise ValueError("合约转账或授权参数不完整。")
+
+
+def _validate_block_transactions(
+    block: dict[str, Any], *, tip: bool = False, usdt_contract: str | None = None,
+) -> None:
     """区块交易不能只返回哈希，缺少完整交易会导致补扫跳过有效收款。"""
     transactions = block.get("transactions", [])
     root = block["block_header"]["raw_data"].get("txTrieRoot")
     if not isinstance(transactions, list) or (not transactions and root not in (None, "0" * 64)):
-        raise ValueError("无效的 TRON 固化区块交易列表。")
+        raise ValueError("无效的 TRON 区块交易列表。")
     seen = set()
     for tx in transactions:
         tx_id = normalized_tx_id(tx.get("txID")) if isinstance(tx, dict) else None
         if tx_id is None or tx_id in seen:
-            raise ValueError("无效或重复的 TRON 固化交易编号。")
+            raise ValueError("无效或重复的 TRON 交易编号。")
         seen.add(tx_id)
         raw = tx.get("raw_data")
         contracts = raw.get("contract") if isinstance(raw, dict) else None
         results = tx.get("ret")
         if (
             not isinstance(contracts, list) or not contracts or not isinstance(results, list) or not results
-            or any(not isinstance(row, dict) or not isinstance(row.get("contractRet"), str) for row in results)
+            or any(not isinstance(row, dict) or not _has_block_field(row.get("contractRet")) for row in results)
         ):
-            raise ValueError("TRON 固化区块缺少交易原文或执行结果。")
+            raise ValueError("TRON 区块缺少交易原文或执行结果。")
+        successful = all(row["contractRet"].upper() == "SUCCESS" for row in results)
         for contract in contracts:
-            parameter = contract.get("parameter") if isinstance(contract, dict) else None
-            if (
-                not isinstance(parameter, dict) or not isinstance(parameter.get("value"), dict)
-                or not isinstance(contract.get("type"), str)
-            ):
-                raise ValueError("TRON 固化区块缺少交易合约参数。")
+            if not isinstance(contract, dict) or not _has_block_field(contract.get("type")):
+                raise ValueError("TRON 区块缺少交易合约类型。")
+            parameter = contract.get("parameter")
+            value = parameter.get("value") if isinstance(parameter, dict) else None
+            required = _REQUIRED_CONTRACT_FIELDS.get(contract["type"], ())
+            if not isinstance(value, dict) or any(value.get(key) in (None, "") for key in required):
+                raise ValueError("TRON 区块缺少交易合约参数。")
+            if required and successful and usdt_contract is not None:
+                _validate_scan_parameters(contract["type"], value, tip=tip, usdt_contract=usdt_contract)
+
+
+def _read_response_json(response: Any) -> dict[str, Any]:
+    headers = getattr(response, "headers", None) or {}
+    if headers.get("Content-Encoding", "").lower() != "gzip":
+        return json.load(response)
+    # 流式解压并限制输出，损坏、截断或超限时整块重试。
+    try:
+        with gzip.GzipFile(fileobj=response, mode="rb") as stream:
+            data = stream.read(_MAX_DECOMPRESSED_BLOCK_BYTES + 1)
+    except (gzip.BadGzipFile, EOFError, zlib.error):
+        raise ValueError("无效的 TRON 压缩响应。") from None
+    if len(data) > _MAX_DECOMPRESSED_BLOCK_BYTES:
+        raise ValueError("TRON 区块响应解压后超过大小限制。")
+    return json.loads(data)
 
 
 class TronGridProvider:
@@ -379,13 +464,15 @@ class TronGridProvider:
                 self._key_index = next_key_index
                 generation = self._rate_limit_generation
             headers = {"Content-Type": "application/json"} if data is not None else {}
+            if url.endswith(("/wallet/getnowblock", "/wallet/getblockbynum")):
+                headers["Accept-Encoding"] = "gzip"
             request = urllib.request.Request(url, data=data, headers=headers)
             if key:
                 # 密钥只随初始请求发送，避免标准库复制到重定向请求。
                 request.add_unredirected_header("TRON-PRO-API-KEY", key)
             try:
                 with urllib.request.urlopen(request, timeout=timeout) as response:
-                    result = json.load(response)
+                    result = _read_response_json(response)
             except urllib.error.HTTPError as exc:
                 if exc.code == 401:
                     with self._request_lock:
@@ -492,7 +579,7 @@ class TronGridProvider:
         height = solid_block_number(block)
         if number is not None and height != number:
             raise ValueError("TRON 节点返回的固化区块高度与请求不一致。")
-        _validate_solid_transactions(block)
+        _validate_block_transactions(block)
         return block
 
     def get_confirmed_transaction_receipt(self, tx_id: str, *, deadline: float) -> dict[str, Any]:
@@ -507,8 +594,16 @@ class TronGridProvider:
             raise ValueError("无效的 TRON 交易编号。")
         return self._solid_post("gettransactionbyid", {"value": tx_id}, deadline)
 
-    def get_transaction_availability(
+    def get_transaction_balances(
         self, address: str, tx_id: str, block_number: int, *, deadline: float,
+    ) -> dict[str, int]:
+        """只读交易后的两币余额，避免单项转账额外查询账户资源。"""
+        return self.get_transaction_availability(
+            address, tx_id, block_number, deadline=deadline, include_resources=False,
+        )
+
+    def get_transaction_availability(
+        self, address: str, tx_id: str, block_number: int, *, deadline: float, include_resources: bool = True,
     ) -> dict[str, int]:
         """仅在读取前后最新交易均为目标交易时返回本次直接查询的可用值。"""
         expected = normalized_tx_id(tx_id)
@@ -518,9 +613,6 @@ class TronGridProvider:
         ):
             return {}
         path = f"/v1/accounts/{address}"
-
-        def matches_address(owner: object) -> bool:
-            return isinstance(owner, str) and (owner == address or hex_to_address(owner) == address)
 
         def is_latest() -> bool:
             # 零确认扫块时，尚未固化的新交易也会使旧交易的余额失去依据。
@@ -539,13 +631,15 @@ class TronGridProvider:
             if len(accounts) != 1:
                 return {}
             account = _address_lookup_object(accounts[0])
-            if not matches_address(account.get("address")):
+            if not _matches_address(account.get("address"), address):
                 return {}
             values = self._account_balances(account)
+            if not include_resources:
+                return values if is_latest() else {}
             resources = _address_lookup_object(
                 self._post("/wallet/getaccountresource", {"address": address, "visible": True}, deadline=deadline)
             )
-            if "address" in resources and not matches_address(resources["address"]):
+            if "address" in resources and not _matches_address(resources["address"], address):
                 return {}
             state = normalize_tron_resource_state(resources, strict=True)
             if "EnergyLimit" in resources:
@@ -564,11 +658,19 @@ class TronGridProvider:
         account = _address_lookup_object(self._post("/wallet/getaccount", account_request, deadline=deadline))
         if not account:
             return None
-        _validate_address_lookup_permissions(account)
+        if not _matches_address(account.get("address"), address):
+            raise ValueError("TRON 查询账户与请求地址不符。")
+        _validate_address_lookup_permissions(account, strict=True)
 
         resources = _address_lookup_object(self._post("/wallet/getaccountresource", account_request, deadline=deadline))
         account_path = f"/v1/accounts/{address}"
-        balance_rows = _address_lookup_rows(self._get(account_path, deadline=deadline), 1)
+        balance_rows = _address_lookup_rows(self._get(account_path, deadline=deadline), 2)
+        if len(balance_rows) > 1:
+            raise ValueError("TRON 查询返回多条账户记录。")
+        balances = _address_lookup_object(balance_rows[0]) if balance_rows else {}
+        for row in (resources, balances):
+            if "address" in row and not _matches_address(row["address"], address):
+                raise ValueError("TRON 查询数据与请求地址不符。")
         history_params = {
             "limit": str(ADDRESS_HISTORY_LIMIT), "only_confirmed": "true", "order_by": "block_timestamp,desc",
         }
@@ -578,11 +680,9 @@ class TronGridProvider:
             deadline=deadline,
         ), ADDRESS_HISTORY_LIMIT)
         native_transactions = _address_lookup_rows(self._get(
-            f"{account_path}/transactions", history_params, deadline=deadline,
-        ), ADDRESS_HISTORY_LIMIT)
-        return TronAddressDetails(
-            account, resources, balance_rows[0] if balance_rows else {}, token_transfers, native_transactions,
-        )
+            f"{account_path}/transactions", {**history_params, "limit": str(NATIVE_HISTORY_LIMIT)}, deadline=deadline,
+        ), NATIVE_HISTORY_LIMIT)
+        return TronAddressDetails(account, resources, balances, token_transfers, native_transactions)
 
     def iter_prior_transactions(
         self, address: str, before_ms: int, *, deadline: float,
@@ -636,15 +736,28 @@ class TronGridProvider:
         raise ValueError("TRON 历史交易达到分页上限，末尾区块可能不完整。")
 
     def get_latest_block_number(self) -> int:
-        return _block_number(self._post("/wallet/getnowblock", {}))
+        return self.get_scan_tip()[0]
+
+    def get_scan_tip(self) -> tuple[int, dict[str, Any] | None]:
+        """只在本轮复用带完整交易的链头。兼容仅返回区块头或交易哈希的节点。"""
+        block = self._post("/wallet/getnowblock", {})
+        number = _block_number(block)
+        if not block.get("transactions"):
+            return number, None
+        try:
+            _validate_block_time(block)
+            _validate_block_transactions(block, tip=True, usdt_contract=self.usdt_contract)
+        except ValueError:
+            return number, None
+        return number, block
 
     def get_block(self, number: int) -> dict[str, Any]:
         block = self._post("/wallet/getblockbynum", {"num": number})
         if _block_number(block) != number:
             raise ValueError("TRON 节点返回的区块高度与请求不一致。")
-        transactions = block.get("transactions", [])
-        if not isinstance(transactions, list) or any(not isinstance(row, dict) for row in transactions):
-            raise ValueError("无效的 TRON 区块交易列表。")
+        if block.get("transactions"):
+            _validate_block_time(block)
+        _validate_block_transactions(block, usdt_contract=self.usdt_contract)
         return block
 
     def _post(self, path: str, payload: dict[str, Any], *, deadline: float | None = None) -> dict[str, Any]:

@@ -1,5 +1,6 @@
 """使用同一套 Telegram 排版发送转账、资源采样和链上告警。"""
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -8,7 +9,6 @@ from django.utils import timezone
 from botcore.bot.tron_permission_summary import permission_summary
 from botcore.commerce.services import format_sun
 from botcore.models import TronAlert, TronNotification, TronSubscription
-from botcore.tron.address_lookup import TELEGRAM_TEXT_LIMIT, TRONSCAN_URL, telegram_text_length
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.approval_history import approval_key
 from botcore.tron.notification_events import (
@@ -20,11 +20,24 @@ from botcore.tron.notification_events import (
     valid_daily_totals,
 )
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT
+from botcore.tron.telegram_message import TELEGRAM_TEXT_LIMIT, TRONSCAN_URL, TronMessage, telegram_text_length
 from botcore.tron.transaction_indexes import normalized_tx_id
 
 
 _Record = dict[str, Any]
-_Message = tuple[str, dict[str, Any]]
+_ALERT_LABELS = {
+    TronAlert.Type.RESOURCE_CHANGED: "资源变动",
+    TronAlert.Type.AUTHORIZATION_CHANGED: "合约授权变动",
+    TronAlert.Type.PERMISSION_CHANGED: "账户权限变动",
+    TronAlert.Type.TRC10_TRANSFER: "TRC10 转账",
+}
+
+
+@dataclass(frozen=True)
+class _Message:
+    text: str
+    options: dict[str, Any]
+    event_label: str
 
 
 def _amount(sun: int, currency: str) -> str:
@@ -33,27 +46,11 @@ def _amount(sun: int, currency: str) -> str:
     return f"{units}.{fraction.ljust(2, '0')} {currency}"
 
 
-class _Notice:
-    """分段记录 UTF-16 偏移，确保地址可单独复制。"""
-
+class _Notice(TronMessage):
     def __init__(self, title: str) -> None:
-        self.parts: list[str] = []
-        self.entities: list[_Record] = []
-        self.offset = 0
-        self.append(f"🔔账户变化 → [ {title} ]")
-
-    def append(self, text: str, style: str = "") -> None:
-        length = telegram_text_length(text)
-        if style:
-            self.entities.append({"type": style, "offset": self.offset, "length": length})
-        self.parts.append(text)
-        self.offset += length
-
-    def address(self, label: str, value: str, *, blank_line: bool = False) -> None:
-        self.append(f"\n\n📪{label}：\n")
-        if blank_line:
-            self.append("\n")
-        self.append(value, "code")
+        super().__init__()
+        self.event_label = title
+        self.paragraph(f"🔔账户变化 → [ {title} ]")
 
     def transfer_addresses(self, sender: str, recipient: str) -> None:
         self.address("转账地址", sender)
@@ -61,16 +58,17 @@ class _Notice:
 
     def transaction(self, observed_at: str, tx_id: str, *, label: str = "交易时间") -> _Message:
         local_time = timezone.localtime(datetime.fromisoformat(observed_at))
-        self.append(f"\n\n⏰{label}：{local_time:%Y-%m-%d %H:%M:%S}")
+        self.paragraph(f"⏰{label}：{local_time:%Y-%m-%d %H:%M:%S}")
         if normalized := normalized_tx_id(tx_id):
             return self.with_button("查询交易详情", f"transaction/{normalized}")
-        self.append("\n\n交易哈希：")
+        self.paragraph("交易哈希：")
         self.append(tx_id, "code")
-        return "".join(self.parts), {"entities": self.entities}
+        return _Message("".join(self.parts), {"entities": self.entities}, self.event_label)
 
     def with_button(self, label: str, path: str) -> _Message:
         button = {"text": label, "url": f"{TRONSCAN_URL}/{path}"}
-        return "".join(self.parts), {"entities": self.entities, "reply_markup": {"inline_keyboard": [[button]]}}
+        options = {"entities": self.entities, "reply_markup": {"inline_keyboard": [[button]]}}
+        return _Message("".join(self.parts), options, self.event_label)
 
 
 def notification_message(record: _Record, subscription: TronSubscription, source: _Record | None) -> _Message:
@@ -83,10 +81,12 @@ def notification_message(record: _Record, subscription: TronSubscription, source
     return _one_message(record, subscription, source)
 
 
-def _one_message(record: _Record, subscription: TronSubscription, source: _Record | None) -> _Message:
+def _one_message(
+    record: _Record, subscription: TronSubscription, source: _Record | None, *, standalone: bool = True,
+) -> _Message:
     if source is not None and type(source.get("id")) is int and source["id"] == record["source_id"]:
         if record["kind"] == TronNotification.Kind.TRANSFER:
-            message = _transfer(record, subscription, source)
+            message = _transfer(record, subscription, source, standalone=standalone)
         else:
             message = _alert(record, subscription, source)
         if message is not None:
@@ -94,7 +94,13 @@ def _one_message(record: _Record, subscription: TronSubscription, source: _Recor
     text = record["text"]
     if subscription.remark:
         text = f"{text}\n地址备注：{subscription.remark}"
-    return text, {}
+    # 旧消息可能包含备注、地址或自定义文字，日志只使用已知事件类型。
+    if record["kind"] == TronNotification.Kind.TRANSFER:
+        label = "转账提醒"
+    else:
+        kind = record.get("alert_type")
+        label = _ALERT_LABELS.get(kind, "资源提醒") if isinstance(kind, str) else "资源提醒"
+    return _Message(text, {}, label)
 
 
 def _grouped_message(
@@ -102,14 +108,16 @@ def _grouped_message(
 ) -> _Message:
     """同一交易的不同去向和合约变动分段显示，只发一个详情按钮。"""
     message = _Notice("交易变动")
-    shown = 0
+    shown: list[str] = []
     remark = subscription.remark
     for part, source in parts:
         if not source or normalized_tx_id(source.get("tx_id")) != tx_id:
             source = None
-        text, options = _one_message(part, subscription, source)
+        # 多个收付款方分段显示时，不把同一份账户余额重复当成各段的交易后余额。
+        section_message = _one_message(part, subscription, source, standalone=len(parts) == 1)
         if len(parts) == 1:
-            return text, options
+            return section_message
+        text, options = section_message.text, section_message.options
         # 每段保留自身标题，时间与按钮共用。按完整段落截断，不能切开可复制地址。
         content, separator, _ = text.rpartition("\n\n⏰")
         prefix = "🔔账户变化 → "
@@ -128,9 +136,11 @@ def _grouped_message(
         shift = message.offset + 2 - telegram_text_length(prefix)
         message.append(section)
         message.entities.extend({**entity, "offset": entity["offset"] + shift} for entity in entities)
-        shown += 1
-    if shown < len(parts):
-        message.append(f"\n\n另有 {len(parts) - shown} 项变动，请查看交易详情。")
+        shown.append(section_message.event_label)
+    if shown:
+        message.event_label = "、".join(dict.fromkeys(shown))
+    if len(shown) < len(parts):
+        message.paragraph(f"另有 {len(parts) - len(shown)} 项变动，请查看交易详情。")
     return message.transaction(observed_at, tx_id, label="变化时间")
 
 
@@ -142,7 +152,9 @@ def _matches_transaction(record: _Record, source: _Record) -> bool:
     )
 
 
-def _transfer(record: _Record, subscription: TronSubscription, event: _Record) -> _Message | None:
+def _transfer(
+    record: _Record, subscription: TronSubscription, event: _Record, *, standalone: bool,
+) -> _Message | None:
     address = subscription.address.address
     if not (
         _matches_transaction(record, event)
@@ -158,21 +170,29 @@ def _transfer(record: _Record, subscription: TronSubscription, event: _Record) -
         return None
     direction = transfer_direction(address, event["from_address"], event["to_address"])
     if "asset_events" in event:
-        combined = _asset_message(record, subscription, event, direction)
+        combined = _asset_message(record, subscription, event, direction, standalone=standalone)
         if combined is not None:
             return combined
-    return _single_transfer(event, direction, event["amount_sun"])
+    available = record.get("asset_available") if standalone and "asset_event_ids" not in record else None
+    return _single_transfer(event, direction, event["amount_sun"], available)
 
 
-def _single_transfer(event: _Record, direction: str, amount: int) -> _Message:
+def _single_transfer(event: _Record, direction: str, amount: int, available: object) -> _Message:
     currency = event["currency"]
     message = _Notice(f"{currency} {direction}")
     message.transfer_addresses(event["from_address"], event["to_address"])
-    message.append(f"\n\n💵交易金额：{_amount(amount, currency)}")
+    message.paragraph(f"💵交易金额：{_amount(amount, currency)}")
+    if isinstance(available, dict):
+        for symbol in ("TRX", "USDT"):
+            balance = available.get(symbol)
+            if type(balance) is int and 0 <= balance < 1 << 63:
+                message.paragraph(f"💵可用 {symbol}：{_amount(balance, symbol)}")
     return message.transaction(event["block_timestamp"], event["tx_id"])
 
 
-def _asset_message(record: _Record, subscription: TronSubscription, event: _Record, direction: str) -> _Message | None:
+def _asset_message(
+    record: _Record, subscription: TronSubscription, event: _Record, direction: str, *, standalone: bool,
+) -> _Message | None:
     tx_id = normalized_tx_id(event["tx_id"])
     if not tx_id or direction == "自转账":
         return None
@@ -204,17 +224,20 @@ def _asset_message(record: _Record, subscription: TronSubscription, event: _Reco
         k: usage[k] for k in RESOURCE_METRICS if type(usage.get(k)) is int and 0 < usage[k] < 1 << 63
     }
     if len(amounts) + len(resources) < 2:
-        return _single_transfer(event, direction, amounts[event["currency"]])
+        return _single_transfer(event, direction, amounts[event["currency"]], available if standalone else None)
     message = _Notice(f"资产{direction}")
+    items = [currency for currency in ("TRX", "USDT") if currency in amounts]
+    items.extend(RESOURCE_METRICS[field][0] for field in resources)
+    message.event_label += f"（{'、'.join(items)}）"
     message.transfer_addresses(event["from_address"], event["to_address"])
     sign = "-" if direction == "支出" else "+"
     for currency in ("TRX", "USDT"):
         if currency not in amounts:
             continue
-        message.append(f"\n\n💵交易 {currency}：{sign}{_asset_amount(amounts[currency], currency)}")
+        message.paragraph(f"💵交易 {currency}：{sign}{_asset_amount(amounts[currency], currency)}")
         balance = available.get(currency)
         if type(balance) is int and balance >= 0:
-            message.append(f"\n\n💵可用 {currency}：{_asset_amount(balance, currency)}")
+            message.paragraph(f"💵可用 {currency}：{_asset_amount(balance, currency)}")
     for field, consumed in resources.items():
         _resource_lines(message, field, -consumed, available.get(field))
     return message.transaction(record["observed_at"], tx_id, label="变化时间")
@@ -227,9 +250,9 @@ def _asset_amount(sun: int, currency: str) -> str:
 def _resource_lines(message: _Notice, field: str, delta: int, available: int | None) -> None:
     metric = RESOURCE_METRICS[field][0]
     icon = "⚡" if field == "energy_available" else "🌐"
-    message.append(f"\n\n{icon}变动{metric}：{delta:+d}")
+    message.paragraph(f"{icon}变动{metric}：{delta:+d}")
     if type(available) is int and available >= 0:
-        message.append(f"\n\n{icon}可用{metric}：{available}")
+        message.paragraph(f"{icon}可用{metric}：{available}")
 
 
 def _sample(record: _Record, subscription: TronSubscription, alert: _Record) -> _Message | None:
@@ -260,7 +283,7 @@ def _sample(record: _Record, subscription: TronSubscription, alert: _Record) -> 
     for field in fields:
         before, after = changes[field]
         _resource_lines(message, field, after - before, after)
-    message.append(f"\n\n⏰变化时间：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
+    message.paragraph(f"⏰变化时间：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
     return message.with_button("查询地址详情", f"address/{subscription.address.address}")
 
 
@@ -302,14 +325,14 @@ def _alert(record: _Record, subscription: TronSubscription, alert: _Record) -> _
         message = _Notice("账户权限变动")
         message.address("监听地址", address)
         if rows[0][0] not in ("上次权限", "权限对比"):
-            message.append("\n\n📋对比基准：已保存的权限快照")
+            message.paragraph("📋对比基准：已保存的权限快照")
         for label, value in rows:
             signer, bracket, weight = value.partition("（")
             if bracket and is_valid_tron_address(signer):
                 message.address(label, signer)
                 message.append(f"\n{bracket}{weight}")
             else:
-                message.append(f"\n\n🔐{label}：{value}")
+                message.paragraph(f"🔐{label}：{value}")
     elif kind == TronAlert.Type.AUTHORIZATION_CHANGED:
         title = authorization_title(state, address)
         if title is None:
@@ -319,15 +342,15 @@ def _alert(record: _Record, subscription: TronSubscription, alert: _Record) -> _
         message.address("监听地址", address, blank_line=revoked)
         message.address("合约地址", state["contract_address"], blank_line=revoked)
         message.address("被授权地址", state["spender_address"], blank_line=revoked)
-        message.append(f"\n\n💵{_approval_amount(state, alert.get('previous_value'))}")
+        message.paragraph(f"💵{_approval_amount(state, alert.get('previous_value'))}")
     elif kind == TronAlert.Type.TRC10_TRANSFER:
         direction = trc10_direction(state, address)
         if direction is None:
             return None
         message = _Notice(f"TRC10 {direction}")
         message.transfer_addresses(state["from_address"], state["to_address"])
-        message.append(f"\n\n🪙代币 ID：{state['token_id']}")
-        message.append(f"\n\n💵转账数量（原始单位）：{state['amount_raw']}")
+        message.paragraph(f"🪙代币 ID：{state['token_id']}")
+        message.paragraph(f"💵转账数量（原始单位）：{state['amount_raw']}")
     else:
         return None
     return message.transaction(record["observed_at"], alert["tx_id"])

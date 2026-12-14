@@ -1,20 +1,23 @@
 """生成只读 TRON 地址查询的 Telegram 回复。"""
 
-import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from django.utils import timezone
 
 from botcore.tron.addresses import hex_to_address, is_valid_tron_address
-from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state
-from botcore.tron.providers import TronAddressDetails, TronConfigurationError, configure_tron_provider
+from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state, snapshot_integer
+from botcore.tron.providers import (
+    NATIVE_HISTORY_LIMIT,
+    TronAddressDetails,
+    TronConfigurationError,
+    configure_tron_provider,
+)
+from botcore.tron.telegram_message import TELEGRAM_TEXT_LIMIT, TRONSCAN_URL, TronMessage, telegram_text_length
+from botcore.tron.transaction_indexes import normalized_tx_id
 
-TELEGRAM_TEXT_LIMIT = 4096
 TRON_RAW_AMOUNT_LIMIT = (1 << 256) - 1
-TRONSCAN_URL = "https://tronscan.org/#"
-TX_ID_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
 ACCOUNT_TYPES = {
     "normal": "普通账户", "0": "普通账户",
     "assetissue": "资产发行账户", "1": "资产发行账户",
@@ -25,6 +28,7 @@ ACCOUNT_TYPES = {
 class AddressLookupReply(TypedDict):
     text: str
     reply_markup: dict[str, Any] | None
+    entities: NotRequired[list[dict[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -77,16 +81,17 @@ def _timestamp(value: Any) -> datetime | None:
 
 
 def _local_time(value: datetime | None) -> str:
-    return timezone.localtime(value).strftime("%Y-%m-%d %H:%M:%S %z") if value else "—"
+    return timezone.localtime(value).strftime("%Y-%m-%d %H:%M:%S") if value else "—"
 
 
-def _amount(value: int) -> str:
+def _amount(value: int, *, minimum_places: int = 2) -> str:
     whole, fraction = divmod(value, 1_000_000)
-    return f"{whole}.{fraction:06d}".rstrip("0").rstrip(".")
+    decimals = f"{fraction:06d}".rstrip("0").ljust(minimum_places, "0")
+    return f"{whole:,}.{decimals}" if decimals else f"{whole:,}"
 
 
 def _tx_id(value: Any) -> str:
-    return value if isinstance(value, str) and TX_ID_PATTERN.fullmatch(value) else ""
+    return normalized_tx_id(value) or ""
 
 
 def _usdt_transfers(address: str, contract: str, rows: list[dict[str, Any]]) -> list[RecentTransfer]:
@@ -111,7 +116,7 @@ def _trx_transfers(address: str, rows: list[dict[str, Any]]) -> list[RecentTrans
         raw_data = _object(row.get("raw_data"))
         timestamp = _timestamp(row.get("block_timestamp")) or _timestamp(raw_data.get("timestamp"))
         results = _objects(row.get("ret"))
-        if timestamp is None or any(result.get("contractRet") != "SUCCESS" for result in results):
+        if timestamp is None or not results or any(result.get("contractRet") != "SUCCESS" for result in results):
             continue
         for contract in _objects(raw_data.get("contract")):
             if contract.get("type") != "TransferContract":
@@ -124,116 +129,196 @@ def _trx_transfers(address: str, rows: list[dict[str, Any]]) -> list[RecentTrans
     return transfers
 
 
-def _usdt_balance(balances: dict[str, Any], contract: str) -> int:
-    for token in _objects(balances.get("trc20")):
+def _usdt_balance(balances: dict[str, Any], contract: str) -> int | None:
+    if not balances:
+        return None
+    tokens = balances.get("trc20", [])
+    if not isinstance(tokens, list):
+        raise ValueError("无效的 TRON 代币余额列表。")
+    value = None
+    for token in tokens:
+        if not isinstance(token, dict) or not token:
+            raise ValueError("无效的 TRON 代币余额记录。")
         for address, amount in token.items():
-            if _canonical_address(address) == contract:
-                return _unsigned_integer(amount) or 0
-    return 0
+            if _canonical_address(address) != contract:
+                continue
+            if value is not None:
+                raise ValueError("重复的 USDT 余额。")
+            value = _unsigned_integer(amount)
+            if value is None:
+                raise ValueError("无效的 USDT 余额。")
+    return value or 0
+
+
+def _stake_total(rows: Any, field: str) -> int:
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("无效的 TRON 质押明细。")
+    return sum(snapshot_integer(row.get(field, 0)) for row in rows)
 
 
 def _frozen_trx(account: dict[str, Any]) -> int:
-    stake_v2 = sum(_unsigned_integer(item.get("amount")) or 0 for item in _objects(account.get("frozenV2")))
-    stake_v1_bandwidth = sum(
-        _unsigned_integer(item.get("frozen_balance")) or 0 for item in _objects(account.get("frozen"))
+    stake_v2 = _stake_total(account.get("frozenV2", []), "amount")
+    stake_v1_bandwidth = _stake_total(account.get("frozen", []), "frozen_balance")
+    resources = account.get("account_resource", {})
+    if not isinstance(resources, dict):
+        raise ValueError("无效的 TRON 账户资源。")
+    stake_v1_energy = resources.get("frozen_balance_for_energy", {})
+    if not isinstance(stake_v1_energy, dict):
+        raise ValueError("无效的 TRON 能量质押明细。")
+    # 自有质押包含已经委托给别人的份额，排除收到的委托和解锁中的份额。
+    delegated = sum(
+        snapshot_integer(account.get(f"delegated_{field}_balance_for_bandwidth", 0))
+        + snapshot_integer(resources.get(f"delegated_{field}_balance_for_energy", 0))
+        for field in ("frozen", "frozenV2")
     )
-    stake_v1_energy = _object(_object(account.get("account_resource")).get("frozen_balance_for_energy"))
-    return stake_v2 + stake_v1_bandwidth + (_unsigned_integer(stake_v1_energy.get("frozen_balance")) or 0)
+    return stake_v2 + stake_v1_bandwidth + snapshot_integer(stake_v1_energy.get("frozen_balance", 0)) + delegated
 
 
-def telegram_text_length(text: str) -> int:
-    """Telegram 实体的起点与长度均按 UTF-16 代码单元计算。"""
-    return len(text.encode("utf-16-le")) // 2
-
-
-def _permission_section(title: str, permission: dict[str, Any], budget: int) -> str:
-    if not permission:
-        return f"{title}：无"
-    name = " ".join(permission["permission_name"].split())[:48].encode("utf-8", errors="replace").decode()
-    threshold = _unsigned_integer(permission["threshold"]) or 0
-    title = f"{title} · {name}" if name else title
-    lines = [f"{title}（阈值 {threshold}）"]
-    keys = permission["keys"]
-    used = telegram_text_length(lines[0])
-    omitted_budget = telegram_text_length(f"\n另有 {len(keys)} 个密钥未显示")
-    for index, key in enumerate(keys):
-        address = _canonical_address(key["address"]) or "未知地址"
-        weight = _unsigned_integer(key["weight"]) or 0
-        line = f"{address}（权重 {weight}）"
-        line_size = telegram_text_length(line) + 1
-        remaining_budget = omitted_budget if index + 1 < len(keys) else 0
-        if used + line_size + remaining_budget > budget:
-            lines.append(f"另有 {len(keys) - index} 个密钥未显示")
-            break
-        lines.append(line)
-        used += line_size
-    return "\n".join(lines)
-
-
-def _address_links(address: str) -> list[dict[str, str]]:
-    return [
-        {"text": "链上账户详情", "url": f"{TRONSCAN_URL}/address/{address}"},
-        {"text": "更多转账记录", "url": f"{TRONSCAN_URL}/address/{address}/transfers"},
-    ]
-
-
-def _format_reply(address: str, contract: str, details: TronAddressDetails) -> AddressLookupReply:
-    account = details.account
-    normalized_resources = normalize_tron_resource_state(details.resources)
-    resources = {
-        name: _unsigned_integer(normalized_resources[name]) or 0 for name in (
-            "energy_used", "energy_limit", "energy_available", "net_used", "net_limit", "free_net_used", "free_net_limit",
-        )
+def _account_type(account: dict[str, Any], permissions: dict[str, Any]) -> str:
+    kind = str(account.get("type", account.get("account_type", "Normal"))).casefold()
+    label = ACCOUNT_TYPES.get(kind, "未知")
+    if label != "普通账户":
+        return label
+    # 默认 Owner 和 Active 常为同一签名人。多组 Active 也可能各自只需一个签名。
+    active = permissions.get("active_permissions", [])
+    roles = [permissions.get("owner_permission", {}), *active]
+    signers = {
+        address for role in roles for key in role.get("keys", [])
+        if (address := _canonical_address(key["address"]))
     }
-    trx_balance = _unsigned_integer(account.get("balance"))
-    if trx_balance is None:
-        trx_balance = _unsigned_integer(details.balances.get("balance")) or 0
-    account_type = str(account.get("type", account.get("account_type", "Normal"))).casefold()
-    last_active_at = account.get("latest_opration_time") or account.get("latest_operation_time")
-    overview = "\n".join([
-        "TRON 地址查询",
-        f"地址：{address}",
-        f"账户类型：{ACCOUNT_TYPES.get(account_type, '未知')}",
-        f"创建时间：{_local_time(_timestamp(account.get('create_time')))}",
-        f"最后活跃：{_local_time(_timestamp(last_active_at))}",
-        f"TRX 余额：{_amount(trx_balance)} TRX",
-        f"TRX 质押：{_amount(_frozen_trx(account))} TRX",
-        f"USDT 余额：{_amount(_usdt_balance(details.balances, contract))} USDT",
-        f"能量：{resources['energy_used']} / {resources['energy_limit']}（可用 {resources['energy_available']}）",
-        f"质押带宽：{resources['net_used']} / {resources['net_limit']}",
-        f"免费带宽：{resources['free_net_used']} / {resources['free_net_limit']}",
-    ])
+    if len(active) > 1 or len(signers) > 1 or any(role.get("threshold", 0) > 1 for role in roles):
+        return "多签账户"
+    return label
 
+
+def _heading(address: str, description: str) -> TronMessage:
+    message = TronMessage()
+    message.paragraph("🔔账户查询 → [ TRON ]")
+    message.paragraph(f"👤{description}")
+    message.address("查询地址", address)
+    return message
+
+
+def _overview(address: str, contract: str, details: TronAddressDetails, permissions: dict[str, Any]) -> TronMessage:
+    account = details.account
+    last_active = account.get("latest_opration_time") or account.get("latest_operation_time")
+    trx = snapshot_integer(account.get("balance", details.balances.get("balance", 0)))
+    usdt = _usdt_balance(details.balances, contract)
+    message = _heading(address, f"账户类型：{_account_type(account, permissions)}")
+    message.paragraph(f"⏰创建时间：{_local_time(_timestamp(account.get('create_time')))}")
+    message.paragraph(f"⭐最后活跃：{_local_time(_timestamp(last_active))}")
+    message.paragraph("💰资产与资源", "bold")
+    message.paragraph(f"💵TRX 余额：{_amount(trx)} TRX")
+    message.paragraph(f"💵TRX 质押：{_amount(_frozen_trx(account), minimum_places=0)} TRX")
+    message.paragraph(f"💵USDT 余额：{_amount(usdt)} USDT" if usdt is not None else "💵USDT 余额：—")
+    resources = normalize_tron_resource_state(details.resources, strict=True)
+    for label, key in (("⚡可用能量", "energy"), ("🌐质押带宽", "net"), ("🌐免费带宽", "free_net")):
+        limit = resources[f"{key}_limit"]
+        used = resources[f"{key}_used"]
+        message.paragraph(f"{label}：{max(limit - used, 0):,} / {limit:,}")
+    return message
+
+
+def _permission_section(title: str, permission: dict[str, Any], budget: int) -> TronMessage:
+    message = TronMessage()
+    if title:
+        message.paragraph(title, "bold")
+    if not permission:
+        message.append("：无")
+        return message
+    # 不能让链上名称中的换行或控制字符形成新的字段。
+    name = " ".join(permission["permission_name"].split())[:48]
+    name = "".join(char for char in name if char.isprintable()) or "—"
+    threshold = _unsigned_integer(permission["threshold"]) or "—"
+    message.paragraph(f"权限名称：{name}（阈值 {threshold}）")
+    keys = permission["keys"]
+    if not keys:
+        message.paragraph("签名地址：未提供")
+    for index, key in enumerate(keys):
+        address = _canonical_address(key["address"])
+        weight = _unsigned_integer(key["weight"]) or "—"
+        row = TronMessage()
+        if address:
+            row.address(f"签名地址（权重 {weight}）", address)
+        else:
+            row.paragraph(f"未知地址（权重 {weight}）")
+        remaining = len(keys) - index
+        reserve = telegram_text_length(f"\n\n另有 {remaining} 个密钥未显示") if remaining > 1 else 0
+        if message.offset + 2 + row.offset + reserve > budget:
+            message.paragraph(f"另有 {remaining} 个密钥未显示")
+            break
+        message.section(row)
+    return message
+
+
+def _append_permissions(message: TronMessage, permissions: dict[str, Any], history: TronMessage) -> None:
+    message.paragraph("🔐账户权限", "bold")
+    roles = [("拥有者（Owner）权限", permissions.get("owner_permission") or {})]
+    if witness := permissions.get("witness_permission"):
+        roles.append(("见证人（Witness）权限", witness))
+    active = permissions.get("active_permissions") or [{}]
+    roles.extend(("活跃（Active）权限" if index == 0 else "", role) for index, role in enumerate(active))
+    # 给后续权限组、最近交易与链接保留空间。整条消息仅在组或签名人边界截断。
+    budget = TELEGRAM_TEXT_LIMIT - history.offset - 2
+    for index, (title, role) in enumerate(roles):
+        remaining = len(roles) - index
+        omitted = f"另有 {remaining} 组权限已省略，请查看链上详情。"
+        reserve = telegram_text_length(omitted) + 2 if remaining > 1 else 0
+        available = budget - message.offset - 2 - reserve
+        section = _permission_section(title, role, max(240, available // remaining))
+        if section.offset > available or len(message.entities) + len(section.entities) + len(history.entities) > 100:
+            message.paragraph(omitted)
+            break
+        message.section(section)
+
+
+def _history(address: str, contract: str, details: TronAddressDetails) -> TronMessage:
     usdt = _usdt_transfers(address, contract, details.token_transfers)
     incoming = sum(item.direction == "转入" for item in usdt)
     outgoing = sum(item.direction == "转出" for item in usdt)
     self_transfers = sum(item.direction == "自转账" for item in usdt)
-    recent = sorted(
-        [*usdt, *_trx_transfers(address, details.native_transactions)], key=lambda item: item.timestamp, reverse=True,
-    )[:5]
-    history = [
-        "近期确认转账",
-        f"本次查得 USDT 转入 {incoming} 笔，转出 {outgoing} 笔，自转账 {self_transfers} 笔",
-    ]
-    keyboard = [_address_links(address)]
-    transaction_links = []
-    for index, item in enumerate(recent, start=1):
-        history.append(f"{index}. {_local_time(item.timestamp)} {item.direction} {_amount(item.amount)} {item.currency}")
+    trx = _trx_transfers(address, details.native_transactions)
+    recent = sorted([*usdt, *trx], key=lambda item: item.timestamp, reverse=True)[:5]
+    message = TronMessage()
+    message.paragraph("🧾最近交易（本次查询）", "bold")
+    message.paragraph(f"📤USDT 支出笔数：{outgoing}")
+    message.paragraph(f"📥USDT 收入笔数：{incoming}")
+    if self_transfers:
+        message.paragraph(f"🔄USDT 自转笔数：{self_transfers}")
+    for item in recent:
+        message.paragraph(f"{_local_time(item.timestamp)} {item.direction} ")
+        amount = f"{_amount(item.amount)} {item.currency}"
         if item.tx_id:
-            transaction_links.append({"text": f"交易 {index}", "url": f"{TRONSCAN_URL}/transaction/{item.tx_id}"})
+            message.append(amount, "text_link", url=f"{TRONSCAN_URL}/transaction/{item.tx_id}")
+        else:
+            message.append(amount)
     if not recent:
-        history.append("未查到确认转账。")
-    keyboard.extend(transaction_links[index:index + 3] for index in range(0, len(transaction_links), 3))
+        message.paragraph("未查到确认转账。")
+    if len(details.native_transactions) >= NATIVE_HISTORY_LIMIT and len(trx) < 5:
+        message.paragraph(f"TRX 仅查最近 {NATIVE_HISTORY_LIMIT} 条链上操作，更多请点「查询转账记录」。")
+    return message
 
-    history_text = "\n".join(history)
-    permissions = normalize_account_permission_state(account)
-    active_permissions = permissions.get("active_permissions") or []
-    budget = (TELEGRAM_TEXT_LIMIT - telegram_text_length(overview) - telegram_text_length(history_text) - 6) // 2
-    owner_text = _permission_section("拥有者权限 (Owner)", permissions.get("owner_permission") or {}, budget)
-    active_text = _permission_section("活跃权限 (Active)", active_permissions[0] if active_permissions else {}, budget)
+
+def _address_links(address: str) -> list[dict[str, str]]:
+    return [
+        {"text": "🔎链上查询详情", "url": f"{TRONSCAN_URL}/address/{address}"},
+        {"text": "🔎查询转账记录", "url": f"{TRONSCAN_URL}/address/{address}/transfers"},
+    ]
+
+
+def _format_reply(address: str, contract: str, details: TronAddressDetails | None) -> AddressLookupReply:
+    if details is None:
+        message = _heading(address, "账户状态：尚未激活")
+    else:
+        permissions = normalize_account_permission_state(details.account)
+        message = _overview(address, contract, details, permissions)
+        history = _history(address, contract, details)
+        _append_permissions(message, permissions, history)
+        message.section(history)
     return {
-        "text": "\n\n".join([overview, owner_text, active_text, history_text]),
-        "reply_markup": {"inline_keyboard": keyboard},
+        "text": "".join(message.parts),
+        "entities": message.entities,
+        "reply_markup": {"inline_keyboard": [_address_links(address)]},
     }
 
 
@@ -251,12 +336,7 @@ def build_address_lookup_reply(address: str) -> AddressLookupReply:
     if not contract:
         return {"text": "TRON 实时查询暂不可用。", "reply_markup": None}
     details = provider.get_address_details(address)
-    if details is None:
-        return {
-            "text": f"此 TRON 地址尚未激活：{address}",
-            "reply_markup": {"inline_keyboard": [_address_links(address)]},
-        }
     try:
         return _format_reply(address, contract, details)
-    except OverflowError:
+    except (ValueError, OverflowError):
         raise ValueError("Invalid TRON address lookup numeric value") from None

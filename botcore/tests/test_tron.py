@@ -307,7 +307,7 @@ class TronConfigurationTests(APITestCase):
             with self.assertRaisesRegex(CommandError, "monitoring is disabled"):
                 call_command("monitor_tron", "--once", stdout=StringIO())
             with (
-                patch.object(TronGridProvider, "get_latest_block_number", return_value=0),
+                patch.object(TronGridProvider, "get_scan_tip", return_value=(0, None)),
                 patch.object(TronGridProvider, "get_block", return_value={}),
                 patch("botcore.management.commands.scan_tron_blocks.get_tron_store", return_value=MemoryTronStore()),
             ):

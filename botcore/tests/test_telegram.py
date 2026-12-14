@@ -89,6 +89,16 @@ class TelegramBotAPITransportTests(TestCase):
         self.assertEqual(json.loads(form["entities"][0]), entities)
         self.assertEqual(json.loads(form["reply_markup"][0]), markup)
         self.assertNotIn("parse_mode", form)
+        self.assertNotIn("link_preview_options", form)
+
+    def test_transaction_links_leave_the_message_without_a_web_preview(self):
+        transport = TelegramBotAPITransport("1:synthetic-token")
+        entities = [{"type": "text_link", "offset": 0, "length": 8, "url": "https://example.com/transaction"}]
+        with patch.object(transport, "_request", return_value={"message_id": 52}) as request:
+            transport.send_message(42, "1.00 TRX", entities=entities)
+        payload = request.call_args.args[1]
+        self.assertEqual(json.loads(payload["link_preview_options"]), {"is_disabled": True})
+        self.assertEqual(json.loads(payload["entities"]), entities)
 
     def test_plain_messages_and_replies_with_id_keep_existing_fields(self):
         transport = TelegramBotAPITransport("1:synthetic-token")

@@ -145,7 +145,7 @@ def build_transfer_notifications(
         totals = _record_daily_totals(transaction, subscription, event, direction)
         if not transfer_matches(subscription, direction, event.currency, event.amount_sun):
             continue
-        # 保留旧版投递进程可直接发送的纯文本。私有备注和余额只在投递时读取。
+        # 保留旧版投递进程可直接发送的纯文本。核验过的余额在合并通知时单独入队。
         notice = _notice(
             subscription.pk, TronNotification.Kind.TRANSFER, event.pk, event.block_timestamp, (
                 f"TRON 转账提醒\n{direction} {amount:f} {event.currency}\n"
