@@ -63,8 +63,8 @@ function pendingSave<T>() {
   return { promise, resolve };
 }
 
-function button(name: string) {
-  const result = [...document.querySelectorAll('button')].find(
+function button(name: string, scope: ParentNode = document) {
+  const result = [...scope.querySelectorAll('button')].find(
     (item) => item.textContent?.replaceAll(/\s+/gu, '') === name,
   );
   if (!result) throw new Error(`找不到按钮 ${name}`);
@@ -253,7 +253,10 @@ describe('Telegram 按钮显示位置', () => {
     { hint: '开启转账监听', label: '转账监听', module: 'tron_transfer' },
     { hint: '开启资源监听', label: '资源监听', module: 'tron_resource' },
     { hint: '不会创建监听', label: 'gram地址监听', module: 'tron_gram' },
-    { hint: '不会创建监听', label: '888价格监听', module: 'tron_price_888' },
+    { hint: 'TON、美元到价提醒', label: '888价格监听', module: 'tron_price_888' },
+    { hint: '+888', label: '地板价', module: 'price_888_floor' },
+    { hint: '+888', label: '汇率', module: 'price_888_rate' },
+    { hint: '+888', label: '我的监控', module: 'price_888_mine' },
     { hint: '提醒阈值', label: '监听阈值设置', module: 'tron_threshold' },
     { hint: '管理已监听地址', label: '地址管理', module: 'tron_addresses' },
     { hint: '/bark', label: 'Bark 通知', module: 'tron_bark' },
@@ -771,11 +774,23 @@ describe('Telegram 按钮列表恢复', () => {
   });
 });
 
-describe('Telegram 二级按钮与克隆键盘', () => {
+describe('Telegram 多级预设按钮与克隆键盘', () => {
   const transfer = { enabled: true, position: 1, row: 1, text: '转账监听' };
   const resource = { enabled: true, position: 2, row: 1, text: '资源监听' };
   const confirmation = { ...transfer, text: '确认克隆' };
   const monitor = { resource, transfer };
+  const prices = {
+    floor: { ...transfer, text: '📊 地板价' },
+    rate: { ...resource, text: '💱 汇率' },
+    mine: { ...transfer, row: 2, text: '📋 我的监控' },
+  };
+  const monitorWithPrices = {
+    ...monitor,
+    price_888: { ...resource, row: 2, text: '888价格监听' },
+    'price_888.floor': prices.floor,
+    'price_888.rate': prices.rate,
+    'price_888.mine': prices.mine,
+  };
   const fullKeyboard = Array.from({ length: 160 }, (_, index) => ({
     ...keyboardButton,
     enabled: false,
@@ -807,19 +822,20 @@ describe('Telegram 二级按钮与克隆键盘', () => {
       .mockResolvedValueOnce({ ...page(keys.slice(100)), count: keys.length });
   }
 
-  async function openSubmenu(name: string) {
+  async function openSubmenu(name: string, level = '二级按钮') {
     const summary = await vi.waitFor(() => {
-      const result = document.querySelector<HTMLElement>(
-        '[role="dialog"] summary',
-      );
-      if (!result) throw new Error('找不到二级按钮设置');
+      const result = [
+        ...document.querySelectorAll<HTMLElement>('[role="dialog"] summary'),
+      ].find((item) => item.textContent?.includes(level));
+      if (!result) throw new Error(`找不到${level}设置`);
       return result;
     });
-    summary.click();
-    const input = document.querySelector<HTMLInputElement>(
+    const details = summary.closest('details');
+    if (!details?.open) summary.click();
+    const input = details?.querySelector<HTMLInputElement>(
       `input[aria-label="${name}的按钮文字"]`,
     );
-    if (!input) throw new Error(`找不到二级按钮 ${name}`);
+    if (!input) throw new Error(`找不到${level} ${name}`);
     return input;
   }
 
@@ -885,6 +901,86 @@ describe('Telegram 二级按钮与克隆键盘', () => {
         record.id,
         expect.objectContaining({ module: record.module, submenu: {} }),
         originalVersion,
+      ),
+    );
+  });
+
+  it('编辑地址监控时三级预设可独立恢复，并按完整动作路径保存', async () => {
+    const resourceLabel = { ...resource, text: '资源变动' };
+    const record: TelegramBotButton = {
+      ...keyboardButton,
+      module: 'tron_monitor',
+      submenu: {
+        resource: resourceLabel,
+        'price_888.floor': { ...prices.floor, text: '最低售价' },
+      },
+      submenu_presets: monitorWithPrices,
+      url: '',
+    };
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([record]));
+    api.updateTelegramBotButtonApi.mockResolvedValue({});
+    await mountSettings(visibilityBot.id);
+    await vi.waitFor(() => expect(button('编辑').disabled).toBe(false));
+    button('编辑').click();
+    const resourceInput = await openSubmenu(resource.text);
+    const floor = await openSubmenu(prices.floor.text, '三级按钮');
+    expect(floor.value).toBe('最低售价');
+    const thirdLevel = floor.closest('details');
+    if (!thirdLevel) throw new Error('找不到三级按钮设置');
+    button('恢复预设', thirdLevel).click();
+    await nextTick();
+    expect(floor.value).toBe(prices.floor.text);
+    expect(resourceInput.value).toBe(resourceLabel.text);
+    visibilitySwitch(`启用${prices.rate.text}`).click();
+    await nextTick();
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.updateTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+        record.id,
+        expect.objectContaining({
+          module: 'tron_monitor',
+          submenu: {
+            resource: resourceLabel,
+            'price_888.rate': { ...prices.rate, enabled: false },
+          },
+        }),
+        originalVersion,
+      ),
+    );
+  });
+
+  it('从地址监控切换到 888价格监听时，单独保存二级预设', async () => {
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([]));
+    api.getTelegramButtonPresetsApi.mockResolvedValue({
+      tron_monitor: monitorWithPrices,
+      tron_price_888: prices,
+    });
+    api.createTelegramBotButtonApi.mockResolvedValue({});
+    await mountSettings(visibilityBot.id);
+    await vi.waitFor(() => expect(button('新增按钮').disabled).toBe(false));
+    button('新增按钮').click();
+    await vi.waitFor(() => expect(field('按钮类型')).toBeDefined());
+    await chooseOption('按钮类型', '地址监控');
+    await openSubmenu(prices.rate.text, '三级按钮');
+    visibilitySwitch(`启用${prices.rate.text}`).click();
+    await nextTick();
+    expect(visibilityChecked(`启用${prices.rate.text}`)).toBe('false');
+    await chooseOption('按钮类型', '888价格监听');
+    const mine = await openSubmenu(prices.mine.text);
+    expect(visibilityChecked(`启用${prices.rate.text}`)).toBe('true');
+    mine.value = '我的提醒';
+    mine.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.createTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          module: 'tron_price_888',
+          placement: 'inline',
+          submenu: { mine: { ...prices.mine, text: '我的提醒' } },
+        }),
       ),
     );
   });

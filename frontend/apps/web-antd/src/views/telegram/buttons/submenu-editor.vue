@@ -11,24 +11,39 @@ import {
   Switch,
 } from 'ant-design-vue';
 
-import { submenuError } from './submenu-validation';
+import { submenuGroups } from './submenu-validation';
 
 const { presets } = defineProps<{ presets: TelegramButtonSubmenu }>();
 const value = defineModel<TelegramButtonSubmenu>('value', { required: true });
 
-const entries = computed(() =>
-  Object.entries(presets)
-    .map(([key, preset]) => ({ key, preset, item: value.value[key] ?? preset }))
-    .toSorted(
-      (a, b) =>
-        a.preset.row - b.preset.row || a.preset.position - b.preset.position,
-    ),
+const groups = computed(() =>
+  submenuGroups(presets, value.value).map((group) => {
+    const enabled = group.entries
+      .filter(({ item }) => item.enabled)
+      .map(({ item }) => item)
+      .toSorted((a, b) => a.row - b.row || a.position - b.position);
+    const rows = new Map<number, string[]>();
+    for (const item of enabled) {
+      const row = rows.get(item.row) ?? [];
+      row.push(item.text.trim());
+      rows.set(item.row, row);
+    }
+    const keys = group.entries.map(({ key }) => key);
+    return {
+      ...group,
+      enabledCount: enabled.length,
+      keys,
+      modified: keys.some((key) => Object.hasOwn(value.value, key)),
+      rows: [...rows],
+    };
+  }),
 );
-const enabledCount = computed(
-  () => entries.value.filter(({ item }) => item.enabled).length,
-);
-const error = computed(() => submenuError(presets, value.value));
-const modified = computed(() => Object.keys(value.value).length > 0);
+
+function resetGroup(keys: string[]) {
+  const next = { ...value.value };
+  for (const key of keys) delete next[key];
+  value.value = next;
+}
 
 function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
   const preset = presets[key];
@@ -51,23 +66,26 @@ function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
 </script>
 
 <template>
-  <details v-if="entries.length > 0" class="submenu">
+  <details v-for="group in groups" :key="group.parentKey" class="submenu">
     <summary>
-      二级按钮
+      {{ group.level }}
+      <template v-if="group.parent"> · {{ group.parent.text }}</template>
       <span class="submenu-count">
-        已启用 {{ enabledCount }} / {{ entries.length }}
+        {{ group.parent?.enabled === false ? '上级已停用 · 已选' : '已启用' }}
+        {{ group.enabledCount }} / {{ group.entries.length }}
       </span>
     </summary>
     <FormItemRest>
       <div class="submenu-body">
         <div class="submenu-toolbar">
-          <span>至少启用一个按钮，行列位置不能重复。</span>
+          <span>每组至少启用一个按钮，组内行列位置不能重复。</span>
           <Button
-            :disabled="!modified || undefined"
+            :aria-label="`恢复${group.level}预设`"
+            :disabled="!group.modified || undefined"
             html-type="button"
             size="small"
             type="link"
-            @click="value = {}"
+            @click="resetGroup(group.keys)"
           >
             恢复预设
           </Button>
@@ -80,7 +98,7 @@ function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
           <span>启用</span>
         </div>
         <div
-          v-for="{ key, preset, item } in entries"
+          v-for="{ key, preset, item } in group.entries"
           :key="key"
           class="submenu-grid submenu-item"
         >
@@ -118,15 +136,35 @@ function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
           <Switch
             :aria-label="`启用${preset.text}`"
             :checked="item.enabled"
-            :disabled="(item.enabled && enabledCount === 1) || undefined"
+            :disabled="(item.enabled && group.enabledCount === 1) || undefined"
             @update:checked="(enabled) => update(key, { enabled: !!enabled })"
           />
         </div>
+        <p v-if="group.error" class="ant-form-item-explain-error" role="alert">
+          {{ group.error }}
+        </p>
+        <div
+          v-else
+          :aria-label="`${group.level}预览`"
+          class="submenu-preview"
+          role="group"
+        >
+          <span v-if="group.parent?.enabled === false">
+            上级已停用，配置已保留。启用上级后将显示以下按钮。
+          </span>
+          <span v-else>布局预览</span>
+          <div
+            v-for="[row, labels] in group.rows"
+            :key="row"
+            class="submenu-preview-row"
+          >
+            <span v-for="(label, index) in labels" :key="index">
+              {{ label }}
+            </span>
+          </div>
+        </div>
       </div>
     </FormItemRest>
-    <p v-if="error" class="ant-form-item-explain-error" role="alert">
-      {{ error }}
-    </p>
   </details>
 </template>
 
@@ -141,12 +179,16 @@ function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
 
 .submenu summary {
   padding-block: 0.75rem;
+  overflow-wrap: anywhere;
   font-weight: 600;
   cursor: pointer;
 }
 
 .submenu-count {
-  float: right;
+  display: inline-block;
+  margin-inline-start: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 400;
   color: var(--bot-accent);
 }
 
@@ -190,6 +232,29 @@ function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
 
 .submenu-coordinate span {
   display: none;
+}
+
+.submenu-preview {
+  margin-block-start: 0.875rem;
+  font-size: 0.8125rem;
+  color: var(--bot-muted);
+}
+
+.submenu-preview-row {
+  display: flex;
+  gap: 0.25rem;
+  margin-block-start: 0.25rem;
+}
+
+.submenu-preview-row span {
+  flex: 1;
+  min-width: 0;
+  padding: 0.375rem 0.25rem;
+  overflow-wrap: anywhere;
+  color: var(--bot-accent);
+  text-align: center;
+  background: var(--bot-accent-surface);
+  border-radius: 0.375rem;
 }
 
 @container (max-width: 27rem) {

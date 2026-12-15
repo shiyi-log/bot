@@ -538,10 +538,10 @@ class TronSubscriptionMenuTests(TestCase):
         self.assertTrue(TronSubscription.objects.filter(pk=other.pk).exists())
         self.assertTrue(TronAddress.objects.filter(address=self.ADDRESS).exists())
 
-    def test_gram_and_888_remain_prompt_only(self):
+    def test_gram_prompt_and_888_menu_do_not_start_address_input(self):
         for action, prompt, text in (
             ("gram", "gram地址监听\n请输入要监听的地址。", self.ADDRESS),
-            ("price_888", "888价格监听\n请输入要监听的 888 号码。", "88800000000"),
+            ("price_888", "💎 +888 价格监控\n查看在售号码，或按 TON 和美元设置到价提醒。", "88800000000"),
         ):
             with self.subTest(action=action):
                 self.process(self.action(action))

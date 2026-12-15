@@ -16,6 +16,7 @@ from django.utils import timezone
 
 from botcore.bot.button_modules import ButtonCallback, module_replies, parse_button_callback
 from botcore.bot.id_query import is_id_share
+from botcore.bot.price_888_quotes import resolve_price_888_reply
 from botcore.bot.private_support import (
     SupportCallback,
     parse_support_callback,
@@ -100,6 +101,7 @@ class Reply(TypedDict):
     reply_markup: dict[str, Any] | None
     entities: NotRequired[list[dict[str, Any]]]
     price_request: NotRequired[dict[str, str]]
+    price_888_request: NotRequired[str]
     edit_message_id: NotRequired[int]
     recharge_order_number: NotRequired[str]
     keyboard_parent_id: NotRequired[int]
@@ -303,6 +305,14 @@ def _record_button_callback(
     return receipt
 
 
+def _resolve_quote(reply: Reply) -> Reply:
+    if "price_888_request" in reply:
+        return resolve_price_888_reply(reply)
+    if "price_request" in reply:
+        return resolve_price_reply(reply)
+    return reply
+
+
 def _send_reply(transport: TelegramTransport, reply: Reply) -> None:
     """菜单位置仅用于确认回执，不能作为 Bot API 的参数发送。"""
     outgoing = reply.copy()
@@ -363,9 +373,10 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
         # Read after acquiring the lease in case a concurrent replay already made progress.
         pending = owned.values_list("pending_replies", flat=True).get()
         for index, reply in enumerate(pending, start=1):
-            if "price_request" in reply:
-                # 取得发送租约后再查价，发送前固定报价和时间，超时重试保持相同内容。
-                reply = resolve_price_reply(reply)
+            # 取得发送租约后再查价，发送前固定报价和时间，超时重试保持相同内容。
+            resolved = _resolve_quote(reply)
+            if resolved is not reply:
+                reply = resolved
                 if not owned.update(
                     pending_replies=[reply, *pending[index:]], send_lease_until=timezone.now() + REPLY_LEASE_DURATION,
                 ):
@@ -440,8 +451,7 @@ def handle_update(
             result, welcome_users, _ = _capture_message(message, bot)
             replies = _plan_replies(message, bot, welcome_users)
         for reply in replies:
-            if "price_request" in reply:
-                reply = resolve_price_reply(reply)
+            reply = _resolve_quote(reply)
             telegram_bot_id = _public_bot_id(transport)
             reply = refresh_recharge_reply(reply, bot.pk, telegram_bot_id)
             _send_reply(transport, reply)

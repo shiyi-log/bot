@@ -135,6 +135,18 @@ def _bark_command(context: MessageContext) -> None:
     context.replies.append(bark_command_reply(context.message, context.bot, context.telegram_bot_id))
 
 
+@command_registry.register("/888")
+def _price_888_command(context: MessageContext) -> None:
+    """进入个人号码行情与到价提醒菜单。"""
+    from botcore.bot.price_888_menu import price_888_reply
+
+    message = context.message
+    if message.private_user_id is None:
+        context.replies.append({"chat_id": message.chat_id, "text": "请在机器人私聊中使用此功能。", "reply_markup": None})
+    elif context.bot.enabled:
+        context.replies.append(price_888_reply(context.bot, context.telegram_bot_id, message.private_user_id, "home"))
+
+
 @command_registry.register("/uprice")
 def _price_command(context: MessageContext) -> None:
     """接收人民币金额，由报价模块处理买卖方向和换算。"""

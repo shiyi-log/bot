@@ -63,6 +63,9 @@ export type TelegramBotButtonModule =
   | 'menu'
   | 'notifications'
   | 'orders'
+  | 'price_888_floor'
+  | 'price_888_mine'
+  | 'price_888_rate'
   | 'profile'
   | 'recharge'
   | 'shop'
@@ -79,6 +82,7 @@ export type TelegramBotButtonModule =
   | 'welcome';
 export type TelegramBotButtonPlacement = 'inline' | 'keyboard';
 
+// 二级项用动作名，三级项用「上级动作.动作名」，提交时保留服务端提供的完整键。
 export type TelegramButtonSubmenu = Record<
   string,
   { enabled: boolean; position: number; row: number; text: string }

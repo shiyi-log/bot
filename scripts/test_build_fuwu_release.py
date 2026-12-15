@@ -17,6 +17,14 @@ VERSION = "0.7.1"
 ASSET = f"bot-python-{VERSION}.tar.gz"
 MONITOR_BUTTON_FILES = (
     "botcore/migrations/0041_monitor_button_shortcuts.py",
+    "botcore/migrations/0042_price_888_watch.py",
+    "botcore/migrations/0043_price_888_button_presets.py",
+    "botcore/bot/price_888_delivery.py",
+    "botcore/bot/price_888_menu.py",
+    "botcore/bot/price_888_quotes.py",
+    "botcore/bot/subscription_drafts.py",
+    "botcore/services/fragment_prices.py",
+    "botcore/management/commands/process_private_messages.py",
     "botcore/bot/button_modules.py",
     "botcore/bot/button_presets.py",
     "botcore/bot/tron_subscription_menu.py",

@@ -1,4 +1,4 @@
-"""二级菜单预设、配置覆盖及旧版本兼容。"""
+"""多级菜单预设、配置覆盖及旧版本兼容。"""
 
 from urllib.parse import urlencode
 
@@ -34,7 +34,7 @@ class ButtonPresetTests(TestCase):
         response = self.client.get(PRESETS_URL)
         self.assertEqual(response.status_code, 200)
         presets = response.json()
-        self.assertEqual(set(presets), {"profile", "tron_monitor", "shop", "clone"})
+        self.assertEqual(set(presets), {"profile", "tron_monitor", "tron_price_888", "shop", "clone"})
         self.assertEqual(presets["tron_monitor"]["resource"], {
             "text": "资源监听", "row": 1, "position": 2, "enabled": True,
         })
@@ -77,6 +77,83 @@ class ButtonPresetTests(TestCase):
             "submenu": {**layout, "bark": presets["bark"]},
         }, format="json")
         self.assertEqual(conflict.status_code, 400)
+
+    def test_price_presets_and_nested_overrides_are_independent_and_cloned(self):
+        presets = self.client.get(PRESETS_URL).json()
+        price = {
+            "floor": {"text": "📊 地板价", "row": 1, "position": 1, "enabled": True},
+            "rate": {"text": "💱 汇率", "row": 1, "position": 2, "enabled": True},
+            "mine": {"text": "📋 我的监控", "row": 2, "position": 1, "enabled": True},
+        }
+        self.assertEqual(presets["tron_price_888"], price)
+        monitor = presets["tron_monitor"]
+        for action, item in price.items():
+            self.assertEqual(monitor[f"price_888.{action}"], item)
+        layout = {
+            "price_888": {**monitor["price_888"], "text": "号码菜单"},
+            "price_888.floor": {**price["floor"], "text": "低价", "row": 4},
+            "price_888.rate": {**price["rate"], "enabled": False},
+            "price_888.mine": price["mine"],
+        }
+        result = self.create_button(submenu=layout)
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data["submenu_presets"]["bark"]["row"], 4)
+        saved = {key: item for key, item in layout.items() if key != "price_888.mine"}
+        self.assertEqual(result.data["submenu"], saved)
+        menu = self.bot.buttons.get()
+        menu.full_clean()
+        callbacks = {f"price_888.{key}": key for key in price}
+        self.assertEqual(render_submenu(menu, callbacks), [
+            [{"text": "📋 我的监控", "callback_data": "mine"}],
+            [{"text": "低价", "callback_data": "floor"}],
+        ])
+        self.assertFalse(submenu_action_enabled(menu, "price_888.rate"))
+        self.assertTrue(submenu_action_enabled(menu, "price_888.floor"))
+        shortcut = self.create_button(module="tron_price_888", row=2, submenu={
+            "mine": {**price["mine"], "text": "独立设置"},
+        })
+        self.assertEqual(shortcut.status_code, 201, shortcut.data)
+        self.assertEqual(shortcut.data["submenu_presets"], price)
+        self.assertEqual(shortcut.data["submenu"]["mine"]["text"], "独立设置")
+        clone = self.client.post(f"/api/bots/{self.bot.pk}/clone/", {}, format="json")
+        self.assertEqual(clone.status_code, 201)
+        buttons = TelegramBotButton.objects.filter(bot_id=clone.data["id"])
+        self.assertEqual(buttons.get(module="tron_monitor").submenu, saved)
+        self.assertEqual(buttons.get(module="tron_price_888").submenu, shortcut.data["submenu"])
+        path = f"/api/bot-buttons/{menu.pk}/"
+        layout["price_888"]["enabled"] = False
+        disabled = self.client.patch(path, {"submenu": layout}, format="json")
+        self.assertEqual(disabled.status_code, 200, disabled.data)
+        menu.refresh_from_db()
+        self.assertFalse(submenu_action_enabled(menu, "price_888.floor"))
+        self.assertEqual(render_submenu(menu, callbacks), [])
+        self.assertEqual(menu.submenu["price_888.floor"]["text"], "低价")
+        reset = self.client.patch(path, {"submenu": {}}, format="json")
+        self.assertEqual(reset.data["submenu"], {})
+        self.assertEqual(reset.data["submenu_presets"], monitor)
+
+    def test_nested_presets_validate_each_sibling_group_and_allowed_paths(self):
+        presets = self.client.get(PRESETS_URL).json()
+        monitor = presets["tron_monitor"]
+        for children in (True, False):
+            disabled = {
+                key: {**item, "enabled": False}
+                for key, item in monitor.items() if ("." in key) == children
+            }
+            result = self.create_button(submenu=disabled)
+            self.assertEqual(result.status_code, 400, result.data)
+        for action, changed in (
+            ("price_888.rate", {"position": 1, "enabled": False}),
+            ("price_888.rate", {"text": "两行\n文字"}),
+            ("price_888.rate", {"callback_data": "任意动作"}),
+            ("price_888.unknown", {}), ("price_888.mine.edit", {}), ("bark.floor", {}), ("rate", {}),
+        ):
+            with self.subTest(action=action, changed=changed):
+                config = {action: {**monitor["price_888.rate"], **changed}}
+                self.assertEqual(self.create_button(submenu=config).status_code, 400)
+        wrong_path = self.create_button(module="tron_price_888", submenu={"price_888.floor": CUSTOM})
+        self.assertEqual(wrong_path.status_code, 400)
+        self.assertFalse(TelegramBotButton.objects.exists())
 
     def test_module_changes_drop_old_actions_and_legacy_requests_use_defaults(self):
         created = self.create_button(module="profile")

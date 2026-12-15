@@ -61,6 +61,7 @@ _FIELD_LABELS = {
     "credited": "充值入账",
     "addresses": "监控地址数",
     "checked": "已检查地址",
+    "observed": "无需提醒",
     "updated": "已更新地址",
     "errors": "失败地址",
     "lane": "队列",
@@ -83,7 +84,7 @@ _FIELD_UNITS = {
 _FIELD_VALUE_LABELS = {
     "bot_ids": {"all": "全部"},
     "phase": {"identity": "查询机器人身份", "poll": "轮询", "process_update": "处理更新"},
-    "lane": {"relay": "客服转发", "lookup": "地址查询", "recharge": "充值到账"},
+    "lane": {"relay": "客服转发", "lookup": "地址查询", "recharge": "充值到账", "price_888": "+888 地板价"},
     "outcome": {"failed": "终止投递", "retried": "安排重试", "deferred": "推迟投递"},
     "error_type": {
         "TimeoutError": "超时",

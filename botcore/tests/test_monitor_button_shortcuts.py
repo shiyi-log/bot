@@ -50,7 +50,8 @@ class MonitorButtonShortcutTests(APITestCase):
         return self.send(data, callback=True)
 
     def test_api_and_clone_preserve_shortcuts_under_their_own_parent(self):
-        presets = self.client.get("/api/bot-buttons/submenu-presets/").json()["tron_monitor"]
+        all_presets = self.client.get("/api/bot-buttons/submenu-presets/").json()
+        presets = all_presets["tron_monitor"]
         parent = self.bot.buttons.create(module="menu", text="我的工具")
         actions = ("transfer", "resource", "gram", "price_888", "threshold", "addresses", "bark")
         expected = []
@@ -63,14 +64,26 @@ class MonitorButtonShortcutTests(APITestCase):
                 "placement": placement, "text": text, "callback_text": "快捷入口",
             }, format="json")
             self.assertEqual(response.status_code, 201, response.data)
-            self.assertEqual(response.data["submenu_presets"], {})
+            self.assertEqual(response.data["submenu_presets"], all_presets.get(module, {}))
             expected.append((module, text, placement, "快捷入口"))
+
+        for row, action in enumerate(("floor", "rate", "mine"), 1):
+            module = f"price_888_{action}"
+            text = all_presets["tron_price_888"][action]["text"]
+            for placement in ("keyboard", "inline"):
+                reply = self.client.post("/api/bot-buttons/", {
+                    "bot": self.bot.pk, "module": module, "row": row + 1,
+                    "placement": placement, "text": text,
+                }, format="json")
+                self.assertEqual(reply.status_code, 201, reply.data)
+                self.assertEqual(reply.data["submenu_presets"], {})
 
         clone = self.client.post(f"/api/bots/{self.bot.pk}/clone/", {}, format="json")
         self.assertEqual(clone.status_code, 201, clone.data)
         copied = TelegramBot.objects.get(pk=clone.data["id"]).buttons.get(module="menu")
         self.assertNotEqual(copied.pk, parent.pk)
         for menu in (parent, copied):
+            self.assertEqual(menu.bot.buttons.filter(module__startswith="price_888_").count(), 6)
             self.assertEqual(list(menu.children.order_by("row").values_list(
                 "module", "text", "placement", "callback_text",
             )), expected)
@@ -152,7 +165,7 @@ class MonitorButtonShortcutTests(APITestCase):
         menu = self.bot.buttons.create(module="menu", text="工具")
         prompts = {
             "tron_gram": "请输入要监听的地址。",
-            "tron_price_888": "请输入要监听的 888 号码。",
+            "tron_price_888": "+888 价格监控",
             "tron_bark": "设备状态：未绑定",
         }
         for row, module in enumerate(prompts, 1):

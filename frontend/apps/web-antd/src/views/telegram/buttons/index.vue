@@ -84,7 +84,7 @@ const buttonModules: Record<
     label: '自定义菜单',
   },
   tron_monitor: {
-    hint: '在私聊打开地址监控菜单。也可在「按钮类型」中单独选择下级功能。',
+    hint: '在私聊打开地址监控菜单。下方可配置二级按钮及「888价格监听」的三级按钮。',
     label: '地址监控',
   },
   tron_transfer: {
@@ -100,8 +100,20 @@ const buttonModules: Record<
     label: 'gram地址监听',
   },
   tron_price_888: {
-    hint: '目前仅在私聊提示输入 888 号码，不会创建监听。',
+    hint: '在私聊查看 +888 地板价和 TON/USD 汇率，按普通号码或无 4 号码设置 TON、美元到价提醒。',
     label: '888价格监听',
+  },
+  price_888_floor: {
+    hint: '在私聊选择普通号码或无 4 号码，查看售价最低的三个 +888 号码。',
+    label: '地板价',
+  },
+  price_888_rate: {
+    hint: '在私聊查看 +888 号码美元估价所用的 TON/USD 汇率。',
+    label: '汇率',
+  },
+  price_888_mine: {
+    hint: '在私聊按 +888 号码类型分别设置、暂停或删除 TON 和美元到价提醒。',
+    label: '我的监控',
   },
   tron_threshold: {
     hint: '在私聊选择监听地址，调整转账金额、能量和带宽的提醒阈值。',
@@ -1039,7 +1051,7 @@ onBeforeUnmount(() => {
           "
           class="mb-4"
           type="warning"
-          message="二级按钮预设加载失败"
+          message="按钮预设加载失败"
         >
           <template #action>
             <Button size="small" @click="loadPresets">重新加载</Button>

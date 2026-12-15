@@ -116,7 +116,7 @@ class CommandRegistryTests(TestCase):
     def test_supported_commands_cover_builtins(self):
         self.assertEqual(command_registry.names(), {
             "/notify", "/notifications",
-            "/start", "/id", "/chatid", "/monitor", "/shop_recharge", "/uprice", "/bark",
+            "/start", "/id", "/chatid", "/monitor", "/shop_recharge", "/uprice", "/bark", "/888",
         })
 
 

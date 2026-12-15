@@ -108,7 +108,7 @@ class ModuleCallbackUpdateTests(TestCase):
                 "请输入要监听的 TRON 地址。"
             ),
             "gram": "gram地址监听\n请输入要监听的地址。",
-            "price_888": "888价格监听\n请输入要监听的 888 号码。",
+            "price_888": "💎 +888 价格监控\n查看在售号码，或按 TON 和美元设置到价提醒。",
             "threshold": "你还没有监听地址。",
             "addresses": "你还没有监听地址。",
         }
