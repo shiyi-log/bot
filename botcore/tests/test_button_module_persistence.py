@@ -32,9 +32,14 @@ class BotButtonModulePersistenceTests(TestCase):
                 self.assertEqual(response.data["module"], module)
                 self.assertEqual(response.data["url"], "")
 
-        listed = self.client.get("/api/bot-buttons/", {"bot": self.bot.pk})
-        self.assertEqual(listed.status_code, 200)
-        self.assertEqual([item["module"] for item in listed.data["results"]], TelegramBotButton.Module.values)
+        url = f"/api/bot-buttons/?bot={self.bot.pk}"
+        modules = []
+        while url:
+            listed = self.client.get(url)
+            self.assertEqual(listed.status_code, 200)
+            modules.extend(item["module"] for item in listed.data["results"])
+            url = listed.data["next"]
+        self.assertEqual(modules, TelegramBotButton.Module.values)
 
     def test_callback_text_is_independent_of_the_label_and_uses_button_version(self):
         created = self.post_button(module="tron_monitor", callback_text="  请选择\n{content}  ")

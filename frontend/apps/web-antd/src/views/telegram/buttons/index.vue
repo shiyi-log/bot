@@ -30,6 +30,7 @@ import { useRoute, useRouter } from 'vue-router';
 
 import { Link2, MessageSquareCode, Plus } from '@vben/icons';
 
+import { useMediaQuery } from '@vueuse/core';
 import {
   Alert,
   Button,
@@ -72,6 +73,7 @@ import SubmenuEditor from './submenu-editor.vue';
 import { submenuError } from './submenu-validation';
 
 const auth = useAuthStore();
+const expandedModuleList = useMediaQuery('(min-width: 640px) and (min-height: 840px)');
 const buttonModules: Record<
   TelegramBotButtonModule,
   { hint?: string; label: string }
@@ -82,8 +84,36 @@ const buttonModules: Record<
     label: '自定义菜单',
   },
   tron_monitor: {
-    hint: '引导用户在 Telegram 私聊查询已监控的地址。',
+    hint: '在私聊打开地址监控菜单。也可在「按钮类型」中单独选择下级功能。',
     label: '地址监控',
+  },
+  tron_transfer: {
+    hint: '在私聊直接提示用户输入 TRON 地址，开启转账监听。',
+    label: '转账监听',
+  },
+  tron_resource: {
+    hint: '在私聊直接提示用户输入 TRON 地址，开启资源监听。',
+    label: '资源监听',
+  },
+  tron_gram: {
+    hint: '目前仅在私聊提示输入 gram 地址，不会创建监听。',
+    label: 'gram地址监听',
+  },
+  tron_price_888: {
+    hint: '目前仅在私聊提示输入 888 号码，不会创建监听。',
+    label: '888价格监听',
+  },
+  tron_threshold: {
+    hint: '在私聊选择监听地址，调整转账金额、能量和带宽的提醒阈值。',
+    label: '监听阈值设置',
+  },
+  tron_addresses: {
+    hint: '在私聊直接管理已监听地址，可修改备注、暂停、恢复或删除监听。',
+    label: '地址管理',
+  },
+  tron_bark: {
+    hint: '在私聊管理本人的 Bark 设备和通知，也可发送 /bark 打开。',
+    label: 'Bark 通知',
   },
   usdt_price: {
     hint: '显示用户买入和卖出 USDT 的人民币场外参考价，也可发送 /uprice 查询。',
@@ -913,8 +943,11 @@ onBeforeUnmount(() => {
           <FormItem label="按钮类型" name="module" :extra="selectedModule.hint">
             <Select
               v-model:value="form.module"
+              :list-height="expandedModuleList ? 380 : 256"
               :options="moduleOptions"
               :virtual="false"
+              option-filter-prop="label"
+              show-search
               @change="changeModule(form.module)"
             />
           </FormItem>

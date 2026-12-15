@@ -458,6 +458,13 @@ class TelegramBotButton(models.Model):
     class Module(models.TextChoices):
         MENU = "menu", "自定义菜单"
         TRON_MONITOR = "tron_monitor", "TRON 地址监控"
+        TRON_TRANSFER = "tron_transfer", "转账监听"
+        TRON_RESOURCE = "tron_resource", "资源监听"
+        TRON_GRAM = "tron_gram", "gram地址监听"
+        TRON_PRICE_888 = "tron_price_888", "888价格监听"
+        TRON_THRESHOLD = "tron_threshold", "监听阈值设置"
+        TRON_ADDRESSES = "tron_addresses", "地址管理"
+        TRON_BARK = "tron_bark", "Bark 通知"
         NOTIFICATIONS = "notifications", "通知管理"
         USDT_PRICE = "usdt_price", "实时 U 价"
         USER_ID = "user_id", "查询用户 ID"
@@ -658,6 +665,8 @@ class TronSubscriptionDraft(models.Model):
     telegram_bot_id = models.PositiveBigIntegerField()
     telegram_user_id = models.PositiveBigIntegerField()
     button = models.ForeignKey(TelegramBotButton, on_delete=models.CASCADE)
+    # 原有草稿全部来自地址监控菜单。保存入口类型，改配按钮后不能沿用上次输入。
+    button_module = models.CharField(max_length=16, default="tron_monitor", db_default="tron_monitor")
     action = models.CharField(max_length=20)
     expires_at = models.DateTimeField()
     subscription = models.ForeignKey(TronSubscription, null=True, blank=True, on_delete=models.CASCADE)

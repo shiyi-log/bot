@@ -8,6 +8,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from botcore.bot.button_modules import MONITOR_MENU_ACTIONS, parse_button_callback
+from botcore.bot.button_presets import MONITOR_SHORTCUTS
 from botcore.bot.log_identity import telegram_log_identity
 from botcore.bot.private_support import parse_support_callback
 from botcore.bot.tron_subscription_menu import KIND_LABELS, METRICS, STATUS_ACTIONS
@@ -39,6 +40,7 @@ MESSAGE_LABELS = {
     "text": "文字消息",
 }
 MODULE_LABELS = {
+    **{module: module.label for module in MONITOR_SHORTCUTS},
     "notifications": "通知管理",
     "menu": "自定义菜单",
     "user_id": "查询用户 ID", "group_id": "查询群组 ID", "channel_id": "查询频道 ID",

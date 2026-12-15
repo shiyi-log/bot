@@ -111,6 +111,11 @@ class ButtonModulesTests(TestCase):
         self.assertIn("已停用克隆", self.replies(confirmation)[0]["text"])
         self.assertFalse(TelegramModuleClone.objects.exists())
 
+    def test_monitor_shortcut_keeps_identity_errors_free_of_button_copy(self):
+        button = self.bot.buttons.create(module="tron_resource", text="资源", callback_text="开始监听")
+        reply = self.replies(f"module:{button.pk}:tron_resource")[0]
+        self.assertEqual(reply["text"], "机器人身份尚未确认，请稍后重试。")
+
     def test_monitor_menu_and_actions_require_the_current_enabled_button_in_private(self):
         button = self.button(TelegramBotButton.Module.TRON_MONITOR)
         other_bot = TelegramBot.objects.create(name="另一个机器人", enabled=True)

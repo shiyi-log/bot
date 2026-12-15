@@ -12,6 +12,8 @@ from django.db.models import F, QuerySet
 from django.utils import timezone
 
 from botcore.bot.bark_menu import BARK_HELP, contains_bark_input
+from botcore.bot.button_layout import keyboard_parent
+from botcore.bot.button_presets import MONITOR_SHORTCUTS
 from botcore.bot.id_query import SELECTION_FIELDS, is_id_share, shared_id_reply
 from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.recharge_input import recharge_input_reply
@@ -257,7 +259,7 @@ def private_message_replies(
     receipt_id: int | None, user: TelegramUser | None,
 ) -> list[Reply] | None:
     """按私聊输入的优先级分派，任务写入与更新回执同事务。"""
-    from botcore.bot.button_modules import keyboard_button_replies
+    from botcore.bot.button_modules import keyboard_button_replies, match_keyboard_button
 
     chat_id = message.private_user_id
     if chat_id is None:
@@ -278,7 +280,7 @@ def private_message_replies(
     if receipt_id is None or user is None or not is_valid_update_id(telegram_bot_id):
         if shared:
             return [shared_id_reply(bot, chat_id, message.message)] if bot.enabled else None
-        return keyboard_button_replies(message, bot, telegram_bot_id)
+        return keyboard_button_replies(message, bot, telegram_bot_id, match_keyboard_button(message, bot))
 
     raw_text = message.message.get("text")
     text = raw_text.strip() if isinstance(raw_text, str) else ""
@@ -320,11 +322,15 @@ def private_message_replies(
         if drafts.filter(expires_at__gt=timezone.now()).exists():
             return _reply(chat_id, "请直接输入充值金额，或发送 /cancel 取消输入。")
         return [shared_id_reply(bot, chat_id, message.message)]
-    if raw_text == TelegramBotButton.BACK_TEXT and bot.users.filter(user=user, keyboard_parent_id__isnull=False).exists():
-        return keyboard_button_replies(message, bot, telegram_bot_id)
+    button = match_keyboard_button(message, bot) if support.content_type == "text" else None
+    if raw_text == TelegramBotButton.BACK_TEXT and keyboard_parent(bot, chat_id):
+        return keyboard_button_replies(message, bot, telegram_bot_id, button)
+    # 当前键盘上的直达键允许切换监听操作，避免将按键文字保存为地址备注。
+    if button and button.module in MONITOR_SHORTCUTS and button.parent_id == keyboard_parent(bot, chat_id):
+        return keyboard_button_replies(message, bot, telegram_bot_id, button)
     replies = subscription_message_replies(message, bot, telegram_bot_id, user)
     if replies is None and support.content_type == "text":
-        replies = keyboard_button_replies(message, bot, telegram_bot_id)
+        replies = keyboard_button_replies(message, bot, telegram_bot_id, button)
     if replies is not None:
         return replies
     recharge = recharge_input_reply(message, bot.pk, telegram_bot_id)
