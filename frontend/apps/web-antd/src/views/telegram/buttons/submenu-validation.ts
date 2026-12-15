@@ -16,17 +16,48 @@ function validButtonText(text: string) {
     .some((char) => /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(char));
 }
 
-export function submenuError(
+interface SubmenuEntry {
+  item: TelegramButtonSubmenu[string];
+  key: string;
+  preset: TelegramButtonSubmenu[string];
+}
+
+// 三级动作与上级共用一份覆盖配置，只有同一父项下的按钮共享行列和启用限制。
+export function submenuGroups(
   presets: TelegramButtonSubmenu,
   value: TelegramButtonSubmenu,
 ) {
-  if (Object.keys(value).some((key) => !Object.hasOwn(presets, key))) {
-    return '二级按钮预设已变更，请恢复预设后重试。';
+  const groups = new Map<string, SubmenuEntry[]>();
+  for (const [key, preset] of Object.entries(presets)) {
+    const separator = key.lastIndexOf('.');
+    const parentKey = separator < 0 ? '' : key.slice(0, separator);
+    const entries = groups.get(parentKey) ?? [];
+    entries.push({ item: value[key] ?? preset, key, preset });
+    groups.set(parentKey, entries);
   }
+  const result = [];
+  for (const [parentKey, entries] of groups) {
+    const level = parentKey ? '三级按钮' : '二级按钮';
+    result.push({
+      entries: entries.toSorted(
+        (a, b) =>
+          a.preset.row - b.preset.row || a.preset.position - b.preset.position,
+      ),
+      error: groupError(entries, level),
+      level,
+      parent: value[parentKey] ?? presets[parentKey],
+      parentKey,
+    });
+  }
+  return result.toSorted(
+    (a, b) => Number(!!a.parentKey) - Number(!!b.parentKey),
+  );
+}
+
+function groupError(entries: SubmenuEntry[], level: string) {
   const slots = new Set<string>();
   let enabled = false;
-  for (const [key, preset] of Object.entries(presets)) {
-    const item = value[key] ?? preset;
+  for (const { item, preset } of entries) {
     if (!validButtonText(item.text)) {
       return `「${preset.text}」的按钮文字应为 1 至 64 个字符的单行文本。`;
     }
@@ -42,9 +73,21 @@ export function submenuError(
     }
     const slot = `${item.row}-${item.position}`;
     if (slots.has(slot))
-      return `二级按钮位置重复，请调整第 ${item.row} 行第 ${item.position} 列。`;
+      return `${level}位置重复，请调整第 ${item.row} 行第 ${item.position} 列。`;
     slots.add(slot);
     enabled ||= item.enabled;
   }
-  return slots.size > 0 && !enabled ? '请至少启用一个二级按钮。' : '';
+  return enabled ? '' : `请至少启用一个${level}。`;
+}
+
+export function submenuError(
+  presets: TelegramButtonSubmenu,
+  value: TelegramButtonSubmenu,
+) {
+  if (Object.keys(value).some((key) => !Object.hasOwn(presets, key))) {
+    return '按钮预设已变更，请刷新列表并重新编辑。';
+  }
+  return (
+    submenuGroups(presets, value).find((group) => group.error)?.error ?? ''
+  );
 }

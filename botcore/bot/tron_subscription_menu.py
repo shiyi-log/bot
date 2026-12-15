@@ -4,20 +4,19 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from unicodedata import category
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from django.db.models import QuerySet
 from django.utils import timezone
 
 from botcore.bot.button_layout import private_module_entries
+from botcore.bot.price_888_menu import price_888_input
+from botcore.bot.subscription_drafts import SubscriptionOwner, begin_subscription_input
 from botcore.bot.transport import is_valid_update_id
 from botcore.models import (
     BotSettings,
-    SupportReplyDraft,
     TelegramBotButton,
     TelegramUser,
     TronAddress,
@@ -34,7 +33,6 @@ if TYPE_CHECKING:
 MAX_SUBSCRIPTIONS = 10
 MAX_THRESHOLD = 2**63 - 1
 MAX_REMARK_LENGTH = 80
-DRAFT_DURATION = timedelta(minutes=10)
 LISTEN_FIELDS = {"transfer": "transfer_started_at", "resource": "resource_started_at"}
 KIND_LABELS = {"transfer": "转账监听", "resource": "资源监听"}
 RESOURCE_SCOPE = "提醒范围包括能量和带宽变化、账户权限变动、TRC20 合约授权及取消授权、TRC10 代币转入和转出。"
@@ -79,34 +77,6 @@ class SubscriptionCallback:
     nonce: UUID | None = None
 
 
-@dataclass(frozen=True)
-class SubscriptionOwner:
-    """以配置机器人、Telegram 机器人身份和用户限定私聊操作。"""
-
-    bot_id: int
-    telegram_bot_id: int
-    user: TelegramUser
-
-    @property
-    def chat_id(self) -> int:
-        return self.user.telegram_id
-
-    def subscriptions(self) -> QuerySet[TronSubscription]:
-        return TronSubscription.objects.filter(
-            bot_id=self.bot_id, telegram_bot_id=self.telegram_bot_id, user=self.user,
-        )
-
-    def drafts(self) -> QuerySet[TronSubscriptionDraft]:
-        return TronSubscriptionDraft.objects.filter(
-            bot_id=self.bot_id, telegram_bot_id=self.telegram_bot_id, telegram_user_id=self.chat_id,
-        )
-
-    def clear_support_draft(self) -> None:
-        SupportReplyDraft.objects.filter(
-            bot_id=self.bot_id, telegram_bot_id=self.telegram_bot_id, admin_chat_id=self.chat_id,
-        ).delete()
-
-
 def parse_subscription_callback(data: str) -> SubscriptionCallback | None:
     """识别 64 字节以内的操作回调和一次性确认标识。"""
     match = SUBSCRIPTION_CALLBACK_PATTERN.fullmatch(data)
@@ -139,36 +109,13 @@ def _button(button: TelegramBotButton, text: str, action: str, argument: int | s
     return {"text": text, "callback_data": f"{prefix}:{button.pk}:{action}:{argument}"}
 
 
-def _draft(
-    owner: SubscriptionOwner,
-    button: TelegramBotButton,
-    action: str,
-    subscription: TronSubscription | None = None,
-    metric: str = "",
-) -> TronSubscriptionDraft:
-    owner.clear_support_draft()
-    draft, _ = TronSubscriptionDraft.objects.update_or_create(
-        bot_id=owner.bot_id, telegram_bot_id=owner.telegram_bot_id, telegram_user_id=owner.chat_id,
-        defaults={
-            "button": button,
-            "button_module": button.module,
-            "action": action,
-            "subscription": subscription,
-            "metric": metric,
-            "nonce": uuid4(),
-            "expires_at": timezone.now() + DRAFT_DURATION,
-        },
-    )
-    return draft
-
-
 def _list_addresses(owner: SubscriptionOwner, button: TelegramBotButton, action: str) -> list[Reply]:
     subscriptions = list(owner.subscriptions().select_related("address").order_by("pk")[:MAX_SUBSCRIPTIONS])
     if not subscriptions:
         owner.drafts().delete()
         return _reply(owner.chat_id, "你还没有监听地址。")
 
-    _draft(owner, button, action)
+    begin_subscription_input(owner, button, action)
     next_action = "manage" if action == "addresses" else "metrics"
     rows = []
     for entry in subscriptions:
@@ -243,7 +190,7 @@ def _change_status(
 
 
 def _delete_prompt(owner: SubscriptionOwner, button: TelegramBotButton, entry: TronSubscription) -> list[Reply]:
-    draft = _draft(owner, button, "delete", entry)
+    draft = begin_subscription_input(owner, button, "delete", entry)
     text = f"确认删除地址 {entry.address.address} 的监听？转账和资源监听都会停止。"
     rows = [[
         _button(button, "确认删除", "confirm", draft.nonce.hex),
@@ -282,7 +229,7 @@ def _submenu_replies(
     if entry is None:
         return _reply(owner.chat_id, UNKNOWN_ADDRESS)
     if action in METRICS:
-        _draft(owner, button, "set_threshold", entry, action)
+        begin_subscription_input(owner, button, "set_threshold", entry, action)
         label = METRICS[action][0]
         limits = "请输入非负整数，0 表示任意非零变化。" if action in {"energy", "bandwidth"} else (
             "请输入正数，最多 6 位小数。"
@@ -291,7 +238,7 @@ def _submenu_replies(
     if action == "delete":
         return _delete_prompt(owner, button, entry)
     if action == "remark":
-        _draft(owner, button, "set_remark", entry)
+        begin_subscription_input(owner, button, "set_remark", entry)
         return _reply(owner.chat_id, f"请输入备注，最多 {MAX_REMARK_LENGTH} 个字符。发送 - 清空，发送 /cancel 取消。")
 
     owner.drafts().delete()
@@ -338,7 +285,7 @@ def subscription_callback_replies(
     if action in {"addresses", "threshold"}:
         return _list_addresses(owner, button, action)
     if action in LISTEN_FIELDS:
-        _draft(owner, button, action)
+        begin_subscription_input(owner, button, action)
     return None
 
 
@@ -446,6 +393,9 @@ def subscription_message_replies(
     draft = owner.drafts().first()
     if draft is None:
         return None
+    if draft.action == "price_888":
+        return [price_888_input(owner, draft, value)]
+
     button = next(private_module_entries(
         bot.pk, pk=draft.button_id, module=draft.button_module,
     ), None)

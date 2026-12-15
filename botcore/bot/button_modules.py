@@ -17,11 +17,19 @@ from botcore.bot.bark_menu import BarkCallback, bark_reply, parse_bark_callback
 from botcore.bot.button_copy import with_callback_text
 from botcore.bot.button_layout import keyboard_parent, menu_path, private_module_entries
 from botcore.bot.button_navigation import attach_children, go_back
-from botcore.bot.button_presets import MONITOR_SHORTCUTS, render_submenu, submenu_action_enabled
+from botcore.bot.button_presets import MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS, render_submenu, submenu_action_enabled
 from botcore.bot.commerce_menu import ShopCallback, parse_shop_callback, shop_menu_reply
 from botcore.bot.commerce_navigation import MISSING_IDENTITY
 from botcore.bot.id_query import ID_MODULES, id_button_reply
 from botcore.bot.order_menu import OrderCallback, order_key, order_menu_reply, parse_order_callback
+from botcore.bot.price_888_menu import (
+    KEYWORDS as PRICE_888_KEYWORDS,
+    Price888Action,
+    disabled_price_888_entry,
+    parse_price_888_callback,
+    price_888_home,
+    price_888_reply,
+)
 from botcore.bot.profile import profile_text
 from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
@@ -53,7 +61,7 @@ MONITOR_MENU_ACTIONS = {
     "transfer": ("转账监听", TRON_ADDRESS_PROMPT),
     "resource": ("资源监听", f"{RESOURCE_SCOPE}\n{TRON_ADDRESS_PROMPT}"),
     "gram": ("gram地址监听", "请输入要监听的地址。"),
-    "price_888": ("888价格监听", "请输入要监听的 888 号码。"),
+    "price_888": ("888价格监听", ""),
     "threshold": ("监听阈值设置", "请输入要设置的监听阈值。"),
     "addresses": ("地址管理", "请输入要管理的地址。"),
     "bark": ("Bark 通知", "发送 /bark 管理自己的设备。"),
@@ -75,6 +83,7 @@ class ButtonCallback:
     shop_action: ShopCallback | None = None
     account_action: WalletCallback | OrderCallback | None = None
     price_action: PriceQuery | None = None
+    price_888_action: Price888Action | None = None
     menu_parent_id: int | None = None
     back: bool = False
     bark_action: BarkCallback | None = None
@@ -129,6 +138,12 @@ def parse_button_callback(update: dict[str, Any]) -> ButtonCallback | None:
             return ButtonCallback(
                 callback_id, sender, chat, 0, TelegramBotButton.Module.TRON_MONITOR,
                 None, "bark", bark_action=bark,
+            )
+        price_888 = parse_price_888_callback(data)
+        if price_888 and chat["type"] == "private" and chat_id == sender["id"]:
+            return ButtonCallback(
+                callback_id, sender, chat, price_888.button_id, price_888.module, None, None,
+                price_888_action=price_888,
             )
         price = parse_price_callback(data, message)
         if price is not None:
@@ -208,6 +223,8 @@ def _monitor_menu_replies(
     )
     if action == "bark":
         replies = [bark_reply(button.bot, telegram_bot_id, user_id)]
+    elif action == "price_888":
+        replies = [price_888_home(user_id, button)]
     elif replies is None and action is not None:
         label, prompt = MONITOR_MENU_ACTIONS[action]
         replies = _reply(user_id, f"{label}\n{prompt}")
@@ -256,6 +273,11 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
         if not source or (callback.chat["type"] == "private" and not private):
             return _reply(callback.chat_id, "这个按钮已失效。发送 /start 获取当前菜单。")
         return go_back(source, callback.button_id, callback.sender, callback.chat, telegram_bot_id)
+    if callback.price_888_action and not callback.button_id:
+        source = TelegramBot.objects.filter(pk=bot.pk, enabled=True).first()
+        if not source or not private:
+            return []
+        return [price_888_reply(source, telegram_bot_id, callback.chat_id, callback.price_888_action.action)]
     if callback.price_action and not callback.button_id:
         # 命令与关键词触发的报价没有来源按钮。
         if not TelegramBot.objects.filter(pk=bot.pk, enabled=True).exists():
@@ -267,7 +289,7 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
     # 显示开关只影响菜单入口，已经开始的模块交互仍可继续。
     menu_entry = not (
         callback.confirmation or callback.monitor_action or callback.subscription_action
-        or callback.shop_action or callback.account_action or callback.price_action
+        or callback.shop_action or callback.account_action or callback.price_action or callback.price_888_action
     )
     if button is None or (
         menu_entry and (
@@ -281,6 +303,16 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
     if callback.price_action:
         # 刷新旧报价仅编辑原消息，不退出用户后来打开的充值输入。
         return [price_reply(callback.chat_id, callback.price_action, button.callback_text)]
+    if callback.price_888_action:
+        if not private:
+            return []
+        action = callback.price_888_action.action
+        if reason := disabled_price_888_entry(button, action):
+            return _reply(callback.chat_id, reason)
+        if action == "back":
+            replies = _module_action_replies(button, callback.sender, callback.chat, telegram_bot_id)
+            return attach_children(button, replies, private_chat=True)
+        return [price_888_reply(button.bot, telegram_bot_id, callback.chat_id, action, button)]
     action = _submenu_action(callback)
     if action and not submenu_action_enabled(button, action):
         return _reply(callback.chat_id, "这个二级按钮已停用，请重新打开菜单。")
@@ -322,6 +354,8 @@ def keyboard_button_replies(
             source = TelegramBot.objects.filter(pk=bot.pk, enabled=True).first()
             return go_back(source, current, message.sender, message.chat, telegram_bot_id) if source else None
     if button is None:
+        if bot.enabled and (action := PRICE_888_KEYWORDS.get(message.text)):
+            return [price_888_reply(bot, telegram_bot_id, user_id, action)]
         keyword = price_keyword(user_id, message.text) if bot.enabled else None
         if keyword:
             return [keyword]
@@ -371,6 +405,16 @@ def _module_action_replies(
         return [with_callback_text(button, switches_reply(source, telegram_bot_id, chat_id))]
     if button.module == TelegramBotButton.Module.TRON_MONITOR or button.module in MONITOR_SHORTCUTS:
         return _monitor_menu_replies(button, telegram_bot_id, chat_id, callback)
+    if price_entry := PRICE_888_SHORTCUTS.get(button.module):
+        # 和打开 888 菜单一样退出之前的监听输入，避免下条数字进入旧操作。
+        subscription_callback_replies(button, telegram_bot_id, chat_id, "price_888", None)
+        reply = price_888_reply(source, telegram_bot_id, chat_id, price_entry, button)
+        if price_entry == "rate":
+            # 回执先保存文案模板，实际汇率及其实体在事务外合并。
+            reply["text"] = button.callback_text
+        elif reply["text"] != MISSING_IDENTITY:
+            reply = with_callback_text(button, reply)
+        return [reply]
     if account_action and account_action.action == "back":
         account_action = None
     if account_action or button.module in {

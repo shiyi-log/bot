@@ -186,7 +186,7 @@ else
 fi
 
 if ((WITH_BOT)); then
-  runtime_log INFO launcher.support_starting '正在启动 Telegram 私聊任务，将处理客服消息、实时查链和充值到账通知。'
+  runtime_log INFO launcher.support_starting '正在启动 Telegram 私聊任务，将处理客服消息、实时查链、充值到账通知和 +888 到价提醒。'
   ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py process_private_messages --verbosity "${verbosity}" &
   pids+=("$!")
   services+=(Telegram私聊)

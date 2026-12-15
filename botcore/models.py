@@ -465,6 +465,9 @@ class TelegramBotButton(models.Model):
         TRON_THRESHOLD = "tron_threshold", "监听阈值设置"
         TRON_ADDRESSES = "tron_addresses", "地址管理"
         TRON_BARK = "tron_bark", "Bark 通知"
+        PRICE_888_FLOOR = "price_888_floor", "地板价"
+        PRICE_888_RATE = "price_888_rate", "汇率"
+        PRICE_888_MINE = "price_888_mine", "我的监控"
         NOTIFICATIONS = "notifications", "通知管理"
         USDT_PRICE = "usdt_price", "实时 U 价"
         USER_ID = "user_id", "查询用户 ID"
@@ -487,7 +490,7 @@ class TelegramBotButton(models.Model):
     )
     text = ExactCharField(max_length=64)
     callback_text = models.TextField("回调文案", max_length=4096, blank=True, default="", db_default="")
-    submenu = models.JSONField("二级按钮", blank=True, default=dict, db_default={})
+    submenu = models.JSONField("预设按钮", blank=True, default=dict, db_default={})
     url = models.URLField(max_length=500, blank=True)
     module = models.CharField(max_length=16, choices=Module.choices, blank=True, default="")
     placement = models.CharField(max_length=8, choices=Placement.choices, default=Placement.INLINE)
@@ -567,7 +570,7 @@ class TelegramBotButton(models.Model):
         return text
 
     def clean(self) -> None:
-        """校验按钮目标、回调文案、二级按钮及底部键盘文字。"""
+        """校验按钮目标、回调文案、预设按钮及底部键盘文字。"""
         from botcore.bot.button_presets import clean_submenu
 
         if bool(self.url) == bool(self.module):
@@ -660,11 +663,45 @@ class TronSubscription(models.Model):
         ]
 
 
+class Price888Watch(models.Model):
+    """同一用户的两种号码和两个计价单位分别监控，互不覆盖。"""
+
+    class Currency(models.TextChoices):
+        TON = "TON", "TON"
+        USD = "USD", "美元"
+
+    bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="price_888_watches")
+    telegram_bot_id = models.PositiveBigIntegerField()
+    user = models.ForeignKey(TelegramUser, on_delete=models.CASCADE, related_name="price_888_watches")
+    no_four = models.BooleanField(default=False)
+    currency = models.CharField(max_length=3, choices=Currency.choices)
+    threshold = models.DecimalField(max_digits=14, decimal_places=2)
+    enabled = models.BooleanField(default=True)
+    triggered = models.BooleanField(default=False)
+    # 配置版本只随用户操作更新，采样和发送租约不会让用户刚打开的按钮失效。
+    revision = models.UUIDField(default=uuid4, unique=True, editable=False)
+    next_check_at = models.DateTimeField(default=timezone.now)
+    lease_id = models.UUIDField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["enabled", "next_check_at"], name="price888_due_idx")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bot", "telegram_bot_id", "user", "no_four", "currency"], name="unique_price888_watch",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(telegram_bot_id__gt=0, threshold__gt=0, currency__in=["TON", "USD"]),
+                name="valid_price888_watch",
+            ),
+        ]
+
+
 class TronSubscriptionDraft(models.Model):
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="tron_subscription_drafts")
     telegram_bot_id = models.PositiveBigIntegerField()
     telegram_user_id = models.PositiveBigIntegerField()
-    button = models.ForeignKey(TelegramBotButton, on_delete=models.CASCADE)
+    # 仅通过私聊命令或关键词打开的 +888 阈值输入没有来源按钮。
+    button = models.ForeignKey(TelegramBotButton, on_delete=models.CASCADE, null=True)
     # 原有草稿全部来自地址监控菜单。保存入口类型，改配按钮后不能沿用上次输入。
     button_module = models.CharField(max_length=16, default="tron_monitor", db_default="tron_monitor")
     action = models.CharField(max_length=20)
@@ -677,6 +714,10 @@ class TronSubscriptionDraft(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["bot", "telegram_bot_id", "telegram_user_id"], name="unique_tron_subscription_draft_owner",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(button__isnull=False) | models.Q(action="price_888", button_module=""),
+                name="subscription_draft_source",
             ),
         ]
 

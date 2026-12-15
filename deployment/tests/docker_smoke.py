@@ -29,11 +29,11 @@ from build_fuwu_release import (
 )
 
 BASELINE = "1.3.0"
-INCOMPATIBLE = ("1.6.0", "1.5.1", "1.5.0", "1.4.0", "1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1")
-CANDIDATE = "1.7.0"
-COMPATIBLE = "1.7.1"
-CORRUPT = "1.7.2"
-BROKEN = "1.7.3"
+INCOMPATIBLE = ("1.7.0", "1.6.0", "1.5.1", "1.5.0", "1.4.0", "1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1")
+CANDIDATE = "1.8.0"
+COMPATIBLE = "1.8.1"
+CORRUPT = "1.8.2"
+BROKEN = "1.8.3"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -257,6 +257,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         "DJANGO_SUPERUSER_PASSWORD": secrets.token_urlsafe(24),
         "ENABLE_TELEGRAM_NETWORK": "0",
         "ENABLE_USDT_PRICE_NETWORK": "0",
+        "ENABLE_PRICE_888_NETWORK": "0",
         "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0",
         "ENABLE_BARK_NETWORK": "0",
         "ENABLE_PRIVATE_NOTICE_NETWORK": "0",
@@ -448,6 +449,17 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                     text="资源监听", callback_text="请选择地址",
                 )
                 shortcut.full_clean()
+                monitor = old.bot.buttons.create(
+                    row=2, module="tron_monitor", text="地址监控",
+                    submenu={"price_888.rate": {"text": "美元汇率", "row": 1, "position": 2, "enabled": False}},
+                )
+                monitor.full_clean()
+                mine = old.bot.buttons.create(parent=monitor, module="price_888_mine", text="我的监控")
+                mine.full_clean()
+                old.bot.price_888_watches.create(
+                    telegram_bot_id=old.bot.telegram_id, user=old.user, no_four=True,
+                    currency="USD", threshold="3123.45", triggered=True,
+                )
                 assert old.bot.buttons.get(placement="inline", module="usdt_price").text == "实时 U 价"
                 old.keyboard_digest = "a" * 64
                 old.save(update_fields=["keyboard_digest"])
@@ -466,6 +478,8 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
             publish_index(fixture, [broken, *releases])
             run([*browser, CANDIDATE, BROKEN, "migration"], timeout=240)
             run([*shell, textwrap.dedent(f"""\
+                from decimal import Decimal
+
                 from botcore.commerce.models import ShopLedgerEntry
                 from botcore.commerce.recharges import ShopRechargeRequest
                 from botcore.models import TelegramBotUser
@@ -491,9 +505,16 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 assert button.submenu == {{"home": {{"text": "钱包", "row": 1, "position": 1, "enabled": True}}}}
                 shortcut = old.bot.buttons.get(parent=button, placement="keyboard", module="tron_resource")
                 assert shortcut.enabled and shortcut.text == "资源监听" and shortcut.callback_text == "请选择地址"
+                monitor = old.bot.buttons.get(module="tron_monitor")
+                assert monitor.submenu == {{"price_888.rate": {{"text": "美元汇率", "row": 1, "position": 2, "enabled": False}}}}
+                assert old.bot.buttons.get(parent=monitor, module="price_888_mine").text == "我的监控"
+                watch = old.bot.price_888_watches.get(
+                    telegram_bot_id=old.bot.telegram_id, user=old.user, no_four=True, currency="USD",
+                )
+                assert watch.enabled and watch.triggered and watch.threshold == Decimal("3123.45")
                 price = old.bot.buttons.get(placement="inline", module="usdt_price")
                 assert price.text == "实时 U 价" and price.enabled
-                print("回退和故障恢复后，资源监听子按钮、U 价按钮、私聊标记、键盘配置和分机器人目录保留，旧申请和自动订单各入账一次，待发通知保留。")
+                print("回退和故障恢复后，+888 按钮、三级预设与订阅、资源监听子按钮、U 价按钮、私聊标记、键盘配置和分机器人目录保留，旧申请和自动订单各入账一次，待发通知保留。")
             """)])
         except (OSError, RuntimeError, subprocess.SubprocessError):
             run([*compose, "logs", "--tail", "100", "bot"], check=False)

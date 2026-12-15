@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from botcore.bot.bark_menu import BARK_HELP, contains_bark_input
 from botcore.bot.button_layout import keyboard_parent
-from botcore.bot.button_presets import MONITOR_SHORTCUTS
+from botcore.bot.button_presets import MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS
 from botcore.bot.id_query import SELECTION_FIELDS, is_id_share, shared_id_reply
 from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.recharge_input import recharge_input_reply
@@ -326,7 +326,10 @@ def private_message_replies(
     if raw_text == TelegramBotButton.BACK_TEXT and keyboard_parent(bot, chat_id):
         return keyboard_button_replies(message, bot, telegram_bot_id, button)
     # 当前键盘上的直达键允许切换监听操作，避免将按键文字保存为地址备注。
-    if button and button.module in MONITOR_SHORTCUTS and button.parent_id == keyboard_parent(bot, chat_id):
+    if (
+        button and (button.module in MONITOR_SHORTCUTS or button.module in PRICE_888_SHORTCUTS)
+        and button.parent_id == keyboard_parent(bot, chat_id)
+    ):
         return keyboard_button_replies(message, bot, telegram_bot_id, button)
     replies = subscription_message_replies(message, bot, telegram_bot_id, user)
     if replies is None and support.content_type == "text":

@@ -11,12 +11,88 @@ import { submenuError } from './submenu-validation';
 const transfer = { enabled: true, position: 1, row: 1, text: '转账监听' };
 const resource = { enabled: true, position: 2, row: 1, text: '资源监听' };
 const monitor = { transfer, resource };
+const floor = { ...transfer, text: '📊 地板价' };
+const rate = { ...resource, text: '💱 汇率' };
+const mine = { ...transfer, row: 2, text: '📋 我的监控' };
+const priceMenu = { ...resource, text: '888价格监听' };
+const withPrices = {
+  'price_888.floor': floor,
+  'price_888.mine': mine,
+  'price_888.rate': rate,
+  price_888: priceMenu,
+  transfer,
+};
 
 let unmount: (() => void) | undefined;
 
 afterEach(() => {
   unmount?.();
   document.body.replaceChildren();
+});
+
+describe('三级按钮预设', () => {
+  it('只检查同组位置，每组至少启用一项，拒绝无效路径', () => {
+    expect(submenuError(withPrices, {})).toBe('');
+    expect(
+      submenuError(withPrices, {
+        'price_888.floor': { ...floor, enabled: false, position: 2 },
+      }),
+    ).toContain('三级按钮位置重复');
+    expect(
+      submenuError(withPrices, {
+        'price_888.floor': { ...floor, enabled: false },
+        'price_888.mine': { ...mine, enabled: false },
+        'price_888.rate': { ...rate, enabled: false },
+      }),
+    ).toContain('至少启用一个三级按钮');
+    expect(
+      submenuError(withPrices, {
+        price_888: { ...priceMenu, enabled: false },
+        transfer: { ...transfer, enabled: false },
+      }),
+    ).toContain('至少启用一个二级按钮');
+    for (const key of ['rate', 'price_888.unknown', 'price_888.floor.rate']) {
+      expect(submenuError(withPrices, { [key]: rate })).toContain('预设已变更');
+    }
+  });
+
+  it('预览按实际行列排序，停用或恢复上级时保留三级改动', async () => {
+    const { host, presets, value } = mountEditor();
+    presets.value = withPrices;
+    await nextTick();
+    const [parent, nested] = host.querySelectorAll('details');
+    if (!parent || !nested) throw new Error('找不到多级预设');
+    nested.querySelector('summary')?.click();
+    await edit('888价格监听的按钮文字', '号码行情');
+    expect(nested.querySelector('summary')?.textContent).toContain('号码行情');
+    await edit('💱 汇率的行号', '3');
+    await edit('📋 我的监控的按钮文字', '提醒');
+    const rows = () =>
+      [...nested.querySelectorAll('.submenu-preview-row')].map((node) =>
+        [...node.children].map((item) => item.textContent),
+      );
+    expect(rows()).toEqual([[floor.text], ['提醒'], [rate.text]]);
+    control('启用📊 地板价').click();
+    await nextTick();
+    control('启用📋 我的监控').click();
+    await nextTick();
+    expect(rows()).toEqual([[rate.text]]);
+    expect(control('启用💱 汇率').disabled).toBe(true);
+    expect(control('启用888价格监听').disabled).toBe(false);
+    control('启用888价格监听').click();
+    await nextTick();
+    expect(nested.textContent).toContain('上级已停用');
+    expect(control('启用转账监听').disabled).toBe(true);
+    parent.querySelector<HTMLButtonElement>('.submenu-toolbar button')?.click();
+    await nextTick();
+    expect(nested.textContent).not.toContain('上级已停用');
+    expect(rows()).toEqual([[rate.text]]);
+    expect(value.value).toEqual({
+      'price_888.floor': { ...floor, enabled: false },
+      'price_888.mine': { ...mine, enabled: false, text: '提醒' },
+      'price_888.rate': { ...rate, row: 3 },
+    });
+  });
 });
 
 function mountEditor(initial: TelegramButtonSubmenu = {}, disabled = false) {

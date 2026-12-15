@@ -8,7 +8,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol
 
 from botcore.bot.button_modules import MONITOR_MENU_ACTIONS, parse_button_callback
-from botcore.bot.button_presets import MONITOR_SHORTCUTS
+from botcore.bot.button_presets import MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS
 from botcore.bot.log_identity import telegram_log_identity
 from botcore.bot.private_support import parse_support_callback
 from botcore.bot.tron_subscription_menu import KIND_LABELS, METRICS, STATUS_ACTIONS
@@ -26,7 +26,7 @@ CHAT_LABELS = {"private": "私聊", "group": "群组", "supergroup": "超级群�
 COMMAND_LABELS = {
     "/notify": "私聊通知", "/notifications": "通知管理",
     "/bark": "Bark 通知",
-    "/uprice": "查询实时 U 价",
+    "/888": "888 价格监控", "/uprice": "查询实时 U 价",
     "/start": "开始会话", "/id": "查询用户 ID", "/chatid": "查询会话 ID", "/monitor": "查询监听快照",
     "/shop_recharge": "商城充值", "/cancel": "取消操作",
 }
@@ -41,6 +41,7 @@ MESSAGE_LABELS = {
 }
 MODULE_LABELS = {
     **{module: module.label for module in MONITOR_SHORTCUTS},
+    **{module: module.label for module in PRICE_888_SHORTCUTS},
     "notifications": "通知管理",
     "menu": "自定义菜单",
     "user_id": "查询用户 ID", "group_id": "查询群组 ID", "channel_id": "查询频道 ID",
@@ -65,7 +66,9 @@ def _describe_callback(update: dict[str, Any]) -> str:
     if callback is None:
         return "点击按钮"
     label = "返回上级" if callback.back else MODULE_LABELS[callback.module]
-    if callback.monitor_action is not None:
+    if callback.price_888_action:
+        label = "888价格监听"
+    elif callback.monitor_action is not None:
         label = MONITOR_MENU_ACTIONS[callback.monitor_action][0]
     elif callback.subscription_action is not None:
         action = callback.subscription_action.action

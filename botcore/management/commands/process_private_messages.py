@@ -12,6 +12,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connection, connections
 
 from botcore import local_process_lock
+from botcore.bot.price_888_delivery import deliver_price_888_batch
 from botcore.bot.private_support_delivery import (
     PrivateSupportDelivery,
     cleanup_expired_reply_links,
@@ -29,17 +30,19 @@ from botcore.runtime_logging import (
 LOG_COMPONENT = "botcore.telegram"
 POLL_INTERVAL = 2
 CLEANUP_INTERVAL = 60
-LANES = ("relay", "lookup", "recharge")
+LANES = ("relay", "lookup", "recharge", "price_888")
 
 
 def _delivery(lane: str) -> Callable[..., dict[str, int]]:
+    if lane == "price_888":
+        return deliver_price_888_batch
     if lane == "recharge":
         return deliver_recharge_batch
     return partial(PrivateSupportDelivery().deliver_batch, lookup_lane=lane == "lookup")
 
 
 class Command(BaseCommand):
-    help = "处理 Telegram 私聊客服、TRON 查询及商城充值到账通知（默认禁用网络）。"
+    help = "处理 Telegram 私聊客服、TRON 查询、商城充值到账与 +888 地板价提醒（默认禁用网络）。"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
