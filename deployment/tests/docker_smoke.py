@@ -29,11 +29,11 @@ from build_fuwu_release import (
 )
 
 BASELINE = "1.3.0"
-INCOMPATIBLE = ("1.4.0", "1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1")
-CANDIDATE = "1.5.1"
-COMPATIBLE = "1.5.2"
-CORRUPT = "1.5.3"
-BROKEN = "1.5.4"
+INCOMPATIBLE = ("1.5.1", "1.5.0", "1.4.0", "1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1")
+CANDIDATE = "1.6.0"
+COMPATIBLE = "1.6.1"
+CORRUPT = "1.6.2"
+BROKEN = "1.6.3"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -259,6 +259,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         "ENABLE_USDT_PRICE_NETWORK": "0",
         "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0",
         "ENABLE_BARK_NETWORK": "0",
+        "ENABLE_PRIVATE_NOTICE_NETWORK": "0",
         "ENABLE_TRON_NETWORK": "0",
         "DATABASE_URL": "",
         "REDIS_URL": "",
