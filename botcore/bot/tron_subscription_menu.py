@@ -51,7 +51,16 @@ STATUS_ACTIONS = {
     "resume_r": ("resource", True),
 }
 SUBSCRIPTION_ACTIONS = {"manage", "metrics", "remark", "incoming", "both", "delete", *METRICS, *STATUS_ACTIONS}
-SUBSCRIPTION_CALLBACK_PATTERN = re.compile(r"mon:([1-9][0-9]{0,18}):([a-z_]{1,9}):([0-9a-f]{1,32})")
+# 沿用旧菜单的 mon。三个字节标记来源，最长的删除确认回调仍在 64 字节以内。
+SUBSCRIPTION_PREFIXES = {
+    TelegramBotButton.Module.TRON_MONITOR: "mon",
+    TelegramBotButton.Module.TRON_TRANSFER: "mtx",
+    TelegramBotButton.Module.TRON_RESOURCE: "mrs",
+    TelegramBotButton.Module.TRON_ADDRESSES: "mad",
+    TelegramBotButton.Module.TRON_THRESHOLD: "mth",
+}
+SUBSCRIPTION_MODULES = {prefix: module for module, prefix in SUBSCRIPTION_PREFIXES.items()}
+SUBSCRIPTION_CALLBACK_PATTERN = re.compile(r"([a-z]{3}):([1-9][0-9]{0,18}):([a-z_]{1,9}):([0-9a-f]{1,32})")
 SUBSCRIPTION_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 AMOUNT_PATTERN = re.compile(r"(?:[0-9]{1,19}(?:\.[0-9]{0,6})?|\.[0-9]{1,6})")
 RESOURCE_PATTERN = re.compile(r"[0-9]{1,19}")
@@ -65,6 +74,7 @@ class SubscriptionCallback:
 
     button_id: int
     action: str
+    module: str
     subscription_id: int | None = None
     nonce: UUID | None = None
 
@@ -102,16 +112,21 @@ def parse_subscription_callback(data: str) -> SubscriptionCallback | None:
     match = SUBSCRIPTION_CALLBACK_PATTERN.fullmatch(data)
     if match is None:
         return None
-    source, action, argument = match.groups()
+    prefix, source, action, argument = match.groups()
+    module = SUBSCRIPTION_MODULES.get(prefix)
+    if module is None:
+        return None
+    if module == TelegramBotButton.Module.TRON_THRESHOLD and action != "metrics" and action not in METRICS:
+        return None
     button_id = int(source)
     if not is_valid_update_id(button_id):
         return None
     if action in {"confirm", "cancel"} and len(argument) == 32:
-        return SubscriptionCallback(button_id, action, nonce=UUID(hex=argument))
+        return SubscriptionCallback(button_id, action, module, nonce=UUID(hex=argument))
     if action in SUBSCRIPTION_ACTIONS and SUBSCRIPTION_ID_PATTERN.fullmatch(argument):
         subscription_id = int(argument)
         if is_valid_update_id(subscription_id):
-            return SubscriptionCallback(button_id, action, subscription_id=subscription_id)
+            return SubscriptionCallback(button_id, action, module, subscription_id=subscription_id)
     return None
 
 
@@ -120,7 +135,8 @@ def _reply(chat_id: int, text: str, rows: list[list[dict[str, str]]] | None = No
 
 
 def _button(button: TelegramBotButton, text: str, action: str, argument: int | str) -> dict[str, str]:
-    return {"text": text, "callback_data": f"mon:{button.pk}:{action}:{argument}"}
+    prefix = SUBSCRIPTION_PREFIXES[button.module]
+    return {"text": text, "callback_data": f"{prefix}:{button.pk}:{action}:{argument}"}
 
 
 def _draft(
@@ -135,6 +151,7 @@ def _draft(
         bot_id=owner.bot_id, telegram_bot_id=owner.telegram_bot_id, telegram_user_id=owner.chat_id,
         defaults={
             "button": button,
+            "button_module": button.module,
             "action": action,
             "subscription": subscription,
             "metric": metric,
@@ -240,7 +257,7 @@ def _confirm_delete(
 ) -> list[Reply]:
     # 用户锁保证确认只被消费一次。关联地址锁必须早于草稿写入，以便后台级联删除。
     draft = owner.drafts().filter(
-        button=button, action="delete", nonce=callback.nonce, expires_at__gt=timezone.now(),
+        button=button, button_module=button.module, action="delete", nonce=callback.nonce, expires_at__gt=timezone.now(),
     ).first()
     if draft is None:
         return _reply(owner.chat_id, EXPIRED)
@@ -430,7 +447,7 @@ def subscription_message_replies(
     if draft is None:
         return None
     button = next(private_module_entries(
-        bot.pk, pk=draft.button_id, module=TelegramBotButton.Module.TRON_MONITOR,
+        bot.pk, pk=draft.button_id, module=draft.button_module,
     ), None)
     if draft.expires_at <= timezone.now() or button is None:
         draft.delete()

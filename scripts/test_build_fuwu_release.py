@@ -15,6 +15,12 @@ from scripts import build_fuwu_release as builder
 
 VERSION = "0.7.1"
 ASSET = f"bot-python-{VERSION}.tar.gz"
+MONITOR_BUTTON_FILES = (
+    "botcore/migrations/0041_monitor_button_shortcuts.py",
+    "botcore/bot/button_modules.py",
+    "botcore/bot/button_presets.py",
+    "botcore/bot/tron_subscription_menu.py",
+)
 NOTIFICATION_FILES = (
     "botcore/private_notices/__init__.py",
     "botcore/private_notices/migrations/0001_initial.py",
@@ -46,7 +52,7 @@ class BuildFuwuReleaseTests(unittest.TestCase):
             "manage.py", "LICENSE", "README.md", "uv.lock", "frontend/LICENSE", "botcore/__init__.py",
             "botcore/migrations/__init__.py", "botcore/migrations/0001_initial.py", "config/__init__.py",
             "config/settings.py", "botcore/tests/test_example.py", "scripts/start-dev.sh", "run.py", ".env.example",
-            RECHARGE_REVIEW_API, *NOTIFICATION_FILES,
+            RECHARGE_REVIEW_API, *NOTIFICATION_FILES, *MONITOR_BUTTON_FILES,
         ):
             self.write_source(name, f"committed {name}\n")
         self.write_source("pyproject.toml", f'[project]\nname = "bot"\nversion = "{VERSION}"\n')
@@ -110,7 +116,7 @@ class BuildFuwuReleaseTests(unittest.TestCase):
                     "manage.py", "LICENSE", "README.md", "pyproject.toml", "uv.lock", "botcore/__init__.py",
                     "botcore/migrations/__init__.py", "botcore/migrations/0001_initial.py", "config/__init__.py",
                     "config/settings.py", "frontend-dist/LICENSE", "frontend-dist/app.js", "frontend-dist/index.html",
-                    RECHARGE_REVIEW_API, *NOTIFICATION_FILES,
+                    RECHARGE_REVIEW_API, *NOTIFICATION_FILES, *MONITOR_BUTTON_FILES,
                 )
             })
             settings = archive.extractfile(prefix + "config/settings.py").read()

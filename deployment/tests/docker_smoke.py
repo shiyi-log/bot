@@ -29,11 +29,11 @@ from build_fuwu_release import (
 )
 
 BASELINE = "1.3.0"
-INCOMPATIBLE = ("1.5.1", "1.5.0", "1.4.0", "1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1")
-CANDIDATE = "1.6.0"
-COMPATIBLE = "1.6.1"
-CORRUPT = "1.6.2"
-BROKEN = "1.6.3"
+INCOMPATIBLE = ("1.6.0", "1.5.1", "1.5.0", "1.4.0", "1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1")
+CANDIDATE = "1.7.0"
+COMPATIBLE = "1.7.1"
+CORRUPT = "1.7.2"
+BROKEN = "1.7.3"
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -443,6 +443,11 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 button.submenu = {"home": {"text": "钱包", "row": 1, "position": 1, "enabled": True}}
                 button.full_clean()
                 button.save()
+                shortcut = old.bot.buttons.create(
+                    parent=button, placement="keyboard", module="tron_resource",
+                    text="资源监听", callback_text="请选择地址",
+                )
+                shortcut.full_clean()
                 assert old.bot.buttons.get(placement="inline", module="usdt_price").text == "实时 U 价"
                 old.keyboard_digest = "a" * 64
                 old.save(update_fields=["keyboard_digest"])
@@ -484,9 +489,11 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 button = old.bot.buttons.get(placement="keyboard", module="profile")
                 assert button.callback_text == "欢迎查看个人中心"
                 assert button.submenu == {{"home": {{"text": "钱包", "row": 1, "position": 1, "enabled": True}}}}
+                shortcut = old.bot.buttons.get(parent=button, placement="keyboard", module="tron_resource")
+                assert shortcut.enabled and shortcut.text == "资源监听" and shortcut.callback_text == "请选择地址"
                 price = old.bot.buttons.get(placement="inline", module="usdt_price")
                 assert price.text == "实时 U 价" and price.enabled
-                print("回退和故障恢复后，U 价按钮、私聊标记、键盘配置和分机器人目录保留，旧申请和自动订单各入账一次，待发通知保留。")
+                print("回退和故障恢复后，资源监听子按钮、U 价按钮、私聊标记、键盘配置和分机器人目录保留，旧申请和自动订单各入账一次，待发通知保留。")
             """)])
         except (OSError, RuntimeError, subprocess.SubprocessError):
             run([*compose, "logs", "--tail", "100", "bot"], check=False)

@@ -250,6 +250,13 @@ describe('Telegram 按钮显示位置', () => {
 
   it.each([
     ...idModules,
+    { hint: '开启转账监听', label: '转账监听', module: 'tron_transfer' },
+    { hint: '开启资源监听', label: '资源监听', module: 'tron_resource' },
+    { hint: '不会创建监听', label: 'gram地址监听', module: 'tron_gram' },
+    { hint: '不会创建监听', label: '888价格监听', module: 'tron_price_888' },
+    { hint: '提醒阈值', label: '监听阈值设置', module: 'tron_threshold' },
+    { hint: '管理已监听地址', label: '地址管理', module: 'tron_addresses' },
+    { hint: '/bark', label: 'Bark 通知', module: 'tron_bark' },
     {
       hint: '买入和卖出 USDT 的人民币场外参考价',
       label: '实时 U 价',
@@ -1088,6 +1095,46 @@ describe('Telegram 按钮上级', () => {
     button(action).click();
     await vi.waitFor(() => expect(field(fieldName)).toBeDefined());
   }
+
+  it('将地址监控改为任意上级下的直达消息按钮，不沿用二级覆盖', async () => {
+    const transfer = { enabled: true, position: 1, row: 1, text: '转账监听' };
+    const monitor: TelegramBotButton = {
+      ...keyboardButton,
+      module: 'tron_monitor',
+      submenu: { transfer: { ...transfer, text: '监听转账' } },
+      submenu_presets: { transfer },
+      text: '地址监控',
+      url: '',
+    };
+    await openEditor(monitor);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([menu, profile]));
+    api.updateTelegramBotButtonApi.mockResolvedValue({});
+    expect(document.querySelector('[role="dialog"] summary')).not.toBeNull();
+    await chooseOption(fieldName, '常用功能 › 我的资料 · 消息按钮 #42');
+    await chooseOption('显示位置', '消息按钮');
+    await chooseOption('按钮类型', '资源监听');
+    expect(document.querySelector('[role="dialog"] summary')).toBeNull();
+    expect(field('回调文案').textContent).toContain('文案显示在模块内容前');
+    await enterText('按钮文字', '监听资源');
+    await enterText('回调文案', '资源变化提醒\n{content}');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.updateTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+        monitor.id,
+        expect.objectContaining({
+          bot: monitor.bot,
+          callback_text: '资源变化提醒\n{content}',
+          module: 'tron_resource',
+          parent: profile.id,
+          placement: 'inline',
+          submenu: {},
+          text: '监听资源',
+          url: '',
+        }),
+        originalVersion,
+      ),
+    );
+  });
 
   it(
     '新增默认 /start，跨页选中消息按钮并保存子菜单键盘及文案',

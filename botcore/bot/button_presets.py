@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from itertools import groupby
-from typing import TYPE_CHECKING, TypedDict
+from typing import TypedDict
 from unicodedata import category
 
 from django.core.exceptions import ValidationError
 
-if TYPE_CHECKING:
-    from botcore.models import TelegramBotButton
+from botcore.models import TelegramBotButton
 
 
 class SubmenuItem(TypedDict):
@@ -26,13 +25,18 @@ def _preset(*actions: tuple[str, str]) -> dict[str, SubmenuItem]:
     }
 
 
+MONITOR_SHORTCUTS = {
+    TelegramBotButton.Module.TRON_TRANSFER: "transfer",
+    TelegramBotButton.Module.TRON_RESOURCE: "resource",
+    TelegramBotButton.Module.TRON_GRAM: "gram",
+    TelegramBotButton.Module.TRON_PRICE_888: "price_888",
+    TelegramBotButton.Module.TRON_THRESHOLD: "threshold",
+    TelegramBotButton.Module.TRON_ADDRESSES: "addresses",
+    TelegramBotButton.Module.TRON_BARK: "bark",
+}
+
 SUBMENU_PRESETS = {
-    "tron_monitor": _preset(
-        ("transfer", "转账监听"), ("resource", "资源监听"),
-        ("gram", "gram地址监听"), ("price_888", "888价格监听"),
-        ("threshold", "监听阈值设置"), ("addresses", "地址管理"),
-        ("bark", "Bark 通知"),
-    ),
+    "tron_monitor": _preset(*((action, module.label) for module, action in MONITOR_SHORTCUTS.items())),
     "profile": _preset(
         ("home", "我的钱包"), ("deposit", "充值"),
         ("ledger", "余额明细"), ("orders", "我的订单"),

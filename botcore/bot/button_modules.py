@@ -17,7 +17,7 @@ from botcore.bot.bark_menu import BarkCallback, bark_reply, parse_bark_callback
 from botcore.bot.button_copy import with_callback_text
 from botcore.bot.button_layout import keyboard_parent, menu_path, private_module_entries
 from botcore.bot.button_navigation import attach_children, go_back
-from botcore.bot.button_presets import render_submenu, submenu_action_enabled
+from botcore.bot.button_presets import MONITOR_SHORTCUTS, render_submenu, submenu_action_enabled
 from botcore.bot.commerce_menu import ShopCallback, parse_shop_callback, shop_menu_reply
 from botcore.bot.commerce_navigation import MISSING_IDENTITY
 from botcore.bot.id_query import ID_MODULES, id_button_reply
@@ -113,7 +113,7 @@ def parse_button_callback(update: dict[str, Any]) -> ButtonCallback | None:
         return ButtonCallback(
             callback_id, sender, chat, current, TelegramBotButton.Module.MENU, None, None, back=True,
         )
-    if child := re.fullmatch(r"child:([1-9][0-9]{0,18}):([1-9][0-9]{0,18}):([a-z_]{1,16})", data):
+    if child := re.fullmatch(r"child:([1-9][0-9]{0,18}):([1-9][0-9]{0,18}):([a-z_0-9]{1,16})", data):
         parent_id, button_id = int(child[1]), int(child[2])
         if not is_valid_update_id(parent_id) or not is_valid_update_id(button_id) or (
             child[3] not in TelegramBotButton.Module.values
@@ -139,7 +139,7 @@ def parse_button_callback(update: dict[str, Any]) -> ButtonCallback | None:
         subscription = parse_subscription_callback(data)
         if subscription is not None:
             return ButtonCallback(
-                callback_id, sender, chat, subscription.button_id, TelegramBotButton.Module.TRON_MONITOR,
+                callback_id, sender, chat, subscription.button_id, subscription.module,
                 None, None, subscription_action=subscription,
             )
         shop_action = parse_shop_callback(data)
@@ -200,18 +200,21 @@ def _reply(
 def _monitor_menu_replies(
     button: TelegramBotButton, telegram_bot_id: int, user_id: int, callback: ButtonCallback | None,
 ) -> list[Reply]:
-    action = callback.monitor_action if callback is not None else None
     subscription = callback.subscription_action if callback is not None else None
+    shortcut = MONITOR_SHORTCUTS.get(button.module) if subscription is None else None
+    action = shortcut or (callback.monitor_action if callback is not None else None)
     replies = subscription_callback_replies(
         button, telegram_bot_id, user_id, action, subscription,
     )
-    if replies is not None:
-        return replies
     if action == "bark":
-        return [bark_reply(button.bot, telegram_bot_id, user_id)]
-    if action is not None:
+        replies = [bark_reply(button.bot, telegram_bot_id, user_id)]
+    elif replies is None and action is not None:
         label, prompt = MONITOR_MENU_ACTIONS[action]
-        return _reply(user_id, f"{label}\n{prompt}")
+        replies = _reply(user_id, f"{label}\n{prompt}")
+    if replies is not None:
+        if shortcut and is_valid_update_id(telegram_bot_id):
+            replies[0] = with_callback_text(button, replies[0])
+        return replies
 
     prefix = f"module:{button.pk}:{button.module}"
     actions = {action: f"{prefix}:{action}" for action in MONITOR_MENU_ACTIONS}
@@ -287,23 +290,37 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
     return replies
 
 
-def keyboard_button_replies(message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int) -> list[Reply] | None:
-    """在有效私聊中按按钮原文匹配底部键盘动作。"""
+def _keyboard_text(message: MessageUpdate) -> str | None:
     text = message.message.get("text")
-    user_id = message.private_user_id
-    if user_id is None or message.command is not None or not isinstance(text, str):
+    if message.private_user_id is None or message.command is not None or not isinstance(text, str):
         return None
-    if not 1 <= len(text) <= 64 or text.startswith("/"):
+    return text if 1 <= len(text) <= 64 and not text.startswith("/") else None
+
+
+def match_keyboard_button(message: MessageUpdate, bot: TelegramBot) -> TelegramBotButton | None:
+    """按原文查一次按键，供私聊分流和执行复用。"""
+    text = _keyboard_text(message)
+    if text is None:
+        return None
+    return TelegramBotButton.objects.select_related("bot").filter(
+        bot_id=bot.pk, bot__enabled=True, bot__reply_keyboard_visible=True,
+        placement=TelegramBotButton.Placement.KEYBOARD, enabled=True, text=text,
+    ).first()
+
+
+def keyboard_button_replies(
+    message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int, button: TelegramBotButton | None,
+) -> list[Reply] | None:
+    """在有效私聊中执行底部键盘动作。"""
+    text = _keyboard_text(message)
+    user_id = message.private_user_id
+    if user_id is None or text is None:
         return None
     if text == TelegramBotButton.BACK_TEXT:
         current = keyboard_parent(bot, user_id)
         if current:
             source = TelegramBot.objects.filter(pk=bot.pk, enabled=True).first()
             return go_back(source, current, message.sender, message.chat, telegram_bot_id) if source else None
-    button = TelegramBotButton.objects.select_related("bot").filter(
-        bot_id=bot.pk, bot__enabled=True, bot__reply_keyboard_visible=True,
-        placement=TelegramBotButton.Placement.KEYBOARD, enabled=True, text=text,
-    ).first()
     if button is None:
         keyword = price_keyword(user_id, message.text) if bot.enabled else None
         if keyword:
@@ -352,7 +369,7 @@ def _module_action_replies(
         from botcore.private_notices.switches import switches_reply
 
         return [with_callback_text(button, switches_reply(source, telegram_bot_id, chat_id))]
-    if button.module == TelegramBotButton.Module.TRON_MONITOR:
+    if button.module == TelegramBotButton.Module.TRON_MONITOR or button.module in MONITOR_SHORTCUTS:
         return _monitor_menu_replies(button, telegram_bot_id, chat_id, callback)
     if account_action and account_action.action == "back":
         account_action = None
