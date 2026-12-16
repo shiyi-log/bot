@@ -230,7 +230,7 @@ Details and order delivery responses add `ledger`, either null or an object with
 
 ## Manual order handling
 
-Both order types expose `handling_status` and integer `handling_version` in lists, order center rows and details. Each order starts at `unhandled` (未处理) and version `0`, including existing orders. Operators with the appropriate capability can select `processing` (处理中), `handled` (已处理) or `unhandled` in any order, regardless of transaction status. This changes only those two fields. Delivery, review, crediting, balances, stock, ledger entries and notifications follow their existing workflows.
+Both order types expose `handling_status` and integer `handling_version` in lists, order center rows and details. Each order starts at `unhandled` (未处理) and version `0`, including existing orders. Operators with the appropriate capability can select `processing` (处理中), `handled` (已处理) or `unhandled` in any order, regardless of transaction status. In either detail dialog, 编辑状态 opens a local draft. Only 保存 sends a PATCH request. 取消 discards the draft. The update changes only those two fields. Delivery, review, crediting, balances, stock, ledger entries and notifications follow their existing workflows.
 
 | Endpoint | Capability | Eligible callers |
 | --- | --- | --- |

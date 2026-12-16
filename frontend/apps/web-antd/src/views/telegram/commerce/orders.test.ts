@@ -67,11 +67,24 @@ afterEach(() => {
   request.mockReset();
 });
 
-it('商城列表独立显示人工进度和交付状态，仅能标记进度时不提示只读', async () => {
+it('商城列表在保存后更新人工进度，交易状态仍为待交付', async () => {
   capabilities.value = ['commerce.orders.read', 'commerce.orders.handle'];
-  request.mockResolvedValueOnce(
-    page({ ...order, handling_status: 'handled', handling_version: 1 }),
-  );
+  const initial = {
+    ...order,
+    handling_status: 'handled',
+    handling_version: 1,
+  } as const;
+  const saved = {
+    bot: order.bot,
+    public_id: order.public_id,
+    handling_status: 'processing',
+    handling_version: 2,
+  } as const;
+  request
+    .mockResolvedValueOnce(page(initial))
+    .mockResolvedValueOnce({ data: initial })
+    .mockResolvedValueOnce({ data: saved })
+    .mockResolvedValueOnce(page({ ...order, ...saved }));
   mountPage();
   const rows = () => document.querySelector('tbody')?.textContent;
   await vi.waitFor(() => expect(rows()).toContain('已处理'));
@@ -79,6 +92,24 @@ it('商城列表独立显示人工进度和交付状态，仅能标记进度时�
   expect(document.querySelector('thead')?.textContent).toContain('人工处理');
   expect(document.body.textContent).toContain('交付状态仅供查看');
   expect(document.body.textContent).not.toContain('只读模式');
+  await click('详情');
+  await click('编辑状态');
+  const option = [...document.querySelectorAll('[aria-label="人工处理"] label')]
+    .find((label) => label.textContent?.trim() === '处理中')!
+    .querySelector('input')!;
+  option.click();
+  await nextTick();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(rows()).toContain('已处理');
+  await click('保存');
+  await vi.waitFor(() => expect(rows()).toContain('处理中'));
+  expect(rows()).toContain('待交付');
+  expect(request.mock.lastCall?.[0].url).toBe('/commerce/orders/');
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    '处理中',
+  );
+  expect(button('编辑状态')?.disabled).toBe(false);
+  expect(button('标记交付')).toBeUndefined();
 });
 
 it('本地只读会话能按机器人查单、核对金额和刷新详情', async () => {
@@ -307,22 +338,72 @@ it('按起止日期单独查询，允许同日，禁止选择早于起日的截�
   });
 });
 
-it('订单详情显示精确扣款和北京时间，流水缺失与旧接口区分', async () => {
+it('订单详情表格显示完整订单、商品和扣款信息，流水缺失与旧接口区分', async () => {
+  capabilities.value = ['commerce.orders.read'];
   const ledger = {
     amount: '-9007199254.740994',
     created_at: '2026-12-13T02:30:01Z',
     currency: 'USDT',
   };
+  const item = {
+    ...delivered,
+    handling_status: 'processing',
+    handling_version: 1,
+  } as const;
   request
-    .mockResolvedValueOnce(page(order))
-    .mockResolvedValueOnce({ data: { ...order, ledger } })
-    .mockResolvedValueOnce({ data: { ...order, ledger: null } })
-    .mockResolvedValueOnce({ data: order });
+    .mockResolvedValueOnce(page(item))
+    .mockResolvedValueOnce({ data: { ...item, ledger } })
+    .mockResolvedValueOnce({ data: { ...item, ledger: null } })
+    .mockResolvedValueOnce({ data: item });
   mountPage();
   await click('详情');
   const dialog = () => document.querySelector('[role="dialog"]')?.textContent;
   await vi.waitFor(() => expect(dialog()).toContain(ledger.amount));
-  expect(dialog()).toContain('2026-12-13 10:30:01 +08:00');
+  const fields = document.querySelectorAll(
+    '[role="dialog"] table[aria-label="订单信息"] th[scope="row"] + td',
+  );
+  const details = Object.fromEntries(
+    [...fields].map((cell) => [
+      cell.previousElementSibling?.textContent?.trim(),
+      cell.textContent?.trim(),
+    ]),
+  );
+  expect(details).toMatchObject({
+    交易状态: '已交付',
+    人工处理: '处理中',
+    订单号: order.public_id,
+    机器人: `${order.bot_name} · #${order.bot}`,
+    'Telegram 机器人 ID': order.telegram_bot_id,
+    '用户 ID': order.telegram_user_id,
+    下单时间: '2026-12-13 10:30:00 +08:00',
+    交付时间: '2026-12-13 11:30:00 +08:00',
+  });
+  expect(button('编辑状态')).toBeUndefined();
+  expect(
+    document.querySelector('[role="dialog"] input[type="radio"]'),
+  ).toBeNull();
+  const purchase = document.querySelector(
+    '[role="dialog"] table[aria-label="商品明细"]',
+  )!;
+  const cells = (selector: string) =>
+    [...purchase.querySelectorAll(selector)].map((cell) =>
+      cell.textContent?.trim(),
+    );
+  expect(cells('thead th[scope="col"]')).toEqual([
+    '商品',
+    '单价',
+    '数量',
+    '实付金额',
+  ]);
+  expect(cells('tbody td')).toEqual([
+    order.product_name,
+    `${order.unit_price} USDT`,
+    String(order.quantity),
+    `${order.total} USDT`,
+  ]);
+  expect(cells('tfoot th')).toEqual(['余额流水']);
+  expect(cells('tfoot td')[0]).toContain(`${ledger.amount} USDT`);
+  expect(cells('tfoot td')[0]).toContain('2026-12-13 10:30:01 +08:00');
   await click('刷新订单');
   await vi.waitFor(() => expect(dialog()).toContain('未找到匹配的流水'));
   await click('刷新订单');

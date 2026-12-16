@@ -345,3 +345,33 @@ it.each(['关闭', '失活'])(
     expect(updated).not.toHaveBeenCalled();
   },
 );
+
+it('编辑人工状态期间暂停充值轮询，取消不写入并恢复轮询', async () => {
+  const order: CommerceRecharge = {
+    ...pending,
+    handling_status: 'unhandled',
+    handling_version: 0,
+  };
+  can.mockImplementation((code: string) =>
+    ['commerce.recharges', 'commerce.recharges.handle'].includes(code),
+  );
+  request.mockResolvedValue({ data: order });
+  await mountDetail(order);
+  await click('编辑状态');
+  document
+    .querySelectorAll<HTMLInputElement>('[aria-label="人工处理"] input')[1]!
+    .click();
+  await nextTick();
+  expect(button('保存')?.disabled).toBe(false);
+  expect(button('刷新进度')?.disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(request).toHaveBeenCalledTimes(1);
+  await click('取消');
+  expect(body()).toContain('未处理');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(
+    request.mock.calls.every(([cfg]) => !cfg.method || cfg.method === 'GET'),
+  ).toBe(true);
+  expect(updated).not.toHaveBeenCalled();
+});

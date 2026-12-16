@@ -217,14 +217,15 @@ onBeforeUnmount(() => lifetime.abort());
         show-icon
         message="请勿继续付款。有效期内已上链的转账仍会在确认后自动入账。"
       />
-      <OrderHandling
-        v-if="detail.handling_status"
-        class="handling"
-        :record="detail"
-        :disabled="loading || reviewBusy"
-        @busy-change="handlingBusy = $event"
-        @updated="onHandled"
-      />
+      <div v-if="detail.handling_status" class="handling">
+        <span>人工处理</span>
+        <OrderHandling
+          :record="detail"
+          :disabled="loading || reviewBusy"
+          @busy-change="handlingBusy = $event"
+          @updated="onHandled"
+        />
+      </div>
       <section>
         <h3>订单信息</h3>
         <RechargeReference label="充值订单号" :value="detail.order_number" />
@@ -323,6 +324,7 @@ onBeforeUnmount(() => lifetime.abort());
         </dl>
       </section>
       <RechargeReview
+        v-show="!handlingBusy"
         v-if="!loading && !detail.is_automatic && detail.status === 'pending'"
         :key="detail.order_number"
         :record="detail"
@@ -332,7 +334,7 @@ onBeforeUnmount(() => lifetime.abort());
     </div>
     <template #footer>
       <div class="receipt-footer">
-        <span v-if="polling">每 10 秒自动刷新</span>
+        <span v-if="polling && !handlingBusy">每 10 秒自动刷新</span>
         <Button :disabled="locked" @click="close">关闭</Button>
         <Button
           type="primary"
@@ -534,17 +536,11 @@ html.dark .recharge-receipt {
   text-align: right;
 }
 .handling {
+  flex-wrap: wrap;
   justify-content: space-between;
   padding: 0.8125rem 0;
   font-size: 0.8125rem;
   font-weight: 500;
-}
-.handling :deep(.ant-segmented) {
-  background: var(--bot-raised);
-}
-.handling :deep(.ant-segmented-item-selected) {
-  color: var(--bot-accent);
-  background: var(--bot-surface);
 }
 .identity,
 .block-info {
