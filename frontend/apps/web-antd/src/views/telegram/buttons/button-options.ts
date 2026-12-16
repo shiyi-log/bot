@@ -1,5 +1,6 @@
 import type {
   TelegramBotButton,
+  TelegramBotButtonModule,
   TelegramBotButtonPlacement,
 } from '#/api/telegram-bots';
 
@@ -10,6 +11,64 @@ export const buttonPlacements: Record<TelegramBotButtonPlacement, string> = {
   inline: '消息按钮',
   keyboard: '底部键盘',
 };
+
+// 只提供有独立模块的动作。克隆确认等依赖原流程的回调不能单独创建。
+export const entryModules: Partial<
+  Record<
+    TelegramBotButtonModule,
+    Record<string, Exclude<TelegramBotButtonModule, ''>>
+  >
+> = {
+  profile: { deposit: 'recharge', ledger: 'balance', orders: 'orders' },
+  shop: { orders: 'orders' },
+  tron_monitor: {
+    addresses: 'tron_addresses',
+    bark: 'tron_bark',
+    gram: 'tron_gram',
+    price_888: 'tron_price_888',
+    'price_888.floor': 'price_888_floor',
+    'price_888.mine': 'price_888_mine',
+    'price_888.rate': 'price_888_rate',
+    resource: 'tron_resource',
+    threshold: 'tron_threshold',
+    transfer: 'tron_transfer',
+  },
+  tron_price_888: {
+    floor: 'price_888_floor',
+    mine: 'price_888_mine',
+    rate: 'price_888_rate',
+  },
+};
+
+export const maxRows = 20;
+export const maxPositions = 8;
+
+export function nextButtonSlot(
+  buttons: TelegramBotButton[],
+  parent: null | number,
+  placement: TelegramBotButtonPlacement,
+  editingId?: number,
+) {
+  // 同一上级和显示位置单独排版，停用项仍占位。优先追加一行，满行后从末行向前补空位。
+  let lastRow = 0;
+  const occupied = new Set<string>();
+  for (const item of buttons) {
+    if (
+      item.id === editingId ||
+      (item.parent ?? null) !== parent ||
+      (item.placement ?? 'inline') !== placement
+    )
+      continue;
+    lastRow = Math.max(lastRow, item.row);
+    occupied.add(`${item.row}-${item.position}`);
+  }
+  if (lastRow < maxRows) return { position: 1, row: lastRow + 1 };
+  for (let row = maxRows; row >= 1; row--) {
+    for (let position = 1; position <= maxPositions; position++) {
+      if (!occupied.has(`${row}-${position}`)) return { position, row };
+    }
+  }
+}
 
 // 上级选择与克隆键盘均需要完整列表，不能受表格分页、搜索或旧请求影响。
 export async function loadButtonPages(

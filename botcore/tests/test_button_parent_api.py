@@ -53,6 +53,34 @@ class ButtonParentApiTests(APITestCase):
                 self.assertEqual(created.status_code, 201)
                 self.assertEqual(created.data["parent"], parent.pk)
 
+    def test_saved_preset_can_move_with_deep_children_and_be_cloned(self):
+        # 先保存各自独立的入口，再按从下到上的顺序逐段挂接。
+        modules = ["menu", "profile", "tron_monitor", "tron_price_888", "price_888_mine", "orders"]
+        saved = []
+        for row, module in enumerate(modules, start=1):
+            response = self.post_button(text=f"入口 {row}", module=module, row=row)
+            self.assertEqual(response.status_code, 201)
+            saved.append(response.data)
+        for child, parent in zip(reversed(saved[1:]), reversed(saved[:-1]), strict=True):
+            query = urlencode({"bot": self.bot.pk, "expected_updated_at": child["updated_at"]})
+            response = self.client.patch(
+                f"/api/bot-buttons/{child['id']}/?{query}", {"parent": parent["id"]}, format="json",
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data["parent_text"], parent["text"])
+        # 末端不能反过来当作根入口的上级，拒绝后整棵树保持不变。
+        invalid = self.client.patch(
+            f"/api/bot-buttons/{saved[0]['id']}/", {"parent": saved[-1]["id"]}, format="json",
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("parent", invalid.data)
+        response = self.client.post(f"/api/bots/{self.bot.pk}/clone/", {}, format="json")
+        self.assertEqual(response.status_code, 201)
+        for bot_id in (self.bot.pk, response.data["id"]):
+            rows = list(TelegramBotButton.objects.filter(bot_id=bot_id).order_by("row"))
+            self.assertEqual([row.module for row in rows], modules)
+            self.assertEqual([row.parent_id for row in rows], [None, *(row.pk for row in rows[:-1])])
+
     def test_moving_a_leaf_requires_a_valid_parent_in_the_new_bot(self):
         other = TelegramBot.objects.create(name="新机器人")
         old_root = self.bot.buttons.create(text="旧入口", module="profile")

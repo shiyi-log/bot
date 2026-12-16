@@ -22,7 +22,7 @@ interface SubmenuEntry {
   preset: TelegramButtonSubmenu[string];
 }
 
-// 三级动作与上级共用一份覆盖配置，只有同一父项下的按钮共享行列和启用限制。
+// 预设动作共用一份覆盖配置，只有同一父项下的按钮共享行列和启用限制。
 export function submenuGroups(
   presets: TelegramButtonSubmenu,
   value: TelegramButtonSubmenu,
@@ -30,31 +30,41 @@ export function submenuGroups(
   const groups = new Map<string, SubmenuEntry[]>();
   for (const [key, preset] of Object.entries(presets)) {
     const separator = key.lastIndexOf('.');
-    const parentKey = separator < 0 ? '' : key.slice(0, separator);
+    const parentKey = separator === -1 ? '' : key.slice(0, separator);
     const entries = groups.get(parentKey) ?? [];
     entries.push({ item: value[key] ?? preset, key, preset });
     groups.set(parentKey, entries);
   }
   const result = [];
   for (const [parentKey, entries] of groups) {
-    const level = parentKey ? '三级按钮' : '二级按钮';
+    const path: string[] = [];
+    let disabledAncestor = false;
+    let prefix = '';
+    // 预设按动作路径分组，外层菜单移动或改名时不依赖固定的层数。
+    for (const action of parentKey ? parentKey.split('.') : []) {
+      prefix = prefix ? `${prefix}.${action}` : action;
+      const ancestor = value[prefix] ?? presets[prefix];
+      disabledAncestor ||= ancestor?.enabled === false;
+      path.push(ancestor?.text.trim() || presets[prefix]?.text || action);
+    }
+    const title =
+      path.length > 0 ? `内置按钮 · ${path.join(' › ')}` : '内置按钮';
     result.push({
+      depth: path.length,
+      disabledAncestor,
       entries: entries.toSorted(
         (a, b) =>
           a.preset.row - b.preset.row || a.preset.position - b.preset.position,
       ),
-      error: groupError(entries, level),
-      level,
-      parent: value[parentKey] ?? presets[parentKey],
+      error: groupError(entries, title),
       parentKey,
+      title,
     });
   }
-  return result.toSorted(
-    (a, b) => Number(!!a.parentKey) - Number(!!b.parentKey),
-  );
+  return result.toSorted((a, b) => a.depth - b.depth);
 }
 
-function groupError(entries: SubmenuEntry[], level: string) {
+function groupError(entries: SubmenuEntry[], title: string) {
   const slots = new Set<string>();
   let enabled = false;
   for (const { item, preset } of entries) {
@@ -73,11 +83,11 @@ function groupError(entries: SubmenuEntry[], level: string) {
     }
     const slot = `${item.row}-${item.position}`;
     if (slots.has(slot))
-      return `${level}位置重复，请调整第 ${item.row} 行第 ${item.position} 列。`;
+      return `「${title}」位置重复，请调整第 ${item.row} 行第 ${item.position} 列。`;
     slots.add(slot);
     enabled ||= item.enabled;
   }
-  return enabled ? '' : `请至少启用一个${level}。`;
+  return enabled ? '' : `请在「${title}」中至少启用一个按钮。`;
 }
 
 export function submenuError(
