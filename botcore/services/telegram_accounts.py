@@ -72,14 +72,16 @@ def normalize_phone(value: str) -> str:
     return normalized
 
 
-def create_telegram_client(session_string: str, api_id: int, api_hash: str) -> TelegramClient:
+def create_telegram_client(
+    session_string: str, api_id: int, api_hash: str, *, request_retries: int = 2,
+) -> TelegramClient:
     return TelegramClient(
         StringSession(session_string or ""),
         api_id,
         api_hash,
         receive_updates=False,
         timeout=10,
-        request_retries=2,
+        request_retries=request_retries,
         connection_retries=2,
         retry_delay=1,
         flood_sleep_threshold=0,
@@ -122,20 +124,24 @@ def check_session(session_string: str) -> SessionCheckResult:
 
 
 def prepare_listener_client(account: TelegramLoginAccount) -> TelegramClient:
-    """沿用账号网络开关和已登录会话，核对本人身份后再由监听器订阅更新。"""
+    return prepare_logged_in_client(account)
+
+
+def prepare_logged_in_client(account: TelegramLoginAccount, *, request_retries: int = 2) -> TelegramClient:
+    """沿用账号网络开关和登录状态，调用方连接后仍须核对账号身份。"""
     if account.status != TelegramLoginAccount.Status.LOGGED_IN or not account.telegram_id:
         raise TelegramAccountError("账号尚未登录。", code="session_invalid")
     session = account.session_string_plain
     if not session:
         raise TelegramAccountError("Telegram 会话无效，请重新登录。", code="session_invalid")
-    return _prepare_client(session)
+    return _prepare_client(session, request_retries=request_retries)
 
 
-def _prepare_client(session_string: str) -> TelegramClient:
+def _prepare_client(session_string: str, *, request_retries: int = 2) -> TelegramClient:
     api_id, api_hash = _load_runtime_configuration()
     client_error: TelegramAccountError | None = None
     try:
-        return create_telegram_client(session_string, api_id, api_hash)
+        return create_telegram_client(session_string, api_id, api_hash, request_retries=request_retries)
     except TelegramAccountError as exc:
         client_error = exc
     except (TypeError, ValueError):
