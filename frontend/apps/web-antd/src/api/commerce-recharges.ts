@@ -3,6 +3,7 @@ import type {
   CommerceLedgerEntry,
   CommercePage,
   CommerceQuery,
+  OrderHandlingState,
 } from './commerce';
 import type { DrfPaginatedResponse, PaginatedQuery } from './pagination';
 
@@ -31,7 +32,7 @@ export interface RechargeNotice {
   status: 'pending' | 'sending' | 'sent';
 }
 
-export interface CommerceRecharge {
+export interface CommerceRecharge extends Partial<OrderHandlingState> {
   amount: null | string;
   block_number: null | string;
   block_timestamp: null | string;

@@ -22,7 +22,7 @@ import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
 import CommerceDateFilter from './commerce-date-filter.vue';
-import { formatCommerceTime } from './commerce-display';
+import { formatCommerceTime, handlingLabel } from './commerce-display';
 import CommerceSummary from './commerce-summary.vue';
 import OrderDetail from './order-detail.vue';
 
@@ -100,7 +100,8 @@ const columns: TableColumnsType<CommerceOrder> = [
   { key: 'bot', title: '机器人', width: 152 },
   { dataIndex: 'telegram_user_id', title: '用户 ID', width: 184 },
   { align: 'right', key: 'total', title: '订单金额', width: 155 },
-  { key: 'status', title: '状态', width: 96 },
+  { key: 'status', title: '交易状态', width: 96 },
+  { key: 'handling_status', title: '人工处理', width: 104 },
   { key: 'created_at', title: '下单时间', width: 124 },
   { fixed: 'right', key: 'action', title: '操作', width: 82 },
 ];
@@ -162,6 +163,9 @@ onDeactivated(() => {
     <template v-if="canRead" #description>
       <p v-if="canDeliver">
         核对商品、付款人和订单金额。实际交付完成后，在订单详情中标记已交付。
+      </p>
+      <p v-else-if="auth.can('commerce.orders.handle')">
+        可在详情中标记人工处理进度。交付状态仅供查看。
       </p>
       <p v-else>当前为只读模式，可查看商品、实付金额、余额流水和交付状态。</p>
     </template>
@@ -261,7 +265,7 @@ onDeactivated(() => {
           total: pagination.total,
         }"
         row-key="public_id"
-        :scroll="{ x: 990 }"
+        :scroll="{ x: 1094 }"
         @change="changePage"
       >
         <template #bodyCell="{ column, record }">
@@ -286,6 +290,9 @@ onDeactivated(() => {
           <template v-else-if="column.key === 'status'">
             <Tag v-if="record.status === 'paid'" color="processing">待交付</Tag>
             <Tag v-else color="success">已交付</Tag>
+          </template>
+          <template v-else-if="column.key === 'handling_status'">
+            {{ handlingLabel(record.handling_status) }}
           </template>
           <template v-else-if="column.key === 'created_at'">
             {{ formatCommerceTime(record.created_at, 'YYYY-MM-DD') }}

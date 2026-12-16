@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import type { OrderHandlingState } from '#/api/commerce';
 import type { CommerceOrder } from '#/api/commerce-orders';
 
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
@@ -22,6 +23,7 @@ import { useAuthStore } from '#/store';
 
 import { formatCommerceTime } from './commerce-display';
 import CommerceLedger from './commerce-ledger.vue';
+import OrderHandling from './order-handling.vue';
 
 const props = defineProps<{ target: CommerceOrder }>();
 const emit = defineEmits<{ close: []; updated: [] }>();
@@ -37,6 +39,8 @@ const detail = shallowRef<CommerceOrder>();
 const loading = shallowRef(false);
 const confirming = shallowRef(false);
 const saving = shallowRef(false);
+const handlingBusy = shallowRef(false);
+const busy = computed(() => saving.value || handlingBusy.value);
 const error = shallowRef('');
 const lifetime = new AbortController();
 
@@ -50,7 +54,7 @@ function matchesTarget(order: CommerceOrder) {
 }
 
 async function refresh() {
-  if (!canRead.value || saving.value || loading.value) return;
+  if (!canRead.value || busy.value || loading.value) return;
   loading.value = true;
   confirming.value = false;
   error.value = '';
@@ -64,7 +68,12 @@ async function refresh() {
       error.value = '订单或机器人与所选记录不一致，请关闭详情并刷新列表。';
       return;
     }
-    if (order.status !== (detail.value ?? props.target).status) emit('updated');
+    const previous = detail.value ?? props.target;
+    if (
+      order.status !== previous.status ||
+      order.handling_status !== previous.handling_status
+    )
+      emit('updated');
     detail.value = order;
   } catch (error_) {
     if (lifetime.signal.aborted) return;
@@ -74,13 +83,19 @@ async function refresh() {
   }
 }
 
+function onHandled(update: OrderHandlingState) {
+  if (lifetime.signal.aborted || !detail.value) return;
+  detail.value = { ...detail.value, ...update };
+  emit('updated');
+}
+
 async function deliver() {
   const order = detail.value;
   if (
     !canRead.value ||
     !canDeliver.value ||
     !confirming.value ||
-    saving.value ||
+    busy.value ||
     loading.value ||
     order?.status !== 'paid'
   )
@@ -129,16 +144,23 @@ onBeforeUnmount(() => lifetime.abort());
     open
     title="订单详情"
     :width="560"
-    :closable="!saving"
-    :keyboard="!saving"
-    :mask-closable="!saving"
+    :closable="!busy"
+    :keyboard="!busy"
+    :mask-closable="!busy"
     @cancel="emit('close')"
   >
     <Spin v-if="loading" class="block py-8" />
     <Alert v-else-if="error" :message="error" show-icon type="error" />
     <template v-else-if="detail">
+      <OrderHandling
+        class="mt-4"
+        :record="detail"
+        :disabled="confirming || saving"
+        @busy-change="handlingBusy = $event"
+        @updated="onHandled"
+      />
       <Descriptions :column="1" class="mt-4 break-all" size="small">
-        <DescriptionsItem label="状态">
+        <DescriptionsItem label="交易状态">
           <Tag v-if="detail.status === 'paid'" color="processing">待交付</Tag>
           <Tag v-else color="success">已交付</Tag>
         </DescriptionsItem>
@@ -191,11 +213,14 @@ onBeforeUnmount(() => lifetime.abort());
         </Button>
       </template>
       <template v-else>
-        <Button @click="emit('close')">关闭</Button>
-        <Button :loading="loading" @click="refresh">刷新订单</Button>
+        <Button :disabled="handlingBusy" @click="emit('close')">关闭</Button>
+        <Button :loading="loading" :disabled="handlingBusy" @click="refresh">
+          刷新订单
+        </Button>
         <Button
           v-if="canDeliver && !error && !loading && detail?.status === 'paid'"
           type="primary"
+          :disabled="handlingBusy"
           @click="confirming = true"
         >
           标记交付

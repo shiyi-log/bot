@@ -4,6 +4,13 @@ export const COMMERCE_PAGE_SIZE = 50;
 
 export type CommerceCurrency = 'TRX' | 'USDT';
 
+export type OrderHandlingStatus = 'handled' | 'processing' | 'unhandled';
+
+export interface OrderHandlingState {
+  handling_status: OrderHandlingStatus;
+  handling_version: number;
+}
+
 export interface CommerceLedgerEntry {
   amount: string;
   created_at: string;

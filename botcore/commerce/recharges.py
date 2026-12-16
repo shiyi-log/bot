@@ -15,6 +15,7 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 from botcore.api.operator_access import can_review_commerce
+from botcore.commerce.models import OrderHandlingStatus
 from botcore.db_fields import ExactCharField
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.block_transfers import TRON_TX_ID_PATTERN
@@ -162,6 +163,11 @@ class ShopRechargeRequest(models.Model):
     event = models.OneToOneField("botcore.TronTransferEvent", null=True, blank=True, on_delete=models.PROTECT)
     redis_event_index = models.PositiveIntegerField(null=True, blank=True)
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
+    handling_status = models.CharField(
+        max_length=10, choices=OrderHandlingStatus.choices, editable=False,
+        default=OrderHandlingStatus.UNHANDLED, db_default=OrderHandlingStatus.UNHANDLED,
+    )
+    handling_version = models.PositiveIntegerField(default=0, db_default=0, editable=False)
     currency = models.CharField(max_length=4, blank=True)
     requested_amount_sun = models.PositiveBigIntegerField(null=True, blank=True)
     expected_amount_sun = models.PositiveBigIntegerField(null=True, blank=True)
@@ -189,6 +195,9 @@ class ShopRechargeRequest(models.Model):
         indexes = [models.Index(fields=["status", "expires_at"], name="shop_recharge_expiry")]
         constraints = [
             models.UniqueConstraint(fields=["account", "tx_id"], name="unique_shop_recharge_account_tx"),
+            models.CheckConstraint(
+                condition=models.Q(handling_status__in=OrderHandlingStatus.values), name="valid_shop_recharge_handling",
+            ),
             models.UniqueConstraint(fields=["tx_id", "redis_event_index"], name="unique_shop_recharge_redis_event"),
             models.UniqueConstraint(
                 fields=["receiving_address", "currency", "expected_amount_sun"], name="unique_shop_recharge_amount",

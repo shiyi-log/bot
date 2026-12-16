@@ -11,6 +11,12 @@ class ShopCurrency(models.TextChoices):
     USDT = "USDT", "USDT"
 
 
+class OrderHandlingStatus(models.TextChoices):
+    UNHANDLED = "unhandled", "未处理"
+    PROCESSING = "processing", "处理中"
+    HANDLED = "handled", "已处理"
+
+
 class ShopRechargeDraft(models.Model):
     """只保存一次私聊输入的来源和已展示的地址，提交或取消即删除。"""
 
@@ -87,6 +93,11 @@ class ShopOrder(models.Model):
     unit_price_sun = models.PositiveBigIntegerField()
     total_sun = models.PositiveBigIntegerField()
     status = models.CharField(max_length=9, choices=Status.choices, default=Status.PAID)
+    handling_status = models.CharField(
+        max_length=10, choices=OrderHandlingStatus.choices, editable=False,
+        default=OrderHandlingStatus.UNHANDLED, db_default=OrderHandlingStatus.UNHANDLED,
+    )
+    handling_version = models.PositiveIntegerField(default=0, db_default=0, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     delivered_at = models.DateTimeField(null=True, blank=True)
 
@@ -94,6 +105,9 @@ class ShopOrder(models.Model):
         ordering = ["-id"]
         constraints = [
             models.UniqueConstraint(fields=["account", "request_id"], name="unique_shop_order_request"),
+            models.CheckConstraint(
+                condition=Q(handling_status__in=OrderHandlingStatus.values), name="valid_shop_order_handling",
+            ),
             models.CheckConstraint(
                 condition=Q(currency__in=ShopCurrency.values, quantity__gt=0, unit_price_sun__gt=0, total_sun__gt=0),
                 name="valid_shop_order_amounts",

@@ -1,4 +1,4 @@
-"""后台充值订单只读查询与当前机器人收款配置。"""
+"""后台充值订单查询、人工处理进度与当前机器人收款配置。"""
 
 from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import IntegrityError
@@ -8,6 +8,7 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import generics, serializers, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
 from rest_framework.parsers import JSONParser
 from rest_framework.renderers import JSONRenderer
@@ -17,7 +18,9 @@ from rest_framework.views import APIView
 from botcore.api.commerce_reports import (
     AmountField, CommerceFilters, CommercePagination, filter_commerce, ledger_snapshot,
 )
+from botcore.api.order_handling import order_handling_response
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
+from botcore.commerce.handling import HANDLING_CAPABILITIES
 from botcore.commerce.models import ShopLedgerEntry
 from botcore.commerce.recharge_notifications import ShopRechargeNotification
 from botcore.commerce.recharges import ShopRechargeRequest
@@ -62,6 +65,7 @@ class RechargeSerializer(serializers.ModelSerializer):
             "requested_amount", "expected_amount", "amount", "currency", "status", "display_status",
             "receiving_address", "tx_id", "event_index", "block_number", "block_timestamp", "created_at",
             "expires_at", "credited_at", "reviewed_at", "notification",
+            "handling_status", "handling_version",
         )
 
     def get_display_status(self, order):
@@ -103,7 +107,7 @@ def recharge_queryset(filters=None):
         "requested_amount_sun", "expected_amount_sun", "amount_sun", "currency", "status", "receiving_address",
         "tx_id", "created_at", "expires_at", "credited_at", "reviewed_at", "notification__balance_sun",
         "notification__status", "notification__attempts", "notification__next_attempt_at", "notification__sent_at",
-        "notification__last_error",
+        "notification__last_error", "handling_status", "handling_version",
     ).annotate(
         effective_status=Case(
             When(status="pending", expires_at__lte=timezone.now(), then=Value("expired")), default=F("status"),
@@ -125,13 +129,21 @@ def recharge_queryset(filters=None):
 
 @method_decorator(never_cache, name="dispatch")
 class RechargeViewSet(viewsets.ReadOnlyModelViewSet):
-    backoffice_permissions = "commerce.recharges"
+    backoffice_permissions = {
+        "list": "commerce.recharges",
+        "retrieve": "commerce.recharges",
+        "handling": HANDLING_CAPABILITIES[ShopRechargeRequest],
+    }
     serializer_class = RechargeSerializer
     pagination_class = CommercePagination
     renderer_classes = [JSONRenderer]
     lookup_field = "order_number"
     lookup_value_regex = r"[A-Z0-9]{1,32}"
     filter_backends = ()
+
+    @action(detail=True, methods=["patch"], parser_classes=[JSONParser])
+    def handling(self, request, order_number, **kwargs):
+        return order_handling_response(request, ShopRechargeRequest.objects.filter(order_number=order_number))
 
     def get_serializer_class(self):
         if self.action == "retrieve":

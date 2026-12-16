@@ -111,7 +111,9 @@ watch(
             />
             <Tag
               v-if="
-                !auth.can('commerce.review') && !auth.can('commerce.orders')
+                !auth.can('commerce.review') &&
+                !auth.can('commerce.orders') &&
+                !auth.can('commerce.recharges.handle')
               "
             >
               只读

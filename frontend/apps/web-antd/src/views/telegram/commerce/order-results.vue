@@ -17,7 +17,7 @@ import { getLocalOrderCenter, getOrderCenterApi } from '#/api/commerce-center';
 import { useAuthStore } from '#/store';
 
 import { useLatestList } from '../use-latest-list';
-import { formatCommerceTime } from './commerce-display';
+import { formatCommerceTime, handlingLabel } from './commerce-display';
 import OrderDetail from './order-detail.vue';
 import RechargeDetail from './recharge-detail.vue';
 
@@ -126,7 +126,7 @@ onActivated(() => {
         <div class="count">
           <strong>共 {{ pagination.total }} 笔</strong>
           <span>
-            待处理
+            交易待处理
             {{
               (summary?.shop?.status_counts.paid ?? 0) +
               (summary?.recharge?.status_counts.pending ?? 0)
@@ -183,7 +183,7 @@ onActivated(() => {
                 formatCommerceTime(row.created_at, 'YYYY-MM-DD HH:mm:ss')
               }}</time>
             </span>
-            <span class="status">
+            <span class="status grid justify-items-end gap-1">
               <Tag
                 :color="
                   ['paid', 'pending'].includes(row.status)
@@ -201,6 +201,9 @@ onActivated(() => {
                       : '已交付'
                 }}
               </Tag>
+              <span v-if="row.handling_status" class="meta whitespace-nowrap">
+                人工 · {{ handlingLabel(row.handling_status) }}
+              </span>
             </span>
             <ChevronRight
               class="arrow size-4 text-muted-foreground"

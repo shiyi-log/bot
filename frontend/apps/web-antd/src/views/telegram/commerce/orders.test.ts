@@ -67,6 +67,20 @@ afterEach(() => {
   request.mockReset();
 });
 
+it('商城列表独立显示人工进度和交付状态，仅能标记进度时不提示只读', async () => {
+  capabilities.value = ['commerce.orders.read', 'commerce.orders.handle'];
+  request.mockResolvedValueOnce(
+    page({ ...order, handling_status: 'handled', handling_version: 1 }),
+  );
+  mountPage();
+  const rows = () => document.querySelector('tbody')?.textContent;
+  await vi.waitFor(() => expect(rows()).toContain('已处理'));
+  expect(rows()).toContain('待交付');
+  expect(document.querySelector('thead')?.textContent).toContain('人工处理');
+  expect(document.body.textContent).toContain('交付状态仅供查看');
+  expect(document.body.textContent).not.toContain('只读模式');
+});
+
 it('本地只读会话能按机器人查单、核对金额和刷新详情', async () => {
   user.value = null;
   capabilities.value = ['commerce.orders.read', 'commerce.recharges'];
@@ -87,6 +101,7 @@ it('本地只读会话能按机器人查单、核对金额和刷新详情', asyn
   await choose('筛选机器人', '商品测试 · #42');
   expect(request.mock.lastCall?.[0].params).toMatchObject({ bot: order.bot });
   await click('详情');
+  expect(document.querySelector('tbody')?.textContent).not.toContain('未处理');
   await vi.waitFor(() =>
     expect(document.body.textContent).toContain(order.unit_price),
   );

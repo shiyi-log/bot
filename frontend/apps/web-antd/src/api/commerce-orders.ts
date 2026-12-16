@@ -3,13 +3,14 @@ import type {
   CommerceLedgerEntry,
   CommercePage,
   CommerceQuery,
+  OrderHandlingState,
 } from './commerce';
 
 import { requestBotApi } from './bot-api-error';
 
 export type OrderStatus = 'delivered' | 'paid';
 
-export interface CommerceOrder {
+export interface CommerceOrder extends Partial<OrderHandlingState> {
   bot: number;
   bot_name: string;
   created_at: string;
