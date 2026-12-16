@@ -25,17 +25,9 @@ class CommerceDateField(serializers.DateField):
         return parsed
 
 
-class CommerceFilters(serializers.Serializer):
+class CommerceSearchFilters(serializers.Serializer):
     bot = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
-    currency = serializers.ChoiceField(choices=ShopCurrency.choices, required=False)
-    created_from = CommerceDateField(required=False)
-    created_to = CommerceDateField(required=False)
     search = serializers.CharField(max_length=128, allow_blank=True, required=False)
-
-    def validate(self, attrs):
-        if attrs.get("created_from", date.min) > attrs.get("created_to", date.max):
-            raise serializers.ValidationError({"created_to": "结束日期不能早于开始日期。"})
-        return attrs
 
     @classmethod
     def parse(cls, params):
@@ -45,6 +37,17 @@ class CommerceFilters(serializers.Serializer):
                 raise serializers.ValidationError({field: "请只传入一个值。"})
         query.is_valid(raise_exception=True)
         return query.validated_data
+
+
+class CommerceFilters(CommerceSearchFilters):
+    currency = serializers.ChoiceField(choices=ShopCurrency.choices, required=False)
+    created_from = CommerceDateField(required=False)
+    created_to = CommerceDateField(required=False)
+
+    def validate(self, attrs):
+        if attrs.get("created_from", date.min) > attrs.get("created_to", date.max):
+            raise serializers.ValidationError({"created_to": "结束日期不能早于开始日期。"})
+        return attrs
 
 
 def filter_commerce(queryset, filters, *, status_field="status"):

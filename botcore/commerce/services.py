@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import timedelta
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
@@ -6,7 +7,9 @@ from django.db.models import Count, QuerySet
 from django.utils import timezone
 
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
-from botcore.commerce.models import ShopAccount, ShopCurrency, ShopLedgerEntry, ShopOrder, ShopProduct
+from botcore.commerce.models import (
+    MAX_SUBSCRIPTION_DAYS, ShopAccount, ShopCurrency, ShopLedgerEntry, ShopOrder, ShopProduct, ShopSubscription,
+)
 from botcore.models import TelegramUser
 from botcore.tron.persistence import reserve_sqlite_write
 
@@ -74,6 +77,11 @@ def shop_summary(owner: ShopOwner) -> ShopSummary:
 
 def list_orders(owner: ShopOwner) -> QuerySet[ShopOrder]:
     return ShopOrder.objects.filter(**owner.related_account_scope)
+
+
+def list_subscriptions(owner: ShopOwner) -> QuerySet[ShopSubscription]:
+    """已下架或过期的套餐仍可由原账户查询。"""
+    return ShopSubscription.objects.filter(**owner.related_account_scope).select_related("product", "latest_order")
 
 
 def list_ledger_entries(owner: ShopOwner) -> QuerySet[ShopLedgerEntry]:
@@ -151,17 +159,42 @@ def credit_balance(owner: ShopOwner, *, currency: str, amount_sun: int, referenc
     return credit
 
 
+def _prepare_subscription(order: ShopOrder) -> ShopSubscription:
+    """账户、商品已依次加锁。保留连续生效的起点，每单仅记录本次新增时段。"""
+    subscription = ShopSubscription.objects.select_for_update().filter(
+        account=order.account, product=order.product,
+    ).first()
+    now = order.created_at
+    if subscription is None:
+        subscription = ShopSubscription(account=order.account, product=order.product, starts_at=now)
+    elif subscription.expires_at <= now:
+        subscription.starts_at = now
+    order.subscription_starts_at = max(now, subscription.expires_at or now)
+    try:
+        duration = timedelta(days=order.subscription_days * order.quantity)
+        subscription.expires_at = order.subscription_starts_at + duration
+        # 到期时间必须也能转换为管理端和私聊使用的本地时间。
+        timezone.localtime(subscription.expires_at, timezone.get_default_timezone())
+    except OverflowError as exc:
+        raise ShopError("subscription_limit", "订阅到期时间超出支持范围，请减少购买数量。") from exc
+    order.subscription_expires_at = subscription.expires_at
+    order.status = ShopOrder.Status.DELIVERED
+    order.delivered_at = now
+    return subscription
+
+
 @transaction.atomic
 def place_order(
     owner: ShopOwner, *, product_id: int, quantity: int, expected_product_name: str,
-    expected_currency: str, expected_price_sun: int, request_id: UUID,
+    expected_currency: str, expected_price_sun: int, request_id: UUID, expected_subscription_days: int = 0,
 ) -> ShopOrder:
-    """同一购买确认只扣一次库存和余额，订单及流水一起提交。"""
+    """同一购买确认只扣一次库存和余额，订单、订阅和流水一起提交。"""
     if (
         type(product_id) is not int or not 0 < product_id <= MAX_TELEGRAM_IDENTIFIER
         or type(quantity) is not int or not 0 < quantity <= MAX_QUANTITY
         or expected_currency not in ShopCurrency.values or type(expected_price_sun) is not int
         or not 0 < expected_price_sun <= MAX_AMOUNT_SUN or not isinstance(request_id, UUID)
+        or type(expected_subscription_days) is not int or not 0 <= expected_subscription_days <= MAX_SUBSCRIPTION_DAYS
     ):
         raise ShopError("order_input", "购买确认无效，请重新选择商品。")
 
@@ -170,8 +203,11 @@ def place_order(
         raise ShopError("insufficient_balance", "储值余额不足，请先提交充值。")
     order = account.orders.filter(request_id=request_id).first()
     if order is not None:
-        if (order.product_id, order.product_name, order.quantity, order.currency, order.unit_price_sun) != (
-            product_id, expected_product_name, quantity, expected_currency, expected_price_sun,
+        if (
+            order.product_id, order.product_name, order.quantity, order.currency, order.unit_price_sun,
+            order.subscription_days,
+        ) != (
+            product_id, expected_product_name, quantity, expected_currency, expected_price_sun, expected_subscription_days,
         ):
             raise ShopError("order_conflict", "该购买确认已用于其他订单。")
         return order
@@ -183,6 +219,8 @@ def place_order(
         raise ShopError("product_changed", "商品名称已更新，请重新确认。")
     if product.currency != expected_currency or product.price_sun != expected_price_sun:
         raise ShopError("price_changed", "商品价格已更新，请重新确认。")
+    if product.subscription_days != expected_subscription_days:
+        raise ShopError("subscription_changed", "商品订阅天数已更新，请重新确认。")
     if product.stock is not None and product.stock < quantity:
         raise ShopError("insufficient_stock", "库存不足，请重新选择数量。")
 
@@ -191,15 +229,21 @@ def place_order(
     balance = getattr(account, field)
     if total_sun > balance:
         raise ShopError("insufficient_balance", "储值余额不足，请先提交充值。")
+    order = ShopOrder(
+        account=account, request_id=request_id, product=product, product_name=product.name, quantity=quantity,
+        currency=product.currency, unit_price_sun=product.price_sun, total_sun=total_sun,
+        subscription_days=product.subscription_days, created_at=timezone.now(),
+    )
+    subscription = _prepare_subscription(order) if order.subscription_days else None
     setattr(account, field, balance - total_sun)
     account.save(update_fields=[field])
     if product.stock is not None:
         product.stock -= quantity
         product.save(update_fields=["stock"])
-    order = ShopOrder.objects.create(
-        account=account, request_id=request_id, product=product, product_name=product.name, quantity=quantity,
-        currency=product.currency, unit_price_sun=product.price_sun, total_sun=total_sun,
-    )
+    order.save(force_insert=True)
+    if subscription is not None:
+        subscription.latest_order = order
+        subscription.save()
     ShopLedgerEntry.objects.create(
         account=account, kind=ShopLedgerEntry.Kind.ORDER, currency=product.currency, amount_sun=-total_sun,
         order=order, reference=str(order.public_id),

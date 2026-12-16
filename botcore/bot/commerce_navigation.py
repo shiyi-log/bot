@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
+
+from django.utils import timezone
 
 from botcore.tron.address_lookup import telegram_text_length
 
 if TYPE_CHECKING:
     from botcore.bot.updates import Reply
+    from botcore.commerce.models import ShopOrder
 
 
 PAGE_SIZE = 6
@@ -18,6 +22,23 @@ MISSING_IDENTITY = "暂未确认机器人的 Telegram 身份，请稍后重试�
 def product_label(value: str) -> str:
     printable = "".join(char if char.isprintable() else " " for char in value)
     return " ".join(printable.split()) or "未命名商品"
+
+
+def subscription_time(value: datetime) -> str:
+    return timezone.localtime(value).strftime("%Y-%m-%d %H:%M:%S %z")
+
+
+def subscription_term(days: int, quantity: int) -> str:
+    return f"每份 {days} 天 × {quantity} 份，共 {days * quantity} 天"
+
+
+def order_subscription_text(order: ShopOrder) -> str:
+    """只展示本订单购买的时段，之后的续订不改写旧回执。"""
+    return (
+        f"订阅时长：{subscription_term(order.subscription_days, order.quantity)}\n"
+        f"本单生效：{subscription_time(order.subscription_starts_at)}\n"
+        f"本单到期：{subscription_time(order.subscription_expires_at)}"
+    )
 
 
 def read_page(queryset, page: int) -> tuple[list, bool]:

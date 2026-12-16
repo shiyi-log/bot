@@ -35,6 +35,8 @@ _OPERATIONS = {
     ("tron-address-detail", "DELETE"): ("tron-addresses", "delete"),
     ("tron-address-check", "POST"): ("tron-addresses", "check"),
     ("shop-recharge-address", "PUT"): ("settings", "update_settings"),
+    ("shop-product-list", "POST"): ("shop-products", "create"),
+    ("shop-product-detail", "PATCH"): ("shop-products", "update"),
     ("bot-settings", "PATCH"): ("settings", "update_settings"),
 }
 _LOGGED_METHODS = frozenset(method for _, method in _OPERATIONS)

@@ -32,9 +32,10 @@ _ADMIN_CAPABILITIES = _OPERATOR_CAPABILITIES | {
     "bots.manage", "accounts.manage", "tron.manage", "logs.manage", "settings.manage",
     "support.manage", "deployment.manage",
 }
-# 本机调试允许查单和标记人工处理进度，交付、审核和收款配置仍要求具名员工身份。
+# 本机调试允许查单、标记进度与管理商品，交付、审核和收款配置仍要求具名员工身份。
 _ORDER_CAPABILITIES = frozenset({
     "commerce.recharges", "commerce.recharges.handle", "commerce.orders.read", "commerce.orders.handle",
+    "commerce.products.manage", "commerce.subscriptions.read",
 })
 _LOCAL_CAPABILITIES = _ADMIN_CAPABILITIES | _ORDER_CAPABILITIES
 _STAFF_ADMIN_CAPABILITIES = _ADMIN_CAPABILITIES | _ORDER_CAPABILITIES | {"commerce.review", "commerce.orders"}

@@ -242,6 +242,30 @@ class CommerceAdminTests(TestCase):
         product.refresh_from_db()
         self.assertEqual((product.name, product.stock), ("修改名称", 4))
 
+    def test_subscription_days_are_validated_and_part_of_the_edit_snapshot(self):
+        self.client.force_login(self.operator)
+        create = reverse("admin:botcore_shopproduct_add")
+        payload = {
+            "bot": self.bot.pk, "name": "会员", "currency": "TRX", "price_sun": 1_000_000,
+            "subscription_days": 30, "enabled": "on",
+        }
+        invalid = self.client.post(create, {**payload, "subscription_days": 3651})
+        self.assertIn("subscription_days", invalid.context["adminform"].form.errors)
+        self.assertFalse(ShopProduct.objects.exists())
+        self.assertEqual(self.client.post(create, payload).status_code, 302)
+        product = ShopProduct.objects.get()
+        self.assertEqual(product.subscription_days, 30)
+        edit = reverse("admin:botcore_shopproduct_change", args=[product.pk])
+        form = self.client.get(edit).context["adminform"].form
+        self.assertNotIn("create_request_id", form.fields)
+        self.assertNotIn("create_request_digest", form.fields)
+        payload["edit_snapshot"] = form.initial["edit_snapshot"]
+        self.assertContains(self.client.post(edit, {**payload, "subscription_days": 0}), "不能相互转换")
+        self.assertEqual(self.client.post(edit, {**payload, "subscription_days": 7}).status_code, 302)
+        self.assertContains(self.client.post(edit, payload), "商品资料或库存已变化")
+        product.refresh_from_db()
+        self.assertEqual(product.subscription_days, 7)
+
 
 @override_settings(TRON_REDIS_URL="")
 class CommerceReviewConcurrencyTests(TransactionTestCase):

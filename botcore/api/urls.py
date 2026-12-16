@@ -15,6 +15,7 @@ from botcore.api.commerce import ShopOrderViewSet
 from botcore.api.order_center import OrderCenterView
 from botcore.api.private_notices import PrivateNoticeOverview
 from botcore.api.private_support import support_session, support_settings
+from botcore.api.products import ProductViewSet, SubscriptionList
 from botcore.api.recharge_review import RechargeReviewView
 from botcore.api.recharges import RechargeAddressView, RechargeBotList, RechargeViewSet
 from botcore.api.runtime_connections import runtime_connections
@@ -44,12 +45,14 @@ router.register("members", TelegramGroupMemberViewSet, basename="telegram-group-
 router.register("telegram-accounts", TelegramLoginAccountViewSet, basename="telegram-login-account")
 router.register("commerce/recharges", RechargeViewSet, basename="shop-recharge")
 router.register("commerce/orders", ShopOrderViewSet, basename="shop-order")
+router.register("commerce/products", ProductViewSet, basename="shop-product")
 router.register("tron/addresses", TronAddressViewSet, basename="tron-address")
 router.register("tron/events", TronTransferEventViewSet, basename="tron-transfer-event")
 router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")
 
 urlpatterns = [
     path("commerce/order-center/", OrderCenterView.as_view(), name="order-center"),
+    path("commerce/subscriptions/", SubscriptionList.as_view(), name="shop-subscription-list"),
     re_path(
         r"^commerce/recharges/(?P<order_number>[A-Z0-9]{1,32})/review/$",
         RechargeReviewView.as_view(), name="shop-recharge-review",

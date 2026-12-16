@@ -251,7 +251,7 @@ def _submenu_action(callback: ButtonCallback) -> str | None:
     if callback.confirmation:
         return "confirm"
     if callback.shop_action:
-        if callback.shop_action.action in {"products", "pick", "quote", "commit"}:
+        if callback.shop_action.action in {"products", "pick", "quote", "commit", "subs", "renew", "plan"}:
             return "products"
         if callback.shop_action.action in {"orders", "recharges"}:
             return callback.shop_action.action
