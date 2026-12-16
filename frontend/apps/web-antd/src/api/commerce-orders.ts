@@ -21,6 +21,9 @@ export interface CommerceOrder extends Partial<OrderHandlingState> {
   public_id: string;
   quantity: number;
   status: OrderStatus;
+  subscription_days?: number;
+  subscription_expires_at?: string;
+  subscription_starts_at?: string;
   telegram_bot_id: string;
   telegram_user_id: string;
   total: string;

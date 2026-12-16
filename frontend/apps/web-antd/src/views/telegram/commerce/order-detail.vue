@@ -19,7 +19,12 @@ import { formatCommerceTime } from './commerce-display';
 import CommerceLedger from './commerce-ledger.vue';
 import OrderHandling from './order-handling.vue';
 
-const props = defineProps<{ target: CommerceOrder }>();
+type OrderTarget = Partial<Pick<CommerceOrder, 'handling_status' | 'status'>> &
+  Pick<
+    CommerceOrder,
+    'bot' | 'public_id' | 'telegram_bot_id' | 'telegram_user_id'
+  >;
+const props = defineProps<{ target: OrderTarget }>();
 const emit = defineEmits<{ close: []; updated: [] }>();
 const auth = useAuthStore();
 const viewerId = auth.session?.user?.id;
@@ -64,8 +69,9 @@ async function refresh() {
     }
     const previous = detail.value ?? props.target;
     if (
-      order.status !== previous.status ||
-      order.handling_status !== previous.handling_status
+      previous.status !== undefined &&
+      (order.status !== previous.status ||
+        order.handling_status !== previous.handling_status)
     )
       emit('updated');
     detail.value = order;
@@ -196,6 +202,26 @@ onBeforeUnmount(() => lifetime.abort());
           <tr>
             <th scope="row">下单时间</th>
             <td>{{ formatCommerceTime(detail.created_at) }}</td>
+          </tr>
+          <tr
+            v-if="
+              detail.subscription_days &&
+              detail.subscription_starts_at &&
+              detail.subscription_expires_at
+            "
+          >
+            <th scope="row">本次订阅</th>
+            <td>
+              <div>
+                {{ detail.subscription_days }} 天 ×
+                {{ detail.quantity }} 份，合计
+                {{ detail.subscription_days * detail.quantity }} 天
+              </div>
+              <div class="text-muted-foreground text-xs tabular-nums">
+                {{ formatCommerceTime(detail.subscription_starts_at) }} 至
+                {{ formatCommerceTime(detail.subscription_expires_at) }}
+              </div>
+            </td>
           </tr>
           <tr v-if="detail.delivered_at">
             <th scope="row">交付时间</th>

@@ -72,6 +72,7 @@ The local settings file is `.runtime-connections.json`. Access is limited to its
 | `bot-buttons` | `create` (including saved presets), `update`, `delete` |
 | `telegram-accounts` | `login_start`, `login_code`, `login_password`, `check`, `delete` |
 | `tron-addresses` | `create`, `update`, `delete`, `check` |
+| `shop-products` | `create`, `update` (including listing and delisting) |
 | `settings` | `update_settings` |
 
 `operation_log_enabled` is checked when an allowlisted request finishes. When enabled, an HTTP result (including errors) creates one record and one `operation.completed` console line. Each HTTP retry is a separate attempt. Reads, the log settings endpoint, and unregistered operations are excluded. Records contain only the fields above. Request content, original URLs, credentials, and operator and target identifiers are omitted. Disabling preserves history. The most recent 1,000 rows are retained, and insertion and pruning commit together. On a log storage error, the operation keeps its original response and the server emits a rate-limited warning with the error type.
@@ -216,6 +217,53 @@ The `price_888` thread of `process_private_messages` shares one read across at m
 
 A conditional SQL update claims a 90-second send lease. Before sending, the worker rechecks the lease, revision, enabled state, user, bot credentials and Telegram identity. An in-flight request may finish after a change. Expired leases can be reclaimed. Failure retries use the current floor. Telegram 429 shares the bot's private worker backoff, credential failures retry in five minutes, private chat rejection in one hour and other failures in one minute. An interruption after Telegram acceptance and before local confirmation can duplicate a notification.
 
+## Commerce products
+
+商品管理 (`/admin/commerce/products`) requires `commerce.products.manage` for both reads and writes. 商品订阅 (`/admin/commerce/subscriptions`) requires `commerce.subscriptions.read`. Active staff superusers and eligible direct loopback development requests have both capabilities. Commerce reviewers have neither. Existing permissions for order handling, delivery, recharge review, addresses and balances remain unchanged.
+
+Both collections return `{count, next, previous, results}`, accept `page` and `page_size` (default 50, maximum 100) and disable caching. Optional filters include `bot` (positive local bot ID, omitted for all bots) and `search` (up to 128 characters). Invalid or repeated filter values return `400`.
+
+- `GET /api/commerce/products/` lists products in descending ID order. Filter by `enabled` (`true` or `false`) or `kind` (`ordinary` or `subscription`). Search matches a substring of the name or description.
+- `GET /api/commerce/products/{id}/` returns a product under the same filters. A missing or excluded record returns `404`.
+- `POST /api/commerce/products/` creates a product. Include a new client-generated UUID string in `request_id` for each intended creation.
+- `PATCH /api/commerce/products/{id}/` requires the original `bot`, the opaque `version` string from the selected product and at least one changed field. Omitted values are preserved. Set `enabled` to `false` to delist. Product replacement and deletion (`PUT`, `DELETE`) return `405`.
+
+Use JSON and the session CSRF token for writes. Only the fields below and the operation-specific `request_id` or `version` are accepted. List items, details and successful writes return all fields below plus the local integer `id`, `bot_name` and `version`. Creation request IDs and digests are private.
+
+| Field | Type and meaning | On creation |
+| --- | --- | --- |
+| `bot` | Positive JSON integer, fixed for the lifetime of the product | Required |
+| `name` | Nonblank string of up to 128 characters | Required |
+| `description` | String of up to 500 characters | Defaults to `""` |
+| `currency` | `TRX` or `USDT` | Required |
+| `price` | Decimal string in whole currency units, 1–13 integer digits and up to six fractional digits, from `"0.000001"` through `"9223372036854.775807"` | Required |
+| `stock` | JSON integer 0–2147483647 or `null`. Zero is sold out and null is unlimited. | Defaults to `null` |
+| `subscription_days` | JSON integer. Zero selects an ordinary product. Values 1–3650 set the days per subscription unit. Editing may change the term within the same type. | Defaults to `0` |
+| `enabled` | JSON boolean controlling availability in the shop | Defaults to `true` |
+
+For example, to create a 30-day plan priced at 1.5 USDT, send the following body with a fresh request ID.
+
+```json
+{"request_id":"47b27201-876e-4f22-a3f2-ea1ad9b9f900","bot":1,"name":"月卡","currency":"USDT","price":"1.5","subscription_days":30}
+```
+
+Creation returns `201`. After an uncertain result, repeat the original request including its UUID. The server compares the normalized initial content, including defaults and the owning bot. An identical retry returns `200` with the **current** product, preserving later edits and sales. Reuse of the UUID with a different bot or content returns `409`.
+
+An edit returns `200`. The transaction rechecks staff privileges for authenticated writes, locks the bot and product, and compares the product snapshot including stock. A sale that reduces stock invalidates an open editor. A stale version or SQLite write contention returns `409`. After a conflict or uncertain edit, reload the detail before deciding whether to resubmit. A missing bot or product, or a mismatched owner, returns `404`. Invalid fields, types, ranges and attempts to switch product type return `400`.
+
+## Commerce subscriptions
+
+`GET /api/commerce/subscriptions/` is a read-only collection with [the same pagination and access rules](#commerce-products). It returns one record per shop account and product, ordered by descending `expires_at`, then descending `id`. It includes expired subscriptions and delisted plans. Filter by `bot` or `status` (`active` when `expires_at` is strictly later than the query time, otherwise `expired`). Search matches part of the current name or latest order's product name, an exact Telegram user ID or the complete latest order UUID with or without hyphens.
+
+| Response fields | Meaning |
+| --- | --- |
+| `id`, `bot`, `bot_name`, `product` | Local subscription, bot and product IDs are integers. The bot name is its local label. |
+| `telegram_bot_id`, `telegram_user_id` | Decimal strings identifying the account's bot identity and user |
+| `starts_at`, `expires_at`, `status` | ISO 8601 start and exclusive end of the latest continuous period, and its computed status |
+| `latest_order`, `product_name`, `latest_quantity`, `subscription_days` | Public order UUID string, name, integer quantity and integer days per unit from the latest purchase. Later catalog edits preserve these values. |
+
+Only a [confirmed private purchase](#private-telegram-shop) opens or extends a subscription. There is no subscription write endpoint or automatic renewal. Consult the corresponding [order](#commerce-orders) for an individual purchase period.
+
 ## Commerce filters and totals
 
 The 订单系统 menu keeps 订单中心 (`/admin/commerce/center`), 商城订单 (`/admin/commerce/orders`) and 充值管理 (`/admin/commerce/recharges`). All three order lists default to 50 entries per page and accept `page` and `page_size` (maximum 100). Other lists keep their existing defaults.
@@ -249,6 +297,8 @@ Shop order list and detail requests require `commerce.orders.read`. Eligible dir
 - `GET /api/commerce/orders/{public_id}/` returns a single order. List items and detail responses contain `handling_status`, `handling_version`, `public_id`, `bot`, `bot_name`, `telegram_bot_id`, `telegram_user_id`, `product_name`, `quantity`, `currency`, `unit_price`, `total`, `status`, `created_at` and nullable `delivered_at`. Both Telegram IDs are always decimal strings on these endpoints. Prices are decimal strings in whole currency units with up to six fractional digits. The local bot ID and quantity are integers.
 - `POST /api/commerce/orders/{public_id}/deliver/` accepts only a JSON object with the local bot ID, e.g. `{"bot": 1}`. After actual fulfillment, an administrator confirms delivery. The transaction checks the administrator again and updates only a matching `paid` order. The response contains the full order. A retry returns the original delivery timestamp without further changes to stock, balance or ledger. Invalid input returns `400`. A missing order or mismatched bot returns `404`. After an unknown outcome, refresh the detail before repeating the action.
 
+Subscription orders also return `subscription_days` (integer days per unit), `subscription_starts_at` and `subscription_expires_at` (ISO 8601 timestamps) in lists, center rows, details and delivery responses. These timestamps describe only the interval added by this order. Checkout sets `status="delivered"` and `delivered_at=created_at`, even if an extension begins later. Changing handling progress or repeating delivery leaves the period intact. Ordinary orders, including historical orders, omit all three subscription fields.
+
 ## Commerce recharges
 
 The 充值管理 page at `/admin/commerce/recharges` uses `commerce.recharges` for read access. Active, signed-in staff with the commerce reviewer role or superuser status can query all bots. The `bot` filter narrows results within the instance. The page uses the existing console session without an additional login. In local development, direct loopback requests eligible for local console access receive `commerce.recharges` and `commerce.recharges.handle`. This does not grant `commerce.review` or `commerce.orders`. Forwarded requests, account sessions and installations requiring authentication never inherit local permissions. Normal session and CSRF rules apply.
@@ -279,7 +329,11 @@ Only authenticated active staff superusers with `commerce.orders` can access rec
 
 ## Private Telegram Shop
 
-The shop lists enabled products for the current local bot. An order quote binds the product, currency, unit price and quantity to the requesting user and Telegram bot identity for 10 minutes. Confirmation rechecks the current price and available stock and balance. Order creation, inventory reduction and the balance debit commit together. Repeated confirmation of a quote returns the original order during its validity window. Orders keep the product name and price at checkout and can be marked delivered by a Django superuser. Prices and balances use integer smallest units with six decimal places for both supported currencies.
+The shop lists enabled products for the current local bot. The `shop` button's `products` action controls 商品列表, 我的订阅, purchase and renewal. When that action is enabled, the shop home shows 我的订阅 if the bot lists a plan or the requester has a subscription record. The private list shows six subscriptions per page for this account, including expired or delisted plans. Sold-out and delisted plans keep existing periods and cannot be renewed while unavailable.
+
+The user selects 1, 2, 5 or 10 units subject to stock and confirms a ten-minute quote. The quote binds the button, Telegram bot identity, user, product, name, currency, unit price, quantity and days per unit. Confirmation rechecks availability, terms, stock and balance. The SQL transaction locks the account and product, then the existing subscription if applicable. The order, debit, ledger entry, finite stock reduction and subscription commit together. Failed writes and unsupported expiry dates leave all unchanged. Prices and balances use integer smallest units with six decimal places for both supported currencies. Ordinary products still require manual delivery.
+
+A plan takes effect immediately on first purchase or when the previous period has expired, including the exact expiry instant. Otherwise the new interval begins at the previous expiry and the continuous start stays unchanged. Each order adds `subscription_days × quantity` days of 24 hours each. Distinct confirmed quotes extend the same account's plan in sequence. Reconfirming the same valid quote returns the original order and its own period, even after a later renewal. After quote expiry, consult 我的订单 to verify an uncertain outcome. Subsequent purchases require fresh confirmation. Subscription status depends on the stored expiry and needs no background process or new Redis keys.
 
 The profile provides 我的钱包, 充值, 余额明细 and 我的订单. The wallet shows both balances and the number of pending claims. Statements, claims and orders use six rows per page and scope each lookup to the local bot, the current Telegram bot ID and the private sender. Reading an empty wallet leaves the account uncreated. Statements show signed credits and debits, with public order numbers for purchases and matched recharges. Internal ledger references stay private. Historical claims and orders remain visible from enabled personal menus when the shop closes. Old `shop` callbacks still work.
 

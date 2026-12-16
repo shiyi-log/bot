@@ -271,6 +271,9 @@ onDeactivated(() => {
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'product'">
             <div class="break-all font-medium">
+              <Tag v-if="record.subscription_days" color="processing">
+                {{ record.subscription_days }} 天
+              </Tag>
               {{ record.product_name }} × {{ record.quantity }}
             </div>
             <div class="text-muted-foreground font-mono text-xs">

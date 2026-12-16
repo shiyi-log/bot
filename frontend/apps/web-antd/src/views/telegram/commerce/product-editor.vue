@@ -1,0 +1,426 @@
+<script lang="ts" setup>
+import type { EntityOption } from '../use-entity-options';
+
+import type { CommerceCurrency } from '#/api/commerce';
+import type {
+  CommerceProduct,
+  NewProduct,
+  ProductFields,
+  ProductKind,
+} from '#/api/commerce-products';
+
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  shallowRef,
+} from 'vue';
+
+import {
+  Alert,
+  Button,
+  Input,
+  Modal,
+  Segmented,
+  Select,
+  Spin,
+  Switch,
+} from 'ant-design-vue';
+
+import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
+import {
+  createCommerceProductApi,
+  getCommerceProductApi,
+  updateCommerceProductApi,
+} from '#/api/commerce-products';
+import { useAuthStore } from '#/store';
+
+import ProductBotSelect from './product-bot-select.vue';
+
+const props = defineProps<{
+  initialBot?: EntityOption;
+  target?: CommerceProduct;
+}>();
+const emit = defineEmits<{
+  close: [];
+  refresh: [];
+  saved: [CommerceProduct];
+}>();
+const auth = useAuthStore();
+const viewer = auth.session?.user?.id;
+const allowed = computed(
+  () =>
+    auth.session?.user?.id === viewer && auth.can('commerce.products.manage'),
+);
+const lifetime = new AbortController();
+const current = shallowRef<CommerceProduct>();
+const bot = shallowRef(props.initialBot);
+const draft = reactive({
+  currency: 'USDT' as CommerceCurrency,
+  days: '30',
+  description: '',
+  enabled: true,
+  kind: 'ordinary' as ProductKind,
+  name: '',
+  price: '',
+  stock: '',
+});
+const loading = shallowRef(false);
+const saving = shallowRef(false);
+const error = shallowRef('');
+const stale = shallowRef(false);
+const replay = shallowRef<NewProduct>();
+const locked = computed(() => saving.value || stale.value || !!replay.value);
+const subscription = computed(() => draft.kind === 'subscription');
+const attempted = shallowRef(false);
+
+const validation = computed(() => {
+  if (!bot.value) return '请选择所属机器人。';
+  if (!draft.name.trim()) return '请输入商品名称。';
+  if (
+    subscription.value &&
+    (!/^\d{1,4}$/.test(draft.days) ||
+      Number(draft.days) < 1 ||
+      Number(draft.days) > 3650)
+  ) {
+    return '每份订阅天数应为 1 至 3650 的整数。';
+  }
+  const price = draft.price.trim();
+  if (!/^\d{1,13}(?:\.\d{1,6})?$/.test(price) || !/[1-9]/.test(price)) {
+    return '价格必须大于 0，最多保留 6 位小数。';
+  }
+  // 对齐最小单位后按等长字符串比较，避免大额价格经过浮点数丢失精度。
+  const [whole = '', fraction = ''] = price.split('.');
+  if (
+    whole.padStart(13, '0') + fraction.padEnd(6, '0') >
+    '9223372036854775807'
+  ) {
+    return '价格不能超过 9223372036854.775807。';
+  }
+  if (
+    draft.stock &&
+    (!/^\d+$/.test(draft.stock) || Number(draft.stock) > 2_147_483_647)
+  ) {
+    return '库存请留空或填写 0 至 2147483647 的整数。';
+  }
+  return '';
+});
+
+const fields = computed<ProductFields>(() => ({
+  currency: draft.currency,
+  description: draft.description.trim(),
+  enabled: draft.enabled,
+  name: draft.name.trim(),
+  price: draft.price.trim(),
+  stock: draft.stock === '' ? null : Number(draft.stock),
+  subscription_days: subscription.value ? Number(draft.days) : 0,
+}));
+
+function createRequestId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  // 局域网 HTTP 调试时浏览器可能只开放 getRandomValues，仍按 UUID v4 生成请求编号。
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join('-');
+}
+
+async function load() {
+  const target = props.target;
+  if (!target || !allowed.value || loading.value || saving.value) return;
+  loading.value = true;
+  error.value = '';
+  attempted.value = false;
+  try {
+    const product = await getCommerceProductApi(target.id, lifetime.signal);
+    if (lifetime.signal.aborted) return;
+    if (
+      product.id !== target.id ||
+      product.bot !== target.bot ||
+      !product.version
+    ) {
+      throw new BotApiError(
+        undefined,
+        '商品或机器人与所选记录不一致，请关闭并刷新列表。',
+      );
+    }
+    current.value = product;
+    bot.value = {
+      value: product.bot,
+      label: `${product.bot_name} · #${product.bot}`,
+    };
+    Object.assign(draft, {
+      currency: product.currency,
+      days: String(product.subscription_days || 30),
+      description: product.description,
+      enabled: product.enabled,
+      kind: product.subscription_days ? 'subscription' : 'ordinary',
+      name: product.name,
+      price: product.price,
+      stock: product.stock === null ? '' : String(product.stock),
+    });
+    stale.value = false;
+  } catch (cause) {
+    error.value = botApiErrorMessage(cause, '商品加载失败，请重试。');
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function save() {
+  if (
+    !allowed.value ||
+    lifetime.signal.aborted ||
+    loading.value ||
+    saving.value ||
+    stale.value
+  )
+    return;
+  attempted.value = true;
+  error.value = '';
+  if (validation.value || !bot.value || (props.target && !current.value))
+    return;
+  saving.value = true;
+  const previous = current.value;
+  const selected = bot.value.value;
+  try {
+    let result: CommerceProduct;
+    if (previous) {
+      result = await updateCommerceProductApi(previous, fields.value);
+    } else {
+      // 结果未知时冻结请求体，重试沿用同一个编号，避免重复创建商品。
+      replay.value ??= {
+        ...fields.value,
+        bot: selected,
+        request_id: createRequestId(),
+      };
+      result = await createCommerceProductApi(replay.value);
+    }
+    if (lifetime.signal.aborted || !allowed.value) return;
+    if (
+      !result.version ||
+      !result.id ||
+      result.bot !== selected ||
+      (previous && result.id !== previous.id)
+    ) {
+      throw new Error('商品保存结果与目标不一致');
+    }
+    emit('saved', result);
+  } catch (cause) {
+    if (lifetime.signal.aborted || !allowed.value) return;
+    if (
+      cause instanceof BotApiError &&
+      (cause.status === 400 || (!previous && cause.status === 404))
+    ) {
+      replay.value = undefined;
+      error.value = botApiErrorMessage(cause, '请核对商品信息。');
+    } else if (previous) {
+      stale.value = true;
+      error.value =
+        cause instanceof BotApiError && cause.status === 409
+          ? '商品或库存已变化，请重新加载后核对。重新加载会替换当前草稿。'
+          : botApiErrorMessage(cause, '未能确认保存结果，请重新加载核对。');
+      emit('refresh');
+    } else {
+      error.value = botApiErrorMessage(
+        cause,
+        '未能确认添加结果。请重试原请求，或关闭后先核对商品列表。',
+      );
+    }
+  } finally {
+    saving.value = false;
+  }
+}
+
+function close() {
+  if (saving.value) return;
+  if (replay.value) emit('refresh');
+  emit('close');
+}
+
+onMounted(load);
+onBeforeUnmount(() => lifetime.abort());
+</script>
+
+<template>
+  <Modal
+    v-if="allowed"
+    open
+    :title="target ? '编辑商品' : '添加商品'"
+    :width="560"
+    :closable="!saving"
+    :keyboard="!saving"
+    :mask-closable="false"
+    @cancel="close"
+  >
+    <Spin v-if="loading" class="block py-12" />
+    <div v-else class="editor">
+      <template v-if="!target || current">
+        <div class="field">
+          <span>所属机器人</span>
+          <div v-if="current" class="break-all font-medium">
+            {{ bot?.label }}
+          </div>
+          <ProductBotSelect v-else v-model="bot" :disabled="locked" />
+        </div>
+        <div class="field">
+          <label for="product-name">商品名称</label>
+          <Input
+            id="product-name"
+            v-model:value="draft.name"
+            aria-label="商品名称"
+            autocomplete="off"
+            :disabled="locked"
+            :maxlength="128"
+            placeholder="在商城中显示的名称"
+          />
+        </div>
+        <div class="field">
+          <span>商品类型</span>
+          <Segmented
+            v-model:value="draft.kind"
+            aria-label="商品类型"
+            role="radiogroup"
+            block
+            :disabled="locked || !!target"
+            :options="[
+              { label: '普通商品', value: 'ordinary' },
+              { label: '订阅套餐', value: 'subscription' },
+            ]"
+          />
+          <span v-if="!target" class="hint"
+            >保存后无法更换机器人或商品类型。</span
+          >
+        </div>
+        <div v-if="subscription" class="field">
+          <label for="product-days">每份订阅天数</label>
+          <Input
+            id="product-days"
+            v-model:value="draft.days"
+            inputmode="numeric"
+            aria-label="每份订阅天数"
+            addon-after="天"
+            :disabled="locked"
+            placeholder="1–3650"
+          />
+          <span class="hint"
+            >未到期续订从原到期时间延长，已过期从本次购买时间起算。修改天数只影响新订单。</span
+          >
+        </div>
+        <div class="numbers">
+          <div class="field">
+            <label for="product-price">单价</label>
+            <Input
+              id="product-price"
+              v-model:value="draft.price"
+              aria-label="单价"
+              inputmode="decimal"
+              :disabled="locked"
+              placeholder="最多 6 位小数"
+            >
+              <template #addonAfter>
+                <Select
+                  v-model:value="draft.currency"
+                  aria-label="计价币种"
+                  class="w-24"
+                  :disabled="locked"
+                  :options="[{ value: 'USDT' }, { value: 'TRX' }]"
+                />
+              </template>
+            </Input>
+          </div>
+          <div class="field">
+            <label for="product-stock">库存</label>
+            <Input
+              id="product-stock"
+              v-model:value="draft.stock"
+              inputmode="numeric"
+              aria-label="库存"
+              :disabled="locked"
+              placeholder="留空不限，0 表示售罄"
+            />
+          </div>
+        </div>
+        <div class="field">
+          <label for="product-description"
+            >商品描述 <span class="hint">选填</span></label
+          >
+          <Input.TextArea
+            id="product-description"
+            v-model:value="draft.description"
+            :disabled="locked"
+            aria-label="商品描述"
+            :rows="2"
+            :maxlength="500"
+            placeholder="说明商品内容、使用方式或服务范围"
+          />
+        </div>
+        <div class="flex items-center gap-2">
+          <Switch
+            v-model:checked="draft.enabled"
+            aria-label="上架销售"
+            :disabled="locked"
+          />
+          上架销售
+        </div>
+      </template>
+      <Alert
+        v-if="error || (attempted && validation)"
+        show-icon
+        type="error"
+        :message="error || validation"
+      />
+    </div>
+    <template #footer>
+      <Button :disabled="saving" @click="close">取消</Button>
+      <Button
+        v-if="target && (!current || stale)"
+        :loading="loading"
+        type="primary"
+        @click="load"
+        >重新加载</Button
+      >
+      <Button v-else type="primary" :loading="saving" @click="save">
+        {{ replay && !saving ? '重试原请求' : '保存' }}
+      </Button>
+    </template>
+  </Modal>
+</template>
+
+<style scoped>
+.editor,
+.field,
+.numbers {
+  display: grid;
+  gap: 0.875rem;
+  min-width: 0;
+}
+.editor {
+  padding-block: 0.75rem;
+}
+.field {
+  gap: 0.375rem;
+}
+.hint {
+  font-size: 0.8125rem;
+  color: var(--bot-muted);
+}
+.numbers {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+}
+@media (max-width: 520px) {
+  .numbers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>
