@@ -152,27 +152,47 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
-    name: 'CommerceRechargeReview',
-    path: '/admin/commerce/recharges',
-    component: () => import('#/views/telegram/commerce/recharges.vue'),
-    meta: {
-      authority: ['commerce.recharges'],
-      fullPathKey: false,
-      icon: ShoppingCart,
-      order: 47,
-      title: '充值管理',
-    },
-  },
-  {
-    name: 'CommerceOrders',
-    path: '/admin/commerce/orders',
-    component: () => import('#/views/telegram/commerce/orders.vue'),
-    meta: {
-      authority: ['commerce.orders'],
-      icon: PackageSearch,
-      order: 48,
-      title: '商城订单',
-    },
+    name: 'Commerce',
+    path: '/admin/commerce',
+    redirect: '/admin/commerce/center',
+    meta: { icon: ShoppingCart, order: 35, title: '订单系统' },
+    children: [
+      {
+        name: 'CommerceCenter',
+        path: 'center',
+        component: () => import('#/views/telegram/commerce/order-center.vue'),
+        meta: {
+          authority: [
+            'commerce.orders.read',
+            'commerce.orders',
+            'commerce.recharges',
+          ],
+          icon: LayoutDashboard,
+          title: '订单中心',
+        },
+      },
+      {
+        name: 'CommerceOrders',
+        path: 'orders',
+        component: () => import('#/views/telegram/commerce/orders.vue'),
+        meta: {
+          authority: ['commerce.orders.read', 'commerce.orders'],
+          icon: PackageSearch,
+          title: '商城订单',
+        },
+      },
+      {
+        name: 'CommerceRechargeReview',
+        path: 'recharges',
+        component: () => import('#/views/telegram/commerce/recharges.vue'),
+        meta: {
+          authority: ['commerce.recharges'],
+          fullPathKey: false,
+          icon: ShoppingCart,
+          title: '充值管理',
+        },
+      },
+    ],
   },
 ];
 

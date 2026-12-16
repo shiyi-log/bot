@@ -101,8 +101,8 @@ async function mountPage(session: BackofficeSession) {
 }
 
 function hasRechargeMenu() {
-  return useAccessStore().accessMenus.some(
-    (menu) => menu.path === '/admin/commerce/recharges',
+  return useAccessStore().accessMenus.some((menu) =>
+    menu.children?.some((item) => item.path === '/admin/commerce/recharges'),
   );
 }
 

@@ -140,6 +140,10 @@ it('充值管理菜单和路由使用充值读取权限，审核权限不能单�
   ]);
   expect(reviewer.map((item) => item.path)).toEqual([
     '/admin/overview',
+    '/admin/commerce',
+  ]);
+  expect(reviewer[1]?.children?.map((item) => item.path)).toEqual([
+    '/admin/commerce/center',
     '/admin/commerce/recharges',
   ]);
   expect(createAccessMenus(accessRoutes, router, ['commerce.review'])).toEqual(
@@ -154,11 +158,22 @@ it('充值管理菜单和路由使用充值读取权限，审核权限不能单�
   ]);
 });
 
-it('商城订单使用独立的交付权限，直接访问也沿用这项权限', () => {
+it('订单系统复用原有直达链接，兼容本机查单和旧版员工超管会话', () => {
   const router = createRouter({ history: createMemoryHistory(), routes });
-  const menus = createAccessMenus(accessRoutes, router, ['commerce.orders']);
-  expect(menus.map((item) => item.path)).toEqual(['/admin/commerce/orders']);
+  for (const capability of ['commerce.orders.read', 'commerce.orders']) {
+    const [menu] = createAccessMenus(accessRoutes, router, [
+      capability,
+      'commerce.recharges',
+    ]);
+    expect(menu?.name).toBe('订单系统');
+    expect(menu?.children?.map((item) => item.path)).toEqual([
+      '/admin/commerce/center',
+      '/admin/commerce/orders',
+      '/admin/commerce/recharges',
+    ]);
+  }
   expect(router.resolve('/admin/commerce/orders').meta.authority).toEqual([
+    'commerce.orders.read',
     'commerce.orders',
   ]);
 });

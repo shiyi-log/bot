@@ -31,9 +31,10 @@ _ADMIN_CAPABILITIES = _OPERATOR_CAPABILITIES | {
     "bots.manage", "accounts.manage", "tron.manage", "logs.manage", "settings.manage",
     "support.manage", "deployment.manage",
 }
-# 本机调试只开放充值查询，审核与收款配置仍要求具名员工身份。
-_LOCAL_CAPABILITIES = _ADMIN_CAPABILITIES | {"commerce.recharges"}
-_STAFF_ADMIN_CAPABILITIES = _ADMIN_CAPABILITIES | {"commerce.recharges", "commerce.review", "commerce.orders"}
+# 本机调试可查两类订单，交付、审核和收款配置仍要求具名员工身份。
+_ORDER_READ_CAPABILITIES = frozenset({"commerce.recharges", "commerce.orders.read"})
+_LOCAL_CAPABILITIES = _ADMIN_CAPABILITIES | _ORDER_READ_CAPABILITIES
+_STAFF_ADMIN_CAPABILITIES = _ADMIN_CAPABILITIES | _ORDER_READ_CAPABILITIES | {"commerce.review", "commerce.orders"}
 
 _PROXY_HEADER_PREFIXES = ("HTTP_X_FORWARDED_", "HTTP_X_ORIGINAL_FORWARDED_", "HTTP_CF_")
 _PROXY_HEADERS = {
@@ -100,7 +101,7 @@ def backoffice_user_capabilities(user) -> frozenset[str]:
     if not user.is_authenticated or not user.is_active:
         return frozenset()
     if user.is_superuser:
-        # 订单查询和交付沿用 Django 管理后台的员工超管要求，不能由本地调试身份代替。
+        # 已登录账号只按自身角色授权，不继承本机免登录身份。
         return _STAFF_ADMIN_CAPABILITIES if user.is_staff else _ADMIN_CAPABILITIES
     groups = _backoffice_group_names(user, BACKOFFICE_ROLE_PERMISSIONS)
     capabilities = frozenset().union(*(_GROUP_CAPABILITIES[name] for name in groups))
