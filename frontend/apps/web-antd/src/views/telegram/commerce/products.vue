@@ -29,6 +29,7 @@ import {
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import { COMMERCE_PAGE_SIZE } from '#/api/commerce';
 import {
+  DEFAULT_PRODUCT_SORT_ORDER,
   getCommerceProductsApi,
   updateCommerceProductApi,
 } from '#/api/commerce-products';
@@ -272,6 +273,7 @@ onActivated(() => {
               <th scope="col">类型与天数</th>
               <th scope="col">单价</th>
               <th scope="col">库存</th>
+              <th scope="col">排序</th>
               <th scope="col">状态</th>
               <th scope="col" class="actions">操作</th>
             </tr>
@@ -298,10 +300,14 @@ onActivated(() => {
                 <strong>{{ item.price }}</strong> {{ item.currency }}
               </td>
               <td class="stock">
-                <span class="stock-label">库存 </span>
+                <span class="mobile-label">库存 </span>
                 <span :class="{ 'text-destructive': item.stock === 0 }">{{
                   item.stock ?? '不限'
                 }}</span>
+              </td>
+              <td class="sort-order">
+                <span class="mobile-label">排序 </span>
+                {{ item.sort_order ?? DEFAULT_PRODUCT_SORT_ORDER }}
               </td>
               <td class="status">
                 <Tag :color="item.enabled ? 'success' : 'default'">{{
@@ -397,7 +403,7 @@ onActivated(() => {
   white-space: nowrap;
 }
 
-.stock-label {
+.mobile-label {
   display: none;
 }
 
@@ -411,7 +417,7 @@ onActivated(() => {
   }
   .products tr {
     display: grid;
-    grid-template-areas: 'product status' 'owner owner' 'kind price' 'stock actions';
+    grid-template-areas: 'product status' 'owner sort' 'kind price' 'stock actions';
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 0.5rem;
     align-items: center;
@@ -448,7 +454,11 @@ onActivated(() => {
   .stock {
     grid-area: stock;
   }
-  .stock-label {
+  .sort-order {
+    grid-area: sort;
+    text-align: right;
+  }
+  .mobile-label {
     display: inline;
     color: var(--bot-muted);
   }
@@ -469,7 +479,7 @@ onActivated(() => {
     flex-basis: 100%;
   }
   .products tr {
-    grid-template-areas: 'product status' 'owner owner' 'kind kind' 'price price' 'stock actions';
+    grid-template-areas: 'product status' 'owner sort' 'kind kind' 'price price' 'stock actions';
   }
   .price {
     text-align: left;

@@ -111,7 +111,7 @@ def _home(owner: ShopOwner, button: TelegramBotButton) -> Reply:
 
 
 def _products(owner: ShopOwner):
-    return ShopProduct.objects.filter(bot_id=owner.bot_id, enabled=True).order_by("pk")
+    return ShopProduct.objects.filter(bot_id=owner.bot_id, enabled=True).order_by("sort_order", "pk")
 
 
 def _product_list(owner: ShopOwner, button_id: int, page: int) -> Reply:

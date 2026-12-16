@@ -46,7 +46,7 @@ class ProductSerializer(serializers.ModelSerializer):
         model = ShopProduct
         fields = (
             "id", "bot", "bot_name", "name", "description", "currency", "price", "stock",
-            "subscription_days", "enabled", "version",
+            "sort_order", "subscription_days", "enabled", "version",
         )
 
     def get_version(self, product):
@@ -63,6 +63,7 @@ class ProductInput(serializers.Serializer):
         error_messages={"invalid": "请输入十进制价格，最多保留六位小数。"},
     )
     stock = serializers.IntegerField(min_value=0, max_value=MAX_QUANTITY, default=None, allow_null=True)
+    sort_order = serializers.IntegerField(min_value=0, max_value=2**31 - 1, required=False)
     subscription_days = serializers.IntegerField(min_value=0, max_value=MAX_SUBSCRIPTION_DAYS, default=0)
     enabled = serializers.BooleanField(default=True)
 
@@ -70,7 +71,7 @@ class ProductInput(serializers.Serializer):
         if not isinstance(data, dict) or data.keys() - self.fields.keys():
             raise serializers.ValidationError({"detail": "请只提交允许的商品字段。"})
         # 价格不能经由客户端浮点数传递，库存与订阅天数也不能接受布尔值或小数字符串。
-        types = {"bot": int, "stock": int, "subscription_days": int, "enabled": bool}
+        types = {"bot": int, "stock": int, "sort_order": int, "subscription_days": int, "enabled": bool}
         for key, value in data.items():
             if key == "stock" and value is None:
                 continue
@@ -111,7 +112,7 @@ class ProductViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         filters = ProductFilters.parse(self.request.query_params)
         products = ShopProduct.objects.select_related("bot").only(
-            "bot__name", "name", "description", "currency", "price_sun", "stock", "subscription_days", "enabled",
+            "bot__name", "name", "description", "currency", "price_sun", "stock", "sort_order", "subscription_days", "enabled",
         )
         if "bot" in filters:
             products = products.filter(bot_id=filters["bot"])

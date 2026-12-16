@@ -10,6 +10,7 @@ from botcore.db_fields import ExactCharField
 
 
 MAX_SUBSCRIPTION_DAYS = 3650
+DEFAULT_PRODUCT_SORT_ORDER = 100
 
 
 class ShopCurrency(models.TextChoices):
@@ -72,13 +73,17 @@ class ShopProduct(models.Model):
     currency = models.CharField(max_length=4, choices=ShopCurrency.choices)
     price_sun = models.PositiveBigIntegerField()
     stock = models.PositiveIntegerField(null=True, blank=True)
+    sort_order = models.PositiveIntegerField(
+        "排序", default=DEFAULT_PRODUCT_SORT_ORDER, db_default=DEFAULT_PRODUCT_SORT_ORDER,
+        validators=[MaxValueValidator(2**31 - 1)],
+    )
     subscription_days = models.PositiveSmallIntegerField(
         "每份订阅天数", default=0, db_default=0, validators=[MaxValueValidator(MAX_SUBSCRIPTION_DAYS)],
     )
     enabled = models.BooleanField(default=True)
 
     class Meta:
-        ordering = ["-id"]
+        ordering = ["sort_order", "-id"]
         constraints = [
             models.CheckConstraint(
                 condition=Q(currency__in=ShopCurrency.values, price_sun__gt=0), name="valid_shop_product_price",
@@ -92,7 +97,7 @@ class ShopProduct(models.Model):
         """管理端提交前核对商品配置和实时库存。"""
         return [
             self.pk, self.bot_id, self.name, self.description, self.currency,
-            self.price_sun, self.stock, self.enabled, self.subscription_days,
+            self.price_sun, self.stock, self.enabled, self.subscription_days, self.sort_order,
         ]
 
     def validate_subscription_days_change(self, days: int) -> None:

@@ -27,6 +27,7 @@ const product: CommerceProduct = {
   id: 7,
   name: '月度会员',
   price: '9223372036854.775807',
+  sort_order: 0,
   stock: null,
   subscription_days: 30,
   version: 'version-A',
@@ -65,6 +66,24 @@ afterEach(() => {
   unmount();
   document.body.replaceChildren();
   request.mockReset();
+});
+
+it('列表按接口返回顺序展示排序值，旧商品缺省为 100', async () => {
+  const legacy = {
+    ...product,
+    id: 8,
+    name: '普通商品',
+    subscription_days: 0,
+    sort_order: undefined,
+  };
+  request.mockResolvedValue(page([legacy, product]));
+  mountPage();
+  await vi.waitFor(() => expect(rows()).toContain(product.name));
+  const table = document.querySelector('[aria-label="商品列表"]');
+  expect(table?.querySelector('thead')?.textContent).toContain('排序');
+  const items = table?.querySelectorAll('tbody tr');
+  expect(items?.[0]?.textContent).toMatch(/普通商品.*排序\s*100/u);
+  expect(items?.[1]?.textContent).toMatch(/月度会员.*排序\s*0/u);
 });
 
 it('仅有充值权限时不请求商品，撤权后旧确认按钮不能提交', async () => {

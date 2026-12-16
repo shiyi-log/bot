@@ -31,6 +31,7 @@ import {
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import {
   createCommerceProductApi,
+  DEFAULT_PRODUCT_SORT_ORDER,
   getCommerceProductApi,
   updateCommerceProductApi,
 } from '#/api/commerce-products';
@@ -64,6 +65,7 @@ const draft = reactive({
   kind: 'ordinary' as ProductKind,
   name: '',
   price: '',
+  sortOrder: String(DEFAULT_PRODUCT_SORT_ORDER),
   stock: '',
 });
 const loading = shallowRef(false);
@@ -75,9 +77,18 @@ const locked = computed(() => saving.value || stale.value || !!replay.value);
 const subscription = computed(() => draft.kind === 'subscription');
 const attempted = shallowRef(false);
 
+function isValidOptionalInteger(value: string) {
+  return (
+    value === '' || (/^\d+$/.test(value) && Number(value) <= 2_147_483_647)
+  );
+}
+
 const validation = computed(() => {
   if (!bot.value) return '请选择所属机器人。';
   if (!draft.name.trim()) return '请输入商品名称。';
+  if (!isValidOptionalInteger(draft.sortOrder)) {
+    return '排序请留空或填写 0 至 2147483647 的整数。';
+  }
   if (
     subscription.value &&
     (!/^\d{1,4}$/.test(draft.days) ||
@@ -98,10 +109,7 @@ const validation = computed(() => {
   ) {
     return '价格不能超过 9223372036854.775807。';
   }
-  if (
-    draft.stock &&
-    (!/^\d+$/.test(draft.stock) || Number(draft.stock) > 2_147_483_647)
-  ) {
+  if (!isValidOptionalInteger(draft.stock)) {
     return '库存请留空或填写 0 至 2147483647 的整数。';
   }
   return '';
@@ -113,6 +121,10 @@ const fields = computed<ProductFields>(() => ({
   enabled: draft.enabled,
   name: draft.name.trim(),
   price: draft.price.trim(),
+  sort_order:
+    draft.sortOrder === ''
+      ? DEFAULT_PRODUCT_SORT_ORDER
+      : Number(draft.sortOrder),
   stock: draft.stock === '' ? null : Number(draft.stock),
   subscription_days: subscription.value ? Number(draft.days) : 0,
 }));
@@ -167,6 +179,7 @@ async function load() {
       kind: product.subscription_days ? 'subscription' : 'ordinary',
       name: product.name,
       price: product.price,
+      sortOrder: String(product.sort_order ?? DEFAULT_PRODUCT_SORT_ORDER),
       stock: product.stock === null ? '' : String(product.stock),
     });
     stale.value = false;
@@ -273,17 +286,34 @@ onBeforeUnmount(() => lifetime.abort());
           </div>
           <ProductBotSelect v-else v-model="bot" :disabled="locked" />
         </div>
-        <div class="field">
-          <label for="product-name">商品名称</label>
-          <Input
-            id="product-name"
-            v-model:value="draft.name"
-            aria-label="商品名称"
-            autocomplete="off"
-            :disabled="locked"
-            :maxlength="128"
-            placeholder="在商城中显示的名称"
-          />
+        <div class="field-pair">
+          <div class="field">
+            <label for="product-name">商品名称</label>
+            <Input
+              id="product-name"
+              v-model:value="draft.name"
+              aria-label="商品名称"
+              autocomplete="off"
+              :disabled="locked"
+              :maxlength="128"
+              placeholder="在商城中显示的名称"
+            />
+          </div>
+          <div class="field">
+            <div class="flex items-baseline gap-2">
+              <label for="product-sort-order">排序</label>
+              <span id="product-sort-hint" class="hint">数字越小越靠前</span>
+            </div>
+            <Input
+              id="product-sort-order"
+              v-model:value="draft.sortOrder"
+              inputmode="numeric"
+              aria-label="排序"
+              aria-describedby="product-sort-hint"
+              :disabled="locked"
+              :placeholder="`留空默认 ${DEFAULT_PRODUCT_SORT_ORDER}`"
+            />
+          </div>
         </div>
         <div class="field">
           <span>商品类型</span>
@@ -317,7 +347,7 @@ onBeforeUnmount(() => lifetime.abort());
             >未到期续订从原到期时间延长，已过期从本次购买时间起算。修改天数只影响新订单。</span
           >
         </div>
-        <div class="numbers">
+        <div class="field-pair">
           <div class="field">
             <label for="product-price">单价</label>
             <Input
@@ -400,7 +430,7 @@ onBeforeUnmount(() => lifetime.abort());
 <style scoped>
 .editor,
 .field,
-.numbers {
+.field-pair {
   display: grid;
   gap: 0.875rem;
   min-width: 0;
@@ -415,11 +445,11 @@ onBeforeUnmount(() => lifetime.abort());
   font-size: 0.8125rem;
   color: var(--bot-muted);
 }
-.numbers {
+.field-pair {
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
 }
 @media (max-width: 520px) {
-  .numbers {
+  .field-pair {
     grid-template-columns: minmax(0, 1fr);
   }
 }

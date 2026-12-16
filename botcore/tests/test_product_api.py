@@ -53,7 +53,7 @@ class ProductAPITests(TestCase):
         product = response.json()
         saved = ShopProduct.objects.get()
         self.assertEqual(saved.price_sun, 1_000_001)
-        expected = self.body.copy()
+        expected = {**self.body, "sort_order": 100}
         del expected["request_id"]
         self.assertEqual(product, {**expected, "id": saved.pk, "bot_name": self.bot.name, "version": product["version"]})
         detail = reverse("shop-product-detail", args=[saved.pk])
@@ -115,6 +115,36 @@ class ProductAPITests(TestCase):
         self.assertEqual(self.client.put(url, self.body, format="json").status_code, 405)
         self.assertEqual(self.client.delete(url).status_code, 405)
         self.assertEqual(self.client.get(url).json(), product)
+
+    def test_sort_before_pagination_replay_and_stale_edits(self):
+        plan = self.create().json()
+        self.assertEqual(plan["sort_order"], 100)
+        self.assertEqual(self.create(sort_order=100).status_code, 200)
+        self.assertEqual(self.create(sort_order=0).status_code, 409)
+        first = self.create(request_id=str(uuid4()), subscription_days=0, sort_order=0).json()
+        tied = self.create(request_id=str(uuid4()), sort_order=0).json()
+        last = self.create(request_id=str(uuid4()), sort_order=2**31 - 1).json()
+
+        def page(number):
+            data = self.client.get(self.products, {"bot": self.bot.pk, "page_size": 2, "page": number}).json()
+            return [row["id"] for row in data["results"]]
+
+        self.assertEqual(page(1), [tied["id"], first["id"]])
+        self.assertEqual(page(2), [plan["id"], last["id"]])
+        moved = self.edit(plan, sort_order=0).json()
+        self.assertNotEqual(moved["version"], plan["version"])
+        self.assertEqual(self.edit(plan, sort_order=3).status_code, 409)
+        self.assertEqual(self.edit(moved, enabled=False).json()["sort_order"], 0)
+        self.assertEqual(self.create().json()["sort_order"], 0)
+        self.assertEqual(self.client.get(self.products, {"page_size": 1, "page": 3}).json()["results"][0]["id"], plan["id"])
+
+    def test_rejects_invalid_sort_values_on_create_and_patch(self):
+        product = self.create().json()
+        for value in (True, "1", 2.5, -1, 2**31, None):
+            with self.subTest(value=value):
+                self.assertEqual(self.create(sort_order=value).status_code, 400)
+                self.assertEqual(self.edit(product, sort_order=value).status_code, 400)
+        self.assertEqual(ShopProduct.objects.get().sort_order, 100)
 
     def test_search_filters_default_pagination_and_invalid_queries(self):
         ShopProduct.objects.bulk_create([

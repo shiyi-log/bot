@@ -8,7 +8,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 
-from botcore.commerce.models import ShopProduct
+from botcore.commerce.models import DEFAULT_PRODUCT_SORT_ORDER, ShopProduct
 from botcore.models import TelegramBot
 from botcore.tron.persistence import reserve_sqlite_write
 
@@ -31,7 +31,7 @@ def save_product(
     product_id: int | None = None, request_id: UUID | None = None, version: str | None = None, **changes,
 ) -> tuple[ShopProduct, bool]:
     if not changes or changes.keys() - {
-        "name", "description", "currency", "price_sun", "stock", "subscription_days", "enabled",
+        "name", "description", "currency", "price_sun", "stock", "sort_order", "subscription_days", "enabled",
     }:
         raise ValidationError({"detail": "请只提交可编辑的商品字段。"})
     reserve_sqlite_write(ShopProduct.objects.filter(pk__isnull=True), "stock")
@@ -45,6 +45,9 @@ def save_product(
         if request_id is None:
             raise ValidationError({"request_id": "请提交创建请求编号。"})
         # 对比初次创建的内容，后续编辑或售出库存不会导致同一请求重复上架。
+        # 默认排序沿用旧请求的摘要，升级前创建的商品也能安全重放。
+        if changes.get("sort_order") == DEFAULT_PRODUCT_SORT_ORDER:
+            del changes["sort_order"]
         digest = _digest({"bot": bot, **changes})
         product, created = products.get_or_create(
             create_request_id=request_id, defaults={"bot": owner, "create_request_digest": digest, **changes},

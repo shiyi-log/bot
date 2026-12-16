@@ -5,12 +5,15 @@ import { requestBotApi } from './bot-api-error';
 
 export type ProductKind = 'ordinary' | 'subscription';
 
+export const DEFAULT_PRODUCT_SORT_ORDER = 100;
+
 export interface ProductFields {
   currency: CommerceCurrency;
   description: string;
   enabled: boolean;
   name: string;
   price: string;
+  sort_order: number;
   stock: null | number;
   subscription_days: number;
 }
@@ -31,6 +34,7 @@ const validationFields = [
   'description',
   'currency',
   'price',
+  'sort_order',
   'stock',
   'subscription_days',
   'enabled',

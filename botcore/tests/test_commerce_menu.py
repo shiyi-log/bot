@@ -73,6 +73,22 @@ class CommerceMenuTests(TestCase):
         self.process(self.choose("2 件"))
         return self.choose("确认下单")
 
+    def test_product_priority_precedes_pagination_and_preserves_button_targets(self):
+        for i in range(5):
+            ShopProduct.objects.create(bot=self.bot, name=f"常规商品{i}", price_sun=2, currency="TRX")
+        plan = ShopProduct.objects.create(
+            bot=self.bot, name="置顶套餐", currency="USDT", price_sun=3, subscription_days=7, sort_order=0,
+        )
+        self.process(self.callback(f"module:{self.button.pk}:shop"))
+        first = self.process(self.choose("商品列表"))
+        labels = [row[0]["text"] for row in first["reply_markup"]["inline_keyboard"]]
+        self.assertEqual(labels[:2], [plan.name, self.product.name])
+        self.assertNotIn("常规商品4", first["text"])
+        self.assertLess(first["text"].index(plan.name), first["text"].index(self.product.name))
+        selection = self.choose(plan.name)
+        ShopProduct.objects.filter(pk=plan.pk).update(sort_order=200)
+        self.assertIn(plan.name, self.process(selection)["text"])
+
     def test_confirm_commits_one_order_and_retries_only_reply(self):
         owner = self.credit()
         confirm = self.create_quote()
