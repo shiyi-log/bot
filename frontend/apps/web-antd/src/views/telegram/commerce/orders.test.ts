@@ -169,7 +169,7 @@ it('切换账号清除详情和筛选，迟到的列表响应不会覆盖新会�
     expect(document.body.textContent).toContain('暂无订单'),
   );
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 20 });
+  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 50 });
   finish(page(order));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(document.body.textContent).not.toContain(order.public_id);
@@ -179,11 +179,11 @@ it('按北京时间和币种跨页查单，丢弃旧汇总，重置后清除全�
   vi.setSystemTime(new Date('2026-12-13T16:01:00Z'));
   const summary = {
     amounts: { TRX: '0', USDT: '9007199254740993.000001' },
-    status_counts: { delivered: 25, paid: 6 },
+    status_counts: { delivered: 45, paid: 6 },
   };
   const data = {
     ...page({ ...order, created_at: '2026-12-13T16:01:00Z' }).data,
-    count: 31,
+    count: 51,
     summary,
   };
   let finish!: (result: { data: typeof data }) => void;
@@ -200,13 +200,13 @@ it('按北京时间和币种跨页查单，丢弃旧汇总，重置后清除全�
   mountPage();
   const totals = () =>
     document.querySelector('[aria-label="筛选结果汇总"]')?.textContent;
-  await vi.waitFor(() => expect(totals()).toContain('31 笔'));
+  await vi.waitFor(() => expect(totals()).toContain('51 笔'));
   expect(document.querySelector('tbody')?.textContent).toContain('2026-12-14');
   await choose('订单币种', 'USDT');
   await click('今天');
   await vi.waitFor(() => expect(totals()).toContain(summary.amounts.USDT));
   expect(totals()).toMatch(/待交付\s*6/);
-  expect(totals()).toMatch(/已交付\s*25/);
+  expect(totals()).toMatch(/已交付\s*45/);
   finish({
     data: {
       ...data,
@@ -222,12 +222,12 @@ it('按北京时间和币种跨页查单，丢弃旧汇总，重置后清除全�
       created_from: '2026-12-14',
       created_to: '2026-12-14',
       page: 2,
-      page_size: 20,
+      page_size: 50,
     }),
   );
   expect(totals()).toContain(summary.amounts.USDT);
   await click('重置');
-  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 20 });
+  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 50 });
   await vi.waitFor(() => expect(totals()).toBeUndefined());
   for (const input of document.querySelectorAll<HTMLInputElement>(
     '.ant-picker input',
@@ -265,7 +265,7 @@ it('按起止日期单独查询，允许同日，禁止选择早于起日的截�
   expect(request.mock.lastCall?.[0].params).toEqual({
     created_from: '2026-12-11',
     page: 1,
-    page_size: 20,
+    page_size: 50,
   });
   const end = document.querySelector('input[placeholder="结束日期"]')!;
   end.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
@@ -288,7 +288,7 @@ it('按起止日期单独查询，允许同日，禁止选择早于起日的截�
   expect(request.mock.lastCall?.[0].params).toEqual({
     created_to: '2026-12-11',
     page: 1,
-    page_size: 20,
+    page_size: 50,
   });
 });
 
@@ -353,14 +353,14 @@ it('按机器人、状态和搜索词查询，旧请求不能覆盖已重置的�
     params: {
       bot: 42,
       page: 1,
-      page_size: 20,
+      page_size: 50,
       search: order.public_id,
       status: 'paid',
     },
     url: '/commerce/orders/',
   });
   await click('重置');
-  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 20 });
+  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 50 });
   await vi.waitFor(() =>
     expect(document.querySelector('tbody')?.textContent).toContain('已交付'),
   );

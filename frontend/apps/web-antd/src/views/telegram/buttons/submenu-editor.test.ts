@@ -1,9 +1,12 @@
-import type { TelegramButtonSubmenu } from '#/api/telegram-bots';
+import type {
+  TelegramBotButtonModule,
+  TelegramButtonSubmenu,
+} from '#/api/telegram-bots';
 
 import { createApp, h, nextTick, ref } from 'vue';
 
 import { Form } from 'ant-design-vue';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import SubmenuEditor from './submenu-editor.vue';
 import { submenuError } from './submenu-validation';
@@ -30,33 +33,33 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-describe('三级按钮预设', () => {
+describe('内置按钮路径', () => {
   it('只检查同组位置，每组至少启用一项，拒绝无效路径', () => {
     expect(submenuError(withPrices, {})).toBe('');
     expect(
       submenuError(withPrices, {
         'price_888.floor': { ...floor, enabled: false, position: 2 },
       }),
-    ).toContain('三级按钮位置重复');
+    ).toContain('「内置按钮 · 888价格监听」位置重复');
     expect(
       submenuError(withPrices, {
         'price_888.floor': { ...floor, enabled: false },
         'price_888.mine': { ...mine, enabled: false },
         'price_888.rate': { ...rate, enabled: false },
       }),
-    ).toContain('至少启用一个三级按钮');
+    ).toContain('「内置按钮 · 888价格监听」中至少启用一个按钮');
     expect(
       submenuError(withPrices, {
         price_888: { ...priceMenu, enabled: false },
         transfer: { ...transfer, enabled: false },
       }),
-    ).toContain('至少启用一个二级按钮');
+    ).toContain('「内置按钮」中至少启用一个按钮');
     for (const key of ['rate', 'price_888.unknown', 'price_888.floor.rate']) {
       expect(submenuError(withPrices, { [key]: rate })).toContain('预设已变更');
     }
   });
 
-  it('预览按实际行列排序，停用或恢复上级时保留三级改动', async () => {
+  it('预览按实际行列排序，停用或恢复上级时保留下级改动', async () => {
     const { host, presets, value } = mountEditor();
     presets.value = withPrices;
     await nextTick();
@@ -93,9 +96,67 @@ describe('三级按钮预设', () => {
       'price_888.rate': { ...rate, row: 3 },
     });
   });
+
+  it('按完整路径显示深层预设，任一上级停用时保留后代设置', async () => {
+    const { host, presets, value } = mountEditor();
+    const key = 'price_888.floor.type.region';
+    presets.value = {
+      [key]: { ...transfer, text: '地区' },
+      'price_888.floor.type': { ...transfer, text: '号码类型' },
+      ...withPrices,
+    };
+    await nextTick();
+    const nested = [...host.querySelectorAll('details')].at(-1)!;
+    await edit('888价格监听的按钮文字', '号码行情');
+    await edit('地区的按钮文字', '区域');
+    expect(nested.querySelector('summary')?.textContent).toContain(
+      '内置按钮 · 号码行情 › 📊 地板价 › 号码类型',
+    );
+    for (const label of ['启用888价格监听', '启用📊 地板价']) {
+      control(label).click();
+      await nextTick();
+      expect(nested.textContent).toContain('上级已停用');
+      control(label).click();
+      await nextTick();
+      expect(nested.textContent).not.toContain('上级已停用');
+      expect(value.value[key]?.text).toBe('区域');
+    }
+  });
+
+  it('可独立使用的动作按当前文案另存，留空复用默认文案，不改动原配置', async () => {
+    const { presets, saveEntry, value } = mountEditor({}, false, {
+      'price_888.floor': 'price_888_floor',
+      'price_888.mine': '',
+    });
+    presets.value = withPrices;
+    await nextTick();
+    expect(
+      document.querySelectorAll('[aria-label$="另存为入口"]'),
+    ).toHaveLength(1);
+    await edit('📊 地板价的按钮文字', ' 最低价 ');
+    control('将📊 地板价另存为入口').click();
+    expect(saveEntry).toHaveBeenCalledExactlyOnceWith({
+      key: 'price_888.floor',
+      module: 'price_888_floor',
+      text: '最低价',
+    });
+    expect(value.value['price_888.floor']?.text).toBe(' 最低价 ');
+    await edit('📊 地板价的按钮文字', '  ');
+    control('将📊 地板价另存为入口').click();
+    expect(saveEntry).toHaveBeenLastCalledWith({
+      key: 'price_888.floor',
+      module: 'price_888_floor',
+      text: floor.text,
+    });
+  });
 });
 
-function mountEditor(initial: TelegramButtonSubmenu = {}, disabled = false) {
+function mountEditor(
+  initial: TelegramButtonSubmenu = {},
+  disabled = false,
+  entryModules?: Partial<Record<string, TelegramBotButtonModule>>,
+) {
+  const saveEntry = vi.fn();
   const presets = ref<TelegramButtonSubmenu>(monitor);
   const value = ref(initial);
   const host = document.createElement('div');
@@ -103,6 +164,8 @@ function mountEditor(initial: TelegramButtonSubmenu = {}, disabled = false) {
   const app = createApp(() =>
     h(Form, { disabled }, () =>
       h(SubmenuEditor, {
+        entryModules,
+        onSaveEntry: saveEntry,
         presets: presets.value,
         value: value.value,
         'onUpdate:value': (next: TelegramButtonSubmenu) => {
@@ -114,7 +177,7 @@ function mountEditor(initial: TelegramButtonSubmenu = {}, disabled = false) {
   app.mount(host);
   unmount = () => app.unmount();
   host.querySelector('summary')?.click();
-  return { host, presets, value };
+  return { host, presets, saveEntry, value };
 }
 
 function control(label: string) {
@@ -132,11 +195,11 @@ async function edit(label: string, text: string) {
   await nextTick();
 }
 
-describe('二级按钮预设', () => {
+describe('内置按钮预设', () => {
   it('编辑名称、行列和开关时只保存修改项，恢复预设不修改上层数据', async () => {
     const initial = { transfer: { ...transfer, text: '交易通知' } };
     const { host, value } = mountEditor(initial);
-    expect(host.querySelector('summary')?.textContent).toContain('二级按钮');
+    expect(host.querySelector('summary')?.textContent).toContain('内置按钮');
     expect(host.textContent).toContain('转账监听');
     expect(control('转账监听的按钮文字').value).toBe('交易通知');
     await edit('转账监听的按钮文字', '转账监听');

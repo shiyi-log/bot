@@ -5,13 +5,7 @@ import type { CommerceCurrency, CommerceDates } from '#/api/commerce';
 
 import { computed, shallowRef, watch } from 'vue';
 
-import {
-  Card,
-  Checkbox,
-  RadioButton,
-  RadioGroup,
-  Select,
-} from 'ant-design-vue';
+import { Card, Checkbox, Select } from 'ant-design-vue';
 
 import { getRechargeBotsApi } from '#/api/commerce-recharges';
 import { useAuthStore } from '#/store';
@@ -39,16 +33,12 @@ const bots = useEntityOptions({
 const { selected, listLoading, hasMore, options } = bots;
 const query = shallowRef(filters());
 const refresh = shallowRef(0);
-const mobileTab = shallowRef<'recharge' | 'shop'>('shop');
-const shopCount = shallowRef('');
-const rechargeCount = shallowRef('');
-
 function filters() {
   return {
     ...dates.value,
     bot: selected.value?.value,
     currency: currency.value,
-    pending: pending.value,
+    pending: pending.value || undefined,
     search: keyword.value.trim() || undefined,
   };
 }
@@ -73,7 +63,6 @@ function reset() {
 
 // 角色变更后清空上一身份的检索条件和机器人候选。
 watch([() => auth.session?.user?.id, canShop, canRecharge], () => {
-  mobileTab.value = 'shop';
   reset();
 });
 </script>
@@ -82,17 +71,10 @@ watch([() => auth.session?.user?.id, canShop, canRecharge], () => {
   <ManagementPage title="订单中心">
     <template #description>
       <p v-if="!canShop && !canRecharge">当前账号无权查看订单。</p>
-      <p v-else-if="auth.session?.local_access && !canShop">
-        本地服务当前仅支持查询充值订单。更新并重启本地后端后，刷新页面即可查询商城订单。
+      <p v-else>
+        按下单时间从新到旧排列，点击订单查看详情和流水。
+        <span v-if="auth.session?.local_access">本地仅可查看。</span>
       </p>
-      <p v-else-if="auth.session?.local_access">
-        本地只读 · 点击订单查看详情和流水。交付、审核与收款设置需要员工权限。
-      </p>
-      <p v-else-if="canShop && canRecharge">
-        按订单号或用户 ID 同时查找商城和充值记录。点击订单查看详情。
-      </p>
-      <p v-else-if="canRecharge">查询充值记录，核对到账状态和历史申请。</p>
-      <p v-else>按订单号、用户 ID 或商品名查询商城订单。</p>
     </template>
     <template v-if="canShop || canRecharge">
       <Card>
@@ -140,72 +122,14 @@ watch([() => auth.session?.user?.id, canShop, canRecharge], () => {
           />
         </div>
         <CommerceDateFilter v-model="dates" class="mt-4" @change="apply" />
+        <OrderResults
+          :key="auth.session?.user?.id ?? 'local'"
+          :can-shop="canShop"
+          :can-recharge="canRecharge"
+          :query="query"
+          :refresh="refresh"
+        />
       </Card>
-      <RadioGroup
-        v-if="canShop && canRecharge"
-        v-model:value="mobileTab"
-        aria-label="订单类型"
-        class="order-switch"
-      >
-        <RadioButton value="shop">商城订单 {{ shopCount }}</RadioButton>
-        <RadioButton value="recharge">充值订单 {{ rechargeCount }}</RadioButton>
-      </RadioGroup>
-      <div :key="auth.session?.user?.id ?? 'local'" class="order-results">
-        <OrderResults
-          v-if="canShop"
-          :class="{ 'mobile-hidden': canRecharge && mobileTab !== 'shop' }"
-          kind="shop"
-          :query="query"
-          :refresh="refresh"
-          @count="shopCount = $event"
-        />
-        <OrderResults
-          v-if="canRecharge"
-          :class="{ 'mobile-hidden': canShop && mobileTab !== 'recharge' }"
-          kind="recharge"
-          :query="query"
-          :refresh="refresh"
-          @count="rechargeCount = $event"
-        />
-      </div>
     </template>
   </ManagementPage>
 </template>
-
-<style scoped>
-.order-results {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
-  gap: 1.25rem;
-  align-items: start;
-  margin-top: 1.25rem;
-}
-
-.order-switch.ant-radio-group {
-  display: none;
-}
-
-@container (max-width: 57.25rem) {
-  .order-switch.ant-radio-group {
-    display: flex;
-    margin-top: 1.25rem;
-  }
-
-  .order-switch :deep(.ant-radio-button-wrapper) {
-    flex: 1;
-    height: auto;
-    padding-inline: 0.25rem;
-    line-height: 2.625rem;
-    text-align: center;
-  }
-
-  .order-results {
-    grid-template-columns: minmax(0, 1fr);
-    margin-top: 0.875rem;
-  }
-
-  .order-results .mobile-hidden {
-    display: none;
-  }
-}
-</style>

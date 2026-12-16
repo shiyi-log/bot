@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import type { TelegramButtonSubmenu } from '#/api/telegram-bots';
+import type {
+  TelegramBotButtonModule,
+  TelegramButtonSubmenu,
+} from '#/api/telegram-bots';
 
 import { computed } from 'vue';
 
@@ -13,7 +16,15 @@ import {
 
 import { submenuGroups } from './submenu-validation';
 
-const { presets } = defineProps<{ presets: TelegramButtonSubmenu }>();
+const { entryModules = {}, presets } = defineProps<{
+  entryModules?: Partial<Record<string, TelegramBotButtonModule>>;
+  presets: TelegramButtonSubmenu;
+}>();
+const emit = defineEmits<{
+  saveEntry: [
+    entry: { key: string; module: TelegramBotButtonModule; text: string },
+  ];
+}>();
 const value = defineModel<TelegramButtonSubmenu>('value', { required: true });
 
 const groups = computed(() =>
@@ -45,6 +56,18 @@ function resetGroup(keys: string[]) {
   value.value = next;
 }
 
+function saveEntry(key: string) {
+  const module = entryModules?.[key];
+  const preset = presets[key];
+  if (module && preset) {
+    emit('saveEntry', {
+      key,
+      module,
+      text: value.value[key]?.text.trim() || preset.text,
+    });
+  }
+}
+
 function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
   const preset = presets[key];
   if (!preset) return;
@@ -68,10 +91,9 @@ function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
 <template>
   <details v-for="group in groups" :key="group.parentKey" class="submenu">
     <summary>
-      {{ group.level }}
-      <template v-if="group.parent"> · {{ group.parent.text }}</template>
+      {{ group.title }}
       <span class="submenu-count">
-        {{ group.parent?.enabled === false ? '上级已停用 · 已选' : '已启用' }}
+        {{ group.disabledAncestor ? '上级已停用 · 已选' : '已启用' }}
         {{ group.enabledCount }} / {{ group.entries.length }}
       </span>
     </summary>
@@ -80,7 +102,7 @@ function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
         <div class="submenu-toolbar">
           <span>每组至少启用一个按钮，组内行列位置不能重复。</span>
           <Button
-            :aria-label="`恢复${group.level}预设`"
+            :aria-label="`恢复${group.title}预设`"
             :disabled="!group.modified || undefined"
             html-type="button"
             size="small"
@@ -102,7 +124,19 @@ function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
           :key="key"
           class="submenu-grid submenu-item"
         >
-          <span class="submenu-label">{{ preset.text }}</span>
+          <div class="submenu-label">
+            {{ preset.text }}
+            <Button
+              v-if="entryModules[key]"
+              :aria-label="`将${preset.text}另存为入口`"
+              html-type="button"
+              size="small"
+              type="link"
+              @click="saveEntry(key)"
+            >
+              另存为入口
+            </Button>
+          </div>
           <Input
             :aria-label="`${preset.text}的按钮文字`"
             :placeholder="preset.text"
@@ -145,11 +179,11 @@ function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
         </p>
         <div
           v-else
-          :aria-label="`${group.level}预览`"
+          :aria-label="`${group.title}预览`"
           class="submenu-preview"
           role="group"
         >
-          <span v-if="group.parent?.enabled === false">
+          <span v-if="group.disabledAncestor">
             上级已停用，配置已保留。启用上级后将显示以下按钮。
           </span>
           <span v-else>布局预览</span>
@@ -220,6 +254,12 @@ function update(key: string, patch: Partial<TelegramButtonSubmenu[string]>) {
 
 .submenu-label {
   overflow-wrap: anywhere;
+}
+
+.submenu-label button {
+  display: block;
+  padding-inline: 0;
+  font-size: 0.8125rem;
 }
 
 .submenu-item {

@@ -30,6 +30,9 @@ class BackofficePermission(BasePermission):
             return False
         if isinstance(policy, str):
             return policy in capabilities
+        if isinstance(policy, frozenset):
+            # 联合列表允许具备任一读取权限的会话进入，视图按各自权限限定数据来源。
+            return not capabilities.isdisjoint(policy)
         method = request.method.lower()
         if request.method == "OPTIONS" or request.method not in view.allowed_methods:
             # 允许已获相关能力的会话接收接口元数据或标准 405。

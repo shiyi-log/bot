@@ -96,9 +96,9 @@ class RechargeFilters(CommerceFilters):
     )
 
 
-def recharge_queryset():
+def recharge_queryset(filters=None):
     # 即使扫块服务尚未清理过期单，也按有效期展示和筛选。旧单可从原 SQL 事件补齐区块信息。
-    return ShopRechargeRequest.objects.select_related("account__bot", "account__user", "notification").only(
+    orders = ShopRechargeRequest.objects.select_related("account__bot", "account__user", "notification").only(
         "account__bot__name", "account__telegram_bot_id", "account__user__telegram_id", "order_number",
         "requested_amount_sun", "expected_amount_sun", "amount_sun", "currency", "status", "receiving_address",
         "tx_id", "created_at", "expires_at", "credited_at", "reviewed_at", "notification__balance_sun",
@@ -112,6 +112,15 @@ def recharge_queryset():
         receipt_block=Coalesce("block_number", "event__block_number"),
         receipt_time=Coalesce("block_timestamp", "event__block_timestamp"),
     )
+    if not filters:
+        return orders
+    orders = filter_commerce(orders, filters, status_field="effective_status")
+    if search := filters.get("search"):
+        matches = Q(order_number=search.upper()) | Q(tx_id=search.lower()) | Q(receiving_address=search)
+        if search.isascii() and search.isdecimal() and 0 < int(search) <= MAX_TELEGRAM_IDENTIFIER:
+            matches |= Q(account__user__telegram_id=int(search))
+        orders = orders.filter(matches)
+    return orders
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -131,7 +140,7 @@ class RechargeViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         filters = RechargeFilters.parse(self.request.query_params)
-        orders = filter_commerce(recharge_queryset(), filters, status_field="effective_status")
+        orders = recharge_queryset(filters)
         if "mode" in filters:
             orders = orders.filter(expected_amount_sun__isnull=filters["mode"] == "legacy")
         if notice := filters.get("notification_status"):
@@ -143,11 +152,6 @@ class RechargeViewSet(viewsets.ReadOnlyModelViewSet):
                 orders = orders.filter(notification__status="pending", notification__attempts=0)
             else:
                 orders = orders.filter(notification__status=notice)
-        if search := filters.get("search"):
-            matches = Q(order_number=search.upper()) | Q(tx_id=search.lower()) | Q(receiving_address=search)
-            if search.isascii() and search.isdecimal() and 0 < int(search) <= MAX_TELEGRAM_IDENTIFIER:
-                matches |= Q(account__user__telegram_id=int(search))
-            orders = orders.filter(matches)
         return orders
 
 

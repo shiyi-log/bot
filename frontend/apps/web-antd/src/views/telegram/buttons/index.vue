@@ -67,13 +67,22 @@ import ManagementPage from '../components/management-page.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
-import { buttonPlacements, loadButtonPages } from './button-options';
+import {
+  buttonPlacements,
+  entryModules,
+  loadButtonPages,
+  maxPositions,
+  maxRows,
+  nextButtonSlot,
+} from './button-options';
 import ButtonParentSelect from './button-parent-select.vue';
 import SubmenuEditor from './submenu-editor.vue';
 import { submenuError } from './submenu-validation';
 
 const auth = useAuthStore();
-const expandedModuleList = useMediaQuery('(min-width: 640px) and (min-height: 840px)');
+const expandedModuleList = useMediaQuery(
+  '(min-width: 640px) and (min-height: 840px)',
+);
 const buttonModules: Record<
   TelegramBotButtonModule,
   { hint?: string; label: string }
@@ -84,7 +93,7 @@ const buttonModules: Record<
     label: '自定义菜单',
   },
   tron_monitor: {
-    hint: '在私聊打开地址监控菜单。下方可配置二级按钮及「888价格监听」的三级按钮。',
+    hint: '在私聊打开地址监控菜单。下方可配置内置按钮及「888价格监听」下的功能。',
     label: '地址监控',
   },
   tron_transfer: {
@@ -182,6 +191,7 @@ const moduleOptions = Object.entries(buttonModules).map(
     value,
   }),
 );
+const presetOptions = moduleOptions.filter((item) => item.value !== '');
 const placementOptions = Object.entries(buttonPlacements).map(
   ([value, label]) => ({ label, value }),
 );
@@ -219,8 +229,6 @@ const savingVisibility = computed(() =>
     ? visibilitySaves.get(visibilityBot.value.id)?.field
     : undefined,
 );
-const maxRows = 20;
-const maxPositions = 8;
 const cloneLabel = '克隆机器人';
 const buttonDefaults: Required<Omit<TelegramBotButtonPayload, 'bot'>> = {
   callback_text: '',
@@ -235,6 +243,15 @@ const buttonDefaults: Required<Omit<TelegramBotButtonPayload, 'bot'>> = {
   url: '',
 };
 const form = reactive({ ...buttonDefaults });
+const addingPreset = shallowRef(false);
+const slotBlocked = shallowRef(false);
+const suggestedText = shallowRef('');
+const presetParent = shallowRef<TelegramBotButton>();
+const sourceDraft = shallowRef<{
+  button: TelegramBotButton;
+  error: string;
+  form: typeof buttonDefaults;
+}>();
 const presets = shallowRef<TelegramButtonPresets>();
 const presetError = shallowRef(false);
 const loadingPresets = shallowRef(false);
@@ -259,6 +276,12 @@ async function loadPresets() {
 }
 
 function changeModule(module: TelegramBotButtonModule) {
+  if (addingPreset.value) {
+    const nextLabel = buttonModules[module].label;
+    if (!form.text.trim() || form.text === suggestedText.value)
+      form.text = nextLabel;
+    suggestedText.value = nextLabel;
+  }
   form.submenu =
     module === editingButton.value?.module
       ? (editingButton.value.submenu ?? {})
@@ -305,9 +328,20 @@ const { clear, failure, items, load, loading, pagination } = useLatestList(
       error instanceof BotApiError && error.status === 404,
   },
 );
-const modalTitle = computed(() =>
-  editingButton.value ? '编辑按钮' : '新增按钮',
-);
+const modalTitle = computed(() => {
+  if (editingButton.value) return '编辑按钮';
+  return addingPreset.value ? '添加预设入口' : '新增按钮';
+});
+const standaloneEntries = computed(() => {
+  const source = editingButton.value;
+  if (
+    !source ||
+    source.bot !== formBot.value?.value ||
+    source.module !== form.module
+  )
+    return;
+  return entryModules[form.module];
+});
 const selectedModule = computed(() => buttonModules[form.module]);
 const isKeyboard = computed(() => form.placement === 'keyboard');
 const keyboardHint = computed(() =>
@@ -359,7 +393,7 @@ const columns: TableColumnsType<TelegramBotButton> = [
   { title: '行', dataIndex: 'row', key: 'row', width: 80 },
   { title: '列', dataIndex: 'position', key: 'position', width: 80 },
   { title: '状态', dataIndex: 'enabled', key: 'enabled', width: 100 },
-  { title: '操作', key: 'actions', fixed: 'right', width: 140 },
+  { title: '操作', key: 'actions', fixed: 'right', width: 225 },
 ];
 
 function loadData() {
@@ -372,6 +406,7 @@ let routeRequest = 0;
 async function restoreBot() {
   const request = ++routeRequest;
   modalOpen.value = false;
+  sourceDraft.value = undefined;
   checkingKeyboard.value = false;
   actionError.value = '';
   visibilityBot.value = undefined;
@@ -450,38 +485,87 @@ async function changeVisibility(
 function changeFormBot(bot: EntityOption | undefined) {
   if (saving.value || bot?.value === formBot.value?.value) return;
   form.parent = null;
+  slotBlocked.value = true;
   selectFormBot(bot);
   saveError.value = '';
 }
 
-function openCreate() {
+function assignSlot(slot: ReturnType<typeof nextButtonSlot>) {
+  slotBlocked.value = !slot;
+  if (slot) Object.assign(form, slot);
+}
+
+function openCreate(preset?: {
+  module: TelegramBotButtonModule;
+  parent?: TelegramBotButton;
+  text?: string;
+}) {
   const bot = selectedBot.value;
   if (!auth.can('buttons.manage') || !bot || buttonsBusy.value) return;
+  if (
+    preset?.parent &&
+    (preset.parent.bot !== bot.value ||
+      !preset.parent.module ||
+      preset.parent.url)
+  )
+    return;
   actionError.value = '';
   editingButton.value = undefined;
   selectFormBot(bot);
   Object.assign(form, buttonDefaults);
+  addingPreset.value = !!preset;
+  slotBlocked.value = !!preset;
+  presetParent.value = preset?.parent;
+  if (preset) {
+    form.module = preset.module;
+    form.parent = preset.parent?.id ?? null;
+    suggestedText.value = preset.text || buttonModules[preset.module].label;
+    form.text = suggestedText.value;
+  }
   void loadPresets();
   saveError.value = '';
   formRef.value?.clearValidate();
   modalOpen.value = true;
 }
 
-function keyboardSlot(keys: TelegramBotButton[]) {
-  // 停用按钮仍占用行列。先追加新行，到达上限后从末行向前补空位。
-  let lastRow = 0;
-  const occupied = new Set<string>();
-  for (const key of keys) {
-    if (key.parent != null) continue;
-    lastRow = Math.max(lastRow, key.row);
-    occupied.add(`${key.row}-${key.position}`);
+function addChild(id: number) {
+  const parent = items.value.find((item) => item.id === id);
+  if (!parent || loading.value || modalOpen.value) return;
+  openCreate({ module: 'menu', parent });
+}
+
+function saveEntry(entry: { module: TelegramBotButtonModule; text: string }) {
+  const source = editingButton.value;
+  if (
+    !source ||
+    !standaloneEntries.value ||
+    buttonsBusy.value ||
+    slotBlocked.value
+  )
+    return;
+  // 内置动作只提供初值。另存或取消后继续编辑来源按钮，绝不隐式提交原草稿。
+  sourceDraft.value = {
+    button: source,
+    error: saveError.value,
+    form: { ...form },
+  };
+  openCreate({ module: entry.module, parent: source, text: entry.text });
+}
+
+function closeEditor() {
+  const draft = sourceDraft.value;
+  if (!draft) {
+    modalOpen.value = false;
+    return;
   }
-  if (lastRow < maxRows) return { position: 1, row: lastRow + 1 };
-  for (let row = maxRows; row >= 1; row--) {
-    for (let position = 1; position <= maxPositions; position++) {
-      if (!occupied.has(`${row}-${position}`)) return { position, row };
-    }
-  }
+  sourceDraft.value = undefined;
+  addingPreset.value = false;
+  slotBlocked.value = false;
+  presetParent.value = undefined;
+  selectFormBot(selectedBot.value);
+  editingButton.value = draft.button;
+  Object.assign(form, draft.form);
+  saveError.value = draft.error;
 }
 
 async function openCloneKeyboard() {
@@ -528,7 +612,7 @@ async function openCloneKeyboard() {
     actionError.value = `该机器人已有「${cloneLabel}」底部键盘按钮，请搜索并编辑原按钮。`;
     return;
   }
-  const slot = keyboardSlot(keys);
+  const slot = nextButtonSlot(keys, null, 'keyboard');
   if (!slot) {
     actionError.value = '底部键盘已满，请先腾出一个位置。';
     return;
@@ -555,6 +639,9 @@ function openEdit(id: number) {
     return;
   actionError.value = '';
   editingButton.value = record;
+  addingPreset.value = false;
+  slotBlocked.value = false;
+  presetParent.value = undefined;
   void loadPresets();
   selectFormBot(selectedBot.value);
   Object.assign(form, {
@@ -592,7 +679,13 @@ async function saveButton() {
   const target = formBot.value;
   const original = editingButton.value;
   const scopeRequest = routeRequest;
-  if (!auth.can('buttons.manage') || !target || !formRef.value || saving.value)
+  if (
+    !auth.can('buttons.manage') ||
+    !target ||
+    !formRef.value ||
+    saving.value ||
+    slotBlocked.value
+  )
     return;
   saving.value = true;
   saveError.value = '';
@@ -632,7 +725,7 @@ async function saveButton() {
       : createTelegramBotButtonApi(payload));
     if (scopeRequest !== routeRequest) return;
     message.success(original ? '按钮已更新' : '按钮已创建');
-    modalOpen.value = false;
+    closeEditor();
     if (original || selectedBot.value?.value === target.value) await loadData();
   } catch (error) {
     if (scopeRequest === routeRequest) {
@@ -701,7 +794,7 @@ onBeforeUnmount(() => {
 
 <template>
   <ManagementPage
-    description="按机器人配置按钮。私聊欢迎消息优先展开底部键盘，发送 /start 可刷新。"
+    description="选择上级按钮即可逐层添加菜单，层数不限。发送 /start 回到首页。"
     title="按钮设置"
   >
     <div class="button-scope">
@@ -784,10 +877,17 @@ onBeforeUnmount(() => {
             <Button
               v-if="auth.can('buttons.manage')"
               :disabled="!selectedBot || buttonsBusy"
+              @click="openCreate({ module: 'menu' })"
+            >
+              添加预设入口
+            </Button>
+            <Button
+              v-if="auth.can('buttons.manage')"
+              :disabled="!selectedBot || buttonsBusy"
               aria-label="新增按钮"
               title="新增按钮"
               type="primary"
-              @click="openCreate"
+              @click="openCreate()"
             >
               <template #icon>
                 <Plus aria-hidden="true" class="inline size-4" />
@@ -831,7 +931,7 @@ onBeforeUnmount(() => {
           showTotal: (total: number) => `共 ${total} 条`,
         }"
         row-key="id"
-        :scroll="{ x: 1300 }"
+        :scroll="{ x: 1400 }"
         sticky
         @change="handleTableChange"
       >
@@ -877,6 +977,15 @@ onBeforeUnmount(() => {
           <template v-else-if="column.key === 'actions'">
             <Space v-if="auth.can('buttons.manage')">
               <Button
+                v-if="record.module && !record.url"
+                size="small"
+                type="link"
+                :disabled="buttonsBusy || loading"
+                @click="addChild(record.id)"
+              >
+                添加下级
+              </Button>
+              <Button
                 size="small"
                 type="link"
                 :disabled="buttonsBusy || loading"
@@ -907,14 +1016,18 @@ onBeforeUnmount(() => {
 
     <Modal
       v-if="auth.can('buttons.manage')"
-      v-model:open="modalOpen"
+      :open="modalOpen"
       centered
       :body-style="{ maxHeight: 'calc(100dvh - 160px)', overflowY: 'auto' }"
+      :closable="!saving"
+      :mask-closable="!saving"
+      :cancel-button-props="{ disabled: saving }"
       :confirm-loading="saving"
-      :ok-button-props="{ disabled: !formBot }"
+      :ok-button-props="{ disabled: !formBot || slotBlocked }"
       :title="modalTitle"
       ok-text="保存"
       width="600px"
+      @cancel="!saving && closeEditor()"
       @ok="saveButton"
     >
       <Alert
@@ -924,7 +1037,17 @@ onBeforeUnmount(() => {
         show-icon
         type="error"
       />
-      <Form ref="formRef" :disabled="saving" :model="form" layout="vertical">
+      <Form
+        :key="modalTitle"
+        ref="formRef"
+        :disabled="saving"
+        :model="form"
+        layout="vertical"
+      >
+        <p v-if="addingPreset" class="mb-4">
+          选择自定义菜单或已有功能。保存后可继续添加下级，也可更换上级。
+          <span v-if="sourceDraft">原按钮草稿需另行保存。</span>
+        </p>
         <FormItem label="机器人" required>
           <EntitySelect
             :disabled="saving"
@@ -942,8 +1065,12 @@ onBeforeUnmount(() => {
           v-if="modalOpen && formBot"
           :key="formBot.value"
           v-model:value="form.parent"
+          :auto-place="addingPreset || slotBlocked"
           :bot="formBot.value"
           :editing="editingButton"
+          :parent-text="presetParent?.text ?? editingButton?.parent_text"
+          :placement="form.placement"
+          @slot="assignSlot"
         />
         <div class="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
           <FormItem label="显示位置" name="placement">
@@ -956,7 +1083,7 @@ onBeforeUnmount(() => {
             <Select
               v-model:value="form.module"
               :list-height="expandedModuleList ? 380 : 256"
-              :options="moduleOptions"
+              :options="addingPreset ? presetOptions : moduleOptions"
               :virtual="false"
               option-filter-prop="label"
               show-search
@@ -1022,6 +1149,7 @@ onBeforeUnmount(() => {
           >
             <InputNumber
               v-model:value="form.row"
+              :disabled="saving || slotBlocked"
               :max="maxRows"
               :min="1"
               class="w-full"
@@ -1034,6 +1162,7 @@ onBeforeUnmount(() => {
           >
             <InputNumber
               v-model:value="form.position"
+              :disabled="saving || slotBlocked"
               :max="maxPositions"
               :min="1"
               class="w-full"
@@ -1060,7 +1189,9 @@ onBeforeUnmount(() => {
         <SubmenuEditor
           :key="form.module"
           v-model:value="form.submenu"
+          :entry-modules="standaloneEntries"
           :presets="activePresets"
+          @save-entry="saveEntry"
         />
         <FormItem label="启用按钮">
           <Switch v-model:checked="form.enabled" />

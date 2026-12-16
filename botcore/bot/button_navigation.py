@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from botcore.bot.button_copy import with_callback_text
@@ -40,7 +41,7 @@ def _attach_keyboard(
 def attach_children(
     button: TelegramBotButton, replies: list[Reply], *, private_chat: bool,
 ) -> list[Reply]:
-    """仅用于打开入口。原模块的二级动作、确认和回执重放不再触发导航。"""
+    """仅在打开或返回入口时附加子按钮，后续操作、确认和回执重放不触发导航。"""
     bot = button.bot
     if not button_visible(bot, button, private_chat):
         return replies
@@ -78,6 +79,7 @@ def attach_children(
 
 def go_back(
     bot: TelegramBot, current_id: int, sender: dict[str, Any], chat: dict[str, Any], telegram_bot_id: int,
+    render_private_menu: Callable[[TelegramBotButton, dict[str, Any], int], list[Reply]],
 ) -> list[Reply]:
     """按最新父链返回一层，旧键盘失效时回首页，不重复调用上级模块。"""
     chat_id = chat["id"]
@@ -93,7 +95,10 @@ def go_back(
     parent = path[1] if path and len(path) > 1 else None
     if parent:
         parent.bot = bot
-        replies: list[Reply] = [{"chat_id": chat_id, "text": parent.text, "reply_markup": None}]
+        if private:
+            replies = render_private_menu(parent, sender, telegram_bot_id)
+        else:
+            replies = [{"chat_id": chat_id, "text": parent.text, "reply_markup": None}]
         attach_children(parent, replies, private_chat=private)
     else:
         replies = [{

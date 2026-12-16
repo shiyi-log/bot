@@ -15,6 +15,7 @@ import { computed, onDeactivated, onMounted, shallowRef } from 'vue';
 import { Alert, Button, Card, Select, Table, Tag } from 'ant-design-vue';
 
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
+import { COMMERCE_PAGE_SIZE } from '#/api/commerce';
 import { getRechargesApi } from '#/api/commerce-recharges';
 
 import { useBotListAutoRefresh } from '../bots/use-bot-list-auto-refresh';
@@ -108,6 +109,7 @@ const {
       error instanceof BotApiError && error.status === 404,
   },
 );
+pagination.pageSize = COMMERCE_PAGE_SIZE;
 
 const columns: TableColumnsType<CommerceRecharge> = [
   { key: 'order', title: '充值订单号 / 用户 ID', width: 235 },
@@ -139,7 +141,7 @@ function reset() {
 
 function changePage(next: TablePaginationConfig) {
   pagination.page = next.current ?? 1;
-  pagination.pageSize = next.pageSize ?? 20;
+  pagination.pageSize = next.pageSize ?? pagination.pageSize;
   return load();
 }
 

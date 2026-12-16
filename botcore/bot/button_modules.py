@@ -233,6 +233,10 @@ def _monitor_menu_replies(
             replies[0] = with_callback_text(button, replies[0])
         return replies
 
+    return _monitor_home(button, user_id)
+
+
+def _monitor_home(button: TelegramBotButton, user_id: int) -> list[Reply]:
     prefix = f"module:{button.pk}:{button.module}"
     actions = {action: f"{prefix}:{action}" for action in MONITOR_MENU_ACTIONS}
     return _reply(user_id, f"地址监听\n请选择功能。\n\n{MONITOR_PROMPT}", {
@@ -272,7 +276,7 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
         source = TelegramBot.objects.filter(pk=bot.pk, enabled=True, inline_buttons_visible=True).first()
         if not source or (callback.chat["type"] == "private" and not private):
             return _reply(callback.chat_id, "这个按钮已失效。发送 /start 获取当前菜单。")
-        return go_back(source, callback.button_id, callback.sender, callback.chat, telegram_bot_id)
+        return go_back(source, callback.button_id, callback.sender, callback.chat, telegram_bot_id, _private_menu)
     if callback.price_888_action and not callback.button_id:
         source = TelegramBot.objects.filter(pk=bot.pk, enabled=True).first()
         if not source or not private:
@@ -312,12 +316,19 @@ def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: 
         if action == "back":
             replies = _module_action_replies(button, callback.sender, callback.chat, telegram_bot_id)
             return attach_children(button, replies, private_chat=True)
-        return [price_888_reply(button.bot, telegram_bot_id, callback.chat_id, action, button)]
+        reply = price_888_reply(button.bot, telegram_bot_id, callback.chat_id, action, button)
+        if action == "home" and button.module == TelegramBotButton.Module.TRON_PRICE_888 and reply["reply_markup"]:
+            return attach_children(button, [reply], private_chat=True)
+        return [reply]
     action = _submenu_action(callback)
     if action and not submenu_action_enabled(button, action):
         return _reply(callback.chat_id, "这个二级按钮已停用，请重新打开菜单。")
     replies = _module_action_replies(button, callback.sender, callback.chat, telegram_bot_id, callback)
-    if menu_entry and (private or callback.chat["type"] != "private"):
+    returning = private and (
+        (callback.account_action is not None and callback.account_action.action == "back")
+        or (callback.shop_action is not None and callback.shop_action.action == "home")
+    )
+    if returning or (menu_entry and (private or callback.chat["type"] != "private")):
         return attach_children(button, replies, private_chat=private)
     return replies
 
@@ -352,7 +363,9 @@ def keyboard_button_replies(
         current = keyboard_parent(bot, user_id)
         if current:
             source = TelegramBot.objects.filter(pk=bot.pk, enabled=True).first()
-            return go_back(source, current, message.sender, message.chat, telegram_bot_id) if source else None
+            if not source:
+                return None
+            return go_back(source, current, message.sender, message.chat, telegram_bot_id, _private_menu)
     if button is None:
         if bot.enabled and (action := PRICE_888_KEYWORDS.get(message.text)):
             return [price_888_reply(bot, telegram_bot_id, user_id, action)]
@@ -427,30 +440,47 @@ def _module_action_replies(
             reply = order_menu_reply(owner, button, account_action)
             return [with_callback_text(button, reply) if account_action is None else reply]
         return [wallet_menu_reply(owner, button, account_action)]
+    if button.module == TelegramBotButton.Module.SHOP and callback and callback.shop_action:
+        return [shop_menu_reply(button, telegram_bot_id, chat_id, callback.shop_action)]
+    if button.module == TelegramBotButton.Module.CLONE:
+        if not source.clone_enabled:
+            return _reply(chat_id, "该机器人已停用克隆功能。")
+        if callback and callback.confirmation:
+            if not constant_time_compare(callback.confirmation, _clone_signature(button, chat_id)):
+                return _reply(chat_id, "克隆确认无效，请重新点击机器人克隆按钮。")
+            if not _create_module_clone(source, chat_id):
+                return _reply(chat_id, "你已创建过这个机器人的副本。")
+            return _reply(chat_id, "机器人副本已创建，默认停用。请联系管理员配置令牌和启用副本。")
+    return _private_menu(button, sender, telegram_bot_id)
+
+
+def _private_menu(
+    button: TelegramBotButton, sender: dict[str, Any], telegram_bot_id: int,
+) -> list[Reply]:
+    """只渲染可重复打开的预设。返回输入或操作类入口时只显示名称及其配置的子项。"""
+    source = button.bot
+    chat_id = sender["id"]
+    if button.module == TelegramBotButton.Module.TRON_MONITOR:
+        return _monitor_home(button, chat_id)
+    if button.module == TelegramBotButton.Module.TRON_PRICE_888:
+        return [with_callback_text(button, price_888_home(chat_id, button))]
     if button.module == TelegramBotButton.Module.PROFILE:
         markup = {"inline_keyboard": render_submenu(button, {
             "home": wallet_key(button, "我的钱包", "home")["callback_data"],
             "deposit": wallet_key(button, "充值", "deposit")["callback_data"],
             "ledger": wallet_key(button, "余额明细", "ledger", 1)["callback_data"],
             "orders": order_key(button)["callback_data"],
-        })} if identified else None
+        })} if is_valid_update_id(telegram_bot_id) else None
         return _reply(chat_id, profile_text(source, telegram_bot_id, sender), markup, entry=button)
     if button.module == TelegramBotButton.Module.SHOP:
-        return [shop_menu_reply(button, telegram_bot_id, chat_id, callback.shop_action if callback else None)]
-    if button.module != TelegramBotButton.Module.CLONE or not source.clone_enabled:
-        return _reply(chat_id, "该机器人已停用克隆功能。")
-    signature = _clone_signature(button, chat_id)
-    confirmation = callback.confirmation if callback is not None else None
-    if confirmation is None:
+        return [shop_menu_reply(button, telegram_bot_id, chat_id, None)]
+    if button.module == TelegramBotButton.Module.CLONE:
+        signature = _clone_signature(button, chat_id)
         callback_data = f"module:{button.pk}:{button.module}:confirm:{signature}"
         return _reply(chat_id, "确认创建一个默认停用的机器人副本？", {
             "inline_keyboard": render_submenu(button, {"confirm": callback_data}),
         }, entry=button)
-    if not constant_time_compare(confirmation, signature):
-        return _reply(chat_id, "克隆确认无效，请重新点击机器人克隆按钮。")
-    if not _create_module_clone(source, chat_id):
-        return _reply(chat_id, "你已创建过这个机器人的副本。")
-    return _reply(chat_id, "机器人副本已创建，默认停用。请联系管理员配置令牌和启用副本。")
+    return _reply(chat_id, button.text)
 
 
 def monitor_address_reply(

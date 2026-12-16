@@ -7,7 +7,10 @@ from django.test import TestCase
 
 from botcore.bot.transport import TelegramReplyRejected, TelegramTransport
 from botcore.bot.updates import handle_update
-from botcore.models import PrivateSupportTask, TelegramBot, TelegramBotButton, TelegramUpdateReceipt
+from botcore.models import (
+    PrivateSupportTask, TelegramBot, TelegramBotButton, TelegramModuleClone, TelegramUpdateReceipt,
+    TronSubscriptionDraft,
+)
 
 
 class MenuNavigationTests(TestCase):
@@ -48,6 +51,68 @@ class MenuNavigationTests(TestCase):
 
     def keys(self, reply):
         return [key["text"] for row in reply["reply_markup"]["keyboard"] for key in row]
+
+    def callback(self, reply, text):
+        rows = reply["reply_markup"]["inline_keyboard"]
+        data, = [key["callback_data"] for row in rows for key in row if key["text"] == text]
+        return data
+
+    def test_six_level_keyboard_follows_direct_parent_in_both_directions(self):
+        menus = []
+        for level in range(1, 6):
+            menus.append(self.button(f"菜单 {level}", menus[-1] if menus else None))
+        leaf = self.button("使用说明", menus[-1], module="", url="https://example.com/help")
+        back = TelegramBotButton.BACK_TEXT
+
+        self.assertEqual(self.keys(self.press("/start")), [menus[0].text])
+        for parent, child in zip(menus, [*menus[1:], leaf], strict=True):
+            self.assertEqual(self.keys(self.press(parent.text)), [child.text, back])
+            self.assertEqual(self.bot.users.get().keyboard_parent_id, parent.pk)
+        self.assertEqual(self.press(leaf.text)["text"], leaf.url)
+        for menu in reversed(menus[1:]):
+            self.assertEqual(self.keys(self.press(back)), [menu.text, back])
+            self.assertEqual(self.bot.users.get().keyboard_parent_id, menu.parent_id)
+        self.assertEqual(self.keys(self.press(back)), [menus[0].text])
+        self.assertIsNone(self.bot.users.get().keyboard_parent_id)
+
+    def test_deep_inline_returns_through_mixed_menus_and_rechecks_ancestors(self):
+        first = self.button("菜单 1", placement="inline")
+        second = self.button("菜单 2", first, placement="inline")
+        third = self.button("菜单 3", second)
+        fourth = self.button("菜单 4", third, placement="inline")
+        fifth = self.button("菜单 5", fourth, placement="inline")
+        leaf = self.button("菜单 6", fifth)
+        back = TelegramBotButton.BACK_TEXT
+
+        def inline(reply, target):
+            rows = reply["reply_markup"]["inline_keyboard"]
+            self.assertEqual(rows[0][0]["text"], target.text)
+            return rows[0][0]["callback_data"]
+
+        menu, = self.click(inline(self.press("/start"), first))
+        keyboard, = self.click(inline(menu, second))
+        self.assertEqual(self.keys(keyboard), [third.text, back])
+        inner, = self.click(inline(self.press(third.text), fourth))
+        callback = inline(inner, fifth)
+        keyboard, = self.click(callback)
+        self.assertEqual(self.keys(keyboard), [leaf.text, back])
+
+        # 返回纯消息菜单时，之前最近一层底部键盘也应恢复。
+        restored, keyboard = self.send(self.update(back))
+        self.assertEqual(restored["reply_markup"], inner["reply_markup"])
+        self.assertEqual(self.keys(keyboard), [third.text, back])
+        self.assertEqual(self.bot.users.get().keyboard_parent_id, second.pk)
+        parent, = self.click(restored["reply_markup"]["inline_keyboard"][-1][0]["callback_data"])
+        self.assertEqual(inline(parent, fourth), f"child:{third.pk}:{fourth.pk}:menu")
+
+        self.click(callback)
+        first.enabled = False
+        first.save(update_fields=["enabled"])
+        self.assertIn("失效", self.click(callback)[0]["text"])
+        stale = self.press(leaf.text)
+        self.assertIn("失效", stale["text"])
+        self.assertEqual(stale["reply_markup"], {"remove_keyboard": True})
+        self.assertIsNone(self.bot.users.get().keyboard_parent_id)
 
     def test_nested_keyboard_is_per_user_and_returns_one_level_or_directly_home(self):
         first = self.button("工具", callback_text="请选择工具")
@@ -175,6 +240,67 @@ class MenuNavigationTests(TestCase):
         self.assertEqual(rows[-2][0]["text"], "疑问")
         self.assertEqual(self.keys(keyboard), ["帮助", TelegramBotButton.BACK_TEXT])
         self.assertEqual(self.keys(self.press(TelegramBotButton.BACK_TEXT)), [parent.text])
+
+    def test_builtin_returns_restore_only_their_own_configured_children(self):
+        for index, (module, action, back) in enumerate((
+            ("profile", "我的钱包", "返回个人中心"),
+            ("shop", "商品列表", "返回商城"),
+            ("shop", "我的订单", "返回商城"),
+            ("tron_price_888", "📊 地板价", "🔙 返回"),
+        ), 1):
+            with self.subTest(module=module, action=action):
+                parent = self.button(f"入口 {index}", module=module, placement="inline", row=index)
+                child = self.button("更多", parent, placement="inline")
+                home, = self.click(f"module:{parent.pk}:{module}")
+                inner, = self.click(self.callback(home, action))
+                rows = inner["reply_markup"]["inline_keyboard"]
+                self.assertNotIn(child.text, [key["text"] for row in rows for key in row])
+                restored, = self.click(self.callback(inner, back))
+                self.assertEqual(restored["reply_markup"], home["reply_markup"])
+
+    def test_nested_and_standalone_price_menus_keep_separate_children(self):
+        monitor = self.button("监控", module="tron_monitor", placement="inline")
+        shortcut = self.button("独立行情", monitor, module="tron_price_888", placement="inline")
+        child = self.button("帮助", shortcut, placement="inline")
+        home, = self.click(f"module:{monitor.pk}:tron_monitor")
+        nested, = self.click(self.callback(home, "888价格监听"))
+        floor, = self.click(self.callback(nested, "📊 地板价"))
+        restored, = self.click(self.callback(floor, "🔙 返回"))
+        self.assertEqual(restored["reply_markup"], nested["reply_markup"])
+        monitor_home, = self.click(self.callback(restored, TelegramBotButton.BACK_TEXT))
+        self.assertEqual(monitor_home["reply_markup"], home["reply_markup"])
+        standalone, = self.click(self.callback(monitor_home, shortcut.text))
+        self.assertEqual(self.callback(standalone, child.text), f"child:{shortcut.pk}:{child.pk}:menu")
+        floor, = self.click(self.callback(standalone, "📊 地板价"))
+        child.text = "最新帮助"
+        child.save()
+        latest, = self.click(self.callback(floor, "🔙 返回"))
+        self.assertEqual(self.callback(latest, child.text), f"child:{shortcut.pk}:{child.pk}:menu")
+
+    def test_return_from_configured_child_restores_preset_with_current_layout(self):
+        self.bot.clone_enabled = True
+        self.bot.save(update_fields=["clone_enabled"])
+        for index, module in enumerate(("profile", "shop", "tron_monitor", "tron_price_888", "clone"), 1):
+            with self.subTest(module=module):
+                parent = self.button(f"入口 {index}", module=module, placement="inline", row=index)
+                child = self.button(f"下级 {index}", parent, placement="inline")
+                self.button("说明", child, placement="inline")
+                home, = self.click(f"module:{parent.pk}:{module}")
+                inner, = self.click(self.callback(home, child.text))
+                restored, = self.click(self.callback(inner, TelegramBotButton.BACK_TEXT))
+                self.assertEqual(restored["reply_markup"], home["reply_markup"])
+        self.assertFalse(TelegramModuleClone.objects.exists())
+
+    def test_return_to_input_button_does_not_restart_the_draft(self):
+        parent = self.button("转账监听", module="tron_transfer", placement="inline")
+        child = self.button("帮助", parent, placement="inline")
+        self.button("说明", child, placement="inline")
+        home, = self.click(f"module:{parent.pk}:tron_transfer")
+        self.assertTrue(TronSubscriptionDraft.objects.exists())
+        inner, = self.click(self.callback(home, child.text))
+        restored, = self.click(self.callback(inner, TelegramBotButton.BACK_TEXT))
+        self.assertEqual(restored["reply_markup"], home["reply_markup"])
+        self.assertFalse(TronSubscriptionDraft.objects.exists())
 
     def test_mixed_id_children_keep_the_native_selector_with_one_keyboard(self):
         parent = self.button("选用户", module="user_id")
