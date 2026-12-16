@@ -106,6 +106,7 @@ class CommercePaginator(Paginator):
 
 
 class CommercePagination(StandardPagination):
+    page_size = 50
     django_paginator_class = CommercePaginator
 
     def get_paginated_response(self, data):

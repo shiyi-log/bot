@@ -178,7 +178,7 @@ it('按机器人精确恢复，筛选使用完整字符串，重置后丢弃迟�
     params: {
       bot: 101,
       page: 1,
-      page_size: 20,
+      page_size: 50,
       currency: 'USDT',
       status: 'pending',
       search: pending.telegram_user_id,
@@ -188,7 +188,7 @@ it('按机器人精确恢复，筛选使用完整字符串，重置后丢弃迟�
   expect(request.mock.lastCall?.[0].params).toEqual({
     bot: 101,
     page: 1,
-    page_size: 20,
+    page_size: 50,
   });
   await vi.waitFor(() => expect(table()).toContain('已入账'));
   finish(page([pending]));
@@ -210,7 +210,7 @@ it('默认查询全部机器人，按列表记录的归属打开详情并保留�
   await vi.waitFor(() => expect(table()).toContain(other.order_number));
   expect(request).toHaveBeenCalledTimes(1);
   expect(request.mock.calls[0]?.[0]).toMatchObject({ url: ordersPath });
-  expect(request.mock.calls[0]?.[0].params).toEqual({ page: 1, page_size: 20 });
+  expect(request.mock.calls[0]?.[0].params).toEqual({ page: 1, page_size: 50 });
   expect(table()).toContain('机器人测试 · #101');
   expect(table()).toContain('机器人测试 · #102');
   expect(table()).toContain(other.telegram_bot_id);
@@ -294,7 +294,7 @@ it('从全部机器人选定收款目标并清除选择，地址和订单随之�
   await vi.waitFor(() => expect(body()).toContain('暂无充值订单'));
   expect(body()).not.toContain(address.address);
   expect(button('收款设置')).toBeUndefined();
-  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 20 });
+  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 50 });
 });
 
 it('切换到全部机器人后丢弃迟到的指定机器人查询', async () => {
@@ -540,7 +540,7 @@ it('按方式、通知和下单日期筛选充值，汇总含所有页且不损�
     mode: 'automatic',
     notification_status: 'retrying',
     page: 1,
-    page_size: 20,
+    page_size: 50,
   });
   const totals = () =>
     document.querySelector('[aria-label="筛选结果汇总"]')?.textContent;
@@ -552,7 +552,7 @@ it('按方式、通知和下单日期筛选充值，汇总含所有页且不损�
   expect(request.mock.lastCall?.[0].params).toEqual({
     bot: 101,
     page: 1,
-    page_size: 20,
+    page_size: 50,
   });
 });
 

@@ -11,6 +11,7 @@ from botcore.api.bot.views import (
     TelegramUserViewSet,
 )
 from botcore.api.commerce import ShopOrderViewSet
+from botcore.api.order_center import OrderCenterView
 from botcore.api.private_notices import PrivateNoticeOverview
 from botcore.api.private_support import support_session, support_settings
 from botcore.api.recharge_review import RechargeReviewView
@@ -46,6 +47,7 @@ router.register("tron/events", TronTransferEventViewSet, basename="tron-transfer
 router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")
 
 urlpatterns = [
+    path("commerce/order-center/", OrderCenterView.as_view(), name="order-center"),
     re_path(
         r"^commerce/recharges/(?P<order_number>[A-Z0-9]{1,32})/review/$",
         RechargeReviewView.as_view(), name="shop-recharge-review",

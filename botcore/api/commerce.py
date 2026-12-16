@@ -23,6 +23,9 @@ from botcore.commerce.models import ShopLedgerEntry, ShopOrder
 from botcore.commerce.services import ShopError, mark_order_delivered
 from botcore.tron.persistence import reserve_sqlite_write
 
+# Telegram 订单号省略了连字符，后台同时接受两种完整表示。
+ORDER_NUMBER_PATTERN = r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"
+
 
 class ShopOrderSerializer(serializers.ModelSerializer):
     bot = serializers.IntegerField(source="account.bot_id")
@@ -57,6 +60,24 @@ class OrderFilters(CommerceFilters):
     status = serializers.ChoiceField(choices=ShopOrder.Status.choices, required=False)
 
 
+def shop_order_queryset(filters=None):
+    orders = ShopOrder.objects.select_related("account__bot", "account__user").only(
+        "public_id", "account__bot__name", "account__telegram_bot_id", "account__user__telegram_id",
+        "product_name", "quantity", "currency", "unit_price_sun", "total_sun", "status", "created_at", "delivered_at",
+    )
+    if not filters:
+        return orders
+    orders = filter_commerce(orders, filters)
+    if search := filters.get("search"):
+        matches = Q(product_name__icontains=search)
+        if search.isascii() and search.isdecimal() and 0 < int(search) <= MAX_TELEGRAM_IDENTIFIER:
+            matches |= Q(account__user__telegram_id=int(search))
+        if re.fullmatch(ORDER_NUMBER_PATTERN, search):
+            matches |= Q(public_id=UUID(search))
+        orders = orders.filter(matches)
+    return orders
+
+
 class DeliveryConfirmation(serializers.Serializer):
     bot = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
 
@@ -78,13 +99,8 @@ class ShopOrderViewSet(viewsets.ReadOnlyModelViewSet):
     pagination_class = CommercePagination
     serializer_class = ShopOrderSerializer
     lookup_field = "public_id"
-    # Telegram 订单号省略了连字符，后台同时接受两种完整表示。
-    lookup_value_regex = r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"
+    lookup_value_regex = ORDER_NUMBER_PATTERN
     filter_backends = ()
-    queryset = ShopOrder.objects.select_related("account__bot", "account__user").only(
-        "public_id", "account__bot__name", "account__telegram_bot_id", "account__user__telegram_id",
-        "product_name", "quantity", "currency", "unit_price_sun", "total_sun", "status", "created_at", "delivered_at",
-    )
 
     def get_serializer_class(self):
         if self.action in {"retrieve", "deliver"}:
@@ -92,19 +108,8 @@ class ShopOrderViewSet(viewsets.ReadOnlyModelViewSet):
         return super().get_serializer_class()
 
     def get_queryset(self):
-        orders = super().get_queryset()
-        if self.action != "list":
-            return orders
-        filters = OrderFilters.parse(self.request.query_params)
-        orders = filter_commerce(orders, filters)
-        if search := filters.get("search"):
-            matches = Q(product_name__icontains=search)
-            if search.isascii() and search.isdecimal() and 0 < int(search) <= MAX_TELEGRAM_IDENTIFIER:
-                matches |= Q(account__user__telegram_id=int(search))
-            if re.fullmatch(self.lookup_value_regex, search):
-                matches |= Q(public_id=UUID(search))
-            orders = orders.filter(matches)
-        return orders
+        filters = OrderFilters.parse(self.request.query_params) if self.action == "list" else None
+        return shop_order_queryset(filters)
 
     @action(detail=True, methods=["post"])
     def deliver(self, request, public_id, **kwargs):

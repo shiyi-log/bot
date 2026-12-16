@@ -1,8 +1,8 @@
+import type { CenterPage } from '#/api/commerce-center';
 import type { CommerceOrder } from '#/api/commerce-orders';
 import type { CommerceRecharge } from '#/api/commerce-recharges';
 
-import { createApp, h, nextTick, shallowRef } from 'vue';
-import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
+import { createApp, nextTick, shallowRef } from 'vue';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -20,6 +20,7 @@ vi.mock('#/store', () => ({
   }),
 }));
 
+const centerUrl = '/commerce/order-center/';
 const shopUrl = '/commerce/orders/';
 const rechargeUrl = '/commerce/recharges/';
 const common = {
@@ -45,11 +46,12 @@ const recharge: CommerceRecharge = {
   amount: null,
   block_number: null,
   block_timestamp: null,
+  created_at: '2026-12-15T05:15:00Z',
   credited_at: null,
   display_status: '待到账',
   event_index: null,
   expected_amount: '10.000001',
-  expires_at: '2026-12-15T05:30:00Z',
+  expires_at: '2026-12-15T05:45:00Z',
   is_automatic: true,
   notification: null,
   order_number: 'RCTEST001',
@@ -60,55 +62,73 @@ const recharge: CommerceRecharge = {
   tx_id: null,
 };
 
-function page(row: CommerceOrder | CommerceRecharge, count = 6) {
-  return {
-    data: {
-      count,
-      next: null,
-      previous: null,
-      results: count ? [row] : [],
-      summary: {
-        amounts: { TRX: '0', USDT: 'total' in row ? row.total : '3.100009' },
-        status_counts: { [row.status]: count },
-      },
-    },
-  };
-}
+const shopRow = { ...shop, kind: 'shop' } as const;
+const rechargeRow = { ...recharge, kind: 'recharge' } as const;
+const legacy: CommerceRecharge = {
+  ...recharge,
+  display_status: '待审核',
+  expected_amount: null,
+  expires_at: null,
+  is_automatic: false,
+  requested_amount: null,
+  tx_id: 'b'.repeat(64),
+};
+const creditedRow = {
+  ...rechargeRow,
+  amount: '3.100009',
+  created_at: '2026-12-15T04:55:00Z',
+  credited_at: '2026-12-15T04:57:00Z',
+  display_status: '已入账',
+  expected_amount: '3.100009',
+  order_number: 'RCTEST002',
+  requested_amount: '3.1',
+  status: 'credited',
+} as const;
+const summary = {
+  recharge: {
+    amounts: { TRX: '0', USDT: creditedRow.amount },
+    status_counts: { credited: 1, pending: 1 },
+  },
+  shop: {
+    amounts: { TRX: '0', USDT: shop.total },
+    status_counts: { paid: 1 },
+  },
+};
+const mixedPage: CenterPage = {
+  count: 3,
+  next: null,
+  previous: null,
+  results: [rechargeRow, shopRow, creditedRow],
+  summary,
+};
+const rechargePage: CenterPage = {
+  ...mixedPage,
+  count: 2,
+  results: [rechargeRow, creditedRow],
+  summary: { ...summary, shop: null },
+};
 
 let unmount: () => void;
-async function mountPage() {
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [
-      { component: OrderCenter, path: '/center' },
-      { component: RouterView, name: 'CommerceOrders', path: '/orders' },
-      {
-        component: RouterView,
-        name: 'CommerceRechargeReview',
-        path: '/recharges',
-      },
-    ],
-  });
-  await router.push('/center');
-  const app = createApp({ render: () => h(RouterView) }).use(router);
+function mountPage() {
+  const app = createApp(OrderCenter);
   const host = document.createElement('div');
   document.body.append(host);
   app.mount(host);
   unmount = () => app.unmount();
-  await nextTick();
 }
 
-const panel = (name: string) =>
-  document.querySelector<HTMLElement>(`section[aria-label="${name}"]`)!;
-const calls = (path: string) =>
-  request.mock.calls.filter(([config]) => config.url === path);
+const center = 'section[aria-label="全部订单"]';
+const panel = () => document.querySelector<HTMLElement>(center);
+const rows = () =>
+  document.querySelectorAll<HTMLButtonElement>(`${center} button.order-row`);
+const centerCalls = () =>
+  request.mock.calls.filter(([config]) => config.url === centerUrl);
 
 beforeEach(() => {
   local.value = true;
   permissions.value = ['commerce.orders.read', 'commerce.recharges'];
   request.mockImplementation(({ url }) => {
-    if (url === shopUrl) return page(shop);
-    if (url === rechargeUrl) return page(recharge);
+    if (url === centerUrl) return { data: mixedPage };
     if (url === shopUrl + shop.public_id + '/') return { data: shop };
     if (url === rechargeUrl + recharge.order_number + '/')
       return { data: recharge };
@@ -119,30 +139,71 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   unmount();
   document.body.replaceChildren();
   request.mockReset();
 });
 
-it('本机只读分别显示全量实付和入账，详情按记录查询并保留完整标识', async () => {
-  await mountPage();
-  await vi.waitFor(() =>
-    expect(panel('商城订单').textContent).toContain(shop.total),
-  );
-  expect(request).toHaveBeenCalledTimes(2);
-  expect(panel('充值订单').textContent).toContain('3.100009');
-  expect(panel('充值订单').textContent).not.toContain(shop.total);
-  expect(panel('商城订单').textContent).toContain(shop.telegram_user_id);
-  expect(panel('商城订单').textContent).toContain('2026-12-15 13:00');
-  panel('商城订单').querySelector<HTMLButtonElement>('.order-row')!.click();
+it('统一查单只请求一页，卡片按下单时间穿插标注两类订单并分别汇总', async () => {
+  mountPage();
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.lastCall?.[0]).toMatchObject({ url: centerUrl });
+  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 50 });
+  expect(document.querySelectorAll('.ant-card')).toHaveLength(1);
+  expect(document.querySelectorAll(center)).toHaveLength(1);
+  expect(document.querySelector('[aria-label="订单类型"]')).toBeNull();
+  expect(panel()?.querySelector('a[href]')).toBeNull();
+  const totals = panel()?.querySelector('header')?.textContent;
+  expect(totals).toContain('共 3 笔');
+  expect(totals).toMatch(/待处理\s*2/);
+  expect(totals).toContain('商城实付');
+  expect(totals).toContain(shop.total);
+  expect(totals).toContain('充值入账');
+  expect(totals).toContain(creditedRow.amount);
+  const [first, second, third] = rows();
+  expect(first?.textContent).toContain('充值订单');
+  expect(first?.textContent).toContain(recharge.order_number);
+  expect(first?.textContent).toContain('待到账');
+  expect(first?.textContent).toContain('应到账 10.000001 USDT');
+  expect(second?.textContent).toContain('商城订单');
+  expect(second?.textContent).toContain(shop.public_id);
+  expect(second?.textContent).toContain(shop.product_name);
+  expect(second?.textContent).toContain(shop.telegram_user_id);
+  expect(second?.textContent).toContain('待交付');
+  expect(third?.textContent).toContain('充值订单');
+  expect(third?.textContent).toContain(creditedRow.order_number);
+  expect(third?.textContent).toContain('已入账');
+  expect(
+    [...rows()].map((row) => row.querySelector('time')?.textContent),
+  ).toEqual([
+    '2026-12-15 13:15:00',
+    '2026-12-15 13:00:00',
+    '2026-12-15 12:55:00',
+  ]);
+});
+
+it('本机只读按所点订单查询对应详情，保留机器人和完整标识', async () => {
+  request.mockResolvedValueOnce({
+    data: {
+      ...mixedPage,
+      results: [{ ...legacy, kind: 'recharge' }, shopRow, creditedRow],
+    },
+  });
+  mountPage();
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  rows()[1]!.click();
   await vi.waitFor(() =>
     expect(document.body.textContent).toContain('实付金额'),
   );
+  expect(request.mock.lastCall?.[0].url).toBe(shopUrl + shop.public_id + '/');
   expect(button('标记交付')).toBeUndefined();
   await click('关闭');
-  panel('充值订单').querySelector<HTMLButtonElement>('.order-row')!.click();
+  request.mockResolvedValueOnce({ data: legacy });
+  rows()[0]!.click();
   await vi.waitFor(() =>
-    expect(document.body.textContent).toContain(recharge.receiving_address),
+    expect(document.body.textContent).toContain(legacy.tx_id),
   );
   expect(request.mock.lastCall?.[0]).toMatchObject({
     params: { bot: 17 },
@@ -154,102 +215,206 @@ it('本机只读分别显示全量实付和入账，详情按记录查询并保�
   ).toBe(true);
 });
 
-it('统一输入、机器人、币种、待处理映射到两套筛选，翻页独立，重置回第一页', async () => {
-  await mountPage();
-  await vi.waitFor(() =>
-    expect(panel('商城订单').textContent).toContain(shop.total),
-  );
-  panel('商城订单')
-    .querySelector<HTMLElement>('.ant-pagination-item-2')!
-    .click();
-  await vi.waitFor(() =>
-    expect(calls(shopUrl).at(-1)?.[0].params.page).toBe(2),
-  );
-  expect(calls(rechargeUrl)).toHaveLength(1);
+it('两类订单按同一页码翻页，保留筛选，重置后回到第一页', async () => {
+  vi.setSystemTime(new Date('2026-12-14T16:01:00Z'));
+  mountPage();
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
   await input('统一查单', '  ' + common.telegram_user_id + '  ');
   await click('搜索');
   await choose('全部机器人', '合成商城 · #17');
   await choose('订单币种', 'USDT');
   document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
   await nextTick();
-  for (const [url, status] of [
-    [shopUrl, 'paid'],
-    [rechargeUrl, 'pending'],
-  ] as const) {
-    expect(calls(url).at(-1)?.[0].params).toMatchObject({
-      bot: 17,
-      currency: 'USDT',
-      page: 1,
-      page_size: 5,
-      search: common.telegram_user_id,
-      status,
-    });
-  }
+  const filtered = {
+    bot: 17,
+    currency: 'USDT',
+    created_from: '2026-12-15',
+    created_to: '2026-12-15',
+    page: 1,
+    page_size: 50,
+    pending: true,
+    search: common.telegram_user_id,
+  };
+  const pendingPage: CenterPage = {
+    count: 51,
+    next: centerUrl + '?page=2',
+    previous: null,
+    results: Array.from({ length: 50 }, (_, i) => ({
+      ...rechargeRow,
+      order_number: 'RC' + i,
+    })),
+    summary: {
+      recharge: {
+        amounts: { TRX: '0', USDT: '0' },
+        status_counts: { pending: 50 },
+      },
+      shop: summary.shop,
+    },
+  };
+  request.mockResolvedValueOnce({ data: pendingPage });
   await click('今天');
-  const filtered = calls(shopUrl).at(-1)?.[0].params;
-  expect(filtered.created_from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-  expect(calls(rechargeUrl).at(-1)?.[0].params.created_to).toBe(
-    filtered.created_from,
-  );
+  await vi.waitFor(() => expect(rows()).toHaveLength(50));
+  expect(centerCalls().at(-1)?.[0].params).toEqual(filtered);
+  expect(panel()?.querySelectorAll('.ant-pagination')).toHaveLength(1);
+  expect(panel()?.textContent).toMatch(/待处理\s*51/);
+  expect(panel()?.textContent).toContain(shop.total);
+  request.mockResolvedValueOnce({
+    data: {
+      ...pendingPage,
+      previous: centerUrl,
+      next: null,
+      results: [shopRow],
+    },
+  });
+  panel()!.querySelector<HTMLElement>('.ant-pagination-item-2')!.click();
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  expect(rows()[0]?.textContent).toContain(shop.public_id);
+  expect(centerCalls().at(-1)?.[0].params).toEqual({ ...filtered, page: 2 });
   await click('重置');
-  for (const url of [shopUrl, rechargeUrl]) {
-    expect(calls(url).at(-1)?.[0].params).toEqual({ page: 1, page_size: 5 });
-  }
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  expect(centerCalls().at(-1)?.[0].params).toEqual({ page: 1, page_size: 50 });
 });
 
-it('一类请求失败时另一类可以继续查看，单独重试并丢弃旧筛选迟到的结果', async () => {
-  let finish!: (value: ReturnType<typeof page>) => void;
+it('查询失败后按原条件重试，迟到的旧页面不能覆盖空结果或汇总', async () => {
+  let finish!: (value: { data: CenterPage }) => void;
   request.mockReturnValueOnce(
     new Promise((resolve) => {
       finish = resolve;
     }),
   );
-  await mountPage();
-  await vi.waitFor(() =>
-    expect(panel('充值订单').textContent).toContain(recharge.order_number),
-  );
+  mountPage();
+  await input('统一查单', '缺货商品');
   request.mockRejectedValueOnce(new Error('offline'));
   await click('搜索');
-  await vi.waitFor(() =>
-    expect(panel('商城订单').textContent).toContain('加载失败'),
-  );
-  expect(panel('充值订单').textContent).toContain(recharge.order_number);
-  request.mockResolvedValueOnce(page(shop, 0));
+  await vi.waitFor(() => expect(panel()?.textContent).toContain('加载失败'));
+  const empty = { amounts: { TRX: '0', USDT: '0' }, status_counts: {} };
+  request.mockResolvedValueOnce({
+    data: {
+      ...mixedPage,
+      count: 0,
+      results: [],
+      summary: { shop: empty, recharge: empty },
+    },
+  });
   await click('重试');
-  await vi.waitFor(() =>
-    expect(panel('商城订单').textContent).toContain('未找到'),
-  );
-  finish(page(shop));
+  await vi.waitFor(() => expect(panel()?.textContent).toContain('未找到'));
+  expect(centerCalls()).toHaveLength(3);
+  expect(centerCalls()[2]?.[0].params).toEqual({
+    page: 1,
+    page_size: 50,
+    search: '缺货商品',
+  });
+  finish({ data: mixedPage });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(panel('商城订单').textContent).not.toContain(shop.public_id);
-  expect(calls(rechargeUrl)).toHaveLength(2);
+  expect(rows()).toHaveLength(0);
+  expect(panel()?.textContent).toContain('共 0 笔');
+  expect(panel()?.textContent).not.toContain(shop.total);
+  expect(panel()?.textContent).not.toContain(creditedRow.amount);
 });
 
-it('旧版本地后端仅有充值读取权限时说明原因，不请求商城订单', async () => {
-  permissions.value = ['commerce.recharges'];
-  await mountPage();
-  expect(document.body.textContent).toContain('重启本地后端');
-  expect(calls(rechargeUrl)).toHaveLength(1);
-  expect(calls(shopUrl)).toHaveLength(0);
-});
-
-it('商城审核员只查充值，撤销读取权限时清空列表和打开的详情', async () => {
+it('商城审核员只看充值，撤销读取权限后清空列表和已打开的详情', async () => {
   local.value = false;
   permissions.value = ['commerce.review', 'commerce.recharges'];
-  await mountPage();
-  expect(document.body.textContent).not.toContain('重启本地后端');
-  await vi.waitFor(() =>
-    expect(panel('充值订单').textContent).toContain(recharge.order_number),
-  );
-  expect(panel('商城订单')).toBeNull();
-  expect(calls(shopUrl)).toHaveLength(0);
-  panel('充值订单').querySelector<HTMLButtonElement>('.order-row')!.click();
+  request.mockResolvedValueOnce({ data: rechargePage });
+  mountPage();
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  expect(panel()?.textContent).toContain('充值入账');
+  expect(panel()?.textContent).not.toContain('商城实付');
+  expect(panel()?.textContent).not.toContain('商城订单');
+  rows()[0]!.click();
   await vi.waitFor(() =>
     expect(document.body.textContent).toContain(recharge.receiving_address),
   );
   permissions.value = [];
   await nextTick();
-  expect(panel('充值订单')).toBeNull();
+  expect(panel()).toBeNull();
+  expect(document.body.textContent).toContain('无权查看订单');
   expect(document.body.textContent).not.toContain(recharge.receiving_address);
   expect(document.body.textContent).not.toContain(recharge.order_number);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('切换成仅看充值的角色后，包含商城汇总的旧权限响应不能显示', async () => {
+  local.value = false;
+  mountPage();
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  request.mockResolvedValueOnce({ data: { ...rechargePage, summary } });
+  permissions.value = ['commerce.recharges'];
+  await vi.waitFor(() =>
+    expect(panel()?.textContent).toContain('订单范围已变更'),
+  );
+  expect(rows()).toHaveLength(0);
+  expect(panel()?.textContent).not.toContain(shop.total);
+  request.mockResolvedValueOnce({ data: rechargePage });
+  await click('重试');
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  expect(panel()?.textContent).not.toContain('商城实付');
+});
+
+const missingCenter = { isAxiosError: true, response: { status: 404 } };
+const pendingSummary = {
+  amounts: { TRX: '0', USDT: '0' },
+  status_counts: { pending: 1 },
+};
+
+it('本地旧服务缺少统一接口时，按微秒合并两类完整结果，仅请求有权限的列表', async () => {
+  const shopPage = {
+    count: 1,
+    results: [{ ...shop, created_at: '2026-12-15T05:00:00.123001Z' }],
+    summary: summary.shop,
+  };
+  const oldRecharges = {
+    count: 1,
+    results: [{ ...recharge, created_at: '2026-12-15T05:00:00.123002Z' }],
+    summary: pendingSummary,
+  };
+  request
+    .mockRejectedValueOnce(missingCenter)
+    .mockResolvedValueOnce({ data: shopPage })
+    .mockResolvedValueOnce({ data: oldRecharges });
+  mountPage();
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  expect(rows()[0]?.textContent).toContain(recharge.order_number);
+  expect(rows()[1]?.textContent).toContain(shop.public_id);
+  expect(request.mock.calls.map(([cfg]) => cfg.url)).toEqual([
+    centerUrl,
+    shopUrl,
+    rechargeUrl,
+  ]);
+  request
+    .mockRejectedValueOnce(missingCenter)
+    .mockResolvedValueOnce({ data: oldRecharges });
+  permissions.value = ['commerce.recharges'];
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  expect(rows()[0]?.textContent).toContain(recharge.order_number);
+  expect(panel()?.textContent).not.toContain('商城实付');
+  expect(request.mock.calls.slice(3).map(([cfg]) => cfg.url)).toEqual([
+    centerUrl,
+    rechargeUrl,
+  ]);
+});
+
+it('本地旧接口只返回一部分订单时提示重启，避免展示错误分页', async () => {
+  request
+    .mockRejectedValueOnce(missingCenter)
+    .mockResolvedValueOnce({
+      data: { count: 101, results: [shop], summary: summary.shop },
+    })
+    .mockResolvedValueOnce({
+      data: { count: 1, results: [recharge], summary: pendingSummary },
+    });
+  mountPage();
+  await vi.waitFor(() =>
+    expect(panel()?.textContent).toContain('重启本地后端'),
+  );
+  expect(rows()).toHaveLength(0);
+  expect(panel()?.textContent).not.toContain(recharge.order_number);
+});
+
+it('正式会话遇到 404 不改查旧列表', async () => {
+  local.value = false;
+  request.mockRejectedValueOnce(missingCenter);
+  mountPage();
+  await vi.waitFor(() => expect(panel()?.textContent).toContain('加载失败'));
+  expect(request).toHaveBeenCalledTimes(1);
 });

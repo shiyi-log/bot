@@ -1,5 +1,7 @@
 import type { DrfPaginatedResponse, PaginatedQuery } from './pagination';
 
+export const COMMERCE_PAGE_SIZE = 50;
+
 export type CommerceCurrency = 'TRX' | 'USDT';
 
 export interface CommerceLedgerEntry {

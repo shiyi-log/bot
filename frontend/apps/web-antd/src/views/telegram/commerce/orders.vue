@@ -11,6 +11,7 @@ import { computed, onActivated, onDeactivated, shallowRef, watch } from 'vue';
 import { Alert, Button, Card, Select, Table, Tag } from 'ant-design-vue';
 
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
+import { COMMERCE_PAGE_SIZE } from '#/api/commerce';
 import { getCommerceOrdersApi } from '#/api/commerce-orders';
 import { getRechargeBotsApi } from '#/api/commerce-recharges';
 import { useAuthStore } from '#/store';
@@ -93,6 +94,7 @@ const {
       error instanceof BotApiError && error.status === 404,
   },
 );
+pagination.pageSize = COMMERCE_PAGE_SIZE;
 const columns: TableColumnsType<CommerceOrder> = [
   { key: 'product', title: '商品与订单号' },
   { key: 'bot', title: '机器人', width: 152 },
@@ -130,7 +132,7 @@ function reset() {
 
 function changePage(next: TablePaginationConfig) {
   pagination.page = next.current ?? 1;
-  pagination.pageSize = next.pageSize ?? 20;
+  pagination.pageSize = next.pageSize ?? pagination.pageSize;
   return load();
 }
 
