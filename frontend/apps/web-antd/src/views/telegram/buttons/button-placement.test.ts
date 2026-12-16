@@ -1,4 +1,5 @@
 import type {
+  getButtonPresetsApi,
   TelegramBot,
   TelegramBotButton,
   TelegramBotButtonPayload,
@@ -14,8 +15,10 @@ import { BotApiError } from '#/api/bot-api-error';
 import ButtonSettings from './index.vue';
 
 const api = vi.hoisted(() => ({
+  createButtonPresetApi: vi.fn(),
   createTelegramBotButtonApi: vi.fn(),
   deleteTelegramBotButtonApi: vi.fn(),
+  getButtonPresetsApi: vi.fn<typeof getButtonPresetsApi>(async () => page([])),
   getTelegramBotApi: vi.fn(),
   getTelegramButtonPresetsApi: vi.fn(async () => ({})),
   getTelegramBotButtonsApi: vi.fn(),
@@ -110,6 +113,14 @@ const keyboardButton: TelegramBotButton = {
 const originalVersion = {
   bot: keyboardButton.bot,
   expected_updated_at: keyboardButton.updated_at,
+};
+
+const helpPreset = {
+  bot: visibilityBot.id,
+  callback_text: '查看帮助文档',
+  id: 80,
+  text: '帮助中心',
+  url: 'https://example.com/help',
 };
 
 const idModules = [
@@ -570,7 +581,7 @@ describe('Telegram 按钮回调文案', () => {
     );
   });
 
-  it('未获按钮管理权限时不显示编辑入口', async () => {
+  it('未获按钮管理权限时不显示编辑或添加预设入口', async () => {
     can.mockImplementation((permission) => permission !== 'buttons.manage');
     api.getTelegramBotApi.mockResolvedValue(visibilityBot);
     api.getTelegramBotButtonsApi.mockResolvedValue(page([keyboardButton]));
@@ -582,6 +593,7 @@ describe('Telegram 按钮回调文案', () => {
       ),
     );
     expect(document.querySelector('tbody')?.textContent).not.toContain('编辑');
+    expect(document.body.textContent).not.toContain('添加预设入口');
     expect(api.updateTelegramBotButtonApi).not.toHaveBeenCalled();
   });
 
@@ -781,6 +793,235 @@ describe('Telegram 按钮列表恢复', () => {
   });
 });
 
+describe('Telegram 自定义按钮预设', () => {
+  async function openPresetForm() {
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([]));
+    await mountSettings(visibilityBot.id);
+    await vi.waitFor(() => expect(button('添加预设入口').disabled).toBe(false));
+    button('添加预设入口').click();
+    await vi.waitFor(() => expect(field('按钮文字')).toBeDefined());
+  }
+
+  it('仅保存当前机器人的三个预设字段，新增时可立即搜索、套用和修改', async () => {
+    const { id, ...draft } = helpPreset;
+    const operation = pendingSave<typeof helpPreset>();
+    api.createButtonPresetApi.mockReturnValue(operation.promise);
+    api.createTelegramBotButtonApi.mockResolvedValue({});
+    await openPresetForm();
+    const labels = [
+      ...document.querySelectorAll(
+        '[role="dialog"] .ant-form-item-label label',
+      ),
+    ].map((label) => label.textContent?.trim());
+    expect(labels).toEqual(['按钮文字', '回调文案', '链接']);
+    await enterText('按钮文字', draft.text);
+    await enterText('回调文案', draft.callback_text);
+    await enterText('链接', draft.url);
+    const save = button('保存');
+    save.click();
+    save.click();
+    await vi.waitFor(() =>
+      expect(api.createButtonPresetApi).toHaveBeenCalledExactlyOnceWith(draft),
+    );
+    operation.resolve(helpPreset);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')).toBeNull(),
+    );
+    expect(api.createTelegramBotButtonApi).not.toHaveBeenCalled();
+    expect(api.getTelegramBotButtonsApi).toHaveBeenCalledOnce();
+
+    button('新增按钮').click();
+    await vi.waitFor(() => expect(field('按钮类型')).toBeDefined());
+    openSelect('按钮类型');
+    await enterText('按钮类型', '帮助');
+    await vi.waitFor(() =>
+      expect(
+        [...document.querySelectorAll('.ant-select-item-option')].map((item) =>
+          item.textContent?.trim(),
+        ),
+      ).toEqual(['预设 · 帮助中心']),
+    );
+    await clickOption('预设 · 帮助中心');
+    expect(field('按钮文字').querySelector('input')?.value).toBe(draft.text);
+    expect(field('回调文案').querySelector('textarea')?.value).toBe(
+      draft.callback_text,
+    );
+    expect(field('链接').querySelector('input')?.value).toBe(draft.url);
+    await enterText('按钮文字', '新手帮助');
+    await enterText('回调文案', '新手请查看以下说明');
+    await enterText('链接', 'https://example.com/guide');
+    await vi.waitFor(() => expect(button('保存').disabled).toBe(false));
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.createTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          bot: draft.bot,
+          callback_text: '新手请查看以下说明',
+          module: 'preset',
+          parent: null,
+          preset: id,
+          text: '新手帮助',
+          url: 'https://example.com/guide',
+        }),
+      ),
+    );
+    expect(api.createButtonPresetApi).toHaveBeenCalledOnce();
+  });
+
+  it('预设仅按钮文字必填，保存失败保留输入并允许重试', async () => {
+    const error = '此按钮文字已被使用。';
+    const draft = {
+      bot: visibilityBot.id,
+      callback_text: '',
+      text: '工具',
+      url: '',
+    };
+    api.createButtonPresetApi
+      .mockRejectedValueOnce(new BotApiError(400, error))
+      .mockResolvedValueOnce({ ...draft, id: 81 });
+    await openPresetForm();
+    await enterText('按钮文字', '   ');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(
+        field('按钮文字').querySelector('.ant-form-item-explain-error'),
+      ).not.toBeNull(),
+    );
+    expect(api.createButtonPresetApi).not.toHaveBeenCalled();
+    await enterText('按钮文字', '常用工具');
+    button('保存').click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain(error));
+    expect(field('按钮文字').querySelector('input')?.value).toBe('常用工具');
+    await enterText('按钮文字', draft.text);
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')).toBeNull(),
+    );
+    expect(api.createButtonPresetApi).toHaveBeenNthCalledWith(2, draft);
+    expect(api.createTelegramBotButtonApi).not.toHaveBeenCalled();
+  });
+
+  it('编辑保留已放置的按钮内容，只有改选预设才填入新的默认值', async () => {
+    const saved: TelegramBotButton = {
+      ...keyboardButton,
+      callback_text: '之前保存的回调',
+      module: 'preset',
+      preset: helpPreset.id,
+      text: '自定义名称',
+      url: 'https://example.com/original',
+    };
+    const other = {
+      ...helpPreset,
+      id: 82,
+      callback_text: '',
+      text: '常见问题',
+      url: '',
+    };
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([saved]));
+    api.getButtonPresetsApi
+      .mockResolvedValueOnce({
+        ...page([helpPreset]),
+        count: 2,
+        next: '?page=2',
+      })
+      .mockResolvedValueOnce({ ...page([other]), count: 2 });
+    api.updateTelegramBotButtonApi.mockResolvedValue({});
+    await mountSettings(visibilityBot.id);
+    await vi.waitFor(() => expect(button('编辑').disabled).toBe(false));
+    button('编辑').click();
+    await vi.waitFor(() =>
+      expect(field('按钮类型').textContent).toContain('预设 · 帮助中心'),
+    );
+    expect(field('按钮文字').querySelector('input')?.value).toBe(saved.text);
+    expect(field('回调文案').querySelector('textarea')?.value).toBe(
+      saved.callback_text,
+    );
+    expect(field('链接').querySelector('input')?.value).toBe(saved.url);
+    await chooseOption('按钮类型', '预设 · 常见问题');
+    expect(field('按钮文字').querySelector('input')?.value).toBe(other.text);
+    expect(field('回调文案').querySelector('textarea')?.value).toBe('');
+    expect(field('链接').querySelector('input')?.value).toBe('');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.updateTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+        saved.id,
+        expect.objectContaining({
+          bot: other.bot,
+          callback_text: '',
+          module: 'preset',
+          preset: other.id,
+          text: other.text,
+          url: '',
+        }),
+        originalVersion,
+      ),
+    );
+  });
+
+  it('切换表单机器人时仅展示目标预设，忽略迟到的原机器人响应', async () => {
+    const otherBot = { id: 20, name: '另一台机器人' };
+    const other = { ...helpPreset, bot: otherBot.id, id: 83, text: '使用指南' };
+    const late = pendingSave<ReturnType<typeof page<typeof helpPreset>>>();
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotsApi.mockResolvedValue(page([otherBot]));
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([]));
+    api.getButtonPresetsApi.mockImplementation(({ bot }) =>
+      bot === visibilityBot.id ? late.promise : Promise.resolve(page([other])),
+    );
+    await mountSettings(visibilityBot.id);
+    await vi.waitFor(() => expect(button('新增按钮').disabled).toBe(false));
+    button('新增按钮').click();
+    await vi.waitFor(() =>
+      expect(api.getButtonPresetsApi).toHaveBeenCalledWith(
+        expect.objectContaining({ bot: visibilityBot.id }),
+      ),
+    );
+    await chooseOption('机器人', '另一台机器人 #20');
+    await vi.waitFor(() =>
+      expect(api.getButtonPresetsApi).toHaveBeenCalledWith(
+        expect.objectContaining({ bot: otherBot.id }),
+      ),
+    );
+    late.resolve(page([helpPreset]));
+    await late.promise;
+    await nextTick();
+    openSelect('按钮类型');
+    await clickOption('预设 · 使用指南');
+    expect(document.body.textContent).not.toContain('预设 · 帮助中心');
+    expect(field('按钮文字').querySelector('input')?.value).toBe(other.text);
+  });
+
+  it('加载预设失败可以重试，改用内置功能时清除预设引用和链接', async () => {
+    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getTelegramBotButtonsApi.mockResolvedValue(page([]));
+    api.getButtonPresetsApi
+      .mockRejectedValueOnce(new Error('请求失败'))
+      .mockResolvedValueOnce(page([helpPreset]));
+    api.createTelegramBotButtonApi.mockResolvedValue({});
+    await mountSettings(visibilityBot.id);
+    await vi.waitFor(() => expect(button('新增按钮').disabled).toBe(false));
+    button('新增按钮').click();
+    await vi.waitFor(() =>
+      expect(field('按钮类型').textContent).toContain('读取预设按钮失败'),
+    );
+    button('重新加载', field('按钮类型')).click();
+    await chooseOption('按钮类型', '预设 · 帮助中心');
+    await chooseOption('按钮类型', '通知管理');
+    await vi.waitFor(() => expect(button('保存').disabled).toBe(false));
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(api.createTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ module: 'notifications', url: '' }),
+      ),
+    );
+    expect(
+      api.createTelegramBotButtonApi.mock.calls[0]?.[0].preset,
+    ).toBeUndefined();
+  });
+});
+
 describe('Telegram 多级预设按钮与克隆键盘', () => {
   const transfer = { enabled: true, position: 1, row: 1, text: '转账监听' };
   const resource = { enabled: true, position: 2, row: 1, text: '资源监听' };
@@ -829,10 +1070,13 @@ describe('Telegram 多级预设按钮与克隆键盘', () => {
       .mockResolvedValueOnce({ ...page(keys.slice(100)), count: keys.length });
   }
 
-  it('预设入口读取失败可重试，满位时允许更换显示位置，手填文字不被类型切换覆盖', async () => {
+  it('新增按钮读取上级失败可重试，满位时允许更换显示位置，手填文字不被类型切换覆盖', async () => {
+    api.getButtonPresetsApi.mockResolvedValue(page([helpPreset]));
     await mountCloneKeyboard();
     api.getTelegramBotButtonsApi.mockRejectedValueOnce(new Error('请求失败'));
-    button('添加预设入口').click();
+    button('新增按钮').click();
+    await vi.waitFor(() => expect(field('按钮类型')).toBeDefined());
+    await chooseOption('按钮类型', '预设 · 帮助中心');
     await vi.waitFor(() =>
       expect(document.body.textContent).toContain('读取上级按钮失败'),
     );
@@ -1324,6 +1568,7 @@ describe('Telegram 按钮上级', () => {
       },
     ];
     api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+    api.getButtonPresetsApi.mockResolvedValue(page([helpPreset]));
     api.getTelegramBotButtonsApi.mockImplementation(async () =>
       page([...records]),
     );
@@ -1339,15 +1584,17 @@ describe('Telegram 按钮上级', () => {
       },
     );
     await mountSettings(visibilityBot.id);
-    await vi.waitFor(() => expect(button('添加预设入口').disabled).toBe(false));
-    button('添加预设入口').click();
+    await vi.waitFor(() => expect(button('新增按钮').disabled).toBe(false));
+    button('新增按钮').click();
+    await vi.waitFor(() => expect(field('按钮类型')).toBeDefined());
+    await chooseOption('按钮类型', '预设 · 帮助中心');
     await vi.waitFor(() =>
       expect(field('行号').querySelector('input')?.value).toBe('3'),
     );
     expect(field(fieldName).textContent).toContain(root);
-    expect(field('按钮文字').querySelector('input')?.value).toBe('自定义菜单');
-    await chooseOption('按钮类型', '通知管理');
-    expect(field('按钮文字').querySelector('input')?.value).toBe('通知管理');
+    expect(field('按钮文字').querySelector('input')?.value).toBe(
+      helpPreset.text,
+    );
     const path = '常用功能 › 我的资料 › 三 › 四';
     await chooseOption(fieldName, `${path} · 消息按钮 #44`);
     await vi.waitFor(() =>
@@ -1363,13 +1610,15 @@ describe('Telegram 按钮上级', () => {
       expect(api.createTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           bot: menu.bot,
-          module: 'notifications',
+          callback_text: helpPreset.callback_text,
+          module: 'preset',
           parent: fourth.id,
           placement: 'keyboard',
           position: 1,
+          preset: helpPreset.id,
           row: 4,
           text: '五',
-          url: '',
+          url: helpPreset.url,
         }),
       ),
     );

@@ -8,7 +8,7 @@ from django.db.models.deletion import ProtectedError, RestrictedError
 from django.db.models.functions import Coalesce
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
-from rest_framework import serializers, status, viewsets
+from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
 from rest_framework.parsers import JSONParser
@@ -18,6 +18,7 @@ from rest_framework.response import Response
 from botcore.api.backoffice_permissions import require_backoffice_fields
 from botcore.api.bot.serializers import (
     TelegramBotButtonConflict,
+    TelegramBotButtonPresetSerializer,
     TelegramBotButtonSerializer,
     TelegramBotButtonWriteQuery,
     TelegramBotSerializer,
@@ -27,11 +28,12 @@ from botcore.api.bot.serializers import (
     update_current_button,
 )
 from botcore.api.operator_access import backoffice_request_capabilities
-from botcore.bot.admin_operations import clone_bot, lock_button_bots
+from botcore.bot.admin_operations import clone_bot, lock_button_bots, save_button_preset
 from botcore.bot.button_presets import SUBMENU_PRESETS
 from botcore.models import (
     TelegramBot,
     TelegramBotButton,
+    TelegramBotButtonPreset,
     TelegramGroup,
     TelegramGroupMember,
     TelegramUser,
@@ -195,6 +197,30 @@ def _directory_bot_id(request) -> int | None:
     if len(values) != 1 or not re.fullmatch(r"[1-9][0-9]{0,18}", values[0]) or int(values[0]) >= 1 << 63:
         raise serializers.ValidationError({"bot": "请选择一个有效的机器人编号。"})
     return int(values[0])
+
+
+class TelegramBotButtonPresetViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    backoffice_permissions = {"list": "buttons.read", "create": "buttons.manage"}
+    serializer_class = TelegramBotButtonPresetSerializer
+    filter_backends = []
+
+    def get_queryset(self):
+        bot_id = _directory_bot_id(self.request)
+        if bot_id is None:
+            raise serializers.ValidationError({"bot": "请选择一个机器人。"})
+        return TelegramBotButtonPreset.objects.filter(bot_id=bot_id)
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            preset, created = save_button_preset(**serializer.validated_data)
+        except ModelValidationError as exc:
+            raise serializers.ValidationError(exc.message_dict) from exc
+        return Response(
+            self.get_serializer(preset).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
 
 
 def _bot_directory_rows(queryset, bot_id, *identity_fields):

@@ -19,13 +19,15 @@ import {
   parentButtonOptions,
 } from './button-options';
 
-const { autoPlace, bot, editing, parentText, placement } = defineProps<{
-  autoPlace: boolean;
-  bot: number;
-  editing: TelegramBotButton | undefined;
-  parentText: string | undefined;
-  placement: TelegramBotButtonPlacement;
-}>();
+const { autoPlace, bot, editing, newPreset, parentText, placement } =
+  defineProps<{
+    autoPlace: boolean;
+    bot: number;
+    editing: TelegramBotButton | undefined;
+    newPreset: boolean;
+    parentText: string | undefined;
+    placement: TelegramBotButtonPlacement;
+  }>();
 const emit = defineEmits<{
   slot: [slot: ReturnType<typeof nextButtonSlot>];
 }>();
@@ -120,6 +122,12 @@ async function loadOptions() {
 }
 
 watch([parent, () => placement], placeButton);
+watch(
+  () => newPreset,
+  (selected) => {
+    if (selected && !autoPlace) placeButton();
+  },
+);
 onMounted(() => {
   if (autoPlace) placeButton();
   else if (editing && parent.value !== (editing.parent ?? null))

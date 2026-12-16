@@ -48,7 +48,8 @@ class ButtonParentApiTests(APITestCase):
     def test_every_module_can_have_children(self):
         for row, module in enumerate(TelegramBotButton.Module, start=1):
             with self.subTest(module=module):
-                parent = self.bot.buttons.create(text=module.label, module=module, row=row)
+                preset = self.bot.button_presets.create(text=module.label) if module == "preset" else None
+                parent = self.bot.buttons.create(text=module.label, module=module, row=row, preset=preset)
                 created = self.post_button(parent=parent.pk, module="user_id")
                 self.assertEqual(created.status_code, 201)
                 self.assertEqual(created.data["parent"], parent.pk)

@@ -44,6 +44,7 @@ MODULE_LABELS = {
     **{module: module.label for module in PRICE_888_SHORTCUTS},
     "notifications": "通知管理",
     "menu": "自定义菜单",
+    "preset": "自定义预设",
     "user_id": "查询用户 ID", "group_id": "查询群组 ID", "channel_id": "查询频道 ID",
     "usdt_price": "实时 U 价",
     "recharge": "充值", "balance": "余额明细", "orders": "我的订单",
