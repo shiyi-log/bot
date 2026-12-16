@@ -242,6 +242,23 @@ class CommerceAdminTests(TestCase):
         product.refresh_from_db()
         self.assertEqual((product.name, product.stock), ("修改名称", 4))
 
+    def test_auto_slot_uses_free_column_and_preserves_explicit_column(self):
+        self.client.force_login(self.operator)
+        fields = {"bot": self.bot, "currency": "TRX", "price_sun": 100}
+        ShopProduct.objects.create(**fields, name="首行", row=1, position=1)
+        ShopProduct.objects.create(**fields, name="末行", row=2**31 - 1, position=1)
+        url = reverse("admin:botcore_shopproduct_add")
+        for column, expected in (("", 2), ("5", 5)):
+            with self.subTest(column=column):
+                name = f"自动行号{expected}"
+                result = self.client.post(url, {
+                    "bot": self.bot.pk, "name": name, "currency": "TRX", "price_sun": "100",
+                    "row": "", "position": column,
+                })
+                self.assertEqual(result.status_code, 302)
+                product = ShopProduct.objects.get(bot=self.bot, name=name)
+                self.assertEqual((product.row, product.position), (1, expected))
+
     def test_product_slot_conflict_is_a_form_error_for_readonly_bot(self):
         self.client.force_login(self.operator)
         fields = {"bot": self.bot, "currency": "TRX", "price_sun": 100}

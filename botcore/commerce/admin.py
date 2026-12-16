@@ -73,12 +73,14 @@ class ProductAdminForm(forms.ModelForm):
 
     def clean(self):
         cleaned = super().clean()
+        if not self.instance.pk and cleaned.get("bot") and "row" in cleaned and cleaned["row"] is None:
+            cleaned["row"], suggested_position = ShopProduct.next_slot(cleaned["bot"].pk)
+            if "position" in cleaned and cleaned["position"] is None:
+                cleaned["position"] = suggested_position
         for field in ("subscription_days", "row", "position"):
             if field in cleaned and cleaned[field] is None:
                 cleaned[field] = getattr(self.instance, field)
         if not self.instance.pk:
-            if cleaned.get("bot") and "row" in cleaned and cleaned["row"] is None:
-                cleaned["row"], _ = ShopProduct.next_slot(cleaned["bot"].pk)
             return cleaned
         try:
             submitted = signing.loads(cleaned.get("edit_snapshot", ""), salt="botcore.shop.product")
