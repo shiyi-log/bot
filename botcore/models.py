@@ -1,4 +1,5 @@
 import os
+from unicodedata import category
 from uuid import uuid4
 
 from django.core.exceptions import ValidationError
@@ -6,7 +7,7 @@ from django.db import models
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct, ShopRechargeDraft
+from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct, ShopRechargeDraft, ShopSubscription
 from botcore.commerce.quotes import ShopQuote
 from botcore.commerce.recharge_notifications import ShopRechargeNotification
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
@@ -424,6 +425,7 @@ class OperationLog(models.Model):
         BOT_BUTTONS = "bot-buttons", "机器人按钮"
         TELEGRAM_ACCOUNTS = "telegram-accounts", "Telegram 账号"
         TRON_ADDRESSES = "tron-addresses", "TRON 地址"
+        SHOP_PRODUCTS = "shop-products", "商城商品"
         SETTINGS = "settings", "运行设置"
 
     class Action(models.TextChoices):
@@ -447,6 +449,39 @@ class OperationLog(models.Model):
         ordering = ["-id"]
 
 
+class TelegramBotButtonPreset(models.Model):
+    """按机器人保存可复用的入口内容，放置后每个按钮独立编辑。"""
+
+    bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="button_presets")
+    text = ExactCharField(max_length=64)
+    callback_text = models.TextField("回调文案", max_length=4096, blank=True, default="")
+    url = models.URLField(max_length=500, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(fields=["bot", "text"], name="unique_bot_button_preset_text"),
+        ]
+
+    @staticmethod
+    def clean_content(text: str, url: str) -> str:
+        text = text.strip() if isinstance(text, str) else ""
+        if not text or any(category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in text):
+            raise ValidationError({"text": "预设按钮文字应为单行文本。"})
+        if url and not url.lower().startswith(("https://", "http://")):
+            raise ValidationError({"url": "请输入 HTTP 或 HTTPS 链接。"})
+        return text
+
+    def clean(self) -> None:
+        self.text = self.clean_content(self.text, self.url)
+        self.callback_text = TelegramBotButton.clean_callback_text(
+            self.callback_text, module=TelegramBotButton.Module.PRESET, placement=TelegramBotButton.Placement.INLINE,
+        )
+
+    def __str__(self) -> str:
+        return f"#{self.bot_id} · {self.text}"
+
+
 class TelegramBotButton(models.Model):
     CALLBACK_CONTENT = "{content}"
     BACK_TEXT = "↩️ 返回上级"
@@ -457,6 +492,7 @@ class TelegramBotButton(models.Model):
 
     class Module(models.TextChoices):
         MENU = "menu", "自定义菜单"
+        PRESET = "preset", "自定义预设"
         TRON_MONITOR = "tron_monitor", "TRON 地址监控"
         TRON_TRANSFER = "tron_transfer", "转账监听"
         TRON_RESOURCE = "tron_resource", "资源监听"
@@ -482,6 +518,10 @@ class TelegramBotButton(models.Model):
         CLONE = "clone", "机器人克隆"
 
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="buttons")
+    preset = models.ForeignKey(
+        TelegramBotButtonPreset, verbose_name="预设入口", on_delete=models.RESTRICT,
+        related_name="buttons", blank=True, null=True,
+    )
     # MySQL 对自引用外键逐行检查，整台机器人删除时无法保证先删除叶子。
     # 同一机器人内的写入加锁校验层级，仅允许随整棵子树一同删除。
     parent = models.ForeignKey(
@@ -503,6 +543,11 @@ class TelegramBotButton(models.Model):
     class Meta:
         ordering = ["row", "position", "id"]
         constraints = [
+            models.CheckConstraint(
+                condition=models.Q(module="preset", preset__isnull=False)
+                | (~models.Q(module="preset") & models.Q(preset__isnull=True)),
+                name="telegram_button_preset_matches_module",
+            ),
             models.UniqueConstraint(
                 # 两种数据库均允许多个 NULL。把 /start 映射到保留的 0，一级按钮也受唯一约束。
                 "bot", Coalesce("parent", 0, output_field=models.BigIntegerField()), "placement", "row", "position",
@@ -522,7 +567,20 @@ class TelegramBotButton(models.Model):
 
     @classmethod
     def parent_choices(cls):
-        return cls.objects.filter(url="", module__in=cls.Module.values, placement__in=cls.Placement.values)
+        return cls.objects.filter(
+            models.Q(url="") | models.Q(module=cls.Module.PRESET),
+            module__in=cls.Module.values, placement__in=cls.Placement.values,
+        )
+
+    def resolve_preset(self) -> TelegramBotButtonPreset | None:
+        if self.module != self.Module.PRESET:
+            if self.preset_id is not None:
+                raise ValidationError({"preset": "仅自定义预设按钮可选择预设入口。"})
+            return None
+        preset = TelegramBotButtonPreset.objects.filter(pk=self.preset_id, bot_id=self.bot_id).first()
+        if preset is None:
+            raise ValidationError({"preset": "请选择当前机器人已保存的预设入口。"})
+        return preset
 
     def clean_parent(self) -> None:
         """一次读取候选上级关系，检查整条路径，避免深层菜单逐级查询。"""
@@ -573,7 +631,9 @@ class TelegramBotButton(models.Model):
         """校验按钮目标、回调文案、预设按钮及底部键盘文字。"""
         from botcore.bot.button_presets import clean_submenu
 
-        if bool(self.url) == bool(self.module):
+        if self.resolve_preset() is not None:
+            self.text = TelegramBotButtonPreset.clean_content(self.text, self.url)
+        elif bool(self.url) == bool(self.module):
             raise ValidationError({"url": "Choose exactly one button destination."})
         self.clean_parent()
         self.callback_text = self.clean_callback_text(

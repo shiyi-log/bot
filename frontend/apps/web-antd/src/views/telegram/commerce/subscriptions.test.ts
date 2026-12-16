@@ -1,0 +1,150 @@
+import type { ShopSubscription } from '#/api/commerce-subscriptions';
+
+import { createApp, nextTick, shallowRef } from 'vue';
+
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { choose, click, input } from './commerce-test-helpers';
+import Subscriptions from './subscriptions.vue';
+
+const request = vi.hoisted(() => vi.fn());
+const grants = shallowRef<string[]>([]);
+vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
+vi.mock('#/store', () => ({
+  useAuthStore: () => ({
+    can: (code: string) => grants.value.includes(code),
+    session: { user: { id: '5' } },
+  }),
+}));
+
+const path = '/commerce/subscriptions/';
+const item: ShopSubscription = {
+  bot: 4,
+  bot_name: '测试商城',
+  expires_at: '2027-01-16T10:32:00Z',
+  id: 1,
+  latest_order: '11111111-2222-4333-8444-555555555555',
+  latest_quantity: 2,
+  product: 4,
+  product_name: '月度套餐',
+  starts_at: '2026-10-18T10:32:00Z',
+  status: 'active',
+  subscription_days: 30,
+  telegram_bot_id: '9007199254740993',
+  telegram_user_id: '9007199254740995',
+};
+const page = (record: ShopSubscription = item, count = 1) => ({
+  data: { count, results: [record], next: null, previous: null },
+});
+const body = () => document.body.textContent;
+let unmount: () => void;
+function mount() {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const app = createApp(Subscriptions);
+  app.mount(host);
+  unmount = () => app.unmount();
+}
+beforeEach(() => {
+  grants.value = [
+    'commerce.subscriptions.read',
+    'commerce.recharges',
+    'commerce.orders.read',
+  ];
+});
+afterEach(() => {
+  unmount();
+  document.body.replaceChildren();
+  request.mockReset();
+});
+
+it('按有效期显示最新套餐，查看对应订单的续订时段和份数', async () => {
+  request.mockResolvedValueOnce(page()).mockResolvedValueOnce({
+    data: {
+      bot: item.bot,
+      bot_name: item.bot_name,
+      telegram_bot_id: item.telegram_bot_id,
+      telegram_user_id: item.telegram_user_id,
+      public_id: item.latest_order,
+      product_name: item.product_name,
+      subscription_days: 30,
+      subscription_starts_at: '2026-11-17T10:32:00Z',
+      subscription_expires_at: item.expires_at,
+      quantity: 2,
+      created_at: '2026-11-10T05:00:00Z',
+      delivered_at: '2026-11-10T05:00:00Z',
+      status: 'delivered',
+      currency: 'TRX',
+      unit_price: '15',
+      total: '30',
+    },
+  });
+  mount();
+  await vi.waitFor(() => expect(body()).toContain(item.telegram_user_id));
+  expect(body()).toContain('生效中');
+  expect(body()).toContain('2027-01-16 18:32:00');
+  expect(request.mock.calls[0]?.[0]).toMatchObject({
+    url: path,
+    params: { page: 1, page_size: 50 },
+  });
+  await click('查看订单');
+  await vi.waitFor(() => expect(body()).toContain('合计 60 天'));
+  expect(body()).toContain('2026-11-17 18:32:00');
+  expect(request.mock.lastCall?.[0].url).toBe(
+    '/commerce/orders/' + item.latest_order + '/',
+  );
+  expect(request).toHaveBeenCalledTimes(2);
+});
+it('维持状态筛选与翻页，重置后不展示旧结果', async () => {
+  request.mockResolvedValue(page({ ...item, status: 'expired' }, 55));
+  mount();
+  await vi.waitFor(() => expect(body()).toContain(item.product_name));
+  await input('搜索订阅', '  月度  ');
+  await click('搜索');
+  await choose('订阅状态', '已到期');
+  await vi.waitFor(() =>
+    expect(request.mock.lastCall?.[0].params).toMatchObject({
+      status: 'expired',
+      search: '月度',
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(document.querySelector('.ant-pagination-item-2')).not.toBeNull(),
+  );
+  document.querySelector<HTMLElement>('.ant-pagination-item-2')!.click();
+  await vi.waitFor(() =>
+    expect(request.mock.lastCall?.[0].params).toMatchObject({
+      status: 'expired',
+      page: 2,
+      search: '月度',
+    }),
+  );
+  await click('重置');
+  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 50 });
+});
+it('失去权限时移除订阅和迟到回包', async () => {
+  let finish!: (arg: ReturnType<typeof page>) => void;
+  request.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  mount();
+  grants.value = [];
+  await nextTick();
+  finish(page());
+  await nextTick();
+  expect(body()).not.toContain(item.telegram_user_id);
+  expect(body()).toContain('无权');
+  expect(request).toHaveBeenCalledTimes(1);
+});
+it('查询失败可重试，无订单读取权时不显示订单操作', async () => {
+  grants.value = ['commerce.subscriptions.read'];
+  request
+    .mockRejectedValueOnce(new Error('模拟加载失败'))
+    .mockResolvedValueOnce(page());
+  mount();
+  await click('重试');
+  await vi.waitFor(() => expect(body()).toContain('月度套餐'));
+  expect(body()).not.toContain('查看订单');
+});

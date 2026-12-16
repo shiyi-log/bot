@@ -74,7 +74,8 @@ jobs:
       DATABASE_URL: mysql://bot:ci-bot-password@127.0.0.1:3306/bot
     services:
       mysql:
-        image: mysql:8.4
+        # 使用 Docker 官方镜像在 ECR Public 的副本，固定与 Docker Hub 相同的清单摘要。
+        image: public.ecr.aws/docker/library/mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
         env:
           MYSQL_ROOT_PASSWORD: ci-root-password
           MYSQL_DATABASE: bot

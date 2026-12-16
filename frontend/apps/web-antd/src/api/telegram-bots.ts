@@ -63,6 +63,7 @@ export type TelegramBotButtonModule =
   | 'menu'
   | 'notifications'
   | 'orders'
+  | 'preset'
   | 'price_888_floor'
   | 'price_888_mine'
   | 'price_888_rate'
@@ -81,6 +82,17 @@ export type TelegramBotButtonModule =
   | 'user_id'
   | 'welcome';
 export type TelegramBotButtonPlacement = 'inline' | 'keyboard';
+
+export interface ButtonPresetPayload {
+  bot: number;
+  callback_text: string;
+  text: string;
+  url: string;
+}
+
+export interface ButtonPreset extends ButtonPresetPayload {
+  id: number;
+}
 
 // 二级项用动作名，三级项用「上级动作.动作名」，提交时保留服务端提供的完整键。
 export type TelegramButtonSubmenu = Record<
@@ -103,6 +115,7 @@ export interface TelegramBotButton {
   readonly parent_text?: string;
   placement?: TelegramBotButtonPlacement;
   position: number;
+  preset?: null | number;
   row: number;
   submenu?: TelegramButtonSubmenu;
   submenu_presets?: TelegramButtonSubmenu;
@@ -119,6 +132,7 @@ export interface TelegramBotButtonPayload {
   parent?: null | number;
   placement: TelegramBotButtonPlacement;
   position: number;
+  preset?: null | number;
   row: number;
   submenu?: TelegramButtonSubmenu;
   text: string;
@@ -196,6 +210,20 @@ export function getTelegramButtonPresetsApi() {
   return requestBotApi<TelegramButtonPresets>('/bot-buttons/submenu-presets/');
 }
 
+export function getButtonPresetsApi(params: PaginatedQuery & { bot: number }) {
+  return requestBotApi<DrfPaginatedResponse<ButtonPreset>>('/button-presets/', {
+    params,
+  });
+}
+
+export function createButtonPresetApi(payload: ButtonPresetPayload) {
+  return requestBotApi<ButtonPreset>(
+    '/button-presets/',
+    { data: payload, method: 'POST' },
+    ['non_field_errors', 'bot', 'text', 'callback_text', 'url'],
+  );
+}
+
 const buttonValidationFields = [
   'non_field_errors',
   'bot',
@@ -205,6 +233,7 @@ const buttonValidationFields = [
   'submenu',
   'url',
   'module',
+  'preset',
   'placement',
   'row',
   'position',

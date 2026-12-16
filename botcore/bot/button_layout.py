@@ -34,7 +34,7 @@ def button_visible(bot: TelegramBot, button: TelegramBotButton, private_chat: bo
 def _menu_parents(bot: TelegramBot) -> dict[int, TelegramBotButton]:
     return {
         item.pk: item for item in bot.buttons.filter(enabled=True).exclude(module="").order_by().only(
-            "id", "bot_id", "parent_id", "placement", "module", "text", "callback_text",
+            "id", "bot_id", "parent_id", "placement", "module", "text", "callback_text", "url",
         )
     }
 

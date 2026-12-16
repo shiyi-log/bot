@@ -134,6 +134,17 @@ beforeEach(() => {
   can.mockImplementation((code: string) => code === 'commerce.recharges');
 });
 
+it('充值列表分列显示人工进度和入账状态，保留到账通知状态', async () => {
+  request.mockResolvedValueOnce(
+    page([{ ...credited, handling_status: 'processing', handling_version: 1 }]),
+  );
+  await mountPage();
+  await vi.waitFor(() => expect(table()).toContain('处理中'));
+  expect(document.querySelector('thead')?.textContent).toContain('人工处理');
+  expect(table()).toContain('已入账');
+  expect(table()).toContain('等待重试');
+});
+
 it('无权查看时只提示权限不足，不加载数据或提供登录表单', async () => {
   can.mockReturnValue(false);
   await mountPage('?bot=101');
@@ -168,6 +179,7 @@ it('按机器人精确恢复，筛选使用完整字符串，重置后丢弃迟�
     params: { bot: 101 },
   });
   expect(table()).toContain(pending.expected_amount);
+  expect(table()).not.toContain('未处理');
   expect(button('收款设置')).toBeUndefined();
   await choose('充值币种', 'USDT');
   await choose('订单状态', '待处理');

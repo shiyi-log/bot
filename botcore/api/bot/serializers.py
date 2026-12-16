@@ -17,6 +17,7 @@ from botcore.crypto import encrypt_text
 from botcore.models import (
     TelegramBot,
     TelegramBotButton,
+    TelegramBotButtonPreset,
     TelegramGroup,
     TelegramGroupMember,
     TelegramUser,
@@ -137,23 +138,44 @@ def update_current_button(button: TelegramBotButton, **changes) -> None:
         raise TelegramBotButtonConflict()
 
 
+class TelegramBotButtonPresetSerializer(serializers.ModelSerializer):
+    bot = serializers.PrimaryKeyRelatedField(
+        queryset=TelegramBot.objects.all(), pk_field=serializers.IntegerField(min_value=1, max_value=2**63 - 1),
+    )
+
+    class Meta:
+        model = TelegramBotButtonPreset
+        fields = ["id", "bot", "text", "callback_text", "url"]
+        # 同名重放在写事务里比对内容，允许客户端在响应丢失后安全重试。
+        validators = []
+
+    def validate(self, attrs):
+        preset = TelegramBotButtonPreset(**attrs)
+        preset.clean()
+        return {**attrs, "text": preset.text, "callback_text": preset.callback_text, "url": preset.url}
+
+
 class TelegramBotButtonSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True)
     parent = serializers.IntegerField(
         source="parent_id", required=False, allow_null=True, min_value=1, max_value=2**63 - 1,
     )
     parent_text = serializers.CharField(read_only=True)
+    preset = serializers.IntegerField(
+        source="preset_id", required=False, allow_null=True, min_value=1, max_value=2**63 - 1,
+    )
     placement_label = serializers.CharField(source="get_placement_display", read_only=True)
     submenu_presets = serializers.SerializerMethodField()
 
     class Meta:
         model = TelegramBotButton
         fields = [
-            "id", "bot", "bot_name", "parent", "parent_text", "text", "callback_text", "url", "module",
+            "id", "bot", "bot_name", "parent", "parent_text", "preset", "text", "callback_text", "url", "module",
             "placement", "placement_label",
             "row", "position", "enabled", "submenu", "submenu_presets", "created_at", "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
+        extra_kwargs = {"text": {"required": False}}
         validators = []
 
     def get_submenu_presets(self, button):
@@ -163,8 +185,20 @@ class TelegramBotButtonSerializer(serializers.ModelSerializer):
         """合并原值与更新值后校验按钮目标。"""
         button = self.instance or TelegramBotButton()
         module = attrs.get("module", button.module)
+        if module != TelegramBotButton.Module.PRESET and button.preset_id:
+            attrs.setdefault("preset_id", None)
+        preset = self._candidate(attrs).resolve_preset()
+        if preset is not None and preset.pk != button.preset_id:
+            # 只在新选预设时带入默认值，编辑其他字段不覆盖已有快照。
+            attrs.setdefault("text", preset.text)
+            attrs.setdefault("callback_text", preset.callback_text)
+            attrs.setdefault("url", preset.url)
+        if preset is None and not self.partial and "text" not in attrs:
+            raise serializers.ValidationError({"text": "请输入按钮文字。"})
         url = attrs.get("url", button.url)
-        if module and url:
+        if preset is not None:
+            TelegramBotButtonPreset.clean_content(attrs.get("text", button.text), url)
+        elif module and url:
             raise serializers.ValidationError({"url": "Clear the URL when choosing a module."})
         if not module and not url:
             raise serializers.ValidationError({"url": "Enter a URL or choose a module."})
@@ -214,6 +248,7 @@ class TelegramBotButtonSerializer(serializers.ModelSerializer):
             with transaction.atomic():
                 if lock_button_bots(*bot_ids) != bot_ids:
                     raise NotFound()
+                candidate.resolve_preset()
                 # 从表单校验到保存期间，上级可能已被移交、改成链接、删除或挂到本按钮下。
                 candidate.clean_parent()
                 return super().save(**kwargs)

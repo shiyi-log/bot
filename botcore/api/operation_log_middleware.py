@@ -20,6 +20,7 @@ _OPERATIONS = {
     ("telegram-bot-detail", "DELETE"): ("bots", "delete"),
     ("telegram-bot-clone", "POST"): ("bots", "clone"),
     ("telegram-bot-button-list", "POST"): ("bot-buttons", "create"),
+    ("telegram-bot-button-preset-list", "POST"): ("bot-buttons", "create"),
     ("telegram-bot-button-detail", "PUT"): ("bot-buttons", "update"),
     ("telegram-bot-button-detail", "PATCH"): ("bot-buttons", "update"),
     ("telegram-bot-button-detail", "DELETE"): ("bot-buttons", "delete"),
@@ -34,6 +35,8 @@ _OPERATIONS = {
     ("tron-address-detail", "DELETE"): ("tron-addresses", "delete"),
     ("tron-address-check", "POST"): ("tron-addresses", "check"),
     ("shop-recharge-address", "PUT"): ("settings", "update_settings"),
+    ("shop-product-list", "POST"): ("shop-products", "create"),
+    ("shop-product-detail", "PATCH"): ("shop-products", "update"),
     ("bot-settings", "PATCH"): ("settings", "update_settings"),
 }
 _LOGGED_METHODS = frozenset(method for _, method in _OPERATIONS)

@@ -2,6 +2,8 @@ import type { RouteRecordRaw } from 'vue-router';
 
 import {
   Bell,
+  Boxes,
+  CalendarClock,
   LayoutDashboard,
   Link2,
   Logs,
@@ -169,6 +171,26 @@ const routes: RouteRecordRaw[] = [
           ],
           icon: LayoutDashboard,
           title: '订单中心',
+        },
+      },
+      {
+        name: 'CommerceProducts',
+        path: 'products',
+        component: () => import('#/views/telegram/commerce/products.vue'),
+        meta: {
+          authority: ['commerce.products.manage'],
+          icon: Boxes,
+          title: '商品管理',
+        },
+      },
+      {
+        name: 'CommerceSubscriptions',
+        path: 'subscriptions',
+        component: () => import('#/views/telegram/commerce/subscriptions.vue'),
+        meta: {
+          authority: ['commerce.subscriptions.read'],
+          icon: CalendarClock,
+          title: '商品订阅',
         },
       },
       {

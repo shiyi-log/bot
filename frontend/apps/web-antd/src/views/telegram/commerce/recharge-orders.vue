@@ -22,7 +22,7 @@ import { useBotListAutoRefresh } from '../bots/use-bot-list-auto-refresh';
 import ListSearchToolbar from '../components/list-search-toolbar.vue';
 import { useLatestList } from '../use-latest-list';
 import CommerceDateFilter from './commerce-date-filter.vue';
-import { formatCommerceTime } from './commerce-display';
+import { formatCommerceTime, handlingLabel } from './commerce-display';
 import CommerceSummary from './commerce-summary.vue';
 import RechargeDetail from './recharge-detail.vue';
 import { noticeLabel } from './recharge-display';
@@ -116,7 +116,8 @@ const columns: TableColumnsType<CommerceRecharge> = [
   { key: 'bot', title: '机器人', width: 172 },
   { align: 'right', key: 'expected_amount', title: '应到账金额', width: 175 },
   { align: 'right', key: 'amount', title: '已入账金额', width: 175 },
-  { key: 'status', title: '订单状态', width: 120 },
+  { key: 'status', title: '交易状态', width: 120 },
+  { key: 'handling_status', title: '人工处理', width: 104 },
   { key: 'notice', title: '到账通知', width: 112 },
   { key: 'created_at', title: '下单时间', width: 128 },
   { fixed: 'right', key: 'action', title: '操作', width: 78 },
@@ -254,7 +255,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
         total: pagination.total,
       }"
       row-key="order_number"
-      :scroll="{ x: 1195 }"
+      :scroll="{ x: 1299 }"
       @change="changePage"
     >
       <template #bodyCell="{ column, record }">
@@ -298,6 +299,9 @@ useBotListAutoRefresh(refresh, cancelRefresh);
           >
             历史申请
           </div>
+        </template>
+        <template v-else-if="column.key === 'handling_status'">
+          {{ handlingLabel(record.handling_status) }}
         </template>
         <template v-else-if="column.key === 'notice'">
           {{ noticeLabel(record.notification) }}

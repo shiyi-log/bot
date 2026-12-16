@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 from itertools import count
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.test import TestCase
@@ -14,7 +14,7 @@ from botcore.bot.updates import handle_update
 from botcore.commerce.models import ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.quotes import ShopQuote
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
-from botcore.commerce.services import ShopOwner, credit_balance, shop_summary
+from botcore.commerce.services import ShopOwner, credit_balance, place_order, shop_summary
 from botcore.models import TelegramBot, TelegramBotButton, TelegramUser, TronAddress
 from botcore.tron.addresses import hex_to_address
 
@@ -73,6 +73,22 @@ class CommerceMenuTests(TestCase):
         self.process(self.choose("2 件"))
         return self.choose("确认下单")
 
+    def test_product_priority_precedes_pagination_and_preserves_button_targets(self):
+        for i in range(5):
+            ShopProduct.objects.create(bot=self.bot, name=f"常规商品{i}", price_sun=2, currency="TRX")
+        plan = ShopProduct.objects.create(
+            bot=self.bot, name="置顶套餐", currency="USDT", price_sun=3, subscription_days=7, sort_order=0,
+        )
+        self.process(self.callback(f"module:{self.button.pk}:shop"))
+        first = self.process(self.choose("商品列表"))
+        labels = [row[0]["text"] for row in first["reply_markup"]["inline_keyboard"]]
+        self.assertEqual(labels[:2], [plan.name, self.product.name])
+        self.assertNotIn("常规商品4", first["text"])
+        self.assertLess(first["text"].index(plan.name), first["text"].index(self.product.name))
+        selection = self.choose(plan.name)
+        ShopProduct.objects.filter(pk=plan.pk).update(sort_order=200)
+        self.assertIn(plan.name, self.process(selection)["text"])
+
     def test_confirm_commits_one_order_and_retries_only_reply(self):
         owner = self.credit()
         confirm = self.create_quote()
@@ -108,6 +124,136 @@ class CommerceMenuTests(TestCase):
         self.assertFalse(ShopLedgerEntry.objects.exists())
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock, 5)
+
+    def enable_plan(self):
+        self.product.subscription_days = 30
+        self.product.save(update_fields=["subscription_days"])
+        return self.process(self.callback(f"module:{self.button.pk}:shop"))
+
+    def test_plan_purchase_renewal_retry_and_historical_order(self):
+        owner = self.credit()
+        home = self.enable_plan()
+        self.assertIn("暂无订阅", self.process(self.choose("我的订阅"))["text"])
+        products = self.process(self.choose("商品列表", menu=home))
+        self.assertIn("30 天", products["text"])
+        details = self.process(self.choose(self.product.name))
+        self.assertIn("每份 30 天", details["text"])
+        quote = self.process(self.choose("2 份"))
+        self.assertIn("共 60 天", quote["text"])
+        self.assertIn("3.00005 USDT", quote["text"])
+        self.assertEqual(ShopQuote.objects.get().subscription_days, 30)
+        receipt = self.process(self.choose("确认下单"))
+        self.assertIn("订阅已开通", receipt["text"])
+        first = ShopOrder.objects.get()
+        original_end = timezone.localtime(first.subscription_expires_at).strftime("%Y-%m-%d %H:%M:%S")
+        self.assertIn(original_end, receipt["text"])
+        subscriptions = self.process(self.choose("我的订阅"))
+        self.assertIn("生效中", subscriptions["text"])
+        self.assertIn(original_end, subscriptions["text"])
+        self.assertIn(original_end, self.process(self.choose(f"续订 · {self.product.name}"))["text"])
+        renewal = self.process(self.choose("1 份"))
+        self.assertIn("顺延", renewal["text"])
+        self.assertIn("1.500025 USDT", renewal["text"])
+        confirm = self.choose("确认续订")
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.process(confirm)
+        self.transport.send_message.side_effect = None
+        renewed = self.process(confirm)
+        self.assertIn("续订成功", renewed["text"])
+        self.assertEqual(self.process(self.callback(confirm["callback_query"]["data"])), renewed)
+        self.assertEqual(ShopOrder.objects.count(), 2)
+        self.assertEqual(shop_summary(owner).usdt_balance_sun, 3_499_925)
+        updated_end = first.subscription_expires_at + timedelta(days=30)
+        updated = self.process(self.choose("我的订阅"))
+        self.assertIn(timezone.localtime(updated_end).strftime("%Y-%m-%d %H:%M:%S"), updated["text"])
+        historical = self.process(self.choose("查看订单", menu=receipt))
+        self.assertIn("共 60 天", historical["text"])
+        self.assertIn(original_end, historical["text"])
+
+    def test_plan_quote_rejects_new_duration_or_other_owner_and_obeys_product_switch(self):
+        owner = self.credit()
+        self.enable_plan()
+        self.process(self.choose("商品列表"))
+        self.process(self.choose(self.product.name))
+        self.process(self.choose("1 份"))
+        confirm = self.choose("确认下单")
+        data = confirm["callback_query"]["data"]
+        self.assertIn("报价已失效", self.process(self.callback(data, user_id=43))["text"])
+        self.assertIn("请在机器人私聊", self.process(self.callback(data, private=False))["text"])
+        self.product.subscription_days = 7
+        self.product.save(update_fields=["subscription_days"])
+        self.assertIn("重新确认", self.process(confirm)["text"])
+        self.button.submenu = {"products": {"text": "商品列表", "enabled": False, "row": 1, "position": 1}}
+        self.button.save(update_fields=["submenu"])
+        self.assertNotIn("我的订阅", str(self.process(self.callback(f"module:{self.button.pk}:shop"))))
+        for callback in (data, f"shop:{self.button.pk}:subs:1"):
+            self.assertIn("已停用", self.process(self.callback(callback))["text"])
+        self.assertFalse(ShopOrder.objects.exists())
+        self.assertEqual(shop_summary(owner).usdt_balance_sun, 8_000_000)
+
+    def test_plan_quantity_button_cannot_be_reused_for_an_ordinary_product(self):
+        self.enable_plan()
+        self.process(self.choose("商品列表"))
+        self.process(self.choose(self.product.name))
+        quantity = self.choose("1 份")
+        self.product.subscription_days = 0
+        self.product.save(update_fields=["subscription_days"])
+        self.assertIn("订阅套餐已下架", self.process(quantity)["text"])
+        self.assertFalse(ShopQuote.objects.exists())
+        self.assertNotIn("我的订阅", str(self.process(self.callback(f"module:{self.button.pk}:shop"))))
+
+    def test_subscriptions_page_by_expiry_and_omit_sold_out_renewals(self):
+        owner = self.credit()
+        for days in range(1, 8):
+            plan = ShopProduct.objects.create(
+                bot=self.bot, name=f"套餐 {days}", currency="USDT", price_sun=1_000_000,
+                subscription_days=days, stock=1 if days == 1 else None,
+            )
+            place_order(
+                owner, product_id=plan.pk, expected_product_name=plan.name, expected_subscription_days=days,
+                expected_currency=plan.currency, expected_price_sun=plan.price_sun, quantity=1, request_id=uuid4(),
+            )
+        self.process(self.callback(f"module:{self.button.pk}:shop"))
+        first = self.process(self.choose("我的订阅"))
+        self.assertEqual(first["text"].count("生效中"), 6)
+        self.assertNotIn("套餐 1", first["text"])
+        second = self.process(self.choose("下一页"))
+        self.assertIn("套餐 1 · 生效中 · 已售罄", second["text"])
+        self.assertNotIn("续订", str(second["reply_markup"]))
+        self.assertEqual(self.process(self.choose("上一页")), first)
+
+    def test_expired_and_unlisted_subscriptions_stay_private_and_cannot_renew_stale_terms(self):
+        owner = self.credit()
+        self.enable_plan()
+        listing = self.choose("我的订阅")["callback_query"]["data"]
+        order = place_order(
+            owner, product_id=self.product.pk, expected_product_name=self.product.name, quantity=1,
+            expected_price_sun=self.product.price_sun, expected_currency="USDT",
+            expected_subscription_days=30, request_id=uuid4(),
+        )
+        self.assertIn("请在机器人私聊", self.process(self.callback(listing, private=False))["text"])
+        self.assertIn("暂无订阅", self.process(self.callback(listing, user_id=43))["text"])
+        self.transport.telegram_bot_id = 124
+        self.assertIn("暂无订阅", self.process(self.callback(listing))["text"])
+        self.transport.telegram_bot_id = self.TELEGRAM_BOT_ID
+        with patch("django.utils.timezone.now", return_value=order.subscription_expires_at):
+            expired = self.process(self.callback(listing))
+            self.assertIn("已过期", expired["text"])
+            renewal = self.choose(f"续订 · {self.product.name}")
+            other = self.callback(renewal["callback_query"]["data"], user_id=43)
+            self.assertIn("未找到该订阅", self.process(other)["text"])
+            self.assertIn("已过期", self.process(renewal)["text"])
+            self.assertIn("立即开通", self.process(self.choose("1 份"))["text"])
+        self.product.enabled = False
+        self.product.save(update_fields=["enabled"])
+        self.process(self.callback(f"module:{self.button.pk}:shop"))
+        unavailable = self.process(self.choose("我的订阅"))
+        self.assertIn(self.product.name, unavailable["text"])
+        self.assertIn("已下架", unavailable["text"])
+        self.assertNotIn("续订 ·", str(unavailable["reply_markup"]))
+        self.assertIn("已下架", self.process(self.callback(renewal["callback_query"]["data"]))["text"])
+        self.assertEqual(ShopOrder.objects.count(), 1)
 
     def test_shop_confirmation_rechecks_owner_price_and_expiry(self):
         self.credit()
@@ -169,3 +315,5 @@ class CommerceMenuTests(TestCase):
         self.assertEqual(len(data.encode("utf-8")), 64)
         self.assertEqual(parse_shop_callback(data).argument, quote_id)
         self.assertIsNone(parse_shop_callback(f"{data}f"))
+        for invalid in ("subs:0", "subs:10000", "subs:1:1", "renew:0", "renew:1:1", "plan:1", "plan:1:3"):
+            self.assertIsNone(parse_shop_callback(f"shop:{self.button.pk}:{invalid}"))

@@ -146,6 +146,16 @@ afterEach(() => {
 });
 
 it('统一查单只请求一页，卡片按下单时间穿插标注两类订单并分别汇总', async () => {
+  request.mockResolvedValueOnce({
+    data: {
+      ...mixedPage,
+      results: [
+        { ...rechargeRow, handling_status: 'handled', handling_version: 2 },
+        { ...shopRow, handling_status: 'processing', handling_version: 1 },
+        { ...creditedRow, handling_status: 'unhandled', handling_version: 0 },
+      ],
+    },
+  });
   mountPage();
   await vi.waitFor(() => expect(rows()).toHaveLength(3));
   expect(request).toHaveBeenCalledTimes(1);
@@ -157,7 +167,7 @@ it('统一查单只请求一页，卡片按下单时间穿插标注两类订单�
   expect(panel()?.querySelector('a[href]')).toBeNull();
   const totals = panel()?.querySelector('header')?.textContent;
   expect(totals).toContain('共 3 笔');
-  expect(totals).toMatch(/待处理\s*2/);
+  expect(totals).toMatch(/交易待处理\s*2/);
   expect(totals).toContain('商城实付');
   expect(totals).toContain(shop.total);
   expect(totals).toContain('充值入账');
@@ -166,15 +176,18 @@ it('统一查单只请求一页，卡片按下单时间穿插标注两类订单�
   expect(first?.textContent).toContain('充值订单');
   expect(first?.textContent).toContain(recharge.order_number);
   expect(first?.textContent).toContain('待到账');
+  expect(first?.textContent).toContain('人工 · 已处理');
   expect(first?.textContent).toContain('应到账 10.000001 USDT');
   expect(second?.textContent).toContain('商城订单');
   expect(second?.textContent).toContain(shop.public_id);
   expect(second?.textContent).toContain(shop.product_name);
   expect(second?.textContent).toContain(shop.telegram_user_id);
   expect(second?.textContent).toContain('待交付');
+  expect(second?.textContent).toContain('人工 · 处理中');
   expect(third?.textContent).toContain('充值订单');
   expect(third?.textContent).toContain(creditedRow.order_number);
   expect(third?.textContent).toContain('已入账');
+  expect(third?.textContent).toContain('人工 · 未处理');
   expect(
     [...rows()].map((row) => row.querySelector('time')?.textContent),
   ).toEqual([
@@ -376,6 +389,7 @@ it('本地旧服务缺少统一接口时，按微秒合并两类完整结果，�
   await vi.waitFor(() => expect(rows()).toHaveLength(2));
   expect(rows()[0]?.textContent).toContain(recharge.order_number);
   expect(rows()[1]?.textContent).toContain(shop.public_id);
+  expect(panel()?.textContent).not.toContain('人工 ·');
   expect(request.mock.calls.map(([cfg]) => cfg.url)).toEqual([
     centerUrl,
     shopUrl,

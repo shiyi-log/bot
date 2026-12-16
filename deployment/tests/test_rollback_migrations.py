@@ -30,7 +30,8 @@ class RollbackMigrationTests(TestCase):
         with patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])):
             self.assertEqual(migration_check("rollback"), 0)
             for missing_from in ("0026", "0028", "0029", "0030", "0031", "0032", "0033",
-                                 "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043"):
+                                 "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043",
+                                 "0044", "0045", "0046", "0047"):
                 with self.subTest(missing_from=missing_from), patch.object(MigrationLoader, "load_disk", load_baseline):
                     self.assertEqual(migration_check("rollback"), 2)
             self.assertEqual(migration_check("rollback"), 0)
@@ -43,7 +44,7 @@ class SmokeScenarioTests(SimpleTestCase):
                 "a" * 40, '[project]\nversion = "1.3.0"',
             ]),
             patch.object(docker_smoke, "candidate_release") as synthetic,
-            self.assertRaisesMessage(RuntimeError, "与冒烟候选 2.0.0 不一致"),
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 2.1.0 不一致"),
         ):
             docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
         synthetic.assert_not_called()
@@ -91,19 +92,22 @@ class SmokeScenarioTests(SimpleTestCase):
             docker_smoke.smoke(2002, Path("dist"), "")
 
         self.assertEqual(versions, [
-            ("1.3.0", "2.0.0", "upgrade"),
-            ("2.0.0", "2.0.1", "switch"),
-            ("2.0.0", "1.3.0", "incompatible"),
-            ("2.0.0", "1.7.0", "incompatible"),
-            ("2.0.0", "1.6.0", "incompatible"),
-            ("2.0.0", "1.5.1", "incompatible"),
-            ("2.0.0", "1.5.0", "incompatible"),
-            ("2.0.0", "1.4.0", "incompatible"),
-            ("2.0.0", "1.2.0", "incompatible"),
-            ("2.0.0", "1.1.0", "incompatible"),
-            ("2.0.0", "1.0.2", "incompatible"),
-            ("2.0.0", "1.0.0", "incompatible"),
-            ("2.0.0", "0.8.1", "incompatible"),
-            ("2.0.0", "2.0.2", "corrupt"),
-            ("2.0.0", "2.0.3", "migration"),
+            ("1.3.0", "2.1.0", "upgrade"),
+            ("2.1.0", "2.1.1", "switch"),
+            ("2.1.0", "1.3.0", "incompatible"),
+            ("2.1.0", "2.0.0", "incompatible"),
+            ("2.1.0", "1.9.0", "incompatible"),
+            ("2.1.0", "1.8.0", "incompatible"),
+            ("2.1.0", "1.7.0", "incompatible"),
+            ("2.1.0", "1.6.0", "incompatible"),
+            ("2.1.0", "1.5.1", "incompatible"),
+            ("2.1.0", "1.5.0", "incompatible"),
+            ("2.1.0", "1.4.0", "incompatible"),
+            ("2.1.0", "1.2.0", "incompatible"),
+            ("2.1.0", "1.1.0", "incompatible"),
+            ("2.1.0", "1.0.2", "incompatible"),
+            ("2.1.0", "1.0.0", "incompatible"),
+            ("2.1.0", "0.8.1", "incompatible"),
+            ("2.1.0", "2.1.2", "corrupt"),
+            ("2.1.0", "2.1.3", "migration"),
         ])

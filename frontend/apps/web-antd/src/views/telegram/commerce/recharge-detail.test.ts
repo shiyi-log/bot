@@ -65,6 +65,10 @@ const credited: CommerceRecharge = {
 
 const updated = vi.fn();
 const body = () => document.body.textContent;
+const amount = () =>
+  document.querySelector('[aria-label="充值金额"]')?.textContent?.trim();
+const copyButton = (label: string) =>
+  document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 let unmount: () => void;
 
 async function mountDetail(target = pending) {
@@ -102,6 +106,69 @@ afterEach(() => {
   vi.useRealTimers();
   request.mockReset();
   updated.mockReset();
+});
+
+it('待到账显示精确应到账金额，刷新后优先显示实际入账金额并保留原金额', async () => {
+  const order: CommerceRecharge = {
+    ...pending,
+    currency: 'USDT',
+    expected_amount: '9007199254.740994',
+    requested_amount: '9007199254.74',
+  };
+  request.mockResolvedValueOnce({ data: order }).mockResolvedValueOnce({
+    data: {
+      ...order,
+      amount: '9007199254.740996',
+      credited_at: creditedAt,
+      display_status: '已入账',
+      status: 'credited',
+    },
+  });
+  await mountDetail(order);
+  expect(amount()).toBe('9007199254.740994 USDT');
+  expect(body()).toContain('待到账');
+  expect(copyButton('复制交易哈希')).toBeNull();
+  expect(document.querySelector('a[href*="/transaction/"]')).toBeNull();
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(amount()).toBe('9007199254.740996 USDT');
+  expect(body()).toMatch(/已入账(?!金额)/);
+  expect(body()).not.toContain('待到账');
+  expect(body()).toContain('9007199254.74 USDT');
+  expect(body()).toContain('9007199254.740994 USDT');
+});
+
+it('复制完整订单号、收款地址和交易哈希，交易链接指向对应的 TRONSCAN 记录', async () => {
+  const writeText = vi
+    .spyOn(navigator.clipboard, 'writeText')
+    .mockResolvedValue(undefined);
+  const order = {
+    ...credited,
+    order_number: 'RC0123456789ABCDEF0123',
+    tx_id: '0123456789abcdef'.repeat(4),
+  };
+  request.mockResolvedValueOnce({ data: order });
+  await mountDetail(order);
+  const link = document.querySelector<HTMLAnchorElement>(
+    `a[href="https://tronscan.org/#/transaction/${order.tx_id}"]`,
+  );
+  expect(link?.target).toBe('_blank');
+  expect(link?.relList.contains('noopener')).toBe(true);
+  expect(link?.relList.contains('noreferrer')).toBe(true);
+  for (const [label, value] of [
+    ['复制充值订单号', order.order_number],
+    ['复制收款地址', order.receiving_address],
+    ['复制交易哈希', order.tx_id],
+  ] as const) {
+    expect(body()).toContain(value);
+    const copy = copyButton(label);
+    expect(copy?.disabled, label).toBe(false);
+    copy!.click();
+    await nextTick();
+    expect(writeText).toHaveBeenLastCalledWith(value);
+  }
+  expect(writeText).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledTimes(1);
 });
 
 it('从待到账自动跟进到通知送达，展示入账流水后停止轮询', async () => {
@@ -199,6 +266,9 @@ it('历史申请不自动刷新，手动刷新拒绝同号但类型不同的回�
   await mountDetail(legacy);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(body()).toContain('待审核');
+  expect(body()).toContain('历史申请');
+  expect(amount() ?? '').not.toMatch(/\d/);
+  expect(body()).not.toMatch(/应到账金额|已入账金额/);
   expect(button('审核到账申请')).toBeUndefined();
   expect(request).toHaveBeenCalledTimes(1);
   await click('刷新进度');
@@ -275,3 +345,33 @@ it.each(['关闭', '失活'])(
     expect(updated).not.toHaveBeenCalled();
   },
 );
+
+it('编辑人工状态期间暂停充值轮询，取消不写入并恢复轮询', async () => {
+  const order: CommerceRecharge = {
+    ...pending,
+    handling_status: 'unhandled',
+    handling_version: 0,
+  };
+  can.mockImplementation((code: string) =>
+    ['commerce.recharges', 'commerce.recharges.handle'].includes(code),
+  );
+  request.mockResolvedValue({ data: order });
+  await mountDetail(order);
+  await click('编辑状态');
+  document
+    .querySelectorAll<HTMLInputElement>('[aria-label="人工处理"] input')[1]!
+    .click();
+  await nextTick();
+  expect(button('保存')?.disabled).toBe(false);
+  expect(button('刷新进度')?.disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(request).toHaveBeenCalledTimes(1);
+  await click('取消');
+  expect(body()).toContain('未处理');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(
+    request.mock.calls.every(([cfg]) => !cfg.method || cfg.method === 'GET'),
+  ).toBe(true);
+  expect(updated).not.toHaveBeenCalled();
+});

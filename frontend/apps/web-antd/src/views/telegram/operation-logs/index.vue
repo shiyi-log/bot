@@ -36,6 +36,7 @@ const resourceLabels = new Map([
   ['bot-buttons', '按钮设置'],
   ['bots', '机器人管理'],
   ['settings', '运行设置'],
+  ['shop-products', '商城商品'],
   ['telegram-accounts', 'Telegram 账号'],
   ['tron-addresses', 'TRON 地址监控'],
 ]);

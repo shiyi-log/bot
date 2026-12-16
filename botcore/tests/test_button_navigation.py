@@ -57,6 +57,69 @@ class MenuNavigationTests(TestCase):
         data, = [key["callback_data"] for row in rows for key in row if key["text"] == text]
         return data
 
+    def test_preset_callback_keeps_link_and_children_on_entry_and_return(self):
+        preset = self.bot.button_presets.create(
+            text="帮助", callback_text="欢迎使用{content}", url="https://example.org/help",
+        )
+        parent = self.button(
+            preset.text, placement="inline", module="preset", preset=preset,
+            callback_text=preset.callback_text, url=preset.url,
+        )
+        child = self.button("常见问题", parent, placement="inline")
+        self.button("更多", child, placement="inline")
+        direct = self.button("旧链接", placement="inline", module="", url="https://example.org/", position=2)
+        root = self.press("/start")
+        data = self.callback(root, parent.text)
+        self.assertEqual(data, f"module:{parent.pk}:preset")
+        self.assertEqual(root["reply_markup"]["inline_keyboard"][0][1], {"text": direct.text, "url": direct.url})
+        for group in (False, True):
+            with self.subTest(group=group):
+                home, = self.click(data, group)
+                self.assertEqual(home["text"], "欢迎使用帮助")
+                self.assertEqual(home["reply_markup"]["inline_keyboard"][0], [
+                    {"text": "打开链接", "url": parent.url},
+                ])
+                inner, = self.click(self.callback(home, child.text), group)
+                restored, = self.click(self.callback(inner, TelegramBotButton.BACK_TEXT), group)
+                self.assertEqual(restored, home)
+        parent.enabled = False
+        parent.save(update_fields=["enabled"])
+        self.assertIn("失效", self.click(data)[0]["text"])
+        self.assertIn("失效", self.click(self.callback(home, child.text))[0]["text"])
+
+    def test_preset_keyboard_retries_saved_reply_then_uses_latest_button_copy(self):
+        preset = self.bot.button_presets.create(text="客服")
+        button = self.button(
+            preset.text, module="preset", preset=preset, callback_text="请阅读说明", url="https://example.org/docs",
+        )
+        self.press("/start")
+        update = self.update(button.text)
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.send(update)
+        self.bot.buttons.filter(pk=button.pk).update(callback_text="", url="")
+        self.transport.send_message.side_effect = None
+        reply, = self.send(update)
+        self.assertEqual(reply["text"], button.callback_text)
+        self.assertEqual(reply["reply_markup"], {"inline_keyboard": [[{"text": "打开链接", "url": button.url}]]})
+        self.assertEqual(self.send(update), [])
+        latest = self.press(button.text)
+        self.assertEqual(latest["text"], button.text)
+        self.assertIsNone(latest["reply_markup"])
+
+    def test_preset_with_link_keeps_bottom_keyboard_separate_and_returns_to_parent(self):
+        preset = self.bot.button_presets.create(text="指南", url="https://example.org/guide")
+        parent = self.button(preset.text, module="preset", preset=preset, url=preset.url)
+        child = self.button("工具", parent)
+        self.button("更多", child)
+        self.press("/start")
+        reply, keyboard = self.send(self.update(parent.text))
+        self.assertEqual(reply["text"], parent.text)
+        self.assertEqual(reply["reply_markup"]["inline_keyboard"][0][0]["url"], parent.url)
+        self.assertEqual(self.keys(keyboard), [child.text, TelegramBotButton.BACK_TEXT])
+        self.press(child.text)
+        self.assertEqual(self.send(self.update(TelegramBotButton.BACK_TEXT)), [reply, keyboard])
+
     def test_six_level_keyboard_follows_direct_parent_in_both_directions(self):
         menus = []
         for level in range(1, 6):

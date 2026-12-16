@@ -23,7 +23,8 @@ def render_callback_text(module: str, template: str, reply: Reply) -> Reply:
         return reply
     prefix, placeholder, suffix = template.partition(TelegramBotButton.CALLBACK_CONTENT)
     if not placeholder and module in {
-        TelegramBotButton.Module.TRON_MONITOR, TelegramBotButton.Module.WELCOME, TelegramBotButton.Module.MENU,
+        TelegramBotButton.Module.TRON_MONITOR, TelegramBotButton.Module.WELCOME,
+        TelegramBotButton.Module.MENU, TelegramBotButton.Module.PRESET,
     }:
         return {"chat_id": reply["chat_id"], "text": template, "reply_markup": reply["reply_markup"]}
     if not placeholder:

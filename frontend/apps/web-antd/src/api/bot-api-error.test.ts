@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { startTelegramLoginApi } from './telegram-accounts';
-import { getTelegramBotApi, updateTelegramBotButtonApi } from './telegram-bots';
+import {
+  createButtonPresetApi,
+  getButtonPresetsApi,
+  getTelegramBotApi,
+  updateTelegramBotButtonApi,
+} from './telegram-bots';
 import { getTelegramGroupApi } from './telegram-directory';
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
@@ -73,9 +78,46 @@ describe('Bot API errors', () => {
     });
     request.mockRejectedValueOnce({
       isAxiosError: true,
+      response: { data: { preset: ['预设不属于当前机器人。'] }, status: 400 },
+    });
+    await expect(update()).rejects.toMatchObject({
+      detail: '预设不属于当前机器人。',
+      status: 400,
+    });
+    request.mockRejectedValueOnce({
+      isAxiosError: true,
       response: { status: 409 },
     });
     await expect(update()).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('预设按机器人分页查询，保存时保留同名校验反馈', async () => {
+    const draft = { bot: 19, callback_text: '', text: '帮助中心', url: '' };
+    const preset = { ...draft, id: 80 };
+    const params = { bot: draft.bot, page: 1, page_size: 100 };
+    const page = { count: 1, next: null, previous: null, results: [preset] };
+    request.mockResolvedValueOnce({ data: preset });
+    await expect(createButtonPresetApi(draft)).resolves.toEqual(preset);
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: draft,
+        method: 'POST',
+        url: '/button-presets/',
+      }),
+    );
+    request.mockResolvedValueOnce({ data: page });
+    await expect(getButtonPresetsApi(params)).resolves.toEqual(page);
+    expect(request).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params, url: '/button-presets/' }),
+    );
+    request.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { data: { text: ['预设文字已被使用。'] }, status: 400 },
+    });
+    await expect(createButtonPresetApi(draft)).rejects.toMatchObject({
+      detail: '预设文字已被使用。',
+      status: 400,
+    });
   });
 
   it('returns an exact bot outside the first page and reports a missing group', async () => {

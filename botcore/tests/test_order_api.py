@@ -113,6 +113,7 @@ class ShopOrderAPITests(TestCase):
             "telegram_bot_id": "9007199254740995", "telegram_user_id": "9007199254740993",
             "product_name": "基础套餐", "quantity": 2, "currency": "USDT",
             "unit_price": "9007199254.740993", "total": "18014398509.481986", "status": "paid",
+            "handling_status": "unhandled", "handling_version": 0,
             "created_at": order["created_at"], "delivered_at": None,
         })
         self.assertTrue(order["created_at"])

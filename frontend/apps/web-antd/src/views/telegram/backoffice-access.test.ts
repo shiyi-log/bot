@@ -186,3 +186,23 @@ it('会话登录仅接收后台路由返回路径', () => {
   expect(loginDestination('https://example.invalid')).toBe('/admin/overview');
   expect(loginDestination('/auth/login')).toBe('/admin/overview');
 });
+
+it('商品管理与商品订阅各自按授权显示，商城审核权限不自动扩大', () => {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  const children = (capabilities: string[]) =>
+    createAccessMenus(accessRoutes, router, capabilities)
+      .find((item) => item.path === '/admin/commerce')
+      ?.children?.map((item) => item.path);
+  expect(children(['commerce.products.manage'])).toEqual([
+    '/admin/commerce/products',
+  ]);
+  expect(children(['commerce.subscriptions.read'])).toEqual([
+    '/admin/commerce/subscriptions',
+  ]);
+  expect(children(['commerce.recharges', 'commerce.review'])).not.toContain(
+    '/admin/commerce/products',
+  );
+  expect(children(['commerce.recharges', 'commerce.review'])).not.toContain(
+    '/admin/commerce/subscriptions',
+  );
+});

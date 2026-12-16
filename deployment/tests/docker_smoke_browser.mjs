@@ -93,7 +93,8 @@ async function reviewLegacyRecharge(page) {
     assert.equal(result.bot, Number(bot));
     assert.equal(result.order_number, order);
     assert.equal(result.status, 'credited');
-    await detail.getByText('已入账 · 历史申请', { exact: true }).waitFor({ state: 'visible' });
+    await detail.getByText('已入账', { exact: true }).waitFor({ state: 'visible' });
+    await detail.getByText('历史申请', { exact: true }).waitFor({ state: 'visible' });
   });
 }
 

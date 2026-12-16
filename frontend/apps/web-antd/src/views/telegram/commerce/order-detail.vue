@@ -1,17 +1,12 @@
 <script lang="ts" setup>
+import type { OrderHandlingState } from '#/api/commerce';
 import type { CommerceOrder } from '#/api/commerce-orders';
 
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 
-import {
-  Alert,
-  Button,
-  Descriptions,
-  DescriptionsItem,
-  Modal,
-  Spin,
-  Tag,
-} from 'ant-design-vue';
+import { ShoppingCart } from '@vben/icons';
+
+import { Alert, Button, Modal, Spin, Tag } from 'ant-design-vue';
 
 import { botApiErrorMessage } from '#/api/bot-api-error';
 import {
@@ -22,8 +17,14 @@ import { useAuthStore } from '#/store';
 
 import { formatCommerceTime } from './commerce-display';
 import CommerceLedger from './commerce-ledger.vue';
+import OrderHandling from './order-handling.vue';
 
-const props = defineProps<{ target: CommerceOrder }>();
+type OrderTarget = Partial<Pick<CommerceOrder, 'handling_status' | 'status'>> &
+  Pick<
+    CommerceOrder,
+    'bot' | 'public_id' | 'telegram_bot_id' | 'telegram_user_id'
+  >;
+const props = defineProps<{ target: OrderTarget }>();
 const emit = defineEmits<{ close: []; updated: [] }>();
 const auth = useAuthStore();
 const viewerId = auth.session?.user?.id;
@@ -37,6 +38,8 @@ const detail = shallowRef<CommerceOrder>();
 const loading = shallowRef(false);
 const confirming = shallowRef(false);
 const saving = shallowRef(false);
+const handlingBusy = shallowRef(false);
+const busy = computed(() => saving.value || handlingBusy.value);
 const error = shallowRef('');
 const lifetime = new AbortController();
 
@@ -50,7 +53,7 @@ function matchesTarget(order: CommerceOrder) {
 }
 
 async function refresh() {
-  if (!canRead.value || saving.value || loading.value) return;
+  if (!canRead.value || busy.value || loading.value) return;
   loading.value = true;
   confirming.value = false;
   error.value = '';
@@ -64,7 +67,13 @@ async function refresh() {
       error.value = '订单或机器人与所选记录不一致，请关闭详情并刷新列表。';
       return;
     }
-    if (order.status !== (detail.value ?? props.target).status) emit('updated');
+    const previous = detail.value ?? props.target;
+    if (
+      previous.status !== undefined &&
+      (order.status !== previous.status ||
+        order.handling_status !== previous.handling_status)
+    )
+      emit('updated');
     detail.value = order;
   } catch (error_) {
     if (lifetime.signal.aborted) return;
@@ -74,13 +83,19 @@ async function refresh() {
   }
 }
 
+function onHandled(update: OrderHandlingState) {
+  if (lifetime.signal.aborted || !detail.value) return;
+  detail.value = { ...detail.value, ...update };
+  emit('updated');
+}
+
 async function deliver() {
   const order = detail.value;
   if (
     !canRead.value ||
     !canDeliver.value ||
     !confirming.value ||
-    saving.value ||
+    busy.value ||
     loading.value ||
     order?.status !== 'paid'
   )
@@ -127,53 +142,121 @@ onBeforeUnmount(() => lifetime.abort());
   <Modal
     v-if="canRead"
     open
-    title="订单详情"
-    :width="560"
-    :closable="!saving"
-    :keyboard="!saving"
-    :mask-closable="!saving"
+    centered
+    wrap-class-name="shop-order-dialog"
+    :width="720"
+    :closable="!busy"
+    :keyboard="!busy"
+    :mask-closable="!busy"
     @cancel="emit('close')"
   >
+    <template #title>
+      <span class="order-title">
+        <ShoppingCart aria-hidden="true" class="size-5" />
+        订单详情
+      </span>
+    </template>
     <Spin v-if="loading" class="block py-8" />
     <Alert v-else-if="error" :message="error" show-icon type="error" />
     <template v-else-if="detail">
-      <Descriptions :column="1" class="mt-4 break-all" size="small">
-        <DescriptionsItem label="状态">
-          <Tag v-if="detail.status === 'paid'" color="processing">待交付</Tag>
-          <Tag v-else color="success">已交付</Tag>
-        </DescriptionsItem>
-        <DescriptionsItem label="订单号">
-          {{ detail.public_id }}
-        </DescriptionsItem>
-        <DescriptionsItem label="机器人">
-          {{ detail.bot_name }} · #{{ detail.bot }}
-        </DescriptionsItem>
-        <DescriptionsItem label="Telegram 机器人 ID">
-          {{ detail.telegram_bot_id }}
-        </DescriptionsItem>
-        <DescriptionsItem label="用户 ID">
-          {{ detail.telegram_user_id }}
-        </DescriptionsItem>
-        <DescriptionsItem label="商品">
-          {{ detail.product_name }}
-        </DescriptionsItem>
-        <DescriptionsItem label="单价与数量">
-          {{ detail.unit_price }} {{ detail.currency }} ×
-          {{ detail.quantity }}
-        </DescriptionsItem>
-        <DescriptionsItem label="实付金额">
-          <strong>{{ detail.total }} {{ detail.currency }}</strong>
-        </DescriptionsItem>
-        <DescriptionsItem v-if="detail.ledger !== undefined" label="余额流水">
-          <CommerceLedger :ledger="detail.ledger" />
-        </DescriptionsItem>
-        <DescriptionsItem label="下单时间">
-          {{ formatCommerceTime(detail.created_at) }}
-        </DescriptionsItem>
-        <DescriptionsItem v-if="detail.delivered_at" label="交付时间">
-          {{ formatCommerceTime(detail.delivered_at) }}
-        </DescriptionsItem>
-      </Descriptions>
+      <table class="order-data facts" aria-label="订单信息">
+        <tbody>
+          <tr>
+            <th scope="row">交易状态</th>
+            <td>
+              <Tag v-if="detail.status === 'paid'" color="processing">
+                待交付
+              </Tag>
+              <Tag v-else color="success">已交付</Tag>
+            </td>
+          </tr>
+          <tr v-if="detail.handling_status">
+            <th scope="row">人工处理</th>
+            <td>
+              <OrderHandling
+                :record="detail"
+                :disabled="confirming || saving"
+                @busy-change="handlingBusy = $event"
+                @updated="onHandled"
+              />
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">订单号</th>
+            <td>
+              <code>{{ detail.public_id }}</code>
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">机器人</th>
+            <td>{{ detail.bot_name }} · #{{ detail.bot }}</td>
+          </tr>
+          <tr>
+            <th scope="row">Telegram 机器人 ID</th>
+            <td>{{ detail.telegram_bot_id }}</td>
+          </tr>
+          <tr>
+            <th scope="row">用户 ID</th>
+            <td>{{ detail.telegram_user_id }}</td>
+          </tr>
+          <tr>
+            <th scope="row">下单时间</th>
+            <td>{{ formatCommerceTime(detail.created_at) }}</td>
+          </tr>
+          <tr
+            v-if="
+              detail.subscription_days &&
+              detail.subscription_starts_at &&
+              detail.subscription_expires_at
+            "
+          >
+            <th scope="row">本次订阅</th>
+            <td>
+              <div>
+                {{ detail.subscription_days }} 天 ×
+                {{ detail.quantity }} 份，合计
+                {{ detail.subscription_days * detail.quantity }} 天
+              </div>
+              <div class="text-muted-foreground text-xs tabular-nums">
+                {{ formatCommerceTime(detail.subscription_starts_at) }} 至
+                {{ formatCommerceTime(detail.subscription_expires_at) }}
+              </div>
+            </td>
+          </tr>
+          <tr v-if="detail.delivered_at">
+            <th scope="row">交付时间</th>
+            <td>{{ formatCommerceTime(detail.delivered_at) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <table class="order-data purchase" aria-label="商品明细">
+        <thead>
+          <tr>
+            <th scope="col">商品</th>
+            <th scope="col">单价</th>
+            <th scope="col">数量</th>
+            <th scope="col">实付金额</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>{{ detail.product_name }}</td>
+            <td>{{ detail.unit_price }} {{ detail.currency }}</td>
+            <td>{{ detail.quantity }}</td>
+            <td>
+              <strong>{{ detail.total }} {{ detail.currency }}</strong>
+            </td>
+          </tr>
+        </tbody>
+        <tfoot v-if="detail.ledger !== undefined">
+          <tr>
+            <th scope="row">余额流水</th>
+            <td colspan="3">
+              <CommerceLedger :ledger="detail.ledger" />
+            </td>
+          </tr>
+        </tfoot>
+      </table>
       <Alert
         v-if="confirming && canDeliver"
         class="mt-3"
@@ -191,11 +274,14 @@ onBeforeUnmount(() => lifetime.abort());
         </Button>
       </template>
       <template v-else>
-        <Button @click="emit('close')">关闭</Button>
-        <Button :loading="loading" @click="refresh">刷新订单</Button>
+        <Button :disabled="handlingBusy" @click="emit('close')">关闭</Button>
+        <Button :loading="loading" :disabled="handlingBusy" @click="refresh">
+          刷新订单
+        </Button>
         <Button
           v-if="canDeliver && !error && !loading && detail?.status === 'paid'"
           type="primary"
+          :disabled="handlingBusy"
           @click="confirming = true"
         >
           标记交付
@@ -204,3 +290,140 @@ onBeforeUnmount(() => lifetime.abort());
     </template>
   </Modal>
 </template>
+
+<style>
+.shop-order-dialog .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  overflow: hidden;
+  color: var(--bot-ink);
+  background: var(--bot-surface);
+  border: 1px solid var(--bot-border);
+  border-radius: 1rem;
+}
+.shop-order-dialog .ant-modal-header {
+  padding: 1.125rem 1.375rem;
+  margin: 0;
+  background: transparent;
+}
+.shop-order-dialog .ant-modal-body {
+  min-height: 0;
+  padding: 0 1.375rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.shop-order-dialog .ant-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: flex-end;
+  padding: 1rem 1.375rem;
+  margin: 0;
+}
+.shop-order-dialog .ant-modal-footer .ant-btn {
+  margin: 0;
+}
+@media (max-width: 540px) {
+  .shop-order-dialog
+    :is(.ant-modal-header, .ant-modal-body, .ant-modal-footer) {
+    padding-inline: 0.875rem;
+  }
+}
+</style>
+
+<style scoped>
+.order-title {
+  display: flex;
+  gap: 0.625rem;
+  align-items: center;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  color: var(--bot-ink);
+}
+.order-title svg {
+  color: var(--bot-accent);
+}
+.order-data {
+  width: 100%;
+  overflow: hidden;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  table-layout: fixed;
+  border: 1px solid var(--bot-border);
+  border-collapse: separate;
+  border-spacing: 0;
+  border-radius: 0.75rem;
+}
+.order-data :is(th, td) {
+  padding: 0.625rem 1rem;
+  text-align: left;
+  vertical-align: middle;
+}
+.order-data th {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--bot-muted);
+  background: var(--bot-canvas);
+}
+.order-data :is(th, td) + td,
+.order-data th + th {
+  border-inline-start: 1px solid var(--bot-border);
+}
+.order-data tr + tr > *,
+.purchase :is(tbody, tfoot) tr > * {
+  border-top: 1px solid var(--bot-border);
+}
+.facts th {
+  width: 10.5rem;
+}
+.facts code {
+  font-size: 0.8125rem;
+  user-select: all;
+}
+.purchase {
+  margin-top: 1rem;
+}
+.purchase thead th:first-child {
+  width: 32%;
+}
+.purchase thead th:nth-child(3) {
+  width: 12%;
+}
+.purchase :is(thead, tbody) tr > :not(:first-child) {
+  text-align: right;
+}
+.purchase :is(thead, tbody) tr > :nth-child(3) {
+  text-align: center;
+}
+.purchase tbody strong {
+  font-size: 1rem;
+}
+.purchase tfoot :deep(.tabular-nums) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 1rem;
+  align-items: baseline;
+  justify-content: space-between;
+}
+@media (max-width: 540px) {
+  .order-data :is(th, td) {
+    padding: 0.5rem;
+    font-size: 0.8125rem;
+  }
+  .facts th {
+    width: 30%;
+  }
+  .purchase thead th:first-child {
+    width: 29%;
+  }
+  .purchase thead th:nth-child(3) {
+    width: 16%;
+  }
+  .purchase tbody strong {
+    font-size: 0.875rem;
+  }
+}
+</style>

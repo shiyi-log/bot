@@ -47,9 +47,12 @@ def attach_children(
         return replies
     inline = build_reply_markup(bot, private_chat=private_chat, parent_id=button.pk)
     keyboard = build_keyboard_markup(bot, parent_id=button.pk) if private_chat else None
-    if button.module == TelegramBotButton.Module.MENU:
+    if button.module in {TelegramBotButton.Module.MENU, TelegramBotButton.Module.PRESET}:
         reply = replies[-1]
-        if not inline and not keyboard:
+        if button.module == TelegramBotButton.Module.PRESET and button.url:
+            # 入口保留回调，链接放在回复里，和子菜单一起展示。
+            reply["reply_markup"] = {"inline_keyboard": [[{"text": "打开链接", "url": button.url}]]}
+        elif button.module == TelegramBotButton.Module.MENU and not inline and not keyboard:
             reply["text"] = "当前菜单暂无可用按钮。"
         replies[-1] = with_callback_text(button, reply)
     if not inline and not keyboard:

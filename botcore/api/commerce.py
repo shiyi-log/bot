@@ -1,4 +1,4 @@
-"""按商城订单快照查询并确认人工交付。"""
+"""查询商城订单快照、标记处理进度并确认人工交付。"""
 
 import re
 from uuid import UUID
@@ -18,13 +18,16 @@ from rest_framework.response import Response
 from botcore.api.commerce_reports import (
     AmountField, CommerceFilters, CommercePagination, filter_commerce, ledger_snapshot,
 )
+from botcore.api.order_handling import order_handling_response
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER
+from botcore.commerce.handling import HANDLING_CAPABILITIES
 from botcore.commerce.models import ShopLedgerEntry, ShopOrder
 from botcore.commerce.services import ShopError, mark_order_delivered
 from botcore.tron.persistence import reserve_sqlite_write
 
 # Telegram 订单号省略了连字符，后台同时接受两种完整表示。
 ORDER_NUMBER_PATTERN = r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"
+SUBSCRIPTION_FIELDS = ("subscription_days", "subscription_starts_at", "subscription_expires_at")
 
 
 class ShopOrderSerializer(serializers.ModelSerializer):
@@ -40,7 +43,15 @@ class ShopOrderSerializer(serializers.ModelSerializer):
         fields = (
             "public_id", "bot", "bot_name", "telegram_bot_id", "telegram_user_id",
             "product_name", "quantity", "currency", "unit_price", "total", "status", "created_at", "delivered_at",
+            "handling_status", "handling_version", *SUBSCRIPTION_FIELDS,
         )
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not instance.subscription_days:
+            for field in SUBSCRIPTION_FIELDS:
+                del data[field]
+        return data
 
 
 class ShopOrderDetailSerializer(ShopOrderSerializer):
@@ -64,6 +75,7 @@ def shop_order_queryset(filters=None):
     orders = ShopOrder.objects.select_related("account__bot", "account__user").only(
         "public_id", "account__bot__name", "account__telegram_bot_id", "account__user__telegram_id",
         "product_name", "quantity", "currency", "unit_price_sun", "total_sun", "status", "created_at", "delivered_at",
+        "handling_status", "handling_version", *SUBSCRIPTION_FIELDS,
     )
     if not filters:
         return orders
@@ -92,6 +104,7 @@ class ShopOrderViewSet(viewsets.ReadOnlyModelViewSet):
     backoffice_permissions = {
         "list": "commerce.orders.read",
         "retrieve": "commerce.orders.read",
+        "handling": HANDLING_CAPABILITIES[ShopOrder],
         "deliver": "commerce.orders",
     }
     parser_classes = [JSONParser]
@@ -110,6 +123,10 @@ class ShopOrderViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         filters = OrderFilters.parse(self.request.query_params) if self.action == "list" else None
         return shop_order_queryset(filters)
+
+    @action(detail=True, methods=["patch"])
+    def handling(self, request, public_id, **kwargs):
+        return order_handling_response(request, ShopOrder.objects.filter(public_id=public_id))
 
     @action(detail=True, methods=["post"])
     def deliver(self, request, public_id, **kwargs):

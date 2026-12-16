@@ -73,7 +73,15 @@ watch([() => auth.session?.user?.id, canShop, canRecharge], () => {
       <p v-if="!canShop && !canRecharge">当前账号无权查看订单。</p>
       <p v-else>
         按下单时间从新到旧排列，点击订单查看详情和流水。
-        <span v-if="auth.session?.local_access">本地仅可查看。</span>
+        <span
+          v-if="
+            auth.can('commerce.orders.handle') ||
+            auth.can('commerce.recharges.handle')
+          "
+        >
+          标记人工处理进度不会改变交易状态。
+        </span>
+        <span v-else-if="auth.session?.local_access">本地仅可查看。</span>
       </p>
     </template>
     <template v-if="canShop || canRecharge">
@@ -103,7 +111,7 @@ watch([() => auth.session?.user?.id, canShop, canRecharge], () => {
               @change="apply"
             />
             <Checkbox v-model:checked="pending" @change="apply">
-              仅待处理
+              仅交易待处理
             </Checkbox>
           </div>
           <ListSearchToolbar

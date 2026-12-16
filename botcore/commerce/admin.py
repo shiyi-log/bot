@@ -6,7 +6,7 @@ from django.contrib.admin.utils import unquote
 from django.core import signing
 from django.db import connection, transaction
 
-from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
+from botcore.commerce.models import MAX_SUBSCRIPTION_DAYS, ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.services import ShopError, mark_order_delivered
 from botcore.tron.persistence import reserve_sqlite_write
 
@@ -52,18 +52,27 @@ class ProductAdminForm(forms.ModelForm):
         help_texts = {
             "price_sun": "按最小单位填写。1 TRX 或 1 USDT 对应 1,000,000 个最小单位。",
             "stock": "填写当前库存数量，留空表示不限。",
+            "sort_order": "数字越小越靠前，默认 100。",
+            "subscription_days": (
+                f"普通商品填 0，订阅套餐填 1 到 {MAX_SUBSCRIPTION_DAYS}。每份按天累计，购买后自动开通。"
+                "保存后不能切换商品类型，调整套餐天数只影响新订单。"
+            ),
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         product = self.instance
-        self.snapshot = [product.pk, product.name, product.description, product.currency,
-                         product.price_sun, product.stock, product.enabled]
+        self.fields["subscription_days"].required = False
+        self.fields["sort_order"].required = False
+        self.snapshot = product.edit_snapshot()
         if product.pk and not self.is_bound:
             self.initial["edit_snapshot"] = signing.dumps(self.snapshot, salt="botcore.shop.product")
 
     def clean(self):
         cleaned = super().clean()
+        for field in ("subscription_days", "sort_order"):
+            if field in cleaned and cleaned[field] is None:
+                cleaned[field] = getattr(self.instance, field)
         if not self.instance.pk:
             return cleaned
         try:
@@ -72,13 +81,15 @@ class ProductAdminForm(forms.ModelForm):
             submitted = None
         if submitted != self.snapshot:
             raise forms.ValidationError("商品资料或库存已变化，请刷新页面后重新编辑。")
+        if "subscription_days" in cleaned:
+            self.instance.validate_subscription_days_change(cleaned["subscription_days"])
         return cleaned
 
 
 @admin.register(ShopProduct)
 class ShopProductAdmin(ShopAdmin):
     form = ProductAdminForm
-    list_display = ("name", "bot", "currency", "price_sun", "stock", "enabled")
+    list_display = ("name", "bot", "currency", "price_sun", "stock", "sort_order", "subscription_days", "enabled")
     list_filter = ("bot", "currency", "enabled")
     search_fields = ("name",)
 

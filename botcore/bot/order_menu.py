@@ -10,7 +10,7 @@ from uuid import UUID
 from django.utils import timezone
 
 from botcore.bot.button_presets import submenu_action_enabled
-from botcore.bot.commerce_navigation import MAX_PAGE, menu_reply, product_label, read_page
+from botcore.bot.commerce_navigation import MAX_PAGE, menu_reply, order_subscription_text, product_label, read_page
 from botcore.bot.transport import is_valid_update_id
 from botcore.commerce.services import ShopOwner, format_sun, get_order, list_orders
 from botcore.models import TelegramBotButton
@@ -71,8 +71,9 @@ def _order_list(owner: ShopOwner, button: TelegramBotButton, page: int) -> Reply
     keys = []
     for index, order in enumerate(orders, start=1):
         created = timezone.localtime(order.created_at).strftime("%Y-%m-%d %H:%M")
+        term = f" · 订阅 {order.subscription_days * order.quantity} 天" if order.subscription_days else ""
         lines.append(
-            f"{index}. {product_label(order.product_name)} × {order.quantity}\n"
+            f"{index}. {product_label(order.product_name)} × {order.quantity}{term}\n"
             f"{format_sun(order.total_sun)} {order.currency} · {order.get_status_display()} · {created}"
         )
         keys.append(order_key(button, f"{index} · {order.public_id.hex[:8]}", page, order.public_id))
@@ -110,6 +111,8 @@ def _order_detail(owner: ShopOwner, button: TelegramBotButton, page: int, public
     if order.delivered_at is not None:
         delivered = timezone.localtime(order.delivered_at).strftime("%Y-%m-%d %H:%M %z")
         text += f"\n交付时间：{delivered}"
+    if order.subscription_days:
+        text += f"\n\n{order_subscription_text(order)}"
     rows.insert(0, [order_key(button, "刷新状态", page, public_id)])
     return menu_reply(owner.telegram_user_id, text, rows, codes=(order.public_id.hex,))
 

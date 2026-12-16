@@ -10,7 +10,6 @@ from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from botcore.commerce.models import ShopProduct
 from botcore.models import TelegramBot, TronAddress, TronAlert
 
 
@@ -240,7 +239,9 @@ class TelegramBotSchemaCompatibilityTests(TransactionTestCase):
             MigrationExecutor(connection).migrate(previous)
         product.refresh_from_db()
         self.assertEqual(product.stock, 4)
-        ShopProduct.objects.filter(pk=product.pk).delete()
+        # 回退中断后重新加载 0025 的完整模型关系，避免按最新表结构查询旧库。
+        historical = MigrationExecutor(connection).loader.project_state(latest).apps
+        historical.get_model("botcore", "ShopProduct").objects.filter(pk=product.pk).delete()
 
         MigrationExecutor(connection).migrate(previous)
         self.assertFalse(before.get_model("botcore", "TelegramBotButton").objects.get(pk=button.pk).enabled)

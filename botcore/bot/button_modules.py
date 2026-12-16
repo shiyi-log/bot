@@ -251,7 +251,7 @@ def _submenu_action(callback: ButtonCallback) -> str | None:
     if callback.confirmation:
         return "confirm"
     if callback.shop_action:
-        if callback.shop_action.action in {"products", "pick", "quote", "commit"}:
+        if callback.shop_action.action in {"products", "pick", "quote", "commit", "subs", "renew", "plan"}:
             return "products"
         if callback.shop_action.action in {"orders", "recharges"}:
             return callback.shop_action.action
@@ -398,7 +398,7 @@ def _module_action_replies(
         if callback:
             TelegramUser.objects.select_for_update().filter(telegram_id=chat_id).exists()
         recharge_drafts(source.pk, telegram_bot_id, chat_id).delete()
-    if button.module == TelegramBotButton.Module.MENU:
+    if button.module in {TelegramBotButton.Module.MENU, TelegramBotButton.Module.PRESET}:
         return _reply(chat_id, button.text)
     if button.module in ID_MODULES:
         return [id_button_reply(button, sender["id"], chat)]
