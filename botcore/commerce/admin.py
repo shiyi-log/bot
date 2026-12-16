@@ -67,6 +67,9 @@ class ProductAdminForm(forms.ModelForm):
         self.fields["subscription_days"].required = False
         self.fields["row"].required = False
         self.fields["position"].required = False
+        if not product.pk:
+            self.initial.setdefault("position", None)
+            self.fields["position"].help_text = "列号为 1 至 8。行列均留空时自动选择空位。"
         self.snapshot = product.edit_snapshot()
         if product.pk and not self.is_bound:
             self.initial["edit_snapshot"] = signing.dumps(self.snapshot, salt="botcore.shop.product")

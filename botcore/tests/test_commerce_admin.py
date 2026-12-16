@@ -248,6 +248,8 @@ class CommerceAdminTests(TestCase):
         ShopProduct.objects.create(**fields, name="首行", row=1, position=1)
         ShopProduct.objects.create(**fields, name="末行", row=2**31 - 1, position=1)
         url = reverse("admin:botcore_shopproduct_add")
+        form = self.client.get(url).context["adminform"].form
+        self.assertIsNone(form["position"].value())
         for column, expected in (("", 2), ("5", 5)):
             with self.subTest(column=column):
                 name = f"自动行号{expected}"
