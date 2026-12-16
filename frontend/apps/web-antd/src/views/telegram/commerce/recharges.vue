@@ -6,7 +6,7 @@ import type { RechargeBot } from '#/api/commerce-recharges';
 import { computed, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import { Alert, Button, Card } from 'ant-design-vue';
+import { Alert, Button, Card, Tag } from 'ant-design-vue';
 
 import { getRechargeBotsApi } from '#/api/commerce-recharges';
 import { useAuthStore } from '#/store';
@@ -22,6 +22,11 @@ const canRead = computed(() => auth.can('commerce.recharges'));
 const route = useRoute();
 const router = useRouter();
 const bot = shallowRef<RechargeBot>();
+// 只有未指定机器人时才查询全量，错误链接或加载失败都不能扩大查询范围。
+const allBots = computed(
+  () =>
+    route.name === 'CommerceRechargeReview' && route.query.bot === undefined,
+);
 
 const {
   error,
@@ -42,29 +47,22 @@ const {
   list: getRechargeBotsApi,
 });
 
-const hint = computed(() => {
-  if (error.value === 'invalid')
-    return '链接指定的机器人不存在或 ID 无效，请重新选择。';
-  if (error.value === 'unavailable') return '机器人加载失败，请重试。';
-  return '尚未添加机器人。';
-});
-
 async function restoreBot() {
   bot.value = undefined;
   if (!canRead.value || route.name !== 'CommerceRechargeReview') {
     reset();
     return;
   }
-  const selected = await resolve(route.query.bot, true);
-  if (selected) bot.value = selected;
+  const selected = await resolve(route.query.bot);
+  if (selected && String(selected.id) === route.query.bot) bot.value = selected;
 }
 
 function changeBot(option?: EntityOption) {
-  if (!option) return;
-  if (String(option.value) === route.query.bot) return restoreBot();
+  const id = option?.value.toString();
+  if (id === route.query.bot) return restoreBot();
   return router.replace({
     path: route.path,
-    query: { ...route.query, bot: String(option.value) },
+    query: { ...route.query, bot: id },
   });
 }
 
@@ -100,16 +98,24 @@ watch(
           <div class="management-toolbar-actions">
             <h2 class="mr-2 text-base font-semibold">机器人</h2>
             <EntitySelect
+              allow-clear
               class="w-56 max-w-full"
               :has-more="hasMore"
               :loading="listLoading || selectionLoading"
               :options="options"
-              placeholder="选择机器人"
+              :placeholder="allBots || bot ? '全部机器人' : '选择机器人'"
               :value="bot?.id"
               @load-more="loadMore"
               @search="search"
               @select="changeBot"
             />
+            <Tag
+              v-if="
+                !auth.can('commerce.review') && !auth.can('commerce.orders')
+              "
+            >
+              只读
+            </Tag>
           </div>
           <RechargeAddressSettings
             v-if="bot && auth.can('commerce.orders')"
@@ -117,20 +123,43 @@ watch(
             :bot="bot"
             @reload="restoreBot"
           />
+          <span
+            v-else-if="allBots && auth.can('commerce.orders')"
+            class="text-muted-foreground text-sm"
+          >
+            选择单个机器人后可查看收款设置。
+          </span>
         </div>
         <Alert
-          v-if="!selectionLoading && !bot"
+          v-if="error"
           class="mt-4"
-          :message="hint"
+          :message="
+            error === 'invalid'
+              ? '链接指定的机器人不存在或 ID 无效，请重新选择。'
+              : '机器人加载失败，请重试。'
+          "
           show-icon
-          :type="error ? 'warning' : 'info'"
+          type="warning"
         >
           <template #action>
-            <Button size="small" @click="restoreBot">重试</Button>
+            <Button
+              v-if="error === 'unavailable'"
+              size="small"
+              @click="restoreBot"
+            >
+              重试
+            </Button>
+            <Button v-else size="small" @click="changeBot()">
+              查看全部机器人
+            </Button>
           </template>
         </Alert>
       </Card>
-      <RechargeOrders v-if="bot" :key="bot.id" :bot="bot.id" />
+      <RechargeOrders
+        v-if="allBots || bot"
+        :key="`${auth.session?.user?.id ?? 'local'}:${bot?.id ?? 'all'}`"
+        :bot="bot?.id"
+      />
     </template>
   </ManagementPage>
 </template>

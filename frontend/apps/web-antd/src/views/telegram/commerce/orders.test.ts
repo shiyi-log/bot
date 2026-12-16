@@ -1,14 +1,24 @@
 import type { CommerceOrder } from '#/api/commerce-orders';
 
-import { createApp, nextTick } from 'vue';
+import { createApp, nextTick, shallowRef } from 'vue';
 
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { button, choose, click } from './commerce-test-helpers';
 import Orders from './orders.vue';
 
 const request = vi.hoisted(() => vi.fn());
+const capabilities = shallowRef<string[]>([]);
+const user = shallowRef<null | { id: string }>(null);
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
+vi.mock('#/store', () => ({
+  useAuthStore: () => ({
+    can: (code: string) => capabilities.value.includes(code),
+    get session() {
+      return { user: user.value };
+    },
+  }),
+}));
 
 const order: CommerceOrder = {
   bot: 42,
@@ -45,11 +55,124 @@ function mountPage() {
   unmount = () => app.unmount();
 }
 
+beforeEach(() => {
+  capabilities.value = ['commerce.orders', 'commerce.recharges'];
+  user.value = { id: '6' };
+});
+
 afterEach(() => {
   vi.useRealTimers();
   unmount();
   document.body.replaceChildren();
   request.mockReset();
+});
+
+it('本地只读会话能按机器人查单、核对金额和刷新详情', async () => {
+  user.value = null;
+  capabilities.value = ['commerce.orders.read', 'commerce.recharges'];
+  request.mockImplementation(({ url }) => {
+    if (url === '/commerce/recharge-bots/') {
+      return {
+        data: {
+          count: 1,
+          next: null,
+          results: [{ id: order.bot, name: order.bot_name }],
+        },
+      };
+    }
+    return url === detailUrl ? { data: order } : page(order);
+  });
+  mountPage();
+  expect(document.body.textContent).toContain('只读');
+  await choose('筛选机器人', '商品测试 · #42');
+  expect(request.mock.lastCall?.[0].params).toMatchObject({ bot: order.bot });
+  await click('详情');
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain(order.unit_price),
+  );
+  expect(button('标记交付')).toBeUndefined();
+  await click('刷新订单');
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain(order.unit_price),
+  );
+  expect(button('标记交付')).toBeUndefined();
+  expect(
+    request.mock.calls.filter(([item]) => item.method === 'POST'),
+  ).toHaveLength(0);
+});
+
+it('没有查单权限时不请求，撤权时清除列表并丢弃迟到的详情', async () => {
+  capabilities.value = ['commerce.recharges', 'commerce.review'];
+  let finish!: (response: { data: CommerceOrder }) => void;
+  request.mockResolvedValueOnce(page(order)).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  mountPage();
+  await nextTick();
+  expect(request).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('无权查看商城订单');
+  capabilities.value = ['commerce.orders.read', 'commerce.recharges'];
+  await click('详情');
+  expect(request.mock.lastCall?.[0].url).toBe(detailUrl);
+  capabilities.value = ['commerce.recharges'];
+  await nextTick();
+  expect(request.mock.lastCall?.[0].signal.aborted).toBe(true);
+  finish({ data: delivered });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.body.textContent).not.toContain(order.public_id);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('确认期间撤回交付权限时，旧确认按钮无法提交，恢复权限后需重新确认', async () => {
+  request
+    .mockResolvedValueOnce(page(order))
+    .mockResolvedValueOnce({ data: order });
+  mountPage();
+  await click('详情');
+  await click('标记交付');
+  const confirm = button('确认已交付')!;
+  capabilities.value = ['commerce.orders.read', 'commerce.recharges'];
+  confirm.click();
+  await nextTick();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(button('确认已交付')).toBeUndefined();
+  expect(button('标记交付')).toBeUndefined();
+  expect(document.body.textContent).toContain(order.unit_price);
+  capabilities.value = ['commerce.orders', 'commerce.recharges'];
+  await nextTick();
+  expect(button('确认已交付')).toBeUndefined();
+  expect(button('标记交付')).toBeDefined();
+});
+
+it('切换账号清除详情和筛选，迟到的列表响应不会覆盖新会话', async () => {
+  let finish!: (response: ReturnType<typeof page>) => void;
+  request
+    .mockResolvedValueOnce(page(order))
+    .mockResolvedValueOnce({ data: order })
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce({ data: { count: 0, next: null, results: [] } });
+  mountPage();
+  await click('详情');
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain(order.unit_price),
+  );
+  await choose('订单状态', '待交付');
+  user.value = { id: '7' };
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('暂无订单'),
+  );
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 20 });
+  finish(page(order));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.body.textContent).not.toContain(order.public_id);
 });
 
 it('按北京时间和币种跨页查单，丢弃旧汇总，重置后清除全部筛选', async () => {

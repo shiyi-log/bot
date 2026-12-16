@@ -61,7 +61,7 @@ const rechargesPath = '/commerce/recharges/';
 
 export function getRechargesApi(
   params: CommerceQuery & {
-    bot: number;
+    bot?: number;
     mode?: RechargeMode;
     notification_status?: RechargeNoticeFilter;
     status?: RechargeStatus;

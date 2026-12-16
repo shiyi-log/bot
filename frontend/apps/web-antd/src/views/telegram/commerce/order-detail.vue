@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { CommerceOrder } from '#/api/commerce-orders';
 
-import { onBeforeUnmount, onMounted, shallowRef } from 'vue';
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 
 import {
   Alert,
@@ -18,12 +18,21 @@ import {
   deliverCommerceOrderApi,
   getCommerceOrderApi,
 } from '#/api/commerce-orders';
+import { useAuthStore } from '#/store';
 
 import { formatCommerceTime } from './commerce-display';
 import CommerceLedger from './commerce-ledger.vue';
 
 const props = defineProps<{ target: CommerceOrder }>();
 const emit = defineEmits<{ close: []; updated: [] }>();
+const auth = useAuthStore();
+const viewerId = auth.session?.user?.id;
+const canDeliver = computed(() => auth.can('commerce.orders'));
+const canRead = computed(
+  () =>
+    auth.session?.user?.id === viewerId &&
+    (auth.can('commerce.orders.read') || canDeliver.value),
+);
 const detail = shallowRef<CommerceOrder>();
 const loading = shallowRef(false);
 const confirming = shallowRef(false);
@@ -41,7 +50,7 @@ function matchesTarget(order: CommerceOrder) {
 }
 
 async function refresh() {
-  if (saving.value || loading.value) return;
+  if (!canRead.value || saving.value || loading.value) return;
   loading.value = true;
   confirming.value = false;
   error.value = '';
@@ -68,6 +77,8 @@ async function refresh() {
 async function deliver() {
   const order = detail.value;
   if (
+    !canRead.value ||
+    !canDeliver.value ||
     !confirming.value ||
     saving.value ||
     loading.value ||
@@ -98,12 +109,23 @@ async function deliver() {
   }
 }
 
+watch(canRead, (allowed) => {
+  if (!allowed) {
+    lifetime.abort();
+    detail.value = undefined;
+    emit('close');
+  }
+});
+watch(canDeliver, () => {
+  confirming.value = false;
+});
 onMounted(refresh);
 onBeforeUnmount(() => lifetime.abort());
 </script>
 
 <template>
   <Modal
+    v-if="canRead"
     open
     title="订单详情"
     :width="560"
@@ -153,7 +175,7 @@ onBeforeUnmount(() => lifetime.abort());
         </DescriptionsItem>
       </Descriptions>
       <Alert
-        v-if="confirming"
+        v-if="confirming && canDeliver"
         class="mt-3"
         show-icon
         type="warning"
@@ -162,7 +184,7 @@ onBeforeUnmount(() => lifetime.abort());
       />
     </template>
     <template #footer>
-      <template v-if="confirming">
+      <template v-if="confirming && canDeliver">
         <Button :disabled="saving" @click="confirming = false">取消</Button>
         <Button type="primary" :loading="saving" @click="deliver">
           确认已交付
@@ -172,7 +194,7 @@ onBeforeUnmount(() => lifetime.abort());
         <Button @click="emit('close')">关闭</Button>
         <Button :loading="loading" @click="refresh">刷新订单</Button>
         <Button
-          v-if="!error && !loading && detail?.status === 'paid'"
+          v-if="canDeliver && !error && !loading && detail?.status === 'paid'"
           type="primary"
           @click="confirming = true"
         >

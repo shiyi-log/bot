@@ -4,7 +4,7 @@ import type {
   RechargeBot,
 } from '#/api/commerce-recharges';
 
-import { createApp, h, nextTick } from 'vue';
+import { createApp, h, nextTick, shallowRef } from 'vue';
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -14,9 +14,15 @@ import Recharges from './recharges.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const can = vi.hoisted(() => vi.fn());
+const userId = shallowRef<string>();
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
-  useAuthStore: () => ({ can }),
+  useAuthStore: () => ({
+    can,
+    get session() {
+      return { user: userId.value ? { id: userId.value } : null };
+    },
+  }),
 }));
 
 const path = '/admin/commerce/recharges';
@@ -53,6 +59,7 @@ afterEach(() => {
   unmount?.();
   unmount = undefined;
   document.body.replaceChildren();
+  userId.value = undefined;
   request.mockReset();
   can.mockReset();
 });
@@ -189,17 +196,140 @@ it('按机器人精确恢复，筛选使用完整字符串，重置后丢弃迟�
   expect(table()).toContain('等待重试');
 });
 
-it('未配置、机器人 ID 无效及列表归属异常时均不展示错误订单', async () => {
+it('默认查询全部机器人，按列表记录的归属打开详情并保留完整 ID', async () => {
+  const other = {
+    ...pending,
+    bot: secondBot.id,
+    order_number: 'RCBOT2',
+    telegram_bot_id: secondBot.telegram_bot_id!,
+  };
+  request
+    .mockResolvedValueOnce(page([other, pending]))
+    .mockResolvedValueOnce({ data: other });
+  await mountPage();
+  await vi.waitFor(() => expect(table()).toContain(other.order_number));
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0]?.[0]).toMatchObject({ url: ordersPath });
+  expect(request.mock.calls[0]?.[0].params).toEqual({ page: 1, page_size: 20 });
+  expect(table()).toContain('机器人测试 · #101');
+  expect(table()).toContain('机器人测试 · #102');
+  expect(table()).toContain(other.telegram_bot_id);
+  expect(body()).toContain('只读');
+  expect(button('收款设置')).toBeUndefined();
+  await click('详情');
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      other.order_number,
+    ),
+  );
+  expect(request.mock.lastCall?.[0]).toMatchObject({
+    url: ordersPath + 'RCBOT2/',
+    params: { bot: 102 },
+  });
+});
+
+it('全部机器人列表切换账号时关闭详情，重新读取新账号的订单', async () => {
+  userId.value = '17';
+  request
+    .mockResolvedValueOnce(page([pending]))
+    .mockResolvedValueOnce({ data: pending })
+    .mockResolvedValueOnce(page([]));
+  await mountPage();
+  await click('详情');
+  await vi.waitFor(() => expect(body()).toContain(pending.receiving_address));
+  userId.value = '18';
+  await vi.waitFor(() => expect(body()).toContain('暂无充值订单'));
+  expect(body()).not.toContain(pending.receiving_address);
+  expect(body()).not.toContain(pending.order_number);
+  expect(request.mock.calls[1]?.[0].signal.aborted).toBe(true);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('指定的机器人加载失败时，仅在重试成功后按同一编号查单', async () => {
+  request
+    .mockRejectedValueOnce(new Error('模拟超时'))
+    .mockResolvedValueOnce(page([bot]))
+    .mockResolvedValueOnce(page([pending]));
+  await mountPage('?bot=101');
+  await vi.waitFor(() => expect(body()).toContain('机器人加载失败'));
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('table')).toBeNull();
+  await click('重试');
+  await vi.waitFor(() => expect(table()).toContain(pending.order_number));
+  expect(request.mock.calls[1]?.[0]).toMatchObject({
+    url: botsPath,
+    params: { id: 101 },
+  });
+  expect(request.mock.calls[2]?.[0]).toMatchObject({
+    url: ordersPath,
+    params: { bot: 101 },
+  });
+});
+
+it('从全部机器人选定收款目标并清除选择，地址和订单随之切换', async () => {
+  can.mockReturnValue(true);
+  request.mockImplementation(({ url, params }) => {
+    if (url === botsPath) return page([bot]);
+    if (url === ordersPath) return page(params.bot ? [pending] : []);
+    if (url === addressPath) return { data: address };
+    throw new Error('未知请求');
+  });
+  const router = await mountPage('?source=test');
+  await vi.waitFor(() => expect(body()).toContain('暂无充值订单'));
+  expect(button('收款设置')).toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(1);
+  await choose('全部机器人', '机器人测试 · #101');
+  await vi.waitFor(() => expect(body()).toContain(address.address));
+  expect(router.currentRoute.value.query).toEqual({
+    source: 'test',
+    bot: '101',
+  });
+  expect(table()).toContain(pending.order_number);
+  expect(button('收款设置')).toBeDefined();
+  const clear = document.querySelector('.ant-select-clear')!;
+  clear.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  await vi.waitFor(() =>
+    expect(router.currentRoute.value.query).toEqual({ source: 'test' }),
+  );
+  await vi.waitFor(() => expect(body()).toContain('暂无充值订单'));
+  expect(body()).not.toContain(address.address);
+  expect(button('收款设置')).toBeUndefined();
+  expect(request.mock.lastCall?.[0].params).toEqual({ page: 1, page_size: 20 });
+});
+
+it('切换到全部机器人后丢弃迟到的指定机器人查询', async () => {
+  let finish!: (response: ReturnType<typeof page<RechargeBot>>) => void;
+  request
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValue(page([pending]));
+  const router = await mountPage('?bot=102');
+  expect(document.querySelector('table')).toBeNull();
+  await router.replace(path);
+  await vi.waitFor(() => expect(table()).toContain(pending.order_number));
+  finish(page([secondBot]));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(table()).toContain(pending.order_number);
+});
+
+it('指定的机器人不存在、ID 无效或返回其他机器人的订单时不回退到全部', async () => {
   request
     .mockResolvedValueOnce(page([]))
     .mockResolvedValueOnce(page([bot]))
     .mockResolvedValueOnce(page([{ ...pending, bot: secondBot.id }]))
     .mockResolvedValueOnce(page([]));
-  const router = await mountPage();
-  await vi.waitFor(() => expect(body()).toContain('尚未添加机器人'));
-  await router.replace(path + '?bot=abc');
+  const router = await mountPage('?bot=102');
   await vi.waitFor(() => expect(body()).toContain('机器人不存在'));
-  expect(request).toHaveBeenCalledTimes(1);
+  for (const raw of ['?bot=abc', '?bot=', '?bot', '?bot=101&bot=102']) {
+    await router.replace(path + raw);
+    await vi.waitFor(() => expect(body()).toContain('机器人不存在'));
+    expect(document.querySelector('table')).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  }
   await router.replace(path + '?bot=101');
   await vi.waitFor(() => expect(body()).toContain('充值订单加载失败'));
   expect(body()).not.toContain(pending.order_number);
@@ -225,7 +355,7 @@ it('刷新订单展示实际入账、链上凭证和通知结果，不出现人�
       },
     })
     .mockResolvedValueOnce(page([credited]));
-  await mountPage();
+  await mountPage('?bot=101');
   await click('详情');
   await vi.waitFor(() => expect(body()).toContain('Telegram 限流'));
   expect(request.mock.calls[2]?.[0]).toMatchObject({
@@ -266,7 +396,7 @@ it('切换同名机器人会关闭旧详情并拒绝串单，旧详情回包不�
     .mockResolvedValueOnce(page([secondBot]))
     .mockResolvedValueOnce(page([other]))
     .mockResolvedValueOnce({ data: credited });
-  const router = await mountPage();
+  const router = await mountPage('?bot=101');
   await click('详情');
   await router.replace(path + '?bot=102');
   await vi.waitFor(() => expect(table()).toContain(other.order_number));
@@ -290,7 +420,7 @@ it('登录的员工超管可以配置地址，核对后携带原状态和身份�
       });
     return { data: address };
   });
-  await mountPage();
+  await mountPage('?bot=101');
   await click('收款设置');
   expect(body()).toContain('初始化持久 Redis');
   expect(body()).toContain('TRON 扫块和 Telegram 私聊任务');
@@ -338,7 +468,7 @@ it('停用地址遇到未知响应时先重新读取，不允许重复写入旧�
     }
     return { data: { ...address, enabled } };
   });
-  await mountPage();
+  await mountPage('?bot=101');
   await click('收款设置');
   document.querySelector<HTMLButtonElement>('[aria-label="启用收款"]')!.click();
   await nextTick();
@@ -376,7 +506,7 @@ it('仅历史待审核申请显示页内审核入口，过期自动单提示停�
     .mockResolvedValueOnce({ data: old })
     .mockResolvedValueOnce(page([expired]))
     .mockResolvedValueOnce({ data: expired });
-  await mountPage();
+  await mountPage('?bot=101');
   await click('详情');
   await vi.waitFor(() => expect(button('审核到账申请')).toBeDefined());
   await click('关闭');
@@ -441,13 +571,13 @@ it('同名机器人切换时，旧身份的收款配置不得出现在新机器�
   can.mockReturnValue(true);
   request.mockImplementation(({ url, params }) => {
     if (url === botsPath)
-      return page(params.id ? [secondBot] : [bot, secondBot]);
+      return page(params.id === 102 ? [secondBot] : [bot, secondBot]);
     if (url === ordersPath) return page([]);
     return { data: address };
   });
-  await mountPage();
+  await mountPage('?bot=101');
   await vi.waitFor(() => expect(body()).toContain(address.address));
-  await choose('选择机器人', '机器人测试 · #102');
+  await choose('全部机器人', '机器人测试 · #102');
   await vi.waitFor(() => expect(body()).toContain('机器人身份已变化'));
   expect(body()).not.toContain(address.address);
   expect(button('收款设置')).toBeUndefined();
@@ -465,7 +595,7 @@ it('初次配置保留空地址与原停用状态，字段校验失败后可更�
       };
     return { data: { ...address, address: '', enabled: false } };
   });
-  await mountPage();
+  await mountPage('?bot=101');
   await click('收款设置');
   await input('TRON 主网收款地址', address.address);
   await click('核对设置');

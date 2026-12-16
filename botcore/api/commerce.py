@@ -68,7 +68,11 @@ class DeliveryConfirmation(serializers.Serializer):
 
 @method_decorator(never_cache, name="dispatch")
 class ShopOrderViewSet(viewsets.ReadOnlyModelViewSet):
-    backoffice_permissions = "commerce.orders"
+    backoffice_permissions = {
+        "list": "commerce.orders.read",
+        "retrieve": "commerce.orders.read",
+        "deliver": "commerce.orders",
+    }
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
     pagination_class = CommercePagination

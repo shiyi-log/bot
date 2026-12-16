@@ -26,7 +26,7 @@ import CommerceSummary from './commerce-summary.vue';
 import RechargeDetail from './recharge-detail.vue';
 import { noticeLabel } from './recharge-display';
 
-const props = defineProps<{ bot: number }>();
+const props = defineProps<{ bot?: number }>();
 const keyword = shallowRef('');
 const appliedKeyword = shallowRef('');
 const status = shallowRef<RechargeStatus>();
@@ -83,7 +83,10 @@ const {
       status: status.value,
     };
     const result = await getRechargesApi(query, signal);
-    if (result.results.some((row) => row.bot !== props.bot)) {
+    if (
+      query.bot !== undefined &&
+      result.results.some((row) => row.bot !== query.bot)
+    ) {
       throw new Error('充值单与所选机器人不一致');
     }
     if (
@@ -108,6 +111,7 @@ const {
 
 const columns: TableColumnsType<CommerceRecharge> = [
   { key: 'order', title: '充值订单号 / 用户 ID', width: 235 },
+  { key: 'bot', title: '机器人', width: 172 },
   { align: 'right', key: 'expected_amount', title: '应到账金额', width: 175 },
   { align: 'right', key: 'amount', title: '已入账金额', width: 175 },
   { key: 'status', title: '订单状态', width: 120 },
@@ -236,7 +240,9 @@ useBotListAutoRefresh(refresh, cancelRefresh);
       :locale="{
         emptyText: filtered
           ? '未找到符合条件的充值订单'
-          : '当前机器人暂无充值订单',
+          : bot
+            ? '当前机器人暂无充值订单'
+            : '暂无充值订单',
       }"
       :pagination="{
         current: pagination.page,
@@ -246,7 +252,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
         total: pagination.total,
       }"
       row-key="order_number"
-      :scroll="{ x: 1023 }"
+      :scroll="{ x: 1195 }"
       @change="changePage"
     >
       <template #bodyCell="{ column, record }">
@@ -254,6 +260,12 @@ useBotListAutoRefresh(refresh, cancelRefresh);
           <div class="break-all font-mono">{{ record.order_number }}</div>
           <div class="text-muted-foreground break-all text-xs">
             {{ record.telegram_user_id }}
+          </div>
+        </template>
+        <template v-else-if="column.key === 'bot'">
+          <div class="break-all">{{ record.bot_name }} · #{{ record.bot }}</div>
+          <div class="text-muted-foreground break-all text-xs">
+            {{ record.telegram_bot_id }}
           </div>
         </template>
         <template

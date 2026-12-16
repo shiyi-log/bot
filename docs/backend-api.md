@@ -202,13 +202,15 @@ A conditional SQL update claims a 90-second send lease. Before sending, the work
 
 ## Commerce filters and totals
 
+The Vben 订单系统 menu groups 订单中心 (`/admin/commerce/center`), 商城订单 (`/admin/commerce/orders`) and 充值管理 (`/admin/commerce/recharges`). The center queries only authorized lists using the same search, bot, currency and date filters. 仅待处理 maps to `paid` for shop orders and `pending` for recharges. Each list keeps its own pagination, totals and retry state. An error in one list leaves the other available. The original detail, delivery and review endpoints remain in use.
+
 The order and recharge lists accept optional `currency` (`TRX` or `USDT`), `created_from` and `created_to` (inclusive calendar dates in Asia/Shanghai, `YYYY-MM-DD`). Repeating a filter, an invalid date or a reversed range returns `400`. Pagination adds `summary` for all matching pages. `summary.status_counts` maps every status to its count, including zero. `summary.amounts` maps TRX and USDT to separate decimal strings, counting credited recharges or paid and delivered orders. Recharge expiry uses the same effective status as the list.
 
 Details and order delivery responses add `ledger`, either null or an object with signed decimal `amount`, `currency` and `created_at`. A matching recharge credit is positive. An order debit is negative. Missing or inconsistent links return null. Internal ledger references are omitted.
 
 ## Commerce orders
 
-The Vben 商城订单 page requires `commerce.orders`. Only active, authenticated staff superusers have this capability. Local development access without a login and the `commerce.review` role do not grant access. Session and CSRF rules apply.
+Shop order list and detail requests require `commerce.orders.read`. Eligible direct loopback development sessions have read-only access to both order types, including the linked ledger entry. Forwarded requests, authenticated accounts and installations requiring login never inherit development access. Active staff superusers receive both `commerce.orders.read` and `commerce.orders`. Only the latter permits confirming delivery, configuring receiving addresses and reading wallet balances with the required directory permission. The commerce reviewer role grants no shop order access. Session and CSRF rules apply.
 
 - `GET /api/commerce/orders/` lists orders newest first with standard pagination (`page`, `page_size`). Filter by local `bot` ID and `status` (`paid` or `delivered`). The `search` parameter matches a complete order UUID with or without hyphens, an exact numeric Telegram user ID or a substring of the product name at purchase.
 - `GET /api/commerce/orders/{public_id}/` returns a single order. List items and detail responses contain `public_id`, `bot`, `bot_name`, `telegram_bot_id`, `telegram_user_id`, `product_name`, `quantity`, `currency`, `unit_price`, `total`, `status`, `created_at` and nullable `delivered_at`. Both Telegram IDs are always decimal strings on these endpoints. Prices are decimal strings in whole currency units with up to six fractional digits. The local bot ID and quantity are integers.
@@ -217,6 +219,8 @@ The Vben 商城订单 page requires `commerce.orders`. Only active, authenticate
 ## Commerce recharges
 
 The 充值管理 page at `/admin/commerce/recharges` uses `commerce.recharges` for read access. Active, signed-in staff with the commerce reviewer role or superuser status can query all bots. The `bot` filter narrows results within the instance. The page uses the existing console session without an additional login. In local development, direct loopback requests eligible for local console access receive `commerce.recharges` for read-only queries. This does not grant `commerce.review` or `commerce.orders`. Forwarded requests, account sessions and installations requiring authentication never inherit local permissions. Normal session and CSRF rules apply.
+
+With no `bot` query parameter the page lists recharges for all bots and shows the owning bot on each row. Invalid, repeated or unresolved IDs never silently widen the query. Detail and review requests use the selected row's bot ID. Receiving address settings require selection of one bot.
 
 - `GET /api/commerce/recharge-bots/` lists `id` (local integer), `name` and `telegram_bot_id` (nullable decimal string) with standard pagination. Filter by exact local `id` or use `search` for a name substring or exact local or Telegram bot ID. This endpoint requires no additional `bots.read` grant.
 - `GET /api/commerce/recharges/` lists orders newest first with `page` and `page_size`. Optional filters are local `bot` ID, `currency` (`TRX` or `USDT`), `status` (`pending`, `expired`, `credited`, `rejected`) and `search` (complete order number, TXID, receiving address or Telegram user ID). Filter by `mode` (`automatic`, `legacy`) or `notification_status` (`none`, `pending`, `retrying`, `sending`, `sent`). Pending delivery with at least one attempt matches `retrying`, while `pending` selects unattempted delivery. Invalid filter values return `400`.

@@ -46,17 +46,37 @@ class ShopOrderAPITests(TestCase):
         self.client = APIClient(HTTP_HOST="127.0.0.1")
         self.client.force_login(self.admin)
 
-    def test_access_requires_an_authenticated_staff_superuser_even_on_loopback(self):
+    @override_settings(DEBUG=True, BOT_BACKOFFICE_REQUIRE_AUTH=False)
+    def test_local_order_read_is_separate_from_delivery_and_other_accounts(self):
         self.client.logout()
-        for require_auth in (True, False):
-            with self.subTest(require_auth=require_auth), override_settings(
-                BOT_BACKOFFICE_REQUIRE_AUTH=require_auth, DEBUG=True,
-            ):
-                session = self.client.get(reverse("backoffice-session")).json()
-                self.assertEqual(session["local_access"], not require_auth)
-                self.assertNotIn("commerce.orders", session["capabilities"])
-                self.assertEqual(self.client.get(self.collection).status_code, 401)
-                self.assertEqual(self.client.post(self.delivery, {"bot": self.bot.pk}, format="json").status_code, 401)
+        session = self.client.get(reverse("backoffice-session")).json()
+        self.assertTrue(session["local_access"])
+        self.assertIn("commerce.orders.read", session["capabilities"])
+        self.assertNotIn("commerce.orders", session["capabilities"])
+        result = self.client.get(self.collection, {"bot": self.bot.pk, "search": self.order.public_id.hex}).json()
+        self.assertEqual(result["summary"]["status_counts"], {"paid": 1, "delivered": 0})
+        self.assertEqual(result["results"][0]["public_id"], str(self.order.public_id))
+        self.assertEqual(self.client.get(self.detail).json()["ledger"]["amount"], "-18014398509.481986")
+        self.assertEqual(self.client.post(self.delivery, {"bot": self.bot.pk}, format="json").status_code, 401)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, ShopOrder.Status.PAID)
+        for headers in ({"HTTP_X_FORWARDED_FOR": "127.0.0.1"}, {"REMOTE_ADDR": "192.0.2.1"}):
+            for url in (self.collection, self.detail):
+                self.assertEqual(self.client.get(url, **headers).status_code, 401)
+        self.client.force_login(get_user_model().objects.create_user("local-staff", is_staff=True))
+        self.assertEqual(self.client.get(self.collection).status_code, 403)
+        self.assertEqual(self.client.get(self.detail).status_code, 403)
+
+    def test_formal_order_access_requires_an_authenticated_staff_superuser(self):
+        self.client.logout()
+        with override_settings(DEBUG=True):
+            session = self.client.get(reverse("backoffice-session")).json()
+            self.assertFalse(session["local_access"])
+            self.assertNotIn("commerce.orders.read", session["capabilities"])
+            self.assertNotIn("commerce.orders", session["capabilities"])
+            self.assertEqual(self.client.get(self.collection).status_code, 401)
+            self.assertEqual(self.client.get(self.detail).status_code, 401)
+            self.assertEqual(self.client.post(self.delivery, {"bot": self.bot.pk}, format="json").status_code, 401)
 
         operator = get_user_model().objects.create_user("operator-reviewer", is_staff=True)
         for name in (COMMERCE_REVIEWER_GROUP, OPERATOR_GROUP):
@@ -65,7 +85,9 @@ class ShopOrderAPITests(TestCase):
         nonstaff = get_user_model().objects.create_user("nonstaff", is_superuser=True)
         for user in (operator, nonstaff):
             self.client.force_login(user)
-            self.assertNotIn("commerce.orders", self.client.get(reverse("backoffice-session")).json()["capabilities"])
+            capabilities = self.client.get(reverse("backoffice-session")).json()["capabilities"]
+            self.assertNotIn("commerce.orders", capabilities)
+            self.assertNotIn("commerce.orders.read", capabilities)
             self.assertEqual(self.client.get(self.collection).status_code, 403)
             self.assertEqual(self.client.get(self.detail).status_code, 403)
             self.assertEqual(self.client.post(self.delivery, {"bot": self.bot.pk}, format="json").status_code, 403)
@@ -73,7 +95,9 @@ class ShopOrderAPITests(TestCase):
         self.assertEqual(self.order.status, ShopOrder.Status.PAID)
 
     def test_list_and_detail_preserve_checkout_snapshot_and_full_precision(self):
-        self.assertIn("commerce.orders", self.client.get(reverse("backoffice-session")).json()["capabilities"])
+        capabilities = self.client.get(reverse("backoffice-session")).json()["capabilities"]
+        self.assertIn("commerce.orders", capabilities)
+        self.assertIn("commerce.orders.read", capabilities)
         ShopProduct.objects.update(name="商品改名", price_sun=1)
         TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=123)
         response = self.client.get(self.detail)
