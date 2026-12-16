@@ -73,21 +73,63 @@ class CommerceMenuTests(TestCase):
         self.process(self.choose("2 件"))
         return self.choose("确认下单")
 
-    def test_product_priority_precedes_pagination_and_preserves_button_targets(self):
-        for i in range(5):
-            ShopProduct.objects.create(bot=self.bot, name=f"常规商品{i}", price_sun=2, currency="TRX")
+    def test_product_grid_pages_by_visible_row_and_preserves_button_targets(self):
+        self.product.row, self.product.position = 10, 8
+        self.product.save(update_fields=["row", "position"])
+        ShopProduct.objects.create(
+            bot=self.bot, name="下架商品", currency="TRX", price_sun=2, row=1, position=1, enabled=False,
+        )
+        for row in (70, 60, 50, 40, 30, 20):
+            ShopProduct.objects.create(
+                bot=self.bot, name=f"商品{row}", currency="TRX", price_sun=2, row=row, position=3,
+            )
         plan = ShopProduct.objects.create(
-            bot=self.bot, name="置顶套餐", currency="USDT", price_sun=3, subscription_days=7, sort_order=0,
+            bot=self.bot, name="置顶套餐", currency="USDT", price_sun=3, subscription_days=7, row=10, position=2,
+        )
+        ShopProduct.objects.create(
+            bot=self.bot, name="限量商品", currency="TRX", price_sun=1_000_000, stock=0, row=60, position=1,
         )
         self.process(self.callback(f"module:{self.button.pk}:shop"))
         first = self.process(self.choose("商品列表"))
-        labels = [row[0]["text"] for row in first["reply_markup"]["inline_keyboard"]]
-        self.assertEqual(labels[:2], [plan.name, self.product.name])
-        self.assertNotIn("常规商品4", first["text"])
+        self.assertEqual(
+            [[key["text"] for key in row] for row in first["reply_markup"]["inline_keyboard"]],
+            [[plan.name, self.product.name], ["商品20"], ["商品30"], ["商品40"], ["商品50"],
+             ["限量商品", "商品60"], ["下一页"], ["返回商城"]],
+        )
+        self.assertNotIn("下架商品", first["text"])
+        self.assertNotIn("商品70", first["text"])
+        self.assertIn("限量商品 · 1 TRX · 已售罄", first["text"])
         self.assertLess(first["text"].index(plan.name), first["text"].index(self.product.name))
+        second = self.process(self.choose("下一页"))
+        self.assertEqual(
+            [[key["text"] for key in row] for row in second["reply_markup"]["inline_keyboard"]],
+            [["商品70"], ["上一页"], ["返回商城"]],
+        )
+        self.assertEqual(self.process(self.choose("上一页")), first)
         selection = self.choose(plan.name)
-        ShopProduct.objects.filter(pk=plan.pk).update(sort_order=200)
+        ShopProduct.objects.filter(pk=plan.pk).update(row=80, position=1)
         self.assertIn(plan.name, self.process(selection)["text"])
+
+    def test_full_product_grid_keeps_terms_prices_and_clickable_names_within_telegram_limit(self):
+        self.product.delete()
+        products = [
+            ShopProduct(
+                bot=self.bot, name=f"{row}-{position} " + "🎁" * 124, row=row, position=position,
+                currency="USDT", price_sun=2**63 - 1, subscription_days=3650, stock=0,
+            )
+            for row in range(1, 7) for position in range(1, 9)
+        ]
+        ShopProduct.objects.bulk_create(products)
+        self.process(self.callback(f"module:{self.button.pk}:shop"))
+        listing = self.process(self.choose("商品列表"))
+        rows = listing["reply_markup"]["inline_keyboard"]
+        self.assertEqual([len(row) for row in rows], [8] * 6 + [1])
+        self.assertLessEqual(len(listing["text"].encode("utf-16-le")) // 2, 4096)
+        self.assertEqual(listing["text"].count(" · 订阅 3650 天 · 9223372036854.775807 USDT · 已售罄"), 48)
+        self.assertIn("6-8 🎁", listing["text"])
+        details = self.process(self.callback(rows[5][7]["callback_data"]))
+        self.assertIn(products[-1].name, details["text"])
+        self.assertIn("库存：0", details["text"])
 
     def test_confirm_commits_one_order_and_retries_only_reply(self):
         owner = self.credit()

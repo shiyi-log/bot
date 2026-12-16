@@ -1,7 +1,7 @@
 from uuid import uuid4
 
 from django.core.exceptions import ValidationError
-from django.core.validators import MaxValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 from django.utils import timezone
@@ -11,6 +11,8 @@ from botcore.db_fields import ExactCharField
 
 MAX_SUBSCRIPTION_DAYS = 3650
 DEFAULT_PRODUCT_SORT_ORDER = 100
+MAX_PRODUCT_ROW = 2**31 - 1
+MAX_PRODUCT_POSITION = 8
 
 
 class ShopCurrency(models.TextChoices):
@@ -73,6 +75,12 @@ class ShopProduct(models.Model):
     currency = models.CharField(max_length=4, choices=ShopCurrency.choices)
     price_sun = models.PositiveBigIntegerField()
     stock = models.PositiveIntegerField(null=True, blank=True)
+    row = models.PositiveIntegerField(
+        "行号", validators=[MinValueValidator(1), MaxValueValidator(MAX_PRODUCT_ROW)],
+    )
+    position = models.PositiveSmallIntegerField(
+        "列号", default=1, validators=[MinValueValidator(1), MaxValueValidator(MAX_PRODUCT_POSITION)],
+    )
     sort_order = models.PositiveIntegerField(
         "排序", default=DEFAULT_PRODUCT_SORT_ORDER, db_default=DEFAULT_PRODUCT_SORT_ORDER,
         validators=[MaxValueValidator(2**31 - 1)],
@@ -83,8 +91,16 @@ class ShopProduct(models.Model):
     enabled = models.BooleanField(default=True)
 
     class Meta:
-        ordering = ["sort_order", "-id"]
+        ordering = ["row", "position", "-id"]
         constraints = [
+            models.UniqueConstraint(
+                fields=["bot", "row", "position"], name="unique_shop_product_slot",
+                violation_error_message="该机器人的商品行列已被占用。",
+            ),
+            models.CheckConstraint(
+                condition=Q(row__range=(1, MAX_PRODUCT_ROW), position__range=(1, MAX_PRODUCT_POSITION)),
+                name="valid_shop_product_slot",
+            ),
             models.CheckConstraint(
                 condition=Q(currency__in=ShopCurrency.values, price_sun__gt=0), name="valid_shop_product_price",
             ),
@@ -93,11 +109,35 @@ class ShopProduct(models.Model):
             ),
         ]
 
+    @classmethod
+    def next_slot(cls, bot_id: int) -> tuple[int, int]:
+        """新商品优先独占下一行，下架商品保留原位置。"""
+        products = cls.objects.filter(bot_id=bot_id)
+        last = products.order_by("-row").values_list("row", flat=True).first() or 0
+        if last < MAX_PRODUCT_ROW:
+            return last + 1, 1
+        # 极端行号已使用时从首行找空位，不按最大行号分配内存。
+        next_row, column = 1, 1
+        for row, position in products.order_by("row", "position").values_list("row", "position").iterator():
+            if (row, position) != (next_row, column):
+                return next_row, column
+            if column == MAX_PRODUCT_POSITION:
+                next_row, column = next_row + 1, 1
+            else:
+                column += 1
+        raise ValidationError({"row": "商品位置已满。"})
+
+    def save(self, *args, **kwargs):
+        # 兼容未显式指定坐标的脚本。管理端在机器人写锁内分配，数据库约束兜底。
+        if self._state.adding and self.row is None:
+            self.row, self.position = self.next_slot(self.bot_id)
+        return super().save(*args, **kwargs)
+
     def edit_snapshot(self) -> list:
         """管理端提交前核对商品配置和实时库存。"""
         return [
             self.pk, self.bot_id, self.name, self.description, self.currency,
-            self.price_sun, self.stock, self.enabled, self.subscription_days, self.sort_order,
+            self.price_sun, self.stock, self.enabled, self.subscription_days, self.sort_order, self.row, self.position,
         ]
 
     def validate_subscription_days_change(self, days: int) -> None:

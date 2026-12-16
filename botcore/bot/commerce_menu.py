@@ -30,6 +30,7 @@ from botcore.commerce.services import (
     shop_summary,
 )
 from botcore.models import TelegramBotButton, TelegramUser
+from botcore.tron.telegram_message import TELEGRAM_TEXT_LIMIT, telegram_text_length
 
 if TYPE_CHECKING:
     from botcore.bot.updates import Reply
@@ -111,21 +112,44 @@ def _home(owner: ShopOwner, button: TelegramBotButton) -> Reply:
 
 
 def _products(owner: ShopOwner):
-    return ShopProduct.objects.filter(bot_id=owner.bot_id, enabled=True).order_by("sort_order", "pk")
+    return ShopProduct.objects.filter(bot_id=owner.bot_id, enabled=True).order_by("row", "position", "pk")
+
+
+def _product_list_text(entries: list[tuple[str, str]]) -> str:
+    heading = "商品列表"
+    if not entries:
+        return f"{heading}\n这一页暂无上架商品。"
+    text = heading + "".join(f"\n{name}{details}" for name, details in entries)
+    if telegram_text_length(text) <= TELEGRAM_TEXT_LIMIT:
+        return text
+
+    # 一页最多 6 行 × 8 件，先完整保留价格、期限和库存提示，再均分名称可用的 UTF-16 长度。
+    reserved = telegram_text_length(heading) + sum(1 + telegram_text_length(details) for _, details in entries)
+    name_limit = (TELEGRAM_TEXT_LIMIT - reserved) // len(entries)
+    lines = [heading]
+    for name, details in entries:
+        if telegram_text_length(name) > name_limit:
+            prefix = name.encode("utf-16-le")[:2 * (name_limit - 1)]
+            name = prefix.decode("utf-16-le", errors="ignore") + "…"
+        lines.append(name + details)
+    return "\n".join(lines)
 
 
 def _product_list(owner: ShopOwner, button_id: int, page: int) -> Reply:
-    products, has_next = read_page(_products(owner), page)
-    rows = [[_key(button_id, product_label(product.name)[:48], "pick", product.pk)] for product in products]
-    text = ["商品列表"]
-    for product in products:
+    products = _products(owner)
+    # 按有上架商品的行号分页，空行不占位置，同一行的按钮不会被拆到两页。
+    row_numbers, has_next = read_page(products.order_by("row").values_list("row", flat=True).distinct(), page)
+    rows: dict[int, list[dict[str, str]]] = {}
+    entries = []
+    for product in products.filter(row__in=row_numbers):
+        name = product_label(product.name)
+        rows.setdefault(product.row, []).append(_key(button_id, name[:48], "pick", product.pk))
         price = f"{format_sun(product.price_sun)} {product.currency}"
         status = " · 已售罄" if product.stock == 0 else ""
         term = f" · 订阅 {product.subscription_days} 天" if product.subscription_days else ""
-        text.append(f"{product_label(product.name)}{term} · {price}{status}")
-    if not products:
-        text.append("这一页暂无上架商品。")
-    return menu_reply(owner.telegram_user_id, "\n".join(text), rows + _page_rows(button_id, "products", page, has_next))
+        entries.append((name, f"{term} · {price}{status}"))
+    keyboard = list(rows.values()) + _page_rows(button_id, "products", page, has_next)
+    return menu_reply(owner.telegram_user_id, _product_list_text(entries), keyboard)
 
 
 def _subscriptions(owner: ShopOwner, button_id: int, page: int) -> Reply:
