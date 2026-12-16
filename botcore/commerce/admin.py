@@ -8,6 +8,7 @@ from django.db import connection, transaction
 
 from botcore.commerce.models import MAX_SUBSCRIPTION_DAYS, ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.services import ShopError, mark_order_delivered
+from botcore.models import TelegramBot
 from botcore.tron.persistence import reserve_sqlite_write
 
 
@@ -48,11 +49,12 @@ class ProductAdminForm(forms.ModelForm):
 
     class Meta:
         model = ShopProduct
-        fields = "__all__"
+        exclude = ("sort_order",)
         help_texts = {
             "price_sun": "按最小单位填写。1 TRX 或 1 USDT 对应 1,000,000 个最小单位。",
             "stock": "填写当前库存数量，留空表示不限。",
-            "sort_order": "数字越小越靠前，默认 100。",
+            "row": "行号从 1 开始，数字小的靠前。",
+            "position": "同一行从左到右，列号为 1 至 8。",
             "subscription_days": (
                 f"普通商品填 0，订阅套餐填 1 到 {MAX_SUBSCRIPTION_DAYS}。每份按天累计，购买后自动开通。"
                 "保存后不能切换商品类型，调整套餐天数只影响新订单。"
@@ -63,17 +65,20 @@ class ProductAdminForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         product = self.instance
         self.fields["subscription_days"].required = False
-        self.fields["sort_order"].required = False
+        self.fields["row"].required = False
+        self.fields["position"].required = False
         self.snapshot = product.edit_snapshot()
         if product.pk and not self.is_bound:
             self.initial["edit_snapshot"] = signing.dumps(self.snapshot, salt="botcore.shop.product")
 
     def clean(self):
         cleaned = super().clean()
-        for field in ("subscription_days", "sort_order"):
+        for field in ("subscription_days", "row", "position"):
             if field in cleaned and cleaned[field] is None:
                 cleaned[field] = getattr(self.instance, field)
         if not self.instance.pk:
+            if cleaned.get("bot") and "row" in cleaned and cleaned["row"] is None:
+                cleaned["row"], _ = ShopProduct.next_slot(cleaned["bot"].pk)
             return cleaned
         try:
             submitted = signing.loads(cleaned.get("edit_snapshot", ""), salt="botcore.shop.product")
@@ -83,13 +88,18 @@ class ProductAdminForm(forms.ModelForm):
             raise forms.ValidationError("商品资料或库存已变化，请刷新页面后重新编辑。")
         if "subscription_days" in cleaned:
             self.instance.validate_subscription_days_change(cleaned["subscription_days"])
+        # 编辑时机器人为只读字段，ModelForm 不会自动验证包含它的唯一约束。
+        if "row" in cleaned and "position" in cleaned and ShopProduct.objects.filter(
+            bot_id=self.instance.bot_id, row=cleaned["row"], position=cleaned["position"],
+        ).exclude(pk=self.instance.pk).exists():
+            self.add_error("position", "该机器人的商品行列已被占用。")
         return cleaned
 
 
 @admin.register(ShopProduct)
 class ShopProductAdmin(ShopAdmin):
     form = ProductAdminForm
-    list_display = ("name", "bot", "currency", "price_sun", "stock", "sort_order", "subscription_days", "enabled")
+    list_display = ("name", "bot", "currency", "price_sun", "stock", "row", "position", "subscription_days", "enabled")
     list_filter = ("bot", "currency", "enabled")
     search_fields = ("name",)
 
@@ -97,14 +107,17 @@ class ShopProductAdmin(ShopAdmin):
         return ("bot",) if obj is not None else ()
 
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
-        if request.method != "POST" or object_id is None or not self.has_change_permission(request):
+        if request.method != "POST" or not self.has_change_permission(request):
             return super().changeform_view(request, object_id, form_url, extra_context)
         with transaction.atomic():
             # 保存前的快照比较和写入需要一起持锁，避免下单扣库存后被旧表单覆盖。
             if connection.vendor == "sqlite":
                 reserve_sqlite_write(ShopProduct.objects.filter(pk__isnull=True), "stock")
             else:
-                product = self.get_object(request, unquote(object_id))
+                product = self.get_object(request, unquote(object_id)) if object_id else None
+                bot_id = str(product.bot_id) if product else request.POST.get("bot", "")
+                if bot_id.isascii() and bot_id.isdecimal() and len(bot_id) <= 19 and int(bot_id) < 2**63:
+                    TelegramBot.objects.select_for_update().filter(pk=bot_id).exists()
                 if product is not None:
                     ShopProduct.objects.select_for_update().filter(pk=product.pk).exists()
             return super().changeform_view(request, object_id, form_url, extra_context)

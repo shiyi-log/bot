@@ -242,6 +242,21 @@ class CommerceAdminTests(TestCase):
         product.refresh_from_db()
         self.assertEqual((product.name, product.stock), ("修改名称", 4))
 
+    def test_product_slot_conflict_is_a_form_error_for_readonly_bot(self):
+        self.client.force_login(self.operator)
+        fields = {"bot": self.bot, "currency": "TRX", "price_sun": 100}
+        ShopProduct.objects.create(**fields, name="原商品", row=2, position=4, enabled=False)
+        current = ShopProduct.objects.create(**fields, name="移动商品", row=3, position=1)
+        url = reverse("admin:botcore_shopproduct_change", args=[current.pk])
+        form = self.client.get(url).context["adminform"].form
+        response = self.client.post(url, {
+            "name": current.name, "price_sun": 100, "currency": "TRX", "row": 2, "position": 4,
+            "edit_snapshot": form.initial["edit_snapshot"],
+        })
+        self.assertIn("position", response.context["adminform"].form.errors)
+        current.refresh_from_db()
+        self.assertEqual((current.row, current.position), (3, 1))
+
     def test_subscription_days_are_validated_and_part_of_the_edit_snapshot(self):
         self.client.force_login(self.operator)
         create = reverse("admin:botcore_shopproduct_add")

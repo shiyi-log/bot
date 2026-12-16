@@ -223,7 +223,8 @@ A conditional SQL update claims a 90-second send lease. Before sending, the work
 
 Both collections return `{count, next, previous, results}`, accept `page` and `page_size` (default 50, maximum 100) and disable caching. Optional filters include `bot` (positive local bot ID, omitted for all bots) and `search` (up to 128 characters). Invalid or repeated filter values return `400`.
 
-- `GET /api/commerce/products/` orders products by ascending `sort_order` before pagination. Ties preserve the previous order, descending product ID here and ascending product ID in the Telegram shop. Filter by `enabled` (`true` or `false`) or `kind` (`ordinary` or `subscription`). Search matches a substring of the name or description.
+- `GET /api/commerce/products/` orders products by ascending `row` and `position` before pagination. Equal coordinates across bots use descending product ID. The private shop shows up to six nonempty rows per page. Products in the same row share an inline keyboard row, ordered left to right. Filter by `enabled` (`true` or `false`) or `kind` (`ordinary` or `subscription`). Search matches a substring of the name or description.
+- `GET /api/commerce/products/next-slot/?bot={id}` returns a suggested `{bot, row, position}` for the selected bot. New products default to the next row in column 1. If the maximum row is already in use, the first available slot is suggested. The suggestion does not reserve the slot.
 - `GET /api/commerce/products/{id}/` returns a product under the same filters. A missing or excluded record returns `404`.
 - `POST /api/commerce/products/` creates a product. Include a new client-generated UUID string in `request_id` for each intended creation.
 - `PATCH /api/commerce/products/{id}/` requires the original `bot`, the opaque `version` string from the selected product and at least one changed field. Omitted values are preserved. Set `enabled` to `false` to delist. Product replacement and deletion (`PUT`, `DELETE`) return `405`.
@@ -237,7 +238,9 @@ Use JSON and the session CSRF token for writes. Only the fields below and the op
 | `description` | String of up to 500 characters | Defaults to `""` |
 | `currency` | `TRX` or `USDT` | Required |
 | `price` | Decimal string in whole currency units, 1–13 integer digits and up to six fractional digits, from `"0.000001"` through `"9223372036854.775807"` | Required |
-| `sort_order` | JSON integer 0–2147483647. Lower numbers appear first. | Defaults to `100` |
+| `row` | JSON integer 1–2147483647. Smaller rows appear first. | Send both coordinates or omit both for automatic placement |
+| `position` | JSON integer 1–8. Each bot reserves a row and column pair even for delisted products. | Same as row |
+| `sort_order` | Deprecated 2.1.0 input, retained for replay. Do not send together with coordinates. | Defaults to `100` |
 | `stock` | JSON integer 0–2147483647 or `null`. Zero is sold out and null is unlimited. | Defaults to `null` |
 | `subscription_days` | JSON integer. Zero selects an ordinary product. Values 1–3650 set the days per subscription unit. Editing may change the term within the same type. | Defaults to `0` |
 | `enabled` | JSON boolean controlling availability in the shop | Defaults to `true` |
@@ -245,12 +248,12 @@ Use JSON and the session CSRF token for writes. Only the fields below and the op
 For example, to create a 30-day plan priced at 1.5 USDT, send the following body with a fresh request ID.
 
 ```json
-{"request_id":"47b27201-876e-4f22-a3f2-ea1ad9b9f900","bot":1,"name":"月卡","currency":"USDT","price":"1.5","subscription_days":30,"sort_order":10}
+{"request_id":"47b27201-876e-4f22-a3f2-ea1ad9b9f900","bot":1,"name":"月卡","currency":"USDT","price":"1.5","subscription_days":30,"row":1,"position":2}
 ```
 
 Creation returns `201`. After an uncertain result, repeat the original request including its UUID. The server compares the normalized initial content, including defaults and the owning bot. An identical retry returns `200` with the **current** product, preserving later edits and sales. Reuse of the UUID with a different bot or content returns `409`.
 
-An edit returns `200`. The transaction rechecks staff privileges for authenticated writes, locks the bot and product, and compares the product snapshot including stock and sort order. Omitting `sort_order` on PATCH leaves it unchanged. On creation an explicit 100 and an omitted value are equivalent for replay, including requests from before migration 0047. A sale that reduces stock invalidates an open editor. A stale version or SQLite write contention returns `409`. After a conflict or uncertain edit, reload the detail before deciding whether to resubmit. A missing bot or product, or a mismatched owner, returns `404`. Invalid fields, types, ranges and attempts to switch product type return `400`.
+An edit returns `200`. The transaction rechecks staff privileges for authenticated writes, locks the bot and product, and compares the product snapshot including stock and both layout coordinates. A PATCH may change either coordinate and preserves the omitted one. A conflict with another product returns `400` on `position`, with no changes applied. A legacy non-default creation priority or changed legacy priority maps to column 1 of row `min(sort_order + 1, 2147483647)`, subject to the same occupancy check. On creation an explicit 100 and an omitted value are equivalent for replay, including requests from before migration 0047. A sale that reduces stock invalidates an open editor. A stale version or SQLite write contention returns `409`. After a conflict or uncertain edit, reload the detail before deciding whether to resubmit. A missing bot or product, or a mismatched owner, returns `404`. Invalid fields, types, ranges and attempts to switch product type return `400`.
 
 ## Commerce subscriptions
 

@@ -26,7 +26,9 @@ const product: CommerceProduct = {
   enabled: true,
   id: 7,
   name: '月度会员',
+  position: 8,
   price: '9223372036854.775807',
+  row: 2,
   sort_order: 0,
   stock: null,
   subscription_days: 30,
@@ -68,22 +70,25 @@ afterEach(() => {
   request.mockReset();
 });
 
-it('列表按接口返回顺序展示排序值，旧商品缺省为 100', async () => {
-  const legacy = {
+it('按接口顺序展示商品行号、列号，忽略旧排序值', async () => {
+  const ordinary = {
     ...product,
     id: 8,
     name: '普通商品',
+    position: 3,
+    sort_order: 100,
     subscription_days: 0,
-    sort_order: undefined,
   };
-  request.mockResolvedValue(page([legacy, product]));
+  request.mockResolvedValue(page([ordinary, product]));
   mountPage();
   await vi.waitFor(() => expect(rows()).toContain(product.name));
   const table = document.querySelector('[aria-label="商品列表"]');
-  expect(table?.querySelector('thead')?.textContent).toContain('排序');
+  const header = table?.querySelector('thead')?.textContent;
+  expect(header).toMatch(/行号\s*列号/u);
+  expect(header).not.toContain('排序');
   const items = table?.querySelectorAll('tbody tr');
-  expect(items?.[0]?.textContent).toMatch(/普通商品.*排序\s*100/u);
-  expect(items?.[1]?.textContent).toMatch(/月度会员.*排序\s*0/u);
+  expect(items?.[0]?.textContent).toMatch(/普通商品.*行号\s*2\s*列号\s*3/u);
+  expect(items?.[1]?.textContent).toMatch(/月度会员.*行号\s*2\s*列号\s*8/u);
 });
 
 it('仅有充值权限时不请求商品，撤权后旧确认按钮不能提交', async () => {

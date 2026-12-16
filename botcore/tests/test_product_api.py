@@ -53,7 +53,7 @@ class ProductAPITests(TestCase):
         product = response.json()
         saved = ShopProduct.objects.get()
         self.assertEqual(saved.price_sun, 1_000_001)
-        expected = {**self.body, "sort_order": 100}
+        expected = {**self.body, "sort_order": 100, "row": 1, "position": 1}
         del expected["request_id"]
         self.assertEqual(product, {**expected, "id": saved.pk, "bot_name": self.bot.name, "version": product["version"]})
         detail = reverse("shop-product-detail", args=[saved.pk])
@@ -116,27 +116,57 @@ class ProductAPITests(TestCase):
         self.assertEqual(self.client.delete(url).status_code, 405)
         self.assertEqual(self.client.get(url).json(), product)
 
-    def test_sort_before_pagination_replay_and_stale_edits(self):
-        plan = self.create().json()
-        self.assertEqual(plan["sort_order"], 100)
-        self.assertEqual(self.create(sort_order=100).status_code, 200)
-        self.assertEqual(self.create(sort_order=0).status_code, 409)
-        first = self.create(request_id=str(uuid4()), subscription_days=0, sort_order=0).json()
-        tied = self.create(request_id=str(uuid4()), sort_order=0).json()
-        last = self.create(request_id=str(uuid4()), sort_order=2**31 - 1).json()
+    def test_coordinates_before_pagination_replay_and_stale_edits(self):
+        plan = self.create(row=4, position=2).json()
+        first = self.create(request_id=str(uuid4()), row=1, position=8, subscription_days=0).json()
+        second = self.create(request_id=str(uuid4()), row=4, position=1).json()
+        last = self.create(request_id=str(uuid4()), row=24, position=1).json()
 
         def page(number):
             data = self.client.get(self.products, {"bot": self.bot.pk, "page_size": 2, "page": number}).json()
             return [row["id"] for row in data["results"]]
 
-        self.assertEqual(page(1), [tied["id"], first["id"]])
+        self.assertEqual(page(1), [first["id"], second["id"]])
         self.assertEqual(page(2), [plan["id"], last["id"]])
-        moved = self.edit(plan, sort_order=0).json()
+        moved = self.edit(plan, row=1, position=1).json()
         self.assertNotEqual(moved["version"], plan["version"])
-        self.assertEqual(self.edit(plan, sort_order=3).status_code, 409)
-        self.assertEqual(self.edit(moved, enabled=False).json()["sort_order"], 0)
-        self.assertEqual(self.create().json()["sort_order"], 0)
-        self.assertEqual(self.client.get(self.products, {"page_size": 1, "page": 3}).json()["results"][0]["id"], plan["id"])
+        self.assertEqual(self.edit(plan, row=3).status_code, 409)
+        self.assertEqual(self.edit(moved, enabled=False).json()["position"], 1)
+        self.assertEqual(page(1), [plan["id"], first["id"]])
+        self.assertEqual(self.create(row=4, position=2).json()["row"], 1)
+        self.assertEqual(self.create(row=4, position=1).status_code, 409)
+
+    def test_slot_validation_includes_disabled_products_and_is_per_bot(self):
+        product = self.create(row=6, position=2, enabled=False).json()
+        other = self.create(request_id=str(uuid4()), row=6, position=2, bot=self.other.pk)
+        self.assertEqual(other.status_code, 201)
+        new = self.create(request_id=str(uuid4()), row=6, position=3).json()
+        self.assertEqual(self.edit(new, position=2).status_code, 400)
+        self.assertEqual(self.edit(new, position=4).json()["row"], 6)
+        for change in ({"row": 0}, {"row": 2**31}, {"row": "2"}, {"position": 9},
+                       {"position": 0}, {"position": False}, {"position": 1.5}, {"position": None}):
+            with self.subTest(change=change):
+                self.assertEqual(self.edit(product, **change).status_code, 400)
+        for values in ({"row": 1}, {"position": 1}, {"row": 6, "position": 2},
+                       {"row": 1, "position": 2, "sort_order": 30}):
+            self.assertEqual(self.create(request_id=str(uuid4()), **values).status_code, 400)
+        self.assertEqual(ShopProduct.objects.count(), 3)
+
+    def test_next_slot_and_legacy_create(self):
+        url = self.products + "next-slot/"
+        self.assertEqual(self.client.get(url).status_code, 400)
+        self.assertEqual(self.client.get(url, {"bot": self.bot.pk}).json(),
+                         {"bot": self.bot.pk, "row": 1, "position": 1})
+        self.assertEqual(self.client.get(url + "?bot=1&bot=2").status_code, 400)
+        created = self.create().json()
+        self.assertEqual(self.create(sort_order=100).status_code, 200)
+        self.assertEqual(self.create(sort_order=0).status_code, 409)
+        moved = self.edit(created, sort_order=11).json()
+        self.assertEqual((moved["row"], moved["position"]), (12, 1))
+        self.assertEqual(self.client.get(url, {"bot": self.bot.pk}).json()["row"], 13)
+        self.assertEqual(self.client.get(url, {"bot": self.other.pk}).json()["row"], 1)
+        self.assertEqual(self.edit(moved, row=2**31 - 1).status_code, 200)
+        self.assertEqual(self.client.get(url, {"bot": self.bot.pk}).json()["row"], 1)
 
     def test_rejects_invalid_sort_values_on_create_and_patch(self):
         product = self.create().json()
@@ -148,7 +178,7 @@ class ProductAPITests(TestCase):
 
     def test_search_filters_default_pagination_and_invalid_queries(self):
         ShopProduct.objects.bulk_create([
-            ShopProduct(bot=self.other, name=f"普通商品{i}", price_sun=1, currency="TRX") for i in range(51)
+            ShopProduct(bot=self.other, name=f"普通商品{i}", price_sun=1, currency="TRX", row=i+1) for i in range(51)
         ])
         product = self.create(enabled=False).json()
         page = self.client.get(self.products).json()
@@ -295,6 +325,15 @@ class ProductConcurrencyTests(TransactionTestCase):
         response = APIClient(HTTP_HOST="127.0.0.1").post(url, body, format="json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["id"], ShopProduct.objects.get().pk)
+
+    def test_competing_product_slots_only_allow_one_creation(self):
+        bot = TelegramBot.objects.create(name="并发排版")
+        body = {"bot": bot.pk, "name": "商品", "currency": "TRX", "price": "1", "row": 1, "position": 3}
+        outcomes = self.concurrent_requests("post", reverse("shop-product-list"), [
+            {**body, "request_id": str(uuid4())} for _ in range(2)
+        ])
+        self.assertIn(sorted(outcomes), ([201, 400], [201, 409]))
+        self.assertEqual(ShopProduct.objects.count(), 1)
 
     def test_two_edits_of_the_same_snapshot_cannot_both_commit(self):
         bot = TelegramBot.objects.create(name="并发测试")

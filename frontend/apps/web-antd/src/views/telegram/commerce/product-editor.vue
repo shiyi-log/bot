@@ -15,12 +15,14 @@ import {
   onMounted,
   reactive,
   shallowRef,
+  watch,
 } from 'vue';
 
 import {
   Alert,
   Button,
   Input,
+  InputNumber,
   Modal,
   Segmented,
   Select,
@@ -31,8 +33,8 @@ import {
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import {
   createCommerceProductApi,
-  DEFAULT_PRODUCT_SORT_ORDER,
   getCommerceProductApi,
+  getNextProductSlotApi,
   updateCommerceProductApi,
 } from '#/api/commerce-products';
 import { useAuthStore } from '#/store';
@@ -57,6 +59,8 @@ const allowed = computed(
 const lifetime = new AbortController();
 const current = shallowRef<CommerceProduct>();
 const bot = shallowRef(props.initialBot);
+const maxRow = 2_147_483_647;
+const maxPosition = 8;
 const draft = reactive({
   currency: 'USDT' as CommerceCurrency,
   days: '30',
@@ -64,11 +68,13 @@ const draft = reactive({
   enabled: true,
   kind: 'ordinary' as ProductKind,
   name: '',
+  position: undefined as number | undefined,
   price: '',
-  sortOrder: String(DEFAULT_PRODUCT_SORT_ORDER),
+  row: undefined as number | undefined,
   stock: '',
 });
 const loading = shallowRef(false);
+const slotLoading = shallowRef(false);
 const saving = shallowRef(false);
 const error = shallowRef('');
 const stale = shallowRef(false);
@@ -76,6 +82,40 @@ const replay = shallowRef<NewProduct>();
 const locked = computed(() => saving.value || stale.value || !!replay.value);
 const subscription = computed(() => draft.kind === 'subscription');
 const attempted = shallowRef(false);
+
+// 数字输入框默认在失焦时把越界值改成边界值，位置无效时应由用户重新指定。
+function parseCoordinate(text: string, max: number) {
+  const value = Number(text);
+  return /^\d+$/.test(text) && value >= 1 && value <= max ? value : '';
+}
+
+watch(
+  () => bot.value?.value,
+  async (selected, _, onCleanup) => {
+    if (props.target || !allowed.value) return;
+    draft.row = undefined;
+    draft.position = undefined;
+    error.value = '';
+    slotLoading.value = !!selected;
+    if (!selected) return;
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    const { signal } = controller;
+    try {
+      const slot = await getNextProductSlotApi(selected, signal);
+      if (signal.aborted) return;
+      if (slot.bot !== selected) throw new Error('商品位置与所选机器人不一致');
+      draft.row = slot.row;
+      draft.position = slot.position;
+    } catch {
+      if (!signal.aborted)
+        error.value = '默认位置加载失败，请手动填写行号和列号。';
+    } finally {
+      if (!signal.aborted) slotLoading.value = false;
+    }
+  },
+  { immediate: true },
+);
 
 function isValidOptionalInteger(value: string) {
   return (
@@ -86,8 +126,11 @@ function isValidOptionalInteger(value: string) {
 const validation = computed(() => {
   if (!bot.value) return '请选择所属机器人。';
   if (!draft.name.trim()) return '请输入商品名称。';
-  if (!isValidOptionalInteger(draft.sortOrder)) {
-    return '排序请留空或填写 0 至 2147483647 的整数。';
+  if (!parseCoordinate(String(draft.row), maxRow)) {
+    return '行号应为 1 至 2147483647 的整数。';
+  }
+  if (!parseCoordinate(String(draft.position), maxPosition)) {
+    return '列号应为 1 至 8 的整数。';
   }
   if (
     subscription.value &&
@@ -120,11 +163,9 @@ const fields = computed<ProductFields>(() => ({
   description: draft.description.trim(),
   enabled: draft.enabled,
   name: draft.name.trim(),
+  position: Number(draft.position),
   price: draft.price.trim(),
-  sort_order:
-    draft.sortOrder === ''
-      ? DEFAULT_PRODUCT_SORT_ORDER
-      : Number(draft.sortOrder),
+  row: Number(draft.row),
   stock: draft.stock === '' ? null : Number(draft.stock),
   subscription_days: subscription.value ? Number(draft.days) : 0,
 }));
@@ -178,8 +219,9 @@ async function load() {
       enabled: product.enabled,
       kind: product.subscription_days ? 'subscription' : 'ordinary',
       name: product.name,
+      position: product.position,
       price: product.price,
-      sortOrder: String(product.sort_order ?? DEFAULT_PRODUCT_SORT_ORDER),
+      row: product.row,
       stock: product.stock === null ? '' : String(product.stock),
     });
     stale.value = false;
@@ -195,6 +237,7 @@ async function save() {
     !allowed.value ||
     lifetime.signal.aborted ||
     loading.value ||
+    slotLoading.value ||
     saving.value ||
     stale.value
   )
@@ -286,34 +329,56 @@ onBeforeUnmount(() => lifetime.abort());
           </div>
           <ProductBotSelect v-else v-model="bot" :disabled="locked" />
         </div>
-        <div class="field-pair">
-          <div class="field">
-            <label for="product-name">商品名称</label>
-            <Input
-              id="product-name"
-              v-model:value="draft.name"
-              aria-label="商品名称"
-              autocomplete="off"
-              :disabled="locked"
-              :maxlength="128"
-              placeholder="在商城中显示的名称"
-            />
-          </div>
-          <div class="field">
-            <div class="flex items-baseline gap-2">
-              <label for="product-sort-order">排序</label>
-              <span id="product-sort-hint" class="hint">数字越小越靠前</span>
+        <div class="field">
+          <label for="product-name">商品名称</label>
+          <Input
+            id="product-name"
+            v-model:value="draft.name"
+            aria-label="商品名称"
+            autocomplete="off"
+            :disabled="locked"
+            :maxlength="128"
+            placeholder="在商城中显示的名称"
+          />
+        </div>
+        <div class="field">
+          <div class="grid grid-cols-2 gap-x-4">
+            <div class="field">
+              <label for="product-row">行号</label>
+              <InputNumber
+                id="product-row"
+                v-model:value="draft.row"
+                class="w-full"
+                inputmode="numeric"
+                aria-label="行号"
+                aria-describedby="product-slot-hint"
+                :disabled="locked || !bot || slotLoading"
+                :min="1"
+                :max="maxRow"
+                :parser="(text) => parseCoordinate(text, maxRow)"
+              />
             </div>
-            <Input
-              id="product-sort-order"
-              v-model:value="draft.sortOrder"
-              inputmode="numeric"
-              aria-label="排序"
-              aria-describedby="product-sort-hint"
-              :disabled="locked"
-              :placeholder="`留空默认 ${DEFAULT_PRODUCT_SORT_ORDER}`"
-            />
+            <div class="field">
+              <label for="product-position">列号</label>
+              <InputNumber
+                id="product-position"
+                v-model:value="draft.position"
+                class="w-full"
+                inputmode="numeric"
+                aria-label="列号"
+                aria-describedby="product-slot-hint"
+                :disabled="locked || !bot || slotLoading"
+                :min="1"
+                :max="maxPosition"
+                :parser="(text) => parseCoordinate(text, maxPosition)"
+              />
+            </div>
           </div>
+          <span id="product-slot-hint" class="hint" aria-live="polite">{{
+            slotLoading
+              ? '正在获取默认位置…'
+              : '行号越小越靠前，同一行的商品按列号从小到大并排显示。'
+          }}</span>
         </div>
         <div class="field">
           <span>商品类型</span>
@@ -420,7 +485,13 @@ onBeforeUnmount(() => lifetime.abort());
         @click="load"
         >重新加载</Button
       >
-      <Button v-else type="primary" :loading="saving" @click="save">
+      <Button
+        v-else
+        type="primary"
+        :loading="saving"
+        :disabled="slotLoading"
+        @click="save"
+      >
         {{ replay && !saving ? '重试原请求' : '保存' }}
       </Button>
     </template>

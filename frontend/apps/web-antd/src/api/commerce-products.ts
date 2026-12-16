@@ -5,15 +5,14 @@ import { requestBotApi } from './bot-api-error';
 
 export type ProductKind = 'ordinary' | 'subscription';
 
-export const DEFAULT_PRODUCT_SORT_ORDER = 100;
-
 export interface ProductFields {
   currency: CommerceCurrency;
   description: string;
   enabled: boolean;
   name: string;
+  position: number;
   price: string;
-  sort_order: number;
+  row: number;
   stock: null | number;
   subscription_days: number;
 }
@@ -22,8 +21,11 @@ export interface CommerceProduct extends ProductFields {
   bot: number;
   bot_name: string;
   id: number;
+  readonly sort_order: number;
   version: string;
 }
+
+export type ProductSlot = Pick<CommerceProduct, 'bot' | 'position' | 'row'>;
 
 export type NewProduct = ProductFields & { bot: number; request_id: string };
 
@@ -34,7 +36,8 @@ const validationFields = [
   'description',
   'currency',
   'price',
-  'sort_order',
+  'row',
+  'position',
   'stock',
   'subscription_days',
   'enabled',
@@ -60,6 +63,14 @@ export function getCommerceProductsApi(
 
 export function getCommerceProductApi(id: number, signal?: AbortSignal) {
   return requestBotApi<CommerceProduct>(`${productsPath}${id}/`, { signal });
+}
+
+export function getNextProductSlotApi(bot: number, signal?: AbortSignal) {
+  return requestBotApi<ProductSlot>(
+    `${productsPath}next-slot/`,
+    { params: { bot }, signal },
+    ['bot', 'row', 'position'],
+  );
 }
 
 export function createCommerceProductApi(data: NewProduct) {

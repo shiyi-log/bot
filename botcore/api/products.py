@@ -12,6 +12,7 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import generics, serializers, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
 from rest_framework.parsers import JSONParser
 from rest_framework.renderers import JSONRenderer
@@ -22,7 +23,9 @@ from botcore.api.commerce_reports import AmountField, CommerceSearchFilters
 from botcore.api.operator_access import is_local_backoffice_request
 from botcore.api.pagination import StandardPagination
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER
-from botcore.commerce.models import MAX_SUBSCRIPTION_DAYS, ShopCurrency, ShopProduct, ShopSubscription
+from botcore.commerce.models import (
+    MAX_PRODUCT_POSITION, MAX_PRODUCT_ROW, MAX_SUBSCRIPTION_DAYS, ShopCurrency, ShopProduct, ShopSubscription,
+)
 from botcore.commerce.products import ProductConflict, product_version, save_product
 from botcore.commerce.services import MAX_AMOUNT_SUN, MAX_QUANTITY
 from botcore.models import TelegramBot
@@ -46,7 +49,7 @@ class ProductSerializer(serializers.ModelSerializer):
         model = ShopProduct
         fields = (
             "id", "bot", "bot_name", "name", "description", "currency", "price", "stock",
-            "sort_order", "subscription_days", "enabled", "version",
+            "sort_order", "row", "position", "subscription_days", "enabled", "version",
         )
 
     def get_version(self, product):
@@ -63,6 +66,8 @@ class ProductInput(serializers.Serializer):
         error_messages={"invalid": "请输入十进制价格，最多保留六位小数。"},
     )
     stock = serializers.IntegerField(min_value=0, max_value=MAX_QUANTITY, default=None, allow_null=True)
+    row = serializers.IntegerField(min_value=1, max_value=MAX_PRODUCT_ROW, required=False)
+    position = serializers.IntegerField(min_value=1, max_value=MAX_PRODUCT_POSITION, required=False)
     sort_order = serializers.IntegerField(min_value=0, max_value=2**31 - 1, required=False)
     subscription_days = serializers.IntegerField(min_value=0, max_value=MAX_SUBSCRIPTION_DAYS, default=0)
     enabled = serializers.BooleanField(default=True)
@@ -71,7 +76,10 @@ class ProductInput(serializers.Serializer):
         if not isinstance(data, dict) or data.keys() - self.fields.keys():
             raise serializers.ValidationError({"detail": "请只提交允许的商品字段。"})
         # 价格不能经由客户端浮点数传递，库存与订阅天数也不能接受布尔值或小数字符串。
-        types = {"bot": int, "stock": int, "sort_order": int, "subscription_days": int, "enabled": bool}
+        types = {
+            "bot": int, "stock": int, "sort_order": int, "row": int, "position": int,
+            "subscription_days": int, "enabled": bool,
+        }
         for key, value in data.items():
             if key == "stock" and value is None:
                 continue
@@ -84,6 +92,10 @@ class ProductInput(serializers.Serializer):
         if not 0 < amount <= MAX_AMOUNT_SUN:
             raise serializers.ValidationError("价格须大于零且不超过 9223372036854.775807。")
         return amount
+
+
+class ProductSlotQuery(serializers.Serializer):
+    bot = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
 
 
 class ProductCreate(ProductInput):
@@ -112,7 +124,8 @@ class ProductViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         filters = ProductFilters.parse(self.request.query_params)
         products = ShopProduct.objects.select_related("bot").only(
-            "bot__name", "name", "description", "currency", "price_sun", "stock", "sort_order", "subscription_days", "enabled",
+            "bot__name", "name", "description", "currency", "price_sun", "stock",
+            "sort_order", "row", "position", "subscription_days", "enabled",
         )
         if "bot" in filters:
             products = products.filter(bot_id=filters["bot"])
@@ -125,6 +138,18 @@ class ProductViewSet(viewsets.ReadOnlyModelViewSet):
         if search := filters.get("search"):
             products = products.filter(Q(name__icontains=search) | Q(description__icontains=search))
         return products
+
+    @action(detail=False, methods=["get"], url_path="next-slot")
+    def next_slot(self, request):
+        query = ProductSlotQuery(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        bot = query.validated_data["bot"]
+        if len(request.query_params.getlist("bot")) != 1:
+            raise serializers.ValidationError({"bot": "请只选择一个机器人。"})
+        if not TelegramBot.objects.filter(pk=bot).exists():
+            raise NotFound("未找到指定机器人。")
+        row, position = ShopProduct.next_slot(bot)
+        return Response({"bot": bot, "row": row, "position": position})
 
     def create(self, request, **kwargs):
         return self._save(request, ProductCreate(data=request.data))
