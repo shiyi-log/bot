@@ -869,6 +869,19 @@ describe('Telegram 自定义按钮预设', () => {
     expect(api.createButtonPresetApi).toHaveBeenCalledOnce();
   });
 
+  it('保存预设前拦截非 HTTP(S) 协议的链接', async () => {
+    await openPresetForm();
+    await enterText('按钮文字', '帮助');
+    await enterText('链接', 'ftp://example.org/guide');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(field('链接').textContent).toContain(
+        '请输入完整的 http 或 https 链接',
+      ),
+    );
+    expect(api.createButtonPresetApi).not.toHaveBeenCalled();
+  });
+
   it('预设仅按钮文字必填，保存失败保留输入并允许重试', async () => {
     const error = '此按钮文字已被使用。';
     const draft = {

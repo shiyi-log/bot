@@ -94,6 +94,9 @@ const linkHint = computed(() => {
       { required: !isPreset, message: '请输入链接' },
       {
         type: 'url',
+        message: '请输入完整的 http 或 https 链接',
+      },
+      {
         pattern: /^https?:\/\//iu,
         message: '请输入完整的 http 或 https 链接',
       },
