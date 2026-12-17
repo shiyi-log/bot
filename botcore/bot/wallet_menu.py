@@ -297,7 +297,8 @@ def refresh_recharge_reply(reply: Reply, bot_id: int, telegram_bot_id: int) -> R
     """付款提示随回执重试时重新读取订单，避免过期或已入账后仍要求付款。"""
     if "recharge_order_number" not in reply:
         if _legacy_payment_prompt(reply):
-            return menu_reply(reply["chat_id"], LEGACY_RECHARGE_NOTICE)
+            notice = LEGACY_RECHARGE_NOTICE if module_enabled("recharge") else RECHARGE_PAUSED
+            return menu_reply(reply["chat_id"], notice)
         return reply
     if not module_enabled("recharge"):
         return menu_reply(reply["chat_id"], RECHARGE_PAUSED)

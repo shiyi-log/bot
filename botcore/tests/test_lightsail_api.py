@@ -203,6 +203,26 @@ class LightsailAPITests(TestCase):
         self.assertEqual(self.action().status_code, 202)
         self.aws.act.assert_called_once()
 
+    def test_account_lock_wait_does_not_consume_the_cloud_request_lease(self):
+        self.account()
+        started = timezone.now()
+        lock = LightsailAccount.objects.select_for_update
+
+        def delayed_lock():
+            clock.return_value = started + timedelta(minutes=3)
+            return lock()
+
+        def during_call(action, name):
+            self.aws.act.side_effect = None
+            self.assertEqual(self.action().status_code, 409)
+            return RESULT
+
+        self.aws.act.side_effect = during_call
+        with patch("botcore.lightsail.service.timezone.now", return_value=started) as clock:
+            with patch.object(LightsailAccount.objects, "select_for_update", side_effect=delayed_lock):
+                self.assertEqual(self.action().status_code, 202)
+        self.aws.act.assert_called_once()
+
     def test_late_preflight_cannot_reuse_a_newer_expired_reservation(self):
         self.account()
         started = timezone.now()

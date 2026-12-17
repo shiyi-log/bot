@@ -9,6 +9,7 @@ from django.test.utils import CaptureQueriesContext
 
 from botcore.bot.transport import TelegramTransport
 from botcore.bot.updates import handle_update
+from botcore.bot.wallet_menu import RECHARGE_PAUSED, refresh_recharge_reply
 from botcore.commerce.models import ShopOrder, ShopProduct, ShopRechargeDraft, ShopSubscription
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.commerce.services import ShopOwner, credit_balance, shop_summary
@@ -123,6 +124,13 @@ class CommerceModuleTests(TestCase):
         self.assertNotIn("充值记录", current)
         self.assertIn("暂停", self.send(wallet["充值记录"])["text"])
         self.assertIn("停用", self.send(start)["text"])
+
+    def test_legacy_receipt_does_not_prompt_payment_when_paused(self):
+        reply = {"chat_id": 42, "text": "充值与记录\nTRON 主网收款地址：示例", "reply_markup": None}
+        for key in ("tron", "recharge"):
+            switch = ModuleSwitch.objects.create(key=key, enabled=False)
+            self.assertEqual(refresh_recharge_reply(reply, self.bot.pk, 123)["text"], RECHARGE_PAUSED)
+            switch.delete()
 
     def test_pause_scan_after_send_timeout_suppresses_outstanding_payment_instructions(self):
         guide = self.send(text="/shop_recharge")

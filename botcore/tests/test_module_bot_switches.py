@@ -69,6 +69,19 @@ class BotModuleSwitchTests(TestCase):
         self.disable("telegram")
         self.assertIsNone(self.message("/id"))
 
+    def test_welcome_pause_preserves_directory_capture_for_invited_users(self):
+        self.disable("welcome")
+        for member_id in (71, 72):
+            self.assertIsNone(self.send(message={
+                "from": {"id": 41}, "chat": {"id": -55, "type": "group"},
+                "new_chat_members": [{"id": member_id, "first_name": "新用户"}],
+            }))
+            if member_id == 71:
+                self.assertTrue(self.bot.users.filter(user__telegram_id=member_id).exists())
+                self.disable("directory")
+        self.assertFalse(TelegramUser.objects.filter(telegram_id=72).exists())
+        self.assertFalse(TelegramGroupMember.objects.exists())
+
     def test_open_clone_confirmation_cannot_bypass_disabled_feature(self):
         clone = self.bot.buttons.create(module="clone", text="克隆")
         prompt = self.click(f"module:{clone.pk}:clone")

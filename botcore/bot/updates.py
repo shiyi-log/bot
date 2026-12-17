@@ -218,7 +218,8 @@ def _capture_message(
         user, first_private = None, False
 
     welcome_users = []
-    if bot.welcome_enabled and module_enabled("welcome"):
+    if bot.welcome_enabled:
+        welcome = module_enabled("welcome")
         new_members = message.message.get("new_chat_members") or []
         if message.chat.get("type") in TelegramGroup.GroupType.values and new_members:
             welcomed_ids = set()
@@ -232,8 +233,9 @@ def _capture_message(
                 # 自己入群时，发送者已经计数，仍需生成入群欢迎。
                 if directory and member_id != message.sender["id"]:
                     _persist_user(member, bot)
-                welcome_users.append(member)
-        elif first_private and not message.text.startswith("/"):
+                if welcome:
+                    welcome_users.append(member)
+        elif welcome and first_private and not message.text.startswith("/"):
             welcome_users.append(message.sender)
 
     result = UpdateResult(

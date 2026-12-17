@@ -100,22 +100,21 @@ def _receipt(request_id, fingerprint):
 def _reserve(account_id, data, fingerprint, checked_at):
     # 从写语句开始，兼顾 SQLite 与 MySQL。预检期间被停用或换过凭据则不再提交。
     target = _digest(account_id, data["region"], data["name"])
-    now = timezone.now()
     try:
         with transaction.atomic():
             # 预检期间出现的其他操作即使已过冷却期，也会使这份实例状态失效。
             LightsailOperation.objects.filter(
                 active_target=target, reserved_until__lte=checked_at,
             ).update(active_target=None)
-            LightsailOperation.objects.create(
-                request_id=data["request_id"], fingerprint=fingerprint, active_target=target,
-                reserved_until=now + timedelta(minutes=2),
-            )
-            check_module()
             if not LightsailAccount.objects.select_for_update().filter(
                 pk=account_id, version=data["version"], enabled=True,
             ).exists():
                 raise LightsailError(_STALE, 409)
+            check_module()
+            LightsailOperation.objects.create(
+                request_id=data["request_id"], fingerprint=fingerprint, active_target=target,
+                reserved_until=timezone.now() + timedelta(minutes=2),
+            )
     except IntegrityError:
         raise LightsailError("该实例刚提交过操作或结果未知，请稍后刷新再检查。", 409) from None
 
