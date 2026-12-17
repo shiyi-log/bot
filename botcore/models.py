@@ -853,6 +853,8 @@ class TronAlert(models.Model):
         AUTHORIZATION_CHANGED = "authorization_changed", "Authorization changed"
         PERMISSION_CHANGED = "permission_changed", "Permission changed"
         TRC10_TRANSFER = "trc10_transfer", "TRC10 transfer"
+        USDT_FREEZE_PROPOSED = "usdt_freeze_proposed", "USDT 冻结提案"
+        USDT_FROZEN = "usdt_frozen", "USDT 已冻结"
 
     address = models.ForeignKey(TronAddress, on_delete=models.CASCADE, related_name="alerts")
     alert_type = models.CharField(max_length=32, choices=Type.choices, db_index=True)

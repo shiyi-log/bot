@@ -171,3 +171,26 @@ it('授权取消保留完整原始额度、零值和三个地址', () => {
   expect(after).toContain('合约地址：TContract');
   expect(after).toContain('被授权地址：TTo');
 });
+
+it('USDT 提案提交时直接执行，保留零号提案且不重复展示同一笔交易', () => {
+  const tx = 'ab'.repeat(32);
+  const result = formatAlertSnapshots(
+    {
+      alert_type: 'usdt_frozen',
+      tx_id: tx,
+      previous_value: {},
+      current_value: {
+        contract_address: 'TUsdt',
+        multisig_address: 'TAdmin',
+        proposal_id: '0',
+        submission_tx_id: tx,
+        target_address: 'TTarget',
+      },
+    },
+    false,
+  );
+  expect(result.before).toBe('无需对比');
+  expect(result.after).toContain('提案编号：0');
+  expect(result.after).toContain('提案在同一笔交易中提交并执行');
+  expect(result.after).not.toContain(tx);
+});

@@ -8,7 +8,7 @@ import type {
   TronAlertType,
 } from '#/api/tron';
 
-import { computed, onMounted, reactive, ref, shallowRef } from 'vue';
+import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Plus, RotateCw } from '@vben/icons';
@@ -72,7 +72,15 @@ const editingAddress =
   shallowRef<Pick<TronAddress, 'enabled' | 'id' | 'label'>>();
 const keyword = ref('');
 const alertKeyword = ref('');
-const alertType = ref<TronAlertType | undefined>();
+const alertType = computed<TronAlertType | undefined>({
+  get() {
+    const value = route.query.alert_type;
+    return isAlertType(value) ? value : undefined;
+  },
+  set(value) {
+    void router.replace({ query: { ...route.query, alert_type: value } });
+  },
+});
 const {
   items,
   load: loadData,
@@ -141,21 +149,29 @@ const visibleColumns = computed(() =>
 const expandedAlert = shallowRef<number>();
 const alertRows = computed(() =>
   alerts.value.map((alert) => {
+    const meta = isAlertType(alert.alert_type)
+      ? alertTypeMeta[alert.alert_type]
+      : { color: 'default', text: alert.alert_type };
     const sampled = alert.alert_type === 'resource_changed';
     const hasChainData =
       alert.block_number != null || alert.block_timestamp || alert.tx_id;
     const reference = sampled && !hasChainData;
     return {
       ...alert,
+      meta,
       sampled,
       reference,
       transaction: reference ? alert.sample_transaction : alert,
+      transactionUrl:
+        meta.transactionLabel && /^[\da-f]{64}$/iu.test(alert.tx_id)
+          ? `https://tronscan.org/#/transaction/${alert.tx_id}`
+          : undefined,
       snapshots: formatAlertSnapshots(alert, expandedAlert.value === alert.id),
     };
   }),
 );
 const alertColumns: TableColumnsType<TronAlert> = [
-  { title: '提醒类型与发现时间', key: 'alert_type', width: 158 },
+  { title: '提醒类型与发现时间', key: 'alert_type', width: 198 },
   { title: '监控地址与备注', key: 'address_value', width: 232 },
   { title: '采样与交易信息', key: 'source', width: 310 },
   { title: '变更前', key: 'previous_value', width: 238 },
@@ -167,12 +183,31 @@ const statusMeta = {
   ok: { color: 'success', text: '正常' },
   pending: { color: 'processing', text: '待检查' },
 } as const;
-const alertTypeMeta = {
+interface AlertTypeMeta {
+  color: string;
+  explanation?: string;
+  text: string;
+  transactionLabel?: string;
+}
+const alertTypeMeta: Record<TronAlertType, AlertTypeMeta> = {
   authorization_changed: { color: 'warning', text: '授权变动' },
   permission_changed: { color: 'error', text: '权限变动' },
   resource_changed: { color: 'processing', text: '资源变动' },
   trc10_transfer: { color: 'cyan', text: 'TRC10 转账' },
-} as const satisfies Record<TronAlertType, { color: string; text: string }>;
+  usdt_freeze_proposed: {
+    color: 'warning',
+    text: 'USDT 冻结提案（预警）',
+    explanation: '官方 USDT 管理员多签已公开提交提案，不保证执行。',
+    transactionLabel: '提案提交交易 ID',
+  },
+  usdt_frozen: {
+    color: 'error',
+    text: 'USDT 已冻结',
+    explanation:
+      '官方 USDT 合约已触发 AddedBlackList 事件，仅涉及该地址的 USDT。',
+    transactionLabel: '冻结执行交易 ID',
+  },
+};
 const alertTypeOptions = Object.entries(alertTypeMeta).map(([value, meta]) => ({
   label: meta.text,
   value,
@@ -280,9 +315,8 @@ function searchAlerts() {
 
 function resetAlertSearch() {
   alertKeyword.value = '';
-  alertType.value = undefined;
-  alertPagination.page = 1;
-  loadAlerts();
+  if (route.query.alert_type === undefined) searchAlerts();
+  else alertType.value = undefined;
 }
 
 function handleAlertTableChange(next: TablePaginationConfig) {
@@ -304,14 +338,11 @@ function getStatusMeta(status: string) {
   );
 }
 
-function getAlertTypeMeta(type: string) {
-  return (
-    alertTypeMeta[type as keyof typeof alertTypeMeta] || {
-      color: 'default',
-      text: type,
-    }
-  );
+function isAlertType(value: unknown): value is TronAlertType {
+  return typeof value === 'string' && Object.hasOwn(alertTypeMeta, value);
 }
+
+watch(() => route.query.alert_type, searchAlerts);
 
 onMounted(() => {
   loadData();
@@ -321,7 +352,7 @@ onMounted(() => {
 
 <template>
   <ManagementPage
-    description="检查 TRX 与 USDT 余额，查看资源变动、账户权限、合约授权和 TRC10 转账。"
+    description="检查 TRX 与 USDT 余额，查看资源变动、账户权限、合约授权、TRC10 转账和 USDT 冻结提案及执行记录。"
     title="TRON 地址监控"
   >
     <Tabs
@@ -452,7 +483,6 @@ onMounted(() => {
                   :options="alertTypeOptions"
                   placeholder="全部提醒类型"
                   class="alert-type"
-                  @change="searchAlerts"
                 />
                 <Input.Search
                   v-model:value="alertKeyword"
@@ -492,15 +522,18 @@ onMounted(() => {
               showTotal: (total: number) => `共 ${total} 条`,
             }"
             row-key="id"
-            :scroll="{ x: 1176 }"
+            :scroll="{ x: 1216 }"
             sticky
             @change="handleAlertTableChange"
           >
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'alert_type'">
-                <Tag :color="getAlertTypeMeta(record.alert_type).color">
-                  {{ getAlertTypeMeta(record.alert_type).text }}
+                <Tag :color="record.meta.color">
+                  {{ record.meta.text }}
                 </Tag>
+                <div v-if="record.meta.explanation" class="alert-explanation">
+                  {{ record.meta.explanation }}
+                </div>
                 <div class="alert-discovered muted-text">
                   {{ formatDate(record.created_at) }}
                 </div>
@@ -552,7 +585,19 @@ onMounted(() => {
                     }}
                   </div>
                   <div>
-                    交易 ID&emsp;<code class="address-code">{{
+                    {{ record.meta.transactionLabel || '交易 ID' }}
+                    <a
+                      v-if="record.transactionUrl"
+                      :href="record.transactionUrl"
+                      rel="noopener noreferrer"
+                      target="_blank"
+                      title="在 TRONSCAN 中查看交易"
+                    >
+                      <code class="address-code">{{
+                        record.transaction.tx_id
+                      }}</code>
+                    </a>
+                    <code v-else class="address-code">{{
                       record.transaction.tx_id || '未记录'
                     }}</code>
                   </div>
@@ -617,7 +662,7 @@ onMounted(() => {
 }
 
 .alert-type {
-  width: 10rem;
+  width: 13rem;
   max-width: 100%;
 }
 
@@ -643,7 +688,8 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 
-.alert-discovered {
+.alert-discovered,
+.alert-explanation {
   margin-block-start: 0.375rem;
   font-size: 0.8125rem;
 }

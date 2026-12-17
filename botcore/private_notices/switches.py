@@ -28,6 +28,7 @@ _ITEMS = {
     "rs": ("resource", "能量与带宽"),
     "au": ("authorization", "合约授权与取消"),
     "pm": ("permission", "账户权限变更"),
+    "uf": ("usdt_freeze", "USDT 冻结预警与结果"),
     "in": ("private", "私聊第三方提醒"),
 }
 _CALLBACK = re.compile(r"ns:([a-z]{2}):([01]):([a-f0-9]{32}):([A-Za-z0-9_-]{16})")
@@ -113,6 +114,7 @@ def switches_reply(bot: TelegramBot, telegram_bot_id: int, user_id: int, data: s
         "🔔 通知管理", note,
         "✅ 已允许　🔕 已关闭\n点击对应按钮即可单独开关。设置只影响本人在此机器人的提醒。",
         "地址提醒沿用原有监听范围和阈值，重新开启不补发旧消息。",
+        "USDT 冻结提醒适用于已开启转账或资源监听的地址，不受金额和资源阈值限制。",
         "私聊提醒可任选一种方式开启，避免重复通知。"
         "\n后台已登录的 Telegram 账号请用 /bark 开启私聊提醒。"
         "\n使用秘书模式请用 /notify 授权并选择渠道。",

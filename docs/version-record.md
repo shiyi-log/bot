@@ -1,5 +1,17 @@
 # 版本记录
 
+## v2.3.0 — 2026-12-17 · TRON 主网 USDT 冻结提醒
+
+- [地址监控](../README.md#usdt-冻结预警与结果)沿用现有扫块器，按启用的目标地址匹配 Tether 管理多签。公开提交提案记录为 `usdt_freeze_proposed`，核实执行后记录为 `usdt_frozen`。同笔提交并执行只保留执行结果。提案可能不执行，也可能来不及提前通知。
+- [只读提醒接口](backend-api.md#usdt-freeze-alerts)和「TRON 地址 → 变动提醒」可按两种类型筛选。启用转账或资源监听任一项即可通过 Telegram 私聊及已启用的个人 Bark 接收提醒。双开不重复，独立开关 `/notifications` 中的「USDT 冻结预警与结果」默认开启。恢复订阅或重开通知不补发旧事件。
+- [离线回归计划](test-plan.md#全量回归矩阵)见 TRON-04 至 TRON-06。已在隔离 SQLite 验证空库迁移到 `0049`、回退至 `0048`、重新升级和重复迁移。真实链上核验、Telegram 和 Bark 送达、线上部署需分别验收。
+
+### USDT 冻结提醒的升级与回退
+
+升级前暂停写入，停止旧版扫块、轮询和通知进程，成套备份 SQL 和持久 Redis。用新版运行 `uv run python manage.py migrate`，统一更新前后端及后台进程。迁移 `0049_usdt_freeze_alerts` 仅扩展 `TronAlert.alert_type` 的 `choices`，保留历史数据与订阅。沿用原 Redis 前缀，新增的 [`freeze_proposals` 和 `freeze_checks`](backend-api.md#tron-redis-storage) 按需写入，无需重建游标或导入历史区块。
+
+应用 `0049` 后，托管部署会拒绝直接在线回退至缺少该迁移的版本。手工回退前用新版处理待查回执和待发通知。停止扫块和投递进程、暂停写入，复核没有遗留任务并备份。用新版运行 `uv run python manage.py migrate botcore 0048_shop_product_layout` 再切换程序。反向迁移只还原类型选项，保留 Redis 记录。旧版无法处理新类型及回执重试，回退期间错过的事件不会自动回补。
+
 ## v2.2.0 — 2026-12-17 · 商品行列排版
 
 - 商品管理用行号与列号替代单个排序输入。新增时建议下一行第 1 列，保存时再次校验。按机器人约束位置唯一，下架保留位置。普通商品和订阅套餐可同排，私聊每页最多六行，每行最多八件。报价与回调仍按商品编号处理。

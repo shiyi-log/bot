@@ -20,7 +20,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 _Result = TypeVar("_Result")
 _Record = dict[str, Any]
 _TRANSACTION_RETRIES = 8
-_DUE_COLLECTIONS = {"notifications", "bark_notifications", "recharge_checks"}
+_DUE_COLLECTIONS = {"notifications", "bark_notifications", "recharge_checks", "freeze_checks"}
 _ACCESS_ERRORS = (AuthenticationError, AuthorizationError, NoPermissionError)
 _TRANSPORT_ERRORS = (RedisConnectionError, RedisTimeoutError)
 
@@ -91,7 +91,7 @@ class TronRedisTransaction:
             # 同一到期时间按数字编号排序，租约存续期间不把任务交给另一发送者。
             member = f"{int(key):020d}"
             score = None
-            if collection == "recharge_checks" or record["status"] == "pending":
+            if collection in ("recharge_checks", "freeze_checks") or record["status"] == "pending":
                 score = _score(record["next_attempt_at"])
                 if record.get("lease_until"):
                     score = max(score, _score(record["lease_until"]))
@@ -199,6 +199,9 @@ class TronRedisStore:
     def due_bark_notifications(self, now: datetime, limit: int) -> list[int]:
         return self._due_ids("bark_notifications", now, limit)
 
+    def due_freeze_checks(self, now: datetime, limit: int) -> list[int]:
+        return self._due_ids("freeze_checks", now, limit)
+
     def due_recharge_checks(self, now: datetime, limit: int) -> list[int]:
         return self._due_ids("recharge_checks", now, limit)
 
@@ -215,6 +218,7 @@ class TronRedisStore:
                 "notifications": "无法读取 TRON Redis 待发通知。",
                 "bark_notifications": "无法读取 TRON Redis 待发 Bark 通知。",
                 "recharge_checks": "无法读取 TRON Redis 充值核对任务。",
+                "freeze_checks": "无法读取 USDT 多签回执核对任务。",
             }[collection]
             raise _redis_io_error(error, message) from None
 

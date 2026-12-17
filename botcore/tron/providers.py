@@ -30,10 +30,11 @@ from botcore.tron.block_transfers import (
     parse_trc10_transfer,
     parse_trc20_call,
 )
+from botcore.tron.contracts import DEFAULT_USDT_CONTRACT
 from botcore.tron.normalization import normalize_account_permission_state, normalize_tron_resource_state, snapshot_integer
 from botcore.tron.transaction_indexes import normalized_tx_id
+from botcore.tron.usdt_freeze import validate_multisig_input
 
-DEFAULT_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 # TIP-474 定义的主网创世块 ID。仅在核验自动充值的自定义节点时查询。
 _MAINNET_GENESIS = "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc"
 ADDRESS_LOOKUP_TIMEOUT = 30
@@ -99,6 +100,8 @@ class TronBlockProvider(Protocol):
     def get_latest_block_number(self) -> int: ...
 
     def get_block(self, number: int) -> dict[str, Any]: ...
+
+    def get_transaction_receipt(self, tx_id: str, *, deadline: float) -> dict[str, Any]: ...
 
 
 class TronSolidBlockProvider(Protocol):
@@ -321,6 +324,7 @@ def _validate_scan_parameters(kind: str, value: dict[str, Any], *, tip: bool, us
         return
     if not isinstance(data, str):
         raise ValueError("合约调用数据类型无效。")
+    validate_multisig_input(contract, data)
     if tip and (len(data) < 8 or len(data) % 2 or not re.fullmatch("[a-fA-F0-9]+", data)):
         raise ValueError("链头合约调用数据不完整。")
     method = data[:8].lower()

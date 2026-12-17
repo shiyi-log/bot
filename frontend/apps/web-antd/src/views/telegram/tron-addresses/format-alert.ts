@@ -1,4 +1,4 @@
-import type { TronAlert, TronAlertType } from '#/api/tron';
+import type { TronAlert, TronAlertChange, TronAlertType } from '#/api/tron';
 
 const labels = new Map(
   Object.entries({
@@ -101,11 +101,29 @@ function formatField(key: string, value: unknown, type: TronAlertType): string {
 }
 
 export function formatAlertSnapshots(
-  alert: Pick<TronAlert, 'alert_type' | 'current_value' | 'previous_value'>,
+  alert: Pick<TronAlert, 'previous_value'> &
+    TronAlertChange & { tx_id?: string },
   expanded: boolean,
 ) {
   const type = alert.alert_type;
-  const after = alert.current_value ?? {};
+  if (type === 'usdt_freeze_proposed' || type === 'usdt_frozen') {
+    const detail = alert.current_value;
+    const fields = [
+      `目标地址：${detail.target_address}`,
+      `USDT 合约地址：${detail.contract_address}`,
+      `管理员多签地址：${detail.multisig_address || '未记录'}`,
+      `提案编号：${detail.proposal_id || '未记录'}`,
+    ];
+    if (type === 'usdt_frozen' && detail.submission_tx_id) {
+      fields.push(
+        detail.submission_tx_id === alert.tx_id
+          ? '提案在同一笔交易中提交并执行'
+          : `提案提交交易 ID：${detail.submission_tx_id}`,
+      );
+    }
+    return { after: fields.join('\n'), before: '无需对比', expandable: false };
+  }
+  const after: Record<string, unknown> = alert.current_value ?? {};
   const before = alert.previous_value ?? {};
   const resource = type === 'resource_changed';
   const keys = new Set([

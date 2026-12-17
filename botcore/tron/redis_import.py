@@ -16,6 +16,7 @@ from botcore.tron.transaction_indexes import alert_index_keys, event_index_keys,
 _COLLECTIONS = (
     "cursor", "events", "event_index", "events_by_tx", "alerts", "alert_index", "notifications",
     "notification_index", "notification_bot_retry", "permissions", "resource_baselines", "transfer_daily",
+    "freeze_proposals", "freeze_checks", "freeze_check_index",
 )
 
 

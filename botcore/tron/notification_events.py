@@ -15,6 +15,9 @@ from botcore.tron.block_transfers import valid_trc10_numbers
 from botcore.tron.redis_store import TronRedisTransaction, TronRedisUnavailable
 
 
+FREEZE_ALERT_TYPES = (TronAlert.Type.USDT_FREEZE_PROPOSED, TronAlert.Type.USDT_FROZEN)
+
+
 def notification_subscriptions() -> QuerySet[TronSubscription]:
     """在原订阅查询中只取本人在当前机器人下启用的绑定版本，扫描器不接触设备密钥。"""
     bindings = BarkBinding.objects.filter(
@@ -200,6 +203,14 @@ def trc10_direction(state: object, address: str) -> str | None:
     return transfer_direction(address, sender, recipient)
 
 
+def freeze_subscribed(subscription: TronSubscription, observed_at: datetime) -> bool:
+    """按事件时间检查任一有效的监听模式，同一地址订阅只通知一次。"""
+    return any(
+        started is not None and started < observed_at
+        for started in (subscription.transfer_started_at, subscription.resource_started_at)
+    )
+
+
 def build_chain_notifications(
     alert_id: int, alert: Mapping[str, Any], subscriptions: Iterable[TronSubscription],
 ) -> list[dict]:
@@ -209,6 +220,20 @@ def build_chain_notifications(
         return []
     address = alert["address_value"]
     kind = alert["alert_type"]
+    if kind in FREEZE_ALERT_TYPES:
+        state = alert["current_value"]
+        heading = (
+            "⚠️ USDT 冻结预警：多签已提交，尚未确认执行，提案可能不执行。"
+            if kind == TronAlert.Type.USDT_FREEZE_PROPOSED else "🔴 USDT 冻结已执行：该笔交易已将地址加入黑名单。"
+        )
+        text = (
+            f"{heading}\n监听地址：{address}\n提案编号：#{state['proposal_id']}\n"
+            f"区块时间：{timezone.localtime(observed_at):%Y-%m-%d %H:%M:%S %z}\n交易哈希：{alert['tx_id']}"
+        )
+        return [
+            {**_notice(sub, TronNotification.Kind.RESOURCE, alert_id, observed_at, text), "alert_type": kind}
+            for sub in subscriptions if freeze_subscribed(sub, observed_at)
+        ]
     if kind == TronAlert.Type.PERMISSION_CHANGED:
         title = "账户权限变动提醒"
     elif kind == TronAlert.Type.AUTHORIZATION_CHANGED:
