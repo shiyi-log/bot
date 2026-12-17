@@ -15,7 +15,9 @@ import ManagementPage from '../components/management-page.vue';
 import DirectoryTable from '../directory-table.vue';
 
 const auth = useAuthStore();
-const showBalances = computed(() => auth.can('commerce.orders'));
+const showBalances = computed(
+  () => auth.can('commerce.orders') && auth.moduleEnabled('commerce'),
+);
 const balanceColumns: TableColumnsType<TelegramUser> = [
   {
     title: 'TRX 余额',

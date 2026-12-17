@@ -14,6 +14,7 @@ from django.utils.http import urlsafe_base64_encode
 
 from botcore.bot.transport import is_valid_update_id
 from botcore.models import TelegramBot
+from botcore.modules import module_enabled
 from botcore.private_notices.models import NoticePreference, PrivateConnection
 from botcore.private_notices.preferences import cancel_pending
 
@@ -63,6 +64,12 @@ def _signature(settings: NoticePreference, payload: str) -> str:
     return urlsafe_base64_encode(digest[:12])
 
 
+def _category_enabled(category: str) -> bool:
+    if category == "private":
+        return module_enabled("private_notices") or module_enabled("accounts", "bark")
+    return module_enabled("tron")
+
+
 def _change(settings: NoticePreference, data: str) -> str:
     match = _CALLBACK.fullmatch(data)
     if not match or match[3] != settings.revision.hex or not constant_time_compare(
@@ -72,6 +79,8 @@ def _change(settings: NoticePreference, data: str) -> str:
     if match[1] not in _ITEMS:
         return "按钮已失效，请重新打开通知管理。"
     category, label = _ITEMS[match[1]]
+    if not _category_enabled(category):
+        return "此功能已停用。"
     enabled = match[2] == "1"
     if category == "private":
         connection = PrivateConnection.objects.select_for_update().filter(
@@ -94,6 +103,9 @@ def switches_reply(bot: TelegramBot, telegram_bot_id: int, user_id: int, data: s
         reply["text"] = "机器人身份尚未确认，请重新打开 /notifications。"
         return reply
     if data == "ns:channels":
+        if not module_enabled("private_notices"):
+            reply["text"] = "私聊通知已停用。"
+            return reply
         from botcore.private_notices.menu import channel_home
 
         return channel_home(bot, telegram_bot_id, user_id)
@@ -103,21 +115,27 @@ def switches_reply(bot: TelegramBot, telegram_bot_id: int, user_id: int, data: s
     note = _change(settings, data) if data else ""
     rows = []
     for key, (category, label) in _ITEMS.items():
+        if not _category_enabled(category):
+            continue
         active = settings.rules.get(category) != "off"
         payload = f"ns:{key}:{int(not active)}:{settings.revision.hex}"
         rows.append([{
             "text": f"{'✅' if active else '🔕'} {label} · {'点击关闭' if active else '点击开启'}",
             "callback_data": f"{payload}:{_signature(settings, payload)}",
         }])
-    rows.append([{"text": "设置私聊通知渠道", "callback_data": "ns:channels"}])
+    if module_enabled("private_notices"):
+        rows.append([{"text": "设置私聊通知渠道", "callback_data": "ns:channels"}])
+    if not rows:
+        reply["text"] = "当前没有可用的通知类别。"
+        return reply
     reply["text"] = "\n\n".join(filter(None, (
         "🔔 通知管理", note,
         "✅ 已允许　🔕 已关闭\n点击对应按钮即可单独开关。设置只影响本人在此机器人的提醒。",
-        "地址提醒沿用原有监听范围和阈值，重新开启不补发旧消息。",
-        "USDT 冻结提醒适用于已开启转账或资源监听的地址，不受金额和资源阈值限制。",
-        "私聊提醒可任选一种方式开启，避免重复通知。"
-        "\n后台已登录的 Telegram 账号请用 /bark 开启私聊提醒。"
-        "\n使用秘书模式请用 /notify 授权并选择渠道。",
+        "地址提醒沿用原有监听范围和阈值，重新开启不补发旧消息。" if module_enabled("tron") else "",
+        "USDT 冻结提醒适用于已开启转账或资源监听的地址，不受金额和资源阈值限制。" if module_enabled("tron") else "",
+        "私聊提醒可任选一种方式开启，避免重复通知。" if module_enabled("accounts", "bark", "private_notices") else "",
+        "后台已登录的 Telegram 账号请用 /bark 开启私聊提醒。" if module_enabled("accounts", "bark") else "",
+        "使用秘书模式请用 /notify 授权并选择渠道。" if module_enabled("private_notices") else "",
     )))
     reply["reply_markup"] = {"inline_keyboard": rows}
     return reply

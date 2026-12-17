@@ -13,6 +13,7 @@ from botcore.bot.transport import is_valid_update_id
 from botcore.bot.wallet_menu import (
     LEGACY_RECHARGE_NOTICE,
     PAID_NOTICE,
+    RECHARGE_PAUSED,
     SOURCES,
     recharge_detail,
     recharge_guide,
@@ -22,6 +23,7 @@ from botcore.commerce.auto_recharge import create_recharge_order
 from botcore.commerce.models import ShopCurrency, ShopRechargeDraft
 from botcore.commerce.recharges import TX_ID_PATTERN, RechargeError, recharge_history
 from botcore.commerce.services import ShopError, ShopOwner
+from botcore.modules import module_enabled
 
 if TYPE_CHECKING:
     from botcore.bot.updates import MessageUpdate, Reply
@@ -82,6 +84,11 @@ def recharge_input_reply(message: MessageUpdate, bot_id: int, telegram_bot_id: i
     """仅选择币种后的下一次有效输入创建订单，与更新回执一起提交。"""
     owner = ShopOwner(bot_id, telegram_bot_id, message.private_user_id)
     draft = recharge_drafts(bot_id, telegram_bot_id, owner.telegram_user_id).first()
+    if not module_enabled("recharge"):
+        # 暂停期间不把旧草稿中的金额或交易哈希转发给客服。
+        if (draft and draft.expires_at > timezone.now()) or TX_ID_PATTERN.fullmatch(message.text):
+            return menu_reply(owner.telegram_user_id, RECHARGE_PAUSED)
+        return None
     if draft is not None:
         return _submit(message, owner, draft)
     if TX_ID_PATTERN.fullmatch(message.text) and not message.message.get("reply_to_message"):

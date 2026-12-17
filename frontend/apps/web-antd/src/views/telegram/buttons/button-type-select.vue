@@ -10,8 +10,13 @@ import { useMediaQuery } from '@vueuse/core';
 import { Button, FormItem, Select } from 'ant-design-vue';
 
 import { botApiErrorMessage } from '#/api/bot-api-error';
+import { useAuthStore } from '#/store';
 
-import { buttonModules, loadPresetPages } from './button-options';
+import {
+  buttonAvailable,
+  buttonModules,
+  loadPresetPages,
+} from './button-options';
 
 const { bot, created, module, preset } = defineProps<{
   bot: number;
@@ -29,9 +34,21 @@ const error = shallowRef('');
 const presets = shallowRef<ButtonPreset[]>([]);
 let active = true;
 
-const builtIns = (Object.keys(buttonModules) as TelegramBotButtonModule[])
-  .filter((value) => value !== 'preset')
-  .map((value) => ({ label: buttonModules[value].label, value }));
+const auth = useAuthStore();
+const builtIns = computed(() =>
+  (Object.keys(buttonModules) as TelegramBotButtonModule[])
+    .filter((value) => value !== 'preset')
+    .map((value) => {
+      const disabled = !buttonAvailable(value, auth.moduleEnabled);
+      const label = buttonModules[value].label;
+      return {
+        disabled,
+        label: disabled ? `${label}（模块停用）` : label,
+        value,
+      };
+    })
+    .filter((option) => !option.disabled || option.value === module),
+);
 const custom = computed(() => {
   // 新保存的预设立刻可选，刷新失败时也保留服务端已确认的结果。
   const choices = new Map<string, ButtonPreset>();
@@ -48,7 +65,7 @@ const options = computed(() => {
   if (preset && !custom.value.has(`preset:${preset}`)) {
     entries.push({ label: `预设 #${preset}`, value: `preset:${preset}` });
   }
-  return [...entries, ...builtIns];
+  return [...entries, ...builtIns.value];
 });
 const selection = computed({
   get() {
@@ -59,8 +76,8 @@ const selection = computed({
     const item = custom.value.get(value);
     if (item) emit('change', 'preset', item);
     else {
-      const builtIn = builtIns.find((option) => option.value === value);
-      if (builtIn) emit('change', builtIn.value);
+      const builtIn = builtIns.value.find((option) => option.value === value);
+      if (builtIn && !builtIn.disabled) emit('change', builtIn.value);
     }
   },
 });

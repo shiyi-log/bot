@@ -11,11 +11,13 @@ import OrderCenter from './order-center.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const permissions = shallowRef<string[]>([]);
+const disabledModules = shallowRef<string[]>([]);
 const local = shallowRef(true);
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
     can: (code: string) => permissions.value.includes(code),
+    moduleEnabled: (key: string) => !disabledModules.value.includes(key),
     session: { local_access: local.value, user: null },
   }),
 }));
@@ -126,6 +128,7 @@ const centerCalls = () =>
 
 beforeEach(() => {
   local.value = true;
+  disabledModules.value = [];
   permissions.value = ['commerce.orders.read', 'commerce.recharges'];
   request.mockImplementation(({ url }) => {
     if (url === centerUrl) return { data: mixedPage };
@@ -345,6 +348,40 @@ it('商城审核员只看充值，撤销读取权限后清空列表和已打开�
   expect(document.body.textContent).not.toContain(recharge.receiving_address);
   expect(document.body.textContent).not.toContain(recharge.order_number);
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('停用订单来源后关闭旧详情，保留其他订单与共享的机器人筛选', async () => {
+  mountPage();
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  rows()[0]!.click();
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain(recharge.receiving_address),
+  );
+  request.mockResolvedValueOnce({
+    data: {
+      ...mixedPage,
+      count: 1,
+      results: [shopRow],
+      summary: { ...summary, recharge: null },
+    },
+  });
+  disabledModules.value = ['recharge'];
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  expect(document.body.textContent).not.toContain(recharge.receiving_address);
+  expect(document.body.textContent).toContain('全部机器人');
+  expect(panel()?.textContent).toContain(shop.public_id);
+  expect(panel()?.textContent).not.toContain('充值入账');
+
+  request.mockResolvedValueOnce({ data: rechargePage });
+  disabledModules.value = ['orders'];
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  expect(panel()?.textContent).not.toContain('商城实付');
+  expect(panel()?.textContent).toContain('充值入账');
+
+  disabledModules.value = ['orders', 'recharge'];
+  await nextTick();
+  expect(panel()).toBeNull();
+  expect(centerCalls()).toHaveLength(3);
 });
 
 it('切换成仅看充值的角色后，包含商城汇总的旧权限响应不能显示', async () => {

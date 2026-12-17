@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from botcore.bot.transport import is_valid_update_id
+from botcore.modules import module_enabled
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,9 @@ def parse_notice_callback(update: dict) -> NoticeCallback | None:
 
 
 def notice_reply(callback: NoticeCallback, bot, telegram_bot_id: int):
+    module = "notifications" if callback.data.startswith("ns:") else "private_notices"
+    if not module_enabled(module):
+        return {"chat_id": callback.sender["id"], "text": "此功能已停用。", "reply_markup": None}
     if callback.data.startswith("ns:"):
         from botcore.private_notices.switches import switches_reply
 

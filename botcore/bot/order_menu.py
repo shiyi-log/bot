@@ -14,6 +14,7 @@ from botcore.bot.commerce_navigation import MAX_PAGE, menu_reply, order_subscrip
 from botcore.bot.transport import is_valid_update_id
 from botcore.commerce.services import ShopOwner, format_sun, get_order, list_orders
 from botcore.models import TelegramBotButton
+from botcore.modules import module_enabled
 
 if TYPE_CHECKING:
     from botcore.bot.updates import Reply
@@ -122,6 +123,8 @@ def order_menu_reply(
     page: int = 1, public_id: UUID | None = None,
 ) -> Reply:
     """已校验的私聊入口和旧版商城按钮共用订单快照，详情保留原列表页码。"""
+    if not module_enabled("orders"):
+        return menu_reply(owner.telegram_user_id, "商城订单已停用。")
     if callback is not None:
         page, public_id = callback.page, callback.public_id
     if public_id is not None:

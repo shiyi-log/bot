@@ -3,7 +3,7 @@ import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
 import type { TelegramBot } from '#/api/telegram-bots';
 
-import { onMounted, shallowRef, useTemplateRef } from 'vue';
+import { computed, onMounted, shallowRef, useTemplateRef } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { MessageSquareCode, Plus, RotateCw } from '@vben/icons';
@@ -40,6 +40,12 @@ import { useBotListAutoRefresh } from './use-bot-list-auto-refresh';
 
 const router = useRouter();
 const auth = useAuthStore();
+const canOpenButtons = computed(
+  () => auth.can('buttons.read') && auth.moduleEnabled('buttons'),
+);
+const canOpenSupport = computed(
+  () => auth.can('support.manage') && auth.moduleEnabled('support'),
+);
 const editorModal = useTemplateRef('editorModal');
 const privateSupportModal = useTemplateRef('privateSupportModal');
 const keyword = shallowRef('');
@@ -155,6 +161,7 @@ async function removeBot(id: number) {
 }
 
 async function cloneBot(id: number) {
+  if (!auth.moduleEnabled('clone')) return;
   try {
     await cloneTelegramBotApi(id, { billing_plan: 'standard' });
     message.success('机器人已克隆，默认停用且未复制令牌配置');
@@ -322,18 +329,26 @@ useBotListAutoRefresh(refresh, cancelRefresh);
             </span>
           </template>
           <template v-else-if="column.key === 'welcome_enabled'">
-            <Tag :color="record.welcome_enabled ? 'processing' : 'default'">
+            <Tag v-if="!auth.moduleEnabled('welcome')">模块停用</Tag>
+            <Tag
+              v-else
+              :color="record.welcome_enabled ? 'processing' : 'default'"
+            >
               {{ record.welcome_enabled ? '发送' : '关闭' }}
             </Tag>
           </template>
           <template v-else-if="column.key === 'clone_enabled'">
-            <Tag :color="record.clone_enabled ? 'processing' : 'default'">
+            <Tag v-if="!auth.moduleEnabled('clone')">模块停用</Tag>
+            <Tag
+              v-else
+              :color="record.clone_enabled ? 'processing' : 'default'"
+            >
               {{ record.clone_enabled ? '允许' : '禁止' }}
             </Tag>
           </template>
           <template v-else-if="column.key === 'button_count'">
             <Button
-              v-if="auth.can('buttons.read')"
+              v-if="canOpenButtons"
               size="small"
               type="link"
               @click="openButtons(record.id)"
@@ -368,14 +383,18 @@ useBotListAutoRefresh(refresh, cancelRefresh);
                 编辑
               </Button>
               <Popconfirm
-                v-if="auth.can('bots.manage') && record.clone_enabled"
+                v-if="
+                  auth.can('bots.manage') &&
+                  auth.moduleEnabled('clone') &&
+                  record.clone_enabled
+                "
                 title="复制欢迎配置和按钮并创建一个停用机器人？"
                 @confirm="cloneBot(record.id)"
               >
                 <Button size="small" type="link">克隆</Button>
               </Popconfirm>
               <Button
-                v-if="auth.can('buttons.read')"
+                v-if="canOpenButtons"
                 size="small"
                 type="link"
                 @click="openButtons(record.id)"
@@ -383,7 +402,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
                 按钮
               </Button>
               <Button
-                v-if="auth.can('support.manage')"
+                v-if="canOpenSupport"
                 size="small"
                 type="link"
                 @click="privateSupportModal?.open(asTelegramBot(record))"
@@ -417,10 +436,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
       :can-manage="auth.can('bots.manage')"
       :on-saved="loadData"
     />
-    <PrivateSupportModal
-      v-if="auth.can('support.manage')"
-      ref="privateSupportModal"
-    />
+    <PrivateSupportModal v-if="canOpenSupport" ref="privateSupportModal" />
   </ManagementPage>
 </template>
 

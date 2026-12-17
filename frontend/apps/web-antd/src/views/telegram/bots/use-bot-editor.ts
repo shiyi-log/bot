@@ -14,7 +14,15 @@ import {
 } from '../../../api/telegram-bots';
 import { changedFields } from '../changed-fields';
 
-type BotDraft = Omit<TelegramBotPayload, 'token' | 'token_env_var'>;
+type BotDraft = Required<
+  Omit<
+    TelegramBotPayload,
+    | 'inline_buttons_visible'
+    | 'reply_keyboard_visible'
+    | 'token'
+    | 'token_env_var'
+  >
+>;
 
 const newBot: BotDraft = {
   clone_enabled: true,
@@ -46,6 +54,7 @@ function managementFields(draft: BotDraft) {
 export function useBotEditor(
   onSaved: () => Promise<void>,
   canManage: () => boolean = () => true,
+  moduleEnabled: (key: string) => boolean = () => true,
 ) {
   const editingBot = shallowRef<TelegramBot>();
   const form = reactive<BotDraft>({ ...newBot });
@@ -54,6 +63,15 @@ export function useBotEditor(
   const modalOpen = shallowRef(false);
   const saveError = shallowRef('');
   const saving = shallowRef(false);
+
+  // 模块可能在弹窗打开后关闭，保存时再次过滤，保留服务端原配置。
+  function omitDisabledFields(payload: Partial<TelegramBotPayload>) {
+    if (!moduleEnabled('clone')) delete payload.clone_enabled;
+    if (!moduleEnabled('welcome')) {
+      delete payload.welcome_enabled;
+      delete payload.welcome_message;
+    }
+  }
 
   function resetTokenForm() {
     tokenInput.value = '';
@@ -121,16 +139,19 @@ export function useBotEditor(
             ...credential,
           }),
         };
+        omitDisabledFields(changes);
         if (Object.keys(changes).length) {
           await updateTelegramBotApi(target.id, changes);
           message.success('机器人已更新');
         }
       } else if (manage) {
-        await createTelegramBotApi({
+        const payload: TelegramBotPayload = {
           ...operationFields(form),
           ...managementFields(form),
           ...credential,
-        });
+        };
+        omitDisabledFields(payload);
+        await createTelegramBotApi(payload);
         message.success('机器人已创建');
       } else {
         return;

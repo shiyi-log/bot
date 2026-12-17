@@ -9,6 +9,7 @@ from unicodedata import category
 from django.core.exceptions import ValidationError
 
 from botcore.models import TelegramBotButton
+from botcore.modules import module_enabled
 
 
 class SubmenuItem(TypedDict):
@@ -41,6 +42,28 @@ PRICE_888_SHORTCUTS = {
     TelegramBotButton.Module.PRICE_888_MINE: "mine",
 }
 PRICE_888_PRESETS = _preset(("floor", "📊 地板价"), ("rate", "💱 汇率"), ("mine", "📋 我的监控"))
+
+# 直达按钮按实际功能归属。独立行情和 Bark 入口不依赖地址监控。
+_BUTTON_MODULES = {
+    **{module: ("tron",) for module in MONITOR_SHORTCUTS},
+    **{module: ("price_888",) for module in PRICE_888_SHORTCUTS},
+    "tron_monitor": ("tron",), "tron_price_888": ("price_888",), "tron_bark": ("bark",),
+    "user_id": ("id_query",), "group_id": ("id_query",), "channel_id": ("id_query",),
+    "balance": ("profile", "commerce"), "shop": ("commerce",),
+    "menu": (), "preset": (), "": (),
+}
+_SUBMENU_MODULES = {
+    "home": ("commerce", "profile"), "ledger": ("commerce", "profile"),
+    "deposit": ("recharge",), "recharges": ("recharge",),
+    "products": ("products",), "orders": ("orders",),
+    "bark": ("bark",), "price_888": ("price_888",),
+}
+
+
+def button_enabled(module: str) -> bool:
+    """菜单展示、用户输入与旧回调统一核对后台开关。"""
+    return module_enabled("buttons", *_BUTTON_MODULES.get(module, (module,)))
+
 
 SUBMENU_PRESETS = {
     "tron_monitor": {
@@ -115,6 +138,9 @@ def clean_submenu(module: str, data: object) -> dict[str, SubmenuItem]:
 
 
 def _submenu_item(button: TelegramBotButton, action: str) -> SubmenuItem | None:
+    modules = _SUBMENU_MODULES.get(action.partition(".")[0])
+    if modules and not module_enabled(*modules):
+        return None
     presets = submenu_presets(button.module, button.submenu)
     if action not in presets:
         return None

@@ -16,6 +16,8 @@ import {
   Tag,
 } from 'ant-design-vue';
 
+import { useAuthStore } from '#/store';
+
 import { tokenStatus } from './credential-status';
 import { useBotEditor } from './use-bot-editor';
 
@@ -50,6 +52,7 @@ const { canManage, onSaved } = defineProps<{
   canManage: boolean;
   onSaved: () => Promise<void>;
 }>();
+const auth = useAuthStore();
 const {
   clearStoredToken,
   closeEditor,
@@ -61,7 +64,7 @@ const {
   saveError,
   saving,
   tokenInput,
-} = useBotEditor(onSaved, () => canManage);
+} = useBotEditor(onSaved, () => canManage, auth.moduleEnabled);
 const formRef = useTemplateRef<FormInstance>('formRef');
 const fieldId = useId();
 const modalTitle = computed(() =>
@@ -186,7 +189,7 @@ defineExpose({ open });
             <Switch v-model:checked="form.enabled" aria-label="启用机器人" />
           </FormItem>
           <FormItem
-            v-if="canManage"
+            v-if="canManage && auth.moduleEnabled('clone')"
             class="editor-toggle"
             label="允许克隆"
             name="clone_enabled"
@@ -199,7 +202,7 @@ defineExpose({ open });
         </div>
       </fieldset>
 
-      <fieldset class="editor-section">
+      <fieldset v-if="auth.moduleEnabled('welcome')" class="editor-section">
         <legend class="editor-section-title">欢迎消息</legend>
         <FormItem
           class="editor-toggle"

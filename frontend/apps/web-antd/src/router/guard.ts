@@ -12,7 +12,7 @@ import { useAuthStore } from '#/store';
 
 import {
   createAccessMenus,
-  hasRouteAuthority,
+  hasRouteAccess,
   isEmbeddedReleaseConsole,
   loginDestination,
 } from './access';
@@ -35,19 +35,24 @@ function loginRoute(to: RouteLocationNormalized) {
 
 function canVisit(
   route: RouteLocationNormalized,
-  capabilities: readonly string[],
+  auth: ReturnType<typeof useAuthStore>,
 ) {
   return route.matched.every((record) =>
-    hasRouteAuthority(record.meta.authority, capabilities),
+    hasRouteAccess(record.meta, auth.capabilities, auth.disabledModules),
   );
 }
 
-function updateMenus(router: Router) {
+export function updateMenus(router: Router) {
   const auth = useAuthStore();
   const access = useAccessStore();
   access.setAccessMenus(
     auth.canEnter
-      ? createAccessMenus(accessRoutes, router, auth.capabilities)
+      ? createAccessMenus(
+          accessRoutes,
+          router,
+          auth.capabilities,
+          auth.disabledModules,
+        )
       : [],
   );
 }
@@ -69,11 +74,21 @@ function setupAccessGuard(router: Router) {
     updateMenus(router);
 
     if (to.path === LOGIN_PATH) {
-      if (auth.canEnter) return loginDestination(to.query.redirect);
+      // 本机免登录身份仍可通过登录页切换为具名管理员。
+      if (auth.session?.authenticated)
+        return loginDestination(to.query.redirect);
       return;
     }
     if (!auth.canEnter) return loginRoute(to);
-    if (!canVisit(to, auth.capabilities)) {
+    if (!canVisit(to, auth)) {
+      if (to.name === 'BotOverview' && !auth.moduleEnabled('dashboard')) {
+        const [first] = useAccessStore().accessMenus;
+        if (first)
+          return {
+            path: first.children?.[0]?.path ?? first.path,
+            replace: true,
+          };
+      }
       return { name: 'BackofficeForbidden', replace: true };
     }
   });
@@ -90,7 +105,7 @@ function setupAccessGuard(router: Router) {
       if (current.path === LOGIN_PATH) return;
       if (!session || !auth.canEnter) {
         await router.replace(loginRoute(current));
-      } else if (!canVisit(current, auth.capabilities)) {
+      } else if (!canVisit(current, auth)) {
         await router.replace({ name: 'BackofficeForbidden' });
       }
     } finally {

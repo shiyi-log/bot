@@ -427,6 +427,9 @@ class OperationLog(models.Model):
         TRON_ADDRESSES = "tron-addresses", "TRON 地址"
         SHOP_PRODUCTS = "shop-products", "商城商品"
         SETTINGS = "settings", "运行设置"
+        MODULES = "modules", "模块管理"
+        AWS_ACCOUNTS = "aws-accounts", "AWS 账号"
+        LIGHTSAIL = "lightsail", "AWS 光帆"
 
     class Action(models.TextChoices):
         CREATE = "create", "创建"
@@ -437,6 +440,7 @@ class OperationLog(models.Model):
         LOGIN_CODE = "login_code", "提交验证码"
         LOGIN_PASSWORD = "login_password", "提交二级密码"
         CHECK = "check", "检查"
+        INSTANCE_ACTION = "instance_action", "实例操作"
         UPDATE_SETTINGS = "update_settings", "更新设置"
 
     resource = models.CharField(max_length=20, choices=Resource.choices)
@@ -878,3 +882,33 @@ class TronAlert(models.Model):
 
     def __str__(self) -> str:
         return f"{self.get_alert_type_display()}: {self.address}"
+
+
+class ModuleSwitch(models.Model):
+    """未设置的模块使用注册表默认值，首次编辑从版本 0 开始。"""
+
+    key = models.CharField(max_length=40, primary_key=True)
+    enabled = models.BooleanField()
+    version = models.PositiveBigIntegerField(default=1)
+
+
+class LightsailAccount(models.Model):
+    name = models.CharField(max_length=80, unique=True)
+    region = models.CharField(max_length=40)
+    enabled = models.BooleanField(default=True)
+    access_key_ciphertext = models.TextField(editable=False)
+    secret_key_ciphertext = models.TextField(editable=False)
+    access_key_hint = models.CharField(max_length=8, editable=False)
+    version = models.PositiveBigIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class LightsailOperation(models.Model):
+    """仅保存请求摘要和回执，删除凭据后仍能拒绝过期重放。"""
+
+    request_id = models.UUIDField(primary_key=True)
+    fingerprint = models.CharField(max_length=64)
+    active_target = models.CharField(max_length=64, unique=True, null=True)
+    reserved_until = models.DateTimeField()
+    operation_id = models.CharField(max_length=128, blank=True)
+    status = models.CharField(max_length=32, blank=True)

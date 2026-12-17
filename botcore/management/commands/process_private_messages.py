@@ -19,6 +19,7 @@ from botcore.bot.private_support_delivery import (
     cleanup_expired_support_tasks,
 )
 from botcore.bot.recharge_delivery import deliver_recharge_batch
+from botcore.modules import module_enabled
 from botcore.runtime_logging import (
     RuntimeLogValue,
     RuntimeWarningLimiter,
@@ -30,7 +31,7 @@ from botcore.runtime_logging import (
 LOG_COMPONENT = "botcore.telegram"
 POLL_INTERVAL = 2
 CLEANUP_INTERVAL = 60
-LANES = ("relay", "lookup", "recharge", "price_888")
+LANES = {"relay": "support", "lookup": "tron", "recharge": "recharge", "price_888": "price_888"}
 
 
 def _delivery(lane: str) -> Callable[..., dict[str, int]]:
@@ -162,10 +163,17 @@ class Command(BaseCommand):
         # 单次命令可能由已有事务的调用方执行，不能关闭正在使用的 MySQL 连接。
         if not connection.in_atomic_block:
             close_old_connections()
-        counts = delivery(stopping=stop.is_set)
+
+        def stopping() -> bool:
+            return stop.is_set() or not module_enabled("telegram", LANES[lane])
+
+        counts = {} if stopping() else delivery(stopping=stopping)
+        # 关闭客服或机器人只暂停投递，回复映射及终态任务仍沿用原保留期限。
         if cleanup and not stop.is_set():
             counts["expired_links"] = cleanup_expired_reply_links()
             counts["expired_tasks"] = cleanup_expired_support_tasks()
+        if not counts:
+            return
         has_results = any(counts.values())
         if show_empty or has_results:
             self._event(

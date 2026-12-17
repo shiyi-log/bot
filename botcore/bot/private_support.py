@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from botcore.bot.bark_menu import BARK_HELP, contains_bark_input
 from botcore.bot.button_layout import keyboard_parent
-from botcore.bot.button_presets import MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS
+from botcore.bot.button_presets import MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS, button_enabled
 from botcore.bot.id_query import SELECTION_FIELDS, is_id_share, shared_id_reply
 from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.recharge_input import recharge_input_reply
@@ -29,6 +29,7 @@ from botcore.models import (
     TelegramUser,
     TronSubscriptionDraft,
 )
+from botcore.modules import module_enabled
 from botcore.tron.addresses import is_valid_tron_address
 
 if TYPE_CHECKING:
@@ -111,6 +112,8 @@ def support_callback_replies(
     callback: SupportCallback, bot: TelegramBot, telegram_bot_id: int,
 ) -> list[Reply]:
     admin_chat_id = callback.admin_chat_id
+    if not module_enabled("support"):
+        return _reply(admin_chat_id, "私聊客服已停用。")
     if admin_chat_id not in support_admin_ids(bot.pk, telegram_bot_id):
         return []
 
@@ -192,7 +195,7 @@ class PrivateSupportMessage:
 
 
 def _admin_reply(
-    message: MessageUpdate, support: PrivateSupportMessage, allowed: bool,
+    message: MessageUpdate, support: PrivateSupportMessage, allowed: bool, *, enabled: bool,
 ) -> list[Reply] | None:
     quote = message.message.get("reply_to_message")
     quoted_id = quote.get("message_id") if isinstance(quote, dict) else None
@@ -202,6 +205,11 @@ def _admin_reply(
             bot_id=support.bot_id, telegram_bot_id=support.telegram_bot_id, admin_chat_id=support.chat_id,
             admin_message_id=quoted_id,
         ).exists()
+        if not enabled:
+            # 普通引用仍可继续输入充值金额或查询地址。保留客服草稿，避免回复被其他功能消费。
+            if was_support_quote or drafts.filter(expires_at__gt=timezone.now()).exists():
+                return _reply(support.chat_id, "私聊客服已停用，发送 /cancel 可取消回复。")
+            return None
         deleted, _ = drafts.delete()
         if was_support_quote or deleted:
             return _reply(support.chat_id, REPLY_LINK_UNAVAILABLE)
@@ -233,12 +241,14 @@ def _fallback_reply(
     if support.content_type is None or support.source_message_id is None:
         return None
     if support.content_type == "text" and ADDRESS_SHAPE.fullmatch(text):
+        if not module_enabled("tron"):
+            return _reply(support.chat_id, "地址查询已停用。")
         if not is_valid_tron_address(text):
             return _reply(support.chat_id, "请输入有效的 TRON 地址。")
         support.enqueue(PrivateSupportTask.Kind.LOOKUP, support.chat_id, {"address": text})
         return []
 
-    if support.chat_id in admins:
+    if not module_enabled("support") or support.chat_id in admins:
         return None
     if not admins:
         return _reply(support.chat_id, "当前机器人暂未配置客服，请使用 /start 查看可用功能。")
@@ -275,8 +285,13 @@ def private_message_replies(
     if message.command == "/bark":
         return None
     if contains_bark_input(message.message):
-        return _reply(chat_id, BARK_HELP)
+        return _reply(chat_id, BARK_HELP if module_enabled("bark") else "Bark 通知已停用。")
     shared = is_id_share(message.message)
+    if shared and (not module_enabled("id_query") or (
+        any(field in message.message for field in SELECTION_FIELDS) and not module_enabled("buttons")
+    )):
+        # 转发来源和原生选择结果不能在关闭 ID 查询后落入客服或其他草稿。
+        return _reply(chat_id, "此功能已停用。")
     if receipt_id is None or user is None or not is_valid_update_id(telegram_bot_id):
         if shared:
             return [shared_id_reply(bot, chat_id, message.message)] if bot.enabled else None
@@ -313,8 +328,9 @@ def private_message_replies(
         source_message_id if is_valid_update_id(source_message_id) else None,
         _content_type(message.message, text),
     )
-    admins = support_admin_ids(bot.pk, telegram_bot_id)
-    replies = _admin_reply(message, support, chat_id in admins)
+    support_enabled = module_enabled("support")
+    admins = support_admin_ids(bot.pk, telegram_bot_id) if support_enabled else ()
+    replies = _admin_reply(message, support, chat_id in admins, enabled=support_enabled)
     if replies is not None:
         return replies
     if shared:
@@ -323,6 +339,8 @@ def private_message_replies(
             return _reply(chat_id, "请直接输入充值金额，或发送 /cancel 取消输入。")
         return [shared_id_reply(bot, chat_id, message.message)]
     button = match_keyboard_button(message, bot) if support.content_type == "text" else None
+    if button and not button_enabled(button.module):
+        return _reply(chat_id, "此功能已停用。")
     if raw_text == TelegramBotButton.BACK_TEXT and keyboard_parent(bot, chat_id):
         return keyboard_button_replies(message, bot, telegram_bot_id, button)
     # 当前键盘上的直达键允许切换监听操作，避免将按键文字保存为地址备注。

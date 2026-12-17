@@ -45,21 +45,21 @@ const snapshotTime = computed(() => {
 
 const telegramMetrics = computed(() => [
   {
-    authority: 'directory.read',
+    canOpen: auth.can('directory.read') && auth.moduleEnabled('directory'),
     count: summary.value?.telegram_users,
     icon: Users,
     label: '已记录用户',
     route: 'TelegramUsers',
   },
   {
-    authority: 'directory.read',
+    canOpen: auth.can('directory.read') && auth.moduleEnabled('directory'),
     count: summary.value?.telegram_groups,
     icon: MessageCircle,
     label: '已记录群组',
     route: 'TelegramGroups',
   },
   {
-    authority: 'bots.read',
+    canOpen: auth.can('bots.read') && auth.moduleEnabled('telegram'),
     count: summary.value?.telegram_bots,
     icon: MessageSquareCode,
     label: '机器人',
@@ -69,15 +69,17 @@ const telegramMetrics = computed(() => [
 
 const runSettings = computed(() => [
   {
-    authority: 'bots.read',
+    canOpen: auth.can('bots.read') && auth.moduleEnabled('telegram'),
     enabled: summary.value?.bot_enabled,
+    available: auth.moduleEnabled('telegram'),
     icon: MessageSquareCode,
     label: 'Telegram 机器人',
     route: 'TelegramBots',
   },
   {
-    authority: 'settings.manage',
+    canOpen: auth.can('settings.manage') && auth.moduleEnabled('settings'),
     enabled: summary.value?.tron_monitor_enabled,
+    available: auth.moduleEnabled('tron'),
     icon: Settings2,
     label: 'TRON 定时监控',
     route: 'TelegramBotSettings',
@@ -171,10 +173,8 @@ onMounted(loadSummary);
             <component
               v-for="metric in telegramMetrics"
               :key="metric.route"
-              :is="auth.can(metric.authority) ? RouterLink : 'div'"
-              :to="
-                auth.can(metric.authority) ? { name: metric.route } : undefined
-              "
+              :is="metric.canOpen ? RouterLink : 'div'"
+              :to="metric.canOpen ? { name: metric.route } : undefined"
               class="telegram-metric"
             >
               <span class="metric-label">
@@ -185,15 +185,12 @@ onMounted(loadSummary);
                 <strong class="metric-number">{{
                   formatCount(metric.count)
                 }}</strong>
-                <ChevronRight
-                  v-if="auth.can(metric.authority)"
-                  aria-hidden="true"
-                />
+                <ChevronRight v-if="metric.canOpen" aria-hidden="true" />
               </span>
             </component>
           </div>
           <RouterLink
-            v-if="auth.can('accounts.manage')"
+            v-if="auth.can('accounts.manage') && auth.moduleEnabled('accounts')"
             :to="{ name: 'TelegramAccounts' }"
             class="panel-link"
           >
@@ -243,7 +240,7 @@ onMounted(loadSummary);
             class="tron-meter"
           ></div>
           <RouterLink
-            v-if="auth.can('tron.read')"
+            v-if="auth.can('tron.read') && auth.moduleEnabled('tron')"
             :to="{ name: 'TronAddresses', query: { tab: 'alerts' } }"
             class="panel-link"
           >
@@ -262,7 +259,7 @@ onMounted(loadSummary);
           <p class="settings-description">
             <CircleAlert aria-hidden="true" />
             {{
-              auth.can('logs.read')
+              auth.can('logs.read') && auth.moduleEnabled('logs')
                 ? '此处显示配置开关。进程状态请查看运行日志。'
                 : '此处显示配置开关。'
             }}
@@ -271,12 +268,8 @@ onMounted(loadSummary);
         <ul class="settings-list">
           <li v-for="setting in runSettings" :key="setting.route">
             <component
-              :is="auth.can(setting.authority) ? RouterLink : 'div'"
-              :to="
-                auth.can(setting.authority)
-                  ? { name: setting.route }
-                  : undefined
-              "
+              :is="setting.canOpen ? RouterLink : 'div'"
+              :to="setting.canOpen ? { name: setting.route } : undefined"
               class="settings-link"
             >
               <span class="setting-name">
@@ -285,15 +278,18 @@ onMounted(loadSummary);
               </span>
               <span class="setting-meta">
                 <span
-                  :class="{ 'setting-enabled': setting.enabled }"
+                  :class="{
+                    'setting-enabled': setting.enabled && setting.available,
+                  }"
                   class="setting-status"
                 >
-                  {{ formatSetting(setting.enabled) }}
+                  {{
+                    setting.available
+                      ? formatSetting(setting.enabled)
+                      : '模块已关闭'
+                  }}
                 </span>
-                <ChevronRight
-                  v-if="auth.can(setting.authority)"
-                  aria-hidden="true"
-                />
+                <ChevronRight v-if="setting.canOpen" aria-hidden="true" />
               </span>
             </component>
           </li>

@@ -27,8 +27,9 @@ const api = vi.hoisted(() => ({
   updateTelegramBotButtonApi: vi.fn(),
 }));
 const can = vi.hoisted(() => vi.fn((_permission: string) => true));
+const moduleEnabled = vi.hoisted(() => vi.fn((_key: string) => true));
 vi.mock('#/api/telegram-bots', () => api);
-vi.mock('#/store', () => ({ useAuthStore: () => ({ can }) }));
+vi.mock('#/store', () => ({ useAuthStore: () => ({ can, moduleEnabled }) }));
 
 let unmount: (() => void) | undefined;
 
@@ -172,6 +173,43 @@ async function enterText(labelText: string, value: string) {
 }
 
 describe('Telegram 按钮显示位置', () => {
+  it('停用克隆和地址监控会隐藏新增入口，已存配置仍可识别', async () => {
+    moduleEnabled.mockImplementation((key) => !['clone', 'tron'].includes(key));
+    api.getTelegramBotApi.mockResolvedValue({
+      ...visibilityBot,
+      clone_enabled: true,
+    });
+    api.getTelegramBotButtonsApi.mockResolvedValue(
+      page([
+        {
+          ...keyboardButton,
+          module: 'clone',
+          text: '原克隆按钮',
+          url: '',
+        },
+      ]),
+    );
+    await mountSettings(visibilityBot.id);
+    await vi.waitFor(() => {
+      const list = document.querySelector('tbody')?.textContent;
+      expect(list).toContain('原克隆按钮');
+      expect(list).toContain('模块停用');
+      expect(document.body.textContent).not.toContain('添加克隆键盘');
+    });
+    button('新增按钮').click();
+    await vi.waitFor(() => expect(field('按钮类型')).toBeTruthy());
+    openSelect('按钮类型');
+    await vi.waitFor(() => {
+      const options = [
+        ...document.querySelectorAll('.ant-select-item-option'),
+      ].map((option) => option.textContent?.trim());
+      expect(options).toContain('Bark 通知');
+      expect(options).toContain('888价格监听');
+      expect(options).not.toContain('地址监控');
+      expect(options).not.toContain('机器人克隆');
+    });
+  });
+
   it(
     '新增底部键盘项并显示保存错误，重新编辑时读取已存位置',
     { timeout: 45_000 },

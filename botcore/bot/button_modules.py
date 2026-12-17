@@ -17,7 +17,9 @@ from botcore.bot.bark_menu import BarkCallback, bark_reply, parse_bark_callback
 from botcore.bot.button_copy import with_callback_text
 from botcore.bot.button_layout import keyboard_parent, menu_path, private_module_entries
 from botcore.bot.button_navigation import attach_children, go_back
-from botcore.bot.button_presets import MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS, render_submenu, submenu_action_enabled
+from botcore.bot.button_presets import (
+    MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS, button_enabled, render_submenu, submenu_action_enabled,
+)
 from botcore.bot.commerce_menu import ShopCallback, parse_shop_callback, shop_menu_reply
 from botcore.bot.commerce_navigation import MISSING_IDENTITY
 from botcore.bot.id_query import ID_MODULES, id_button_reply
@@ -44,6 +46,7 @@ from botcore.bot.wallet_menu import WalletCallback, parse_wallet_callback, walle
 from botcore.commerce.services import ShopOwner
 from botcore.middleware.welcome import build_welcome_markup, render_welcome
 from botcore.models import TelegramBot, TelegramBotButton, TelegramModuleClone, TelegramUser, TronAddress, TronSubscription
+from botcore.modules import module_enabled
 from botcore.tron.addresses import is_valid_tron_address
 
 if TYPE_CHECKING:
@@ -56,6 +59,7 @@ MODULE_CALLBACK_PATTERN = re.compile(
     rf"(?::(?:confirm:([0-9a-f]{{{CLONE_SIGNATURE_LENGTH}}})|([a-z][a-z0-9_]{{0,15}})))?",
 )
 MONITOR_PROMPT = "发送 /monitor TRON地址，查询这个地址已保存的监控快照。"
+DISABLED_PROMPT = "此功能已停用。"
 TRON_ADDRESS_PROMPT = "请输入要监听的 TRON 地址。"
 MONITOR_MENU_ACTIONS = {
     "transfer": ("转账监听", TRON_ADDRESS_PROMPT),
@@ -239,9 +243,9 @@ def _monitor_menu_replies(
 def _monitor_home(button: TelegramBotButton, user_id: int) -> list[Reply]:
     prefix = f"module:{button.pk}:{button.module}"
     actions = {action: f"{prefix}:{action}" for action in MONITOR_MENU_ACTIONS}
-    return _reply(user_id, f"地址监听\n请选择功能。\n\n{MONITOR_PROMPT}", {
-        "inline_keyboard": render_submenu(button, actions),
-    }, entry=button)
+    rows = render_submenu(button, actions)
+    return _reply(user_id, f"地址监听\n请选择功能。\n\n{MONITOR_PROMPT}" if rows else MONITOR_PROMPT,
+                  {"inline_keyboard": rows} if rows else None, entry=button)
 
 
 def _submenu_action(callback: ButtonCallback) -> str | None:
@@ -270,6 +274,13 @@ def _submenu_action(callback: ButtonCallback) -> str | None:
 def module_replies(callback: ButtonCallback, bot: TelegramBot, telegram_bot_id: int = 0) -> list[Reply]:
     """按机器人的当前配置验证按钮并生成模块回复。"""
     private = callback.chat["type"] == "private" and callback.chat_id == callback.sender["id"]
+    if (
+        (callback.button_id and not button_enabled(callback.module))
+        or (callback.bark_action and not module_enabled("bark"))
+        or (callback.price_888_action and not module_enabled("price_888"))
+        or (callback.price_action and not module_enabled("usdt_price"))
+    ):
+        return _reply(callback.chat_id, DISABLED_PROMPT)
     if callback.bark_action and private:
         return [bark_reply(bot, telegram_bot_id, callback.chat_id, callback=callback.bark_action)]
     if callback.back:
@@ -360,6 +371,8 @@ def keyboard_button_replies(
     if user_id is None or text is None:
         return None
     if text == TelegramBotButton.BACK_TEXT:
+        if not module_enabled("buttons"):
+            return _reply(user_id, DISABLED_PROMPT)
         current = keyboard_parent(bot, user_id)
         if current:
             source = TelegramBot.objects.filter(pk=bot.pk, enabled=True).first()
@@ -368,11 +381,15 @@ def keyboard_button_replies(
             return go_back(source, current, message.sender, message.chat, telegram_bot_id, _private_menu)
     if button is None:
         if bot.enabled and (action := PRICE_888_KEYWORDS.get(message.text)):
+            if not module_enabled("price_888"):
+                return _reply(user_id, DISABLED_PROMPT)
             return [price_888_reply(bot, telegram_bot_id, user_id, action)]
         keyword = price_keyword(user_id, message.text) if bot.enabled else None
         if keyword:
-            return [keyword]
+            return [keyword] if module_enabled("usdt_price") else _reply(user_id, DISABLED_PROMPT)
         return None
+    if not button_enabled(button.module):
+        return _reply(user_id, DISABLED_PROMPT)
     if button.parent_id and (
         keyboard_parent(button.bot, user_id) != button.parent_id
         or menu_path(button.bot, button.parent_id, private_chat=True) is None
@@ -465,13 +482,14 @@ def _private_menu(
     if button.module == TelegramBotButton.Module.TRON_PRICE_888:
         return [with_callback_text(button, price_888_home(chat_id, button))]
     if button.module == TelegramBotButton.Module.PROFILE:
-        markup = {"inline_keyboard": render_submenu(button, {
+        rows = render_submenu(button, {
             "home": wallet_key(button, "我的钱包", "home")["callback_data"],
             "deposit": wallet_key(button, "充值", "deposit")["callback_data"],
             "ledger": wallet_key(button, "余额明细", "ledger", 1)["callback_data"],
             "orders": order_key(button)["callback_data"],
-        })} if is_valid_update_id(telegram_bot_id) else None
-        return _reply(chat_id, profile_text(source, telegram_bot_id, sender), markup, entry=button)
+        }) if is_valid_update_id(telegram_bot_id) else []
+        return _reply(chat_id, profile_text(source, telegram_bot_id, sender),
+                      {"inline_keyboard": rows} if rows else None, entry=button)
     if button.module == TelegramBotButton.Module.SHOP:
         return [shop_menu_reply(button, telegram_bot_id, chat_id, None)]
     if button.module == TelegramBotButton.Module.CLONE:

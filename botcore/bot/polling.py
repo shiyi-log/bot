@@ -16,6 +16,7 @@ from botcore.bot.transport import (
 from botcore.bot.updates import handle_update
 from botcore.middleware.update import build_update_pipeline
 from botcore.models import TelegramBot
+from botcore.modules import module_enabled, module_snapshot
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, elapsed_ms, runtime_error_fields
 
 BOT_REFRESH_INTERVAL = 2
@@ -44,7 +45,9 @@ class BotPoller:
 
 
 def enabled_bots(bot_ids: list[int] | None) -> list[TelegramBot]:
-    """Load enabled bots in ID order, filtered to the supplied IDs."""
+    """关闭轮询时保留每台机器人的启用配置，由监督循环等待恢复。"""
+    if not module_enabled("telegram"):
+        return []
     queryset = TelegramBot.objects.filter(enabled=True)
     if bot_ids:
         queryset = queryset.filter(id__in=bot_ids)
@@ -62,17 +65,26 @@ class BotPolling:
 
     def poll_once(self, bot: TelegramBot, token: str, timeout: int) -> None:
         """Fetch and process one batch for a configured bot."""
+        if not module_enabled("telegram"):
+            return
         transport = TelegramBotAPITransport(token)
         updates = self._get_updates(transport, bot.id, offset=None, timeout=timeout)
         started = time.monotonic()
         replies = 0
         for update in updates:
-            replies += self._process_update(update, transport, bot)
+            sent = self._process_update(update, transport, bot)
+            if sent is None:
+                return
+            replies += sent
         self._log_batch_result(bot.id, len(updates), replies, started)
 
+    @module_snapshot()
     def _process_update(
         self, update: dict[str, Any], transport: TelegramTransport, bot: TelegramBot,
-    ) -> int:
+    ) -> int | None:
+        # 长轮询在暂停后才返回时，未处理的更新不能计作零回复并推进 offset。
+        if not module_enabled("telegram"):
+            return None
         return self._handle_update(update, transport, bot=bot).replies_sent
 
     def _get_updates(
@@ -137,6 +149,9 @@ class BotPolling:
                 phase = "identity" if identity is None else "poll"
                 started = time.monotonic()
                 try:
+                    close_old_connections()
+                    if not module_enabled("telegram"):
+                        return
                     if identity is None:
                         bot = poller.bot
                         identity = transport.get_me()
@@ -171,7 +186,10 @@ class BotPolling:
                     for update in updates:
                         if stop_event.is_set():
                             return
-                        replies += self._process_update(update, transport, poller.bot_for_update())
+                        sent = self._process_update(update, transport, poller.bot_for_update())
+                        if sent is None:
+                            return
+                        replies += sent
                         offset = int(update["update_id"]) + 1
                     self._log_batch_result(poller.bot.id, len(updates), replies, started)
                 except Exception as exc:
@@ -212,6 +230,9 @@ class BotPolling:
                     claimed_ids.add(telegram_id)
                 desired[bot.id] = (bot, token, telegram_id)
         except DatabaseError as exc:
+            # 无法确认模块和机器人配置时，撤下旧线程，恢复后按最新配置重建。
+            for poller in pollers.values():
+                poller.stop_event.set()
             if self.warnings.permits("refresh", type(exc).__name__):
                 self._event(
                     "WARNING", "bot.config_refresh_failed", "刷新 Telegram 机器人配置失败，将重试。",

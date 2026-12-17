@@ -123,6 +123,36 @@ export const buttonPlacements: Record<TelegramBotButtonPlacement, string> = {
   keyboard: '底部键盘',
 };
 
+// 独立入口和菜单中的同一动作共享开关。+888 与 Bark 不依赖 TRON 监控。
+export function buttonAvailable(
+  module: TelegramBotButtonModule,
+  enabled: (key: string) => boolean,
+) {
+  switch (module) {
+    case '':
+    case 'menu':
+    case 'preset':
+      return enabled('buttons');
+    case 'balance':
+      return enabled('profile') && enabled('commerce');
+    case 'channel_id':
+    case 'group_id':
+    case 'user_id':
+      return enabled('id_query');
+    case 'price_888_floor':
+    case 'price_888_mine':
+    case 'price_888_rate':
+    case 'tron_price_888':
+      return enabled('price_888');
+    case 'shop':
+      return enabled('commerce');
+    case 'tron_bark':
+      return enabled('bark');
+    default:
+      return enabled(module.startsWith('tron_') ? 'tron' : module);
+  }
+}
+
 // 只提供有独立模块的动作。克隆确认等依赖原流程的回调不能单独创建。
 export const entryModules: Partial<
   Record<

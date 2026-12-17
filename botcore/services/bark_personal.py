@@ -9,6 +9,7 @@ from django.db.models import Exists, F, OuterRef
 from django.utils import timezone
 
 from botcore.models import BarkPersonalNotice, TelegramLoginAccount
+from botcore.modules import disabled_modules, module_enabled
 from botcore.private_notices.models import NoticePreference
 from botcore.private_notices.switches import is_allowed
 from botcore.services.bark import send_bark
@@ -36,6 +37,7 @@ def queue_private_notice(*, account_id: int, telegram_user_id: int, message_id: 
         os.getenv("ENABLE_BARK_NETWORK") != "1" or os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") != "1"
         or type(message_id) is not int or message_id <= 0 or timezone.is_naive(received_at)
         or not now - timedelta(minutes=5) < received_at <= now + timedelta(seconds=30)
+        or not module_enabled("bark", "accounts")
     ):
         return False
     account = private_accounts().filter(
@@ -84,10 +86,21 @@ def _push(notice: BarkPersonalNotice, send: Callable) -> str:
 
 def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = send_bark) -> dict[str, int]:
     results = dict.fromkeys(("sent", "retried", "cancelled", "failed"), 0)
+    disabled = disabled_modules()
+    if "bark" in disabled:
+        return results
     due = BarkPersonalNotice.objects.filter(next_attempt_at__lte=timezone.now()).order_by("next_attempt_at", "pk")
-    for pk in list(due.values_list("pk", flat=True)[:BATCH_SIZE]):
+    # 个人账号停用时只领取设备测试任务，保留私聊提醒及其剩余重试次数。
+    if "accounts" in disabled:
+        due = due.filter(message_id__isnull=True)
+    for pk, message_id in list(due.values_list("pk", "message_id")[:BATCH_SIZE]):
         if stopping():
             break
+        disabled = disabled_modules()
+        if "bark" in disabled:
+            break
+        if message_id is not None and "accounts" in disabled:
+            continue
         lease = uuid4()
         # 领取与预扣次数由同一条条件更新完成。崩溃后到期可接管，旧持有人不能覆盖新结果。
         if not due.filter(pk=pk).update(
@@ -109,4 +122,7 @@ def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = sen
 
 def prune_personal_notices() -> None:
     # 已完成的消息短期留存用于去重，超过接收窗口的旧消息不会再次入队。
-    BarkPersonalNotice.objects.filter(received_at__lt=timezone.now() - timedelta(days=1)).delete()
+    now = timezone.now()
+    BarkPersonalNotice.objects.filter(received_at__lt=now - timedelta(days=1)).exclude(
+        lease_id__isnull=False, next_attempt_at__gt=now,
+    ).delete()

@@ -37,6 +37,7 @@ from botcore.models import (
     TelegramUpdateReceipt,
     TelegramUser,
 )
+from botcore.modules import module_enabled, module_snapshot
 from botcore.private_notices.callbacks import NoticeCallback, notice_reply, parse_notice_callback
 from botcore.private_notices.incoming import process_business_update
 
@@ -200,17 +201,27 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
 
 def _capture_message(
     message: MessageUpdate, bot: TelegramBot,
-) -> tuple[UpdateResult, list[dict[str, Any]], TelegramUser]:
-    user, first_private = _persist_user(
-        message.sender, bot, private=message.private_user_id is not None and not message.for_other_bot,
-    )
-    group = _persist_group(message.chat, bot)
-    _persist_group_member(message.message, bot, group, user, message.sender)
+) -> tuple[UpdateResult, list[dict[str, Any]], TelegramUser | None]:
+    private = message.private_user_id is not None and not message.for_other_bot
+    directory = module_enabled("directory")
+    group = None
+    if directory:
+        user, first_private = _persist_user(message.sender, bot, private=private)
+        group = _persist_group(message.chat, bot)
+        _persist_group_member(message.message, bot, group, user, message.sender)
+    elif private:
+        # 私聊仍需按用户行串行处理草稿及去重首次欢迎，停用通讯录时仅记录必要编号。
+        user, _ = TelegramUser.objects.select_for_update().get_or_create(telegram_id=message.private_user_id)
+        link, _ = TelegramBotUser.objects.get_or_create(bot=bot, user=user)
+        first_private = bool(TelegramBotUser.objects.filter(pk=link.pk, private_seen=False).update(private_seen=True))
+    else:
+        user, first_private = None, False
 
     welcome_users = []
     if bot.welcome_enabled:
+        welcome = module_enabled("welcome")
         new_members = message.message.get("new_chat_members") or []
-        if group and new_members:
+        if message.chat.get("type") in TelegramGroup.GroupType.values and new_members:
             welcomed_ids = set()
             for member in new_members:
                 if member.get("is_bot"):
@@ -220,14 +231,15 @@ def _capture_message(
                     continue
                 welcomed_ids.add(member_id)
                 # 自己入群时，发送者已经计数，仍需生成入群欢迎。
-                if member_id != user.telegram_id:
+                if directory and member_id != message.sender["id"]:
                     _persist_user(member, bot)
-                welcome_users.append(member)
-        elif first_private and not message.text.startswith("/"):
+                if welcome:
+                    welcome_users.append(member)
+        elif welcome and first_private and not message.text.startswith("/"):
             welcome_users.append(message.sender)
 
     result = UpdateResult(
-        user_id=user.telegram_id,
+        user_id=user.telegram_id if directory and user else None,
         group_id=group.telegram_id if group else None,
         command=message.command,
     )
@@ -272,13 +284,13 @@ def _record_update(
 ) -> tuple[TelegramUpdateReceipt, UpdateResult]:
     receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
     if not created:
-        if not receipt.pending_replies:
+        if not receipt.pending_replies or not module_enabled("directory"):
             return receipt, UpdateResult()
         group_id = message.chat_id if message.chat.get("type") in TelegramGroup.GroupType.values else None
         return receipt, UpdateResult(user_id=int(message.sender["id"]), group_id=group_id, command=message.command)
 
     result, welcome_users, user = _capture_message(message, bot)
-    # 用户行已由 _persist_user 锁定。监听变更、客服任务和待发回复沿用更新回执事务。
+    # 私聊用户行已锁定。监听变更、客服任务和待发回复沿用更新回执事务。
     receipt.pending_replies = _plan_replies(
         message, bot, welcome_users, telegram_bot_id, receipt_id=receipt.pk, user=user,
     )
@@ -306,6 +318,11 @@ def _record_button_callback(
 
 
 def _resolve_quote(reply: Reply) -> Reply:
+    # 发送超时留下的查价请求重放时也必须复核，不能从回执绕过外部访问开关。
+    if ("price_888_request" in reply and not module_enabled("price_888")) or (
+        "price_request" in reply and not module_enabled("usdt_price")
+    ):
+        return {"chat_id": reply["chat_id"], "text": "行情查询已停用。", "reply_markup": None}
     if "price_888_request" in reply:
         return resolve_price_888_reply(reply)
     if "price_request" in reply:
@@ -403,12 +420,15 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
     return replies_sent
 
 
+@module_snapshot()
 def handle_update(
     update: dict[str, Any],
     transport: TelegramTransport,
     bot: TelegramBot | None = None,
 ) -> UpdateResult:
     """记录消息或按钮的处理结果，并续发尚未确认的回复。"""
+    if not module_enabled("telegram"):
+        return UpdateResult()
     if "business_connection" in update or "business_message" in update:
         update_id = update.get("update_id")
         if not is_valid_update_id(update_id):
@@ -433,7 +453,10 @@ def handle_update(
         except (OSError, RuntimeError, ValueError) as exc:
             logger.debug("bot.callback_answer_failed bot_id=%d error_type=%s", bot.pk, type(exc).__name__)
         user_id = callback.admin_chat_id if isinstance(callback, SupportCallback) else callback.sender["id"]
-        return UpdateResult(user_id=user_id, replies_sent=_send_pending_replies(receipt, transport))
+        return UpdateResult(
+            user_id=user_id if module_enabled("directory") else None,
+            replies_sent=_send_pending_replies(receipt, transport),
+        )
 
     message = _parse_message(update)
     if message is None:

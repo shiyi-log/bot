@@ -43,6 +43,31 @@ const valid = () => Promise.resolve();
 describe('bot editor', () => {
   beforeEach(() => vi.resetAllMocks());
 
+  it('编辑期间关闭模块时省略未生效字段，创建也不发送对应默认值', async () => {
+    const enabled = vi.fn(() => true);
+    const editor = useBotEditor(vi.fn(), () => true, enabled);
+    editor.openEditor(bot);
+    editor.form.name = '改名';
+    editor.form.clone_enabled = false;
+    editor.form.welcome_enabled = false;
+    editor.form.welcome_message = '未保存内容';
+    enabled.mockReturnValue(false);
+    await editor.saveBot(valid);
+    expect(api.update).toHaveBeenCalledExactlyOnceWith(bot.id, {
+      name: '改名',
+    });
+
+    editor.openEditor();
+    editor.form.name = '另一台';
+    await editor.saveBot(valid);
+    expect(api.create).toHaveBeenCalledExactlyOnceWith({
+      name: '另一台',
+      username: '',
+      telegram_id: null,
+      enabled: false,
+    });
+  });
+
   it('只改名称时不覆盖另一页刚关闭的欢迎和克隆开关', async () => {
     const onSaved = vi.fn().mockResolvedValue(undefined);
     const editor = useBotEditor(onSaved);

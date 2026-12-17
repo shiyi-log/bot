@@ -10,8 +10,9 @@ import { computed, reactive, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { BotApiError } from '#/api/bot-api-error';
-import { getTelegramBotApi, getTelegramBotsApi } from '#/api/telegram-bots';
 import {
+  getDirectoryBotApi,
+  getDirectoryBotsApi,
   getTelegramGroupApi,
   getTelegramGroupsApi,
 } from '#/api/telegram-directory';
@@ -49,9 +50,9 @@ export function useDirectoryList<T extends TelegramDirectoryEntry>(
   const appliedKeyword = shallowRef('');
   const bots = reactive(
     useEntityOptions({
-      find: getTelegramBotApi,
+      find: getDirectoryBotApi,
       label: (bot) => `${bot.name} · #${bot.id}`,
-      list: getTelegramBotsApi,
+      list: getDirectoryBotsApi,
     }),
   );
   const botId = computed(() => bots.selected?.value);

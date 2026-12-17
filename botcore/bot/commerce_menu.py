@@ -30,6 +30,7 @@ from botcore.commerce.services import (
     shop_summary,
 )
 from botcore.models import TelegramBotButton, TelegramUser
+from botcore.modules import module_enabled
 from botcore.tron.telegram_message import TELEGRAM_TEXT_LIMIT, telegram_text_length
 
 if TYPE_CHECKING:
@@ -103,7 +104,7 @@ def _home(owner: ShopOwner, button: TelegramBotButton) -> Reply:
         "home": wallet_key(button, "我的钱包", "home")["callback_data"],
         "recharges": _key(button.pk, "充值与记录", "recharges", 1)["callback_data"],
     })
-    if submenu_action_enabled(button, "products") and (
+    if module_enabled("subscriptions") and submenu_action_enabled(button, "products") and (
         _products(owner).filter(subscription_days__gt=0).exists()
         or (summary.order_count and list_subscriptions(owner).exists())
     ):
@@ -112,7 +113,10 @@ def _home(owner: ShopOwner, button: TelegramBotButton) -> Reply:
 
 
 def _products(owner: ShopOwner):
-    return ShopProduct.objects.filter(bot_id=owner.bot_id, enabled=True).order_by("row", "position", "pk")
+    products = ShopProduct.objects.filter(bot_id=owner.bot_id, enabled=True)
+    if not module_enabled("subscriptions"):
+        products = products.filter(subscription_days=0)
+    return products.order_by("row", "position", "pk")
 
 
 def _product_list_text(entries: list[tuple[str, str]]) -> str:
@@ -269,6 +273,9 @@ def _confirm_order(owner: ShopOwner, button: TelegramBotButton, quote_id: UUID) 
     back = [_key(button_id, "返回商城", "home")]
     if quote is None:
         return menu_reply(owner.telegram_user_id, "报价已失效，请重新选择商品。", [back])
+    # 关停订阅前生成的报价仍可能有效，扣款前必须按原报价类型复核。
+    if quote.subscription_days and not module_enabled("subscriptions"):
+        return menu_reply(owner.telegram_user_id, "商品订阅已停用。", [back])
     try:
         order = place_order(
             owner, product_id=quote.product_id, quantity=quote.quantity,
@@ -290,9 +297,12 @@ def _confirm_order(owner: ShopOwner, button: TelegramBotButton, quote_id: UUID) 
     if order.subscription_days:
         text += f"\n\n{order_subscription_text(order)}"
         back.insert(0, _key(button_id, "我的订阅", "subs", 1))
-    return menu_reply(owner.telegram_user_id, text, [
-        [order_key(button, "查看订单", public_id=order.public_id), wallet_key(button, "余额明细", "ledger", 1)], back,
-    ], codes=(order.public_id.hex,))
+    links = []
+    if module_enabled("orders"):
+        links.append(order_key(button, "查看订单", public_id=order.public_id))
+    if module_enabled("profile"):
+        links.append(wallet_key(button, "余额明细", "ledger", 1))
+    return menu_reply(owner.telegram_user_id, text, [links, back] if links else [back], codes=(order.public_id.hex,))
 
 
 def shop_menu_reply(
@@ -304,6 +314,8 @@ def shop_menu_reply(
     owner = ShopOwner(button.bot_id, telegram_bot_id, telegram_user_id)
     if callback is None or callback.action == "home":
         return _home(owner, button)
+    if callback.action in {"subs", "renew", "plan"} and not module_enabled("subscriptions"):
+        return menu_reply(telegram_user_id, "商品订阅已停用。")
     match callback.action:
         case "products":
             return _product_list(owner, button.pk, callback.argument)

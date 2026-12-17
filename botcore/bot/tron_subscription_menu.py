@@ -23,6 +23,7 @@ from botcore.models import (
     TronSubscription,
     TronSubscriptionDraft,
 )
+from botcore.modules import module_enabled
 from botcore.tron.addresses import is_valid_tron_address
 
 if TYPE_CHECKING:
@@ -393,6 +394,8 @@ def subscription_message_replies(
     draft = owner.drafts().first()
     if draft is None:
         return None
+    if draft.expires_at > timezone.now() and not module_enabled("price_888" if draft.action == "price_888" else "tron"):
+        return _reply(owner.chat_id, "此功能已停用，发送 /cancel 可取消输入。")
     if draft.action == "price_888":
         return [price_888_input(owner, draft, value)]
 
