@@ -46,6 +46,7 @@ async function mountPage(component: Component, path = '/') {
   const app = createApp(component).use(router);
   app.mount(host);
   unmount = () => app.unmount();
+  return router;
 }
 
 function button(text: string) {
@@ -221,6 +222,144 @@ it('变动提醒展示 TRC10 转账并原样保留代币编号和大额数量', 
     expect(body?.textContent).toContain('1000088');
     expect(body?.textContent).toContain('9007199254740993');
   });
+});
+
+it('USDT 提案仅作预警，冻结事件单独展示执行交易并保留提案证据', async () => {
+  const submission = 'bc'.repeat(32);
+  const execution = 'ad'.repeat(32);
+  const common = {
+    address_value: 'TTarget',
+    block_number: 87_530,
+    block_timestamp: '2026-12-13T10:16:00',
+    current_value: {
+      contract_address: 'TUsdt',
+      multisig_address: 'TMultisig',
+      proposal_id: '9007199254740993',
+      submission_tx_id: submission,
+      target_address: 'TTarget',
+    },
+    previous_value: {},
+  };
+  tronApi.getTronAddressesApi.mockResolvedValue({ count: 0, results: [] });
+  tronApi.getTronAlertsApi.mockResolvedValue({
+    count: 3,
+    results: [
+      {
+        ...common,
+        id: 1,
+        alert_type: 'usdt_freeze_proposed',
+        tx_id: submission,
+      },
+      { ...common, id: 2, alert_type: 'usdt_frozen', tx_id: execution },
+      {
+        ...common,
+        id: 3,
+        alert_type: 'usdt_frozen',
+        tx_id: 'invalid-id',
+        current_value: {
+          ...common.current_value,
+          proposal_id: null,
+          submission_tx_id: null,
+        },
+      },
+    ],
+  });
+  await mountPage(TronAddresses, '/?tab=alerts');
+  const rows = await vi.waitFor(() => {
+    const found = document.querySelectorAll(
+      '.ant-tabs-tabpane-active tbody tr[data-row-key]',
+    );
+    expect(found).toHaveLength(3);
+    return found;
+  });
+  const proposal = rows[0]?.textContent;
+  expect(proposal).toContain('USDT 冻结提案（预警）');
+  expect(proposal).toContain('不保证执行');
+  expect(proposal).toContain('提案提交交易 ID');
+  expect(proposal).not.toContain('已冻结');
+  expect(proposal?.split(submission)).toHaveLength(2);
+  const frozen = rows[1]?.textContent;
+  for (const value of [
+    'USDT 已冻结',
+    'AddedBlackList',
+    '冻结执行交易 ID',
+    'USDT 合约地址：TUsdt',
+    '管理员多签地址：TMultisig',
+    '目标地址：TTarget',
+    '提案编号：9007199254740993',
+    `提案提交交易 ID：${submission}`,
+  ]) {
+    expect(frozen).toContain(value);
+  }
+  for (const [index, tx] of [submission, execution].entries()) {
+    const row = rows[index];
+    expect(row?.querySelector('a')?.getAttribute('href')).toBe(
+      `https://tronscan.org/#/transaction/${tx}`,
+    );
+    expect(row?.textContent).not.toMatch(/TRX|仅供参考|地址已冻结/u);
+  }
+  expect(rows[2]?.textContent).toContain('提案编号：未记录');
+  expect(rows[2]?.textContent).not.toContain('提案提交交易 ID');
+  expect(rows[2]?.textContent).toContain('invalid-id');
+  expect(rows[2]?.querySelector('a')).toBeNull();
+});
+
+it('从 URL 恢复提案筛选，改选已冻结后忽略迟到的提案响应，重置只清除筛选', async () => {
+  let resolveProposal!: (value: unknown) => void;
+  const proposal = new Promise((resolve) => {
+    resolveProposal = resolve;
+  });
+  tronApi.getTronAddressesApi.mockResolvedValue({ count: 0, results: [] });
+  tronApi.getTronAlertsApi
+    .mockReturnValueOnce(proposal)
+    .mockResolvedValueOnce({ count: 0, results: [] })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ count: 0, results: [] });
+  const router = await mountPage(
+    TronAddresses,
+    '/?tab=alerts&alert_type=usdt_freeze_proposed',
+  );
+  expect(tronApi.getTronAlertsApi).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ alert_type: 'usdt_freeze_proposed', page: 1 }),
+  );
+  const pane = document.querySelector('.ant-tabs-tabpane-active');
+  expect(pane?.textContent).toContain('USDT 冻结提案（预警）');
+  pane
+    ?.querySelector('.ant-select-selector')
+    ?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  const option = await vi.waitFor(() => {
+    const found = [
+      ...document.querySelectorAll<HTMLElement>('.ant-select-item-option'),
+    ].find((el) => el.textContent?.includes('USDT 已冻结'));
+    if (!found) throw new Error('找不到 USDT 已冻结选项');
+    return found;
+  });
+  option.click();
+  await vi.waitFor(() => {
+    expect(router.currentRoute.value.query.alert_type).toBe('usdt_frozen');
+    expect(pane?.textContent).toContain('未找到符合条件的提醒');
+  });
+  expect(tronApi.getTronAlertsApi).toHaveBeenLastCalledWith(
+    expect.objectContaining({ alert_type: 'usdt_frozen', page: 1 }),
+  );
+  resolveProposal({
+    count: 1,
+    results: [{ id: 1, alert_type: 'usdt_freeze_proposed' }],
+  });
+  await proposal;
+  await nextTick();
+  expect(pane?.textContent).toContain('未找到符合条件的提醒');
+  button('重置').click();
+  await vi.waitFor(() =>
+    expect(pane?.textContent).toContain('提醒加载失败，请刷新重试'),
+  );
+  expect(router.currentRoute.value.query).toEqual({ tab: 'alerts' });
+  expect(tronApi.getTronAlertsApi).toHaveBeenCalledTimes(3);
+  await router.replace('/?tab=alerts&alert_type=constructor');
+  await vi.waitFor(() => expect(pane?.textContent).toContain('暂无变动提醒'));
+  expect(tronApi.getTronAlertsApi).toHaveBeenLastCalledWith(
+    expect.objectContaining({ alert_type: undefined, page: 1 }),
+  );
 });
 
 const legacySettings = {

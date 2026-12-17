@@ -26,6 +26,7 @@ from botcore.bot.tron_notification_messages import notification_message
 from botcore.models import TelegramBot, TronAlert, TronNotification, TronSubscription
 from botcore.private_notices.switches import allows, load_rules
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, runtime_error_fields
+from botcore.tron.notification_events import FREEZE_ALERT_TYPES, freeze_subscribed
 from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
 
 if TYPE_CHECKING:
@@ -91,7 +92,6 @@ class _Lease:
 class _ReadyNotice:
     record: dict[str, Any]
     subscription: TronSubscription
-    source: dict[str, Any] | None = None
 
 
 def _bot_retry_at(txn: TronRedisTransaction, bot: TelegramBot) -> datetime | None:
@@ -104,18 +104,30 @@ def _bot_retry_at(txn: TronRedisTransaction, bot: TelegramBot) -> datetime | Non
 def _subscribed(record: dict[str, Any], subscription: TronSubscription) -> bool:
     if not subscription.address.enabled or subscription.user.telegram_id <= 0:
         return False
-    if record["kind"] == TronNotification.Kind.TRANSFER:
-        started_at = subscription.transfer_started_at
+    observed_at = _moment(record["observed_at"])
+    if observed_at is None or timezone.is_naive(observed_at):
+        return False
+    if record.get("alert_type") in FREEZE_ALERT_TYPES:
+        if (
+            record["kind"] != TronNotification.Kind.RESOURCE
+            or type(record.get("source_id")) is not int or record["source_id"] <= 0
+            or not freeze_subscribed(subscription, observed_at)
+            or not subscription.user.is_active or subscription.user.is_bot
+            or subscription.telegram_bot_id != subscription.bot.telegram_id
+        ):
+            return False
+        category = "usdt_freeze"
+    elif record["kind"] == TronNotification.Kind.TRANSFER:
+        if subscription.transfer_started_at is None or observed_at <= subscription.transfer_started_at:
+            return False
         category = "transfer"
     elif record["kind"] == TronNotification.Kind.RESOURCE:
-        started_at = subscription.resource_started_at
+        if subscription.resource_started_at is None or observed_at <= subscription.resource_started_at:
+            return False
         # 早期队列里尚未区分链上告警的资源消息，按资源变动处理。
         alert_type = record.get("alert_type")
         category = _ALERT_CATEGORIES.get(alert_type, "resource") if isinstance(alert_type, str) else "resource"
     else:
-        return False
-    observed_at = _moment(record["observed_at"])
-    if started_at is None or observed_at is None or observed_at <= started_at:
         return False
     # 一次复核使用同一份规则过滤主段、附加段和交易资源明细。重试及发送前均会重新取订阅实例。
     if not hasattr(subscription, "notice_rules"):
@@ -129,6 +141,9 @@ def active_parts(record: dict[str, Any], subscription: TronSubscription) -> list
     parts = [record]
     for part in record.get("tx_parts", ()):
         parts.append({**part, "observed_at": record["observed_at"]})
+    # 冻结提醒必须单独核验提案状态，不能通过交易分段的历史正文兜底发送。
+    if len(parts) > 1:
+        parts = [part for part in parts if part.get("alert_type") not in FREEZE_ALERT_TYPES]
     return [part for part in parts if _subscribed(part, subscription)]
 
 
@@ -376,15 +391,19 @@ class TronNotificationDelivery:
             if stopping():
                 return None, "skipped"
             source = notification_source(txn, current, cfg)
+            message = notification_message(current, cfg, source)
+            if message is None:
+                lease.save(txn, current, **_finish(TronNotification.Status.CANCELLED, now))
+                return None, "cancelled"
             # 发送前记录尝试次数，避免进程崩溃后无限重试结果未知的请求。
             lease.save(txn, current, lease_until=(now + LEASE_DURATION).isoformat(), attempts=current["attempts"] + 1)
-            return _ReadyNotice(current, cfg, source), ""
+            return (renewed, message), ""
 
         reserved, outcome = store.atomic(reserve)
         if reserved is None:
             return outcome
-        record, subscription = reserved.record, reserved.subscription
-        message = notification_message(record, subscription, reserved.source)
+        notice, message = reserved
+        record, subscription = notice.record, notice.subscription
         recipient = None
         if self._emit is not None:
             recipient = telegram_log_identity({

@@ -67,7 +67,7 @@ class NotificationSwitchTests(TestCase):
         reply = self.process(self.callback(f"module:{btn.pk}:notifications"))
         self.assertIn("用 /bark 开启私聊提醒", reply["text"])
         self.assertIn("用 /notify 授权并选择渠道", reply["text"])
-        for name in ("TRX", "TRC10", "能量", "合约授权", "账户权限", "私聊第三方"):
+        for name in ("TRX", "TRC10", "能量", "合约授权", "账户权限", "USDT 冻结预警与结果", "私聊第三方"):
             self.assertIn("ns:", self.key(reply, name))
         TelegramBotButton.objects.create(
             bot=self.bot, text="我的通知", module="notifications", placement="keyboard",
@@ -104,6 +104,19 @@ class NotificationSwitchTests(TestCase):
         self.assertFalse(allows(rules, "transfer", then))
         self.assertTrue(allows(rules, "transfer", timezone.now() + timedelta(seconds=1)))
         self.assertTrue(allows(rules, "authorization", then))
+
+    def test_freeze_switch_is_independent_and_reenable_ignores_previous_events(self):
+        label = "USDT 冻结预警与结果"
+        disable = self.key(self.command(), label)
+        reply = self.process(self.callback(disable))
+        self.assertEqual(NoticePreference.objects.get().rules, {"usdt_freeze": "off"})
+        then = timezone.now()
+        self.process(self.callback(self.key(reply, label)))
+        rules = NoticePreference.objects.get().rules
+        self.assertFalse(allows(rules, "usdt_freeze", then))
+        self.assertTrue(allows(rules, "usdt_freeze", timezone.now() + timedelta(seconds=1)))
+        self.assertTrue(allows(rules, "transfer", then))
+        self.assertTrue(allows(rules, "resource", then))
 
     @patch.dict("os.environ", ENABLE_PRIVATE_NOTICE_NETWORK="1")
     @patch("botcore.private_notices.providers.send_notice")

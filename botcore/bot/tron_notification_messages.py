@@ -13,6 +13,7 @@ from botcore.private_notices.switches import allows
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.approval_history import approval_key
 from botcore.tron.notification_events import (
+    FREEZE_ALERT_TYPES,
     RESOURCE_METRICS,
     authorization_title,
     resource_changes,
@@ -23,6 +24,7 @@ from botcore.tron.notification_events import (
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT
 from botcore.tron.telegram_message import TELEGRAM_TEXT_LIMIT, TRONSCAN_URL, TronMessage, telegram_text_length
 from botcore.tron.transaction_indexes import normalized_tx_id
+from botcore.tron.usdt_freeze import MULTISIG_ADDRESS
 
 
 _Record = dict[str, Any]
@@ -39,6 +41,7 @@ class _Message:
     text: str
     options: dict[str, Any]
     event_label: str
+    detail_url: str = ""
 
 
 def _amount(sun: int, currency: str) -> str:
@@ -69,11 +72,18 @@ class _Notice(TronMessage):
     def with_button(self, label: str, path: str) -> _Message:
         button = {"text": label, "url": f"{TRONSCAN_URL}/{path}"}
         options = {"entities": self.entities, "reply_markup": {"inline_keyboard": [[button]]}}
-        return _Message("".join(self.parts), options, self.event_label)
+        return _Message("".join(self.parts), options, self.event_label, detail_url=button["url"])
 
 
-def notification_message(record: _Record, subscription: TronSubscription, source: _Record | None) -> _Message:
-    """旧队列或来源不匹配时保留原正文，不根据当前阈值重算历史提醒。"""
+def notification_message(record: _Record, subscription: TronSubscription, source: _Record | None) -> _Message | None:
+    """历史消息可回退至原正文。冻结提醒需要当前告警，无法核实则取消。"""
+    if record.get("alert_type") in FREEZE_ALERT_TYPES:
+        if (
+            record["kind"] != TronNotification.Kind.RESOURCE or record.get("tx_parts")
+            or not source or type(source.get("id")) is not int or source["id"] != record["source_id"]
+        ):
+            return None
+        return _alert(record, subscription, source)
     if source and source.get("parts"):
         if tx_id := normalized_tx_id(record.get("group_tx_id")):
             return _grouped_message(tx_id, record["observed_at"], subscription, source["parts"])
@@ -317,6 +327,41 @@ def _approval_amount(state: _Record, previous: object) -> str:
     return f"授权额度（原始单位）：{prefix}{state['amount_raw']}"
 
 
+def _freeze(subscription: TronSubscription, alert: _Record) -> _Message | None:
+    proposed = alert["alert_type"] == TronAlert.Type.USDT_FREEZE_PROPOSED
+    # 发送和重试都在预留本次尝试的 Redis 事务内复核，执行结果只取消尚未发出的提案。
+    if proposed and alert.get("resolved_by_tx_id"):
+        return None
+    state = alert.get("current_value")
+    tx_id = normalized_tx_id(alert["tx_id"])
+    if (
+        not tx_id or not isinstance(state, dict)
+        or state.get("target_address") != subscription.address.address
+        or state.get("contract_address") != DEFAULT_USDT_CONTRACT
+        or state.get("multisig_address") != MULTISIG_ADDRESS
+        or (proposed and normalized_tx_id(state.get("submission_tx_id")) != tx_id)
+    ):
+        return None
+    proposal_id = state.get("proposal_id")
+    if (
+        not isinstance(proposal_id, str) or len(proposal_id) > 78
+        or not proposal_id.isascii() or not proposal_id.isdecimal()
+        or int(proposal_id) >= 1 << 256 or str(int(proposal_id)) != proposal_id
+    ):
+        return None
+    if proposed:
+        message = _Notice("USDT 冻结预警")
+        message.paragraph("⚠️ TRON 主网 USDT 管理多签已提交冻结提案。提交时尚未确认执行，提案可能不执行。")
+    else:
+        message = _Notice("USDT 冻结已执行")
+        message.paragraph("该笔交易已将目标地址加入 TRON 主网 USDT 合约黑名单。")
+    message.address("目标地址", subscription.address.address)
+    if subscription.remark:
+        message.paragraph(f"地址备注：{subscription.remark}")
+    message.paragraph(f"提案编号：#{proposal_id}")
+    return message.transaction(alert["block_timestamp"], tx_id, label="提交时间" if proposed else "执行时间")
+
+
 def _alert(record: _Record, subscription: TronSubscription, alert: _Record) -> _Message | None:
     address = subscription.address.address
     kind = record.get("alert_type")
@@ -330,6 +375,8 @@ def _alert(record: _Record, subscription: TronSubscription, alert: _Record) -> _
         return _sample(record, subscription, alert)
     if not _matches_transaction(record, alert):
         return None
+    if kind in FREEZE_ALERT_TYPES:
+        return _freeze(subscription, alert)
 
     state = alert.get("current_value")
     if kind == TronAlert.Type.PERMISSION_CHANGED:

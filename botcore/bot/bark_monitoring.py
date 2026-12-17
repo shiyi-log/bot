@@ -13,6 +13,7 @@ from botcore.services.bark import send_bark
 from botcore.services.bark_delivery import (
     BATCH_SIZE, LEASE_TIME, MAX_ATTEMPTS, RETRY_DELAYS, active_bindings, deliver,
 )
+from botcore.tron.notification_events import FREEZE_ALERT_TYPES
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, get_tron_store
 
 
@@ -35,7 +36,7 @@ def _reserve(txn: TronRedisTransaction, pk: int, lease: str):
         txn.delete(_COLLECTION, pk)
         return "cancelled"
     observed = datetime.fromisoformat(record["observed_at"])
-    subscription = TronSubscription.objects.select_related("address", "user").filter(
+    subscription = TronSubscription.objects.select_related("address", "user", "bot").filter(
         pk=record["subscription_id"],
     ).first()
     if (
@@ -55,9 +56,16 @@ def _reserve(txn: TronRedisTransaction, pk: int, lease: str):
     source = notification_source(txn, record, subscription)
     subscription.remark = ""
     message = notification_message(record, subscription, source)
+    if message is None:
+        txn.delete(_COLLECTION, pk)
+        return "cancelled"
+    text = message.text
+    if record.get("alert_type") in FREEZE_ALERT_TYPES:
+        # Bark 不支持 Telegram 按钮，只附上当前提案或执行交易的已核验链接。
+        text += "\n\n" + message.detail_url
     task.update(lease_id=lease, lease_until=(now + LEASE_TIME).isoformat(), attempts=task["attempts"] + 1)
     txn.put(_COLLECTION, pk, task)
-    return binding, message.text, task["attempts"]
+    return binding, text, task["attempts"]
 
 
 def _finish(txn: TronRedisTransaction, pk: int, lease: str, outcome: str) -> str:

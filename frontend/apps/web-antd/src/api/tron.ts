@@ -24,11 +24,27 @@ export interface TronAddressPayload {
   label: string;
 }
 
-export type TronAlertType =
-  | 'authorization_changed'
-  | 'permission_changed'
-  | 'resource_changed'
-  | 'trc10_transfer';
+export type TronAlertChange =
+  | {
+      alert_type: 'usdt_freeze_proposed' | 'usdt_frozen';
+      current_value: {
+        contract_address: string;
+        multisig_address: string;
+        proposal_id: null | string;
+        submission_tx_id: null | string;
+        target_address: string;
+      };
+    }
+  | {
+      alert_type:
+        | 'authorization_changed'
+        | 'permission_changed'
+        | 'resource_changed'
+        | 'trc10_transfer';
+      current_value: Record<string, unknown>;
+    };
+
+export type TronAlertType = TronAlertChange['alert_type'];
 
 export interface TronSampleTransaction {
   block_number: null | number;
@@ -36,15 +52,13 @@ export interface TronSampleTransaction {
   tx_id: string;
 }
 
-export interface TronAlert {
+export type TronAlert = TronAlertChange & {
   address: number;
   address_label: string;
   address_value: string;
-  alert_type: TronAlertType;
   block_number: null | number;
   block_timestamp: null | string;
   created_at: string;
-  current_value: Record<string, unknown>;
   event_index: number;
   id: number;
   previous_sampled_at?: null | string;
@@ -52,7 +66,7 @@ export interface TronAlert {
   sample_transaction?: null | TronSampleTransaction;
   sampled_at?: null | string;
   tx_id: string;
-}
+};
 
 export interface TronAlertListQuery extends PaginatedQuery {
   address?: number;
