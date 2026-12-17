@@ -1,4 +1,4 @@
-"""只处理授权账号本人的通知选择。所有写操作与 Telegram 更新回执共同提交。"""
+"""授权账号的渠道设置与待发通知清理。"""
 
 import re
 from datetime import timedelta
@@ -21,8 +21,11 @@ def clear_preferences(connection: PrivateConnection) -> None:
     connection.quiet_start = connection.quiet_end = None
 
 
-def cancel_pending(routes) -> None:
-    PrivateDelivery.objects.filter(route__in=routes, status="pending").update(
+def cancel_pending(routes, *, include_tests: bool = True) -> None:
+    pending = PrivateDelivery.objects.filter(route__in=routes, status="pending")
+    if not include_tests:
+        pending = pending.filter(is_test=False)
+    pending.update(
         status="cancelled", finished_at=timezone.now(), body="", error_code="preferences_changed",
         lease_id=None, lease_until=None,
     )

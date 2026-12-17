@@ -3,9 +3,10 @@ import type { TableColumnsType } from 'ant-design-vue';
 
 import type { TelegramUser } from '#/api/telegram-directory';
 
-import { computed } from 'vue';
+import { computed, shallowRef, watch } from 'vue';
+import { useRoute } from 'vue-router';
 
-import { Tag } from 'ant-design-vue';
+import { Button, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getTelegramUsersApi } from '#/api/telegram-directory';
@@ -13,9 +14,21 @@ import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
 import DirectoryTable from '../directory-table.vue';
+import NotificationSettings from './notification-settings.vue';
 
 const auth = useAuthStore();
+const route = useRoute();
+const selectedUser = shallowRef<TelegramUser>();
+const canManage = computed(
+  () => auth.can('directory.read') && auth.can('settings.manage'),
+);
+watch([() => route.fullPath, () => auth.session?.user?.id, canManage], () => {
+  selectedUser.value = undefined;
+});
 const showBalances = computed(() => auth.can('commerce.orders'));
+const actions: TableColumnsType<TelegramUser> = [
+  { title: '操作', key: 'notifications', fixed: 'right', width: 110 },
+];
 const balanceColumns: TableColumnsType<TelegramUser> = [
   {
     title: 'TRX 余额',
@@ -69,6 +82,7 @@ const columns = computed<TableColumnsType<TelegramUser>>(() => [
     key: 'last_seen_at',
     width: 180,
   },
+  ...(canManage.value ? actions : []),
 ]);
 
 function formatDate(value: null | string) {
@@ -89,7 +103,7 @@ function formatDate(value: null | string) {
       v-slot="{ column, record }"
       :columns="columns"
       :query="getTelegramUsersApi"
-      :width="showBalances ? 1800 : 1420"
+      :width="(showBalances ? 1800 : 1420) + (canManage ? 110 : 0)"
       label="搜索 Telegram 用户"
       placeholder="搜索 ID、用户名或姓名"
       route-name="TelegramUsers"
@@ -116,6 +130,17 @@ function formatDate(value: null | string) {
         </Tag>
         <Tag v-if="record.is_bot" color="blue">Bot</Tag>
       </template>
+      <template v-else-if="column.key === 'notifications' && canManage">
+        <Button
+          v-if="!record.is_bot"
+          size="small"
+          type="link"
+          @click="selectedUser = record as TelegramUser"
+        >
+          通知参数
+        </Button>
+        <span v-else>－</span>
+      </template>
       <template
         v-else-if="
           column.key === 'first_seen_at' || column.key === 'last_seen_at'
@@ -124,5 +149,11 @@ function formatDate(value: null | string) {
         {{ formatDate(record[column.key]) }}
       </template>
     </DirectoryTable>
+    <NotificationSettings
+      v-if="selectedUser && canManage"
+      :key="`${selectedUser.bot}:${selectedUser.id}`"
+      :user="selectedUser"
+      @close="selectedUser = undefined"
+    />
   </ManagementPage>
 </template>

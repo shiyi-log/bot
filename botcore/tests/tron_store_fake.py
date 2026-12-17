@@ -62,6 +62,9 @@ class MemoryTronStore:
     def due_freeze_checks(self, now: datetime, limit: int) -> list[int]:
         return self._due_ids("freeze_checks", now, limit)
 
+    def due_freeze_group_notices(self, now: datetime, limit: int) -> list[int]:
+        return self._due_ids("freeze_group_notices", now, limit)
+
     def due_recharge_checks(self, now: datetime, limit: int) -> list[int]:
         return self._due_ids("recharge_checks", now, limit)
 

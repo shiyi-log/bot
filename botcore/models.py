@@ -696,6 +696,42 @@ class TronAddress(models.Model):
         return self.label or self.address
 
 
+class TronFreezeSettings(models.Model):
+    """外部预警源默认关闭。绑定个人账号时保留身份，禁止换号后自动接管。"""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    version = models.UUIDField(default=uuid4, editable=False)
+    pending_enabled = models.BooleanField(default=False)
+    pending_since = models.DateTimeField(null=True)
+    sentinel_account = models.ForeignKey(TelegramLoginAccount, null=True, on_delete=models.SET_NULL)
+    sentinel_telegram_id = models.PositiveBigIntegerField(null=True)
+    sentinel_since = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(pk=1), name="single_freeze_configuration"),
+        ]
+
+
+class TronFreezeBroadcast(models.Model):
+    """仅对指定机器人、群组与公开地址广播。删除绑定后旧任务不再投递。"""
+
+    address = models.ForeignKey(TronAddress, on_delete=models.CASCADE, related_name="freeze_broadcasts")
+    bot_group = models.ForeignKey(TelegramBotGroup, on_delete=models.CASCADE, related_name="freeze_broadcasts")
+    telegram_bot_id = models.PositiveBigIntegerField()
+    chat_id = models.BigIntegerField()
+    address_value = ExactCharField(max_length=34)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["address", "bot_group"], name="unique_freeze_broadcast"),
+            models.CheckConstraint(
+                condition=models.Q(telegram_bot_id__gt=0, chat_id__lt=0), name="valid_freeze_broadcast_ids",
+            ),
+        ]
+
+
 class TronSubscription(models.Model):
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="tron_subscriptions")
     telegram_bot_id = models.PositiveBigIntegerField()
@@ -855,6 +891,9 @@ class TronAlert(models.Model):
         TRC10_TRANSFER = "trc10_transfer", "TRC10 transfer"
         USDT_FREEZE_PROPOSED = "usdt_freeze_proposed", "USDT 冻结提案"
         USDT_FROZEN = "usdt_frozen", "USDT 已冻结"
+        USDT_FREEZE_PENDING = "usdt_freeze_pending", "USDT 冻结调用待打包"
+        USDT_FREEZE_SENTINEL = "usdt_freeze_sentinel", "TRONSentinel 冻结预警"
+        USDT_FROZEN_SENTINEL = "usdt_frozen_sentinel", "TRONSentinel 报告已冻结"
 
     address = models.ForeignKey(TronAddress, on_delete=models.CASCADE, related_name="alerts")
     alert_type = models.CharField(max_length=32, choices=Type.choices, db_index=True)

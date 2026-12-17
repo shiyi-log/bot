@@ -24,10 +24,17 @@ export interface TronAddressPayload {
   label: string;
 }
 
+export interface TronFreezeBalances {
+  sampled_at: string;
+  trx_sun?: string;
+  usdt_sun?: string;
+}
+
 export type TronAlertChange =
   | {
       alert_type: 'usdt_freeze_proposed' | 'usdt_frozen';
       current_value: {
+        balances?: TronFreezeBalances;
         contract_address: string;
         multisig_address: string;
         proposal_id: null | string;
@@ -42,6 +49,19 @@ export type TronAlertChange =
         | 'resource_changed'
         | 'trc10_transfer';
       current_value: Record<string, unknown>;
+    }
+  | {
+      alert_type:
+        | 'usdt_freeze_pending'
+        | 'usdt_freeze_sentinel'
+        | 'usdt_frozen_sentinel';
+      current_value: {
+        balances?: TronFreezeBalances;
+        expires_at: string;
+        message_id?: number;
+        observed_at: string;
+        target_address: string;
+      };
     };
 
 export type TronAlertType = TronAlertChange['alert_type'];

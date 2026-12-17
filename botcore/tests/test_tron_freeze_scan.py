@@ -237,7 +237,10 @@ class FreezeScanTests(TestCase):
                 header = {"raw_data": {"timestamp": STAMP, "number": 7}}
                 block = {"block_header": header, "transactions": [transaction(value(data))]}
                 complete = {"block_header": header, "transactions": [transaction(value(submit()))]}
-                with patch.object(provider, "_post", side_effect=[block, complete, receipt(SUBMITTED, CONFIRMED)]) as post:
+                with (
+                    patch.object(provider, "_post", side_effect=[block, complete, receipt(SUBMITTED, CONFIRMED)]) as post,
+                    patch.object(provider, "_get", return_value={"data": []}),
+                ):
                     stats = scan_blocks(provider, store=MemoryTronStore())
                 self.assertEqual(stats["notifications"], 1)
                 self.assertEqual([call.args[0] for call in post.call_args_list], [

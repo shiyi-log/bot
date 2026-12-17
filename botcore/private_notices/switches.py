@@ -12,8 +12,10 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils.http import urlsafe_base64_encode
 
+from botcore.bot.button_layout import button_visible, private_module_entries
+from botcore.bot.button_presets import render_submenu
 from botcore.bot.transport import is_valid_update_id
-from botcore.models import TelegramBot
+from botcore.models import TelegramBot, TelegramBotButton
 from botcore.private_notices.models import NoticePreference, PrivateConnection
 from botcore.private_notices.preferences import cancel_pending
 
@@ -32,6 +34,11 @@ _ITEMS = {
     "in": ("private", "私聊第三方提醒"),
 }
 _CALLBACK = re.compile(r"ns:([a-z]{2}):([01]):([a-f0-9]{32}):([A-Za-z0-9_-]{16})")
+SWITCH_CATEGORIES = tuple(category for category, _ in _ITEMS.values())
+
+
+def switch_states(rules: dict[str, str]) -> dict[str, bool]:
+    return {category: rules.get(category) != "off" for category in SWITCH_CATEGORIES}
 
 
 def load_rules(bot_id: int, telegram_bot_id: int, owner_id: int) -> dict[str, str]:
@@ -63,6 +70,24 @@ def _signature(settings: NoticePreference, payload: str) -> str:
     return urlsafe_base64_encode(digest[:12])
 
 
+def apply_switch_changes(settings: NoticePreference, changes: dict[str, bool]) -> None:
+    """调用方已锁定偏好并校验版本。重复保存不重置生效时间，也不清理新入队的通知。"""
+    current = switch_states(settings.rules)
+    changed = {key: value for key, value in changes.items() if current[key] != value}
+    if not changed:
+        return
+    if "private" in changed:
+        connection = PrivateConnection.objects.select_for_update().filter(
+            bot_id=settings.bot_id, telegram_bot_id=settings.telegram_bot_id, owner_id=settings.owner_id,
+        ).first()
+        if connection:
+            cancel_pending(connection.channels.all(), include_tests=False)
+    since = timezone.now().isoformat()
+    settings.rules.update({key: since if enabled else "off" for key, enabled in changed.items()})
+    settings.revision = uuid4()
+    settings.save(update_fields=["rules", "revision"])
+
+
 def _change(settings: NoticePreference, data: str) -> str:
     match = _CALLBACK.fullmatch(data)
     if not match or match[3] != settings.revision.hex or not constant_time_compare(
@@ -73,16 +98,20 @@ def _change(settings: NoticePreference, data: str) -> str:
         return "按钮已失效，请重新打开通知管理。"
     category, label = _ITEMS[match[1]]
     enabled = match[2] == "1"
-    if category == "private":
-        connection = PrivateConnection.objects.select_for_update().filter(
-            bot_id=settings.bot_id, telegram_bot_id=settings.telegram_bot_id, owner_id=settings.owner_id,
-        ).first()
-        if connection:
-            cancel_pending(connection.channels.all())
-    settings.rules[category] = timezone.now().isoformat() if enabled else "off"
-    settings.revision = uuid4()
-    settings.save(update_fields=["rules", "revision"])
+    apply_switch_changes(settings, {category: enabled})
     return f"已{'开启' if enabled else '关闭'}「{label}」。"
+
+
+def _address_controls(bot: TelegramBot) -> list[list[dict[str, str]]]:
+    """借用可见的地址监控菜单，沿用原有子项配置和回调校验。"""
+    for button in private_module_entries(bot.pk, module=TelegramBotButton.Module.TRON_MONITOR):
+        if button_visible(button.bot, button, private_chat=True):
+            rows = render_submenu(button, {
+                action: f"module:{button.pk}:{button.module}:{action}" for action in ("threshold", "addresses")
+            })
+            if rows:
+                return rows
+    return []
 
 
 @transaction.atomic
@@ -102,18 +131,20 @@ def switches_reply(bot: TelegramBot, telegram_bot_id: int, user_id: int, data: s
     )
     note = _change(settings, data) if data else ""
     rows = []
+    states = switch_states(settings.rules)
     for key, (category, label) in _ITEMS.items():
-        active = settings.rules.get(category) != "off"
+        active = states[category]
         payload = f"ns:{key}:{int(not active)}:{settings.revision.hex}"
         rows.append([{
             "text": f"{'✅' if active else '🔕'} {label} · {'点击关闭' if active else '点击开启'}",
             "callback_data": f"{payload}:{_signature(settings, payload)}",
         }])
+    rows.extend(_address_controls(bot))
     rows.append([{"text": "设置私聊通知渠道", "callback_data": "ns:channels"}])
     reply["text"] = "\n\n".join(filter(None, (
         "🔔 通知管理", note,
         "✅ 已允许　🔕 已关闭\n点击对应按钮即可单独开关。设置只影响本人在此机器人的提醒。",
-        "地址提醒沿用原有监听范围和阈值，重新开启不补发旧消息。",
+        "在「地址管理」调整监听开关、收支方向和阈值。重新开启不补发旧消息。",
         "USDT 冻结提醒适用于已开启转账或资源监听的地址，不受金额和资源阈值限制。",
         "私聊提醒可任选一种方式开启，避免重复通知。"
         "\n后台已登录的 Telegram 账号请用 /bark 开启私聊提醒。"

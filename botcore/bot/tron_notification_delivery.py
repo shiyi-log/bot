@@ -30,6 +30,7 @@ from botcore.tron.notification_events import FREEZE_ALERT_TYPES, freeze_subscrib
 from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
 
 if TYPE_CHECKING:
+    from botcore.bot.tron_notification_messages import _Message
     from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction
 
 BATCH_SIZE = 50
@@ -73,9 +74,10 @@ def _finish(status: TronNotification.Status, now: datetime) -> dict[str, Any]:
 class _Lease:
     notification_id: int
     lease_id: str
+    collection = "notifications"
 
     def read(self, txn: TronRedisTransaction) -> dict[str, Any] | None:
-        current = txn.get("notifications", self.notification_id)
+        current = txn.get(self.collection, self.notification_id)
         if (
             current
             and current["status"] == TronNotification.Status.PENDING
@@ -85,13 +87,17 @@ class _Lease:
         return None
 
     def save(self, txn: TronRedisTransaction, record: dict[str, Any], **fields: Any) -> None:
-        txn.put("notifications", self.notification_id, {**record, **fields})
+        txn.put(self.collection, self.notification_id, {**record, **fields})
 
 
 @dataclass(frozen=True)
 class _ReadyNotice:
     record: dict[str, Any]
-    subscription: TronSubscription
+    bot: TelegramBot
+    telegram_bot_id: int
+    chat_id: int
+    recipient: str | None
+    render: Callable[[TronRedisTransaction], _Message | None]
 
 
 def _bot_retry_at(txn: TronRedisTransaction, bot: TelegramBot) -> datetime | None:
@@ -169,14 +175,9 @@ def notification_source(txn: TronRedisTransaction, record: dict[str, Any], subsc
     return _load_source(txn, record)
 
 
-def _ready(
-    txn: TronRedisTransaction, lease: _Lease, now: datetime,
-    *, merging_backoff: bool = False, with_recipient: bool = False,
-) -> tuple[_ReadyNotice | None, str]:
-    record = lease.read(txn)
-    lease_until = _moment(record["lease_until"]) if record is not None else None
-    if record is None or lease_until is None or lease_until <= now:
-        return None, "skipped"
+def _private_notice(
+    txn: TronRedisTransaction, record: dict[str, Any], with_recipient: bool,
+) -> _ReadyNotice | None:
     subscriptions = TronSubscription.objects.select_related("bot", "address", "user")
     if with_recipient:
         # 沿用成员列表的资料优先级。该机器人见过的空昵称不能被其他机器人的资料覆盖。
@@ -189,9 +190,34 @@ def _ready(
         )
     subscription = subscriptions.filter(pk=record["subscription_id"]).first()
     if subscription is None or not active_parts(record, subscription):
+        return None
+    recipient = None
+    if with_recipient:
+        recipient = telegram_log_identity({
+            "first_name": subscription.recipient_first_name,
+            "last_name": subscription.recipient_last_name,
+            "username": subscription.recipient_username,
+        }, fallback=f"本地用户 #{subscription.user_id}")
+    return _ReadyNotice(
+        record, subscription.bot, subscription.telegram_bot_id, subscription.user.telegram_id, recipient,
+        lambda current: notification_message(record, subscription, notification_source(current, record, subscription)),
+    )
+
+
+def _ready(
+    txn: TronRedisTransaction, lease: _Lease, now: datetime,
+    load_notice: Callable[[TronRedisTransaction, dict[str, Any], bool], _ReadyNotice | None],
+    *, merging_backoff: bool = False, with_recipient: bool = False,
+) -> tuple[_ReadyNotice | None, str]:
+    record = lease.read(txn)
+    lease_until = _moment(record["lease_until"]) if record is not None else None
+    if record is None or lease_until is None or lease_until <= now:
+        return None, "skipped"
+    notice = load_notice(txn, record, with_recipient)
+    if notice is None:
         lease.save(txn, record, **_finish(TronNotification.Status.CANCELLED, now))
         return None, "cancelled"
-    bot = subscription.bot
+    bot = notice.bot
     retry_at = _bot_retry_at(txn, bot)
     if not bot.enabled or (not merging_backoff and retry_at is not None and retry_at > now):
         next_attempt = max(retry_at or now, now + timedelta(seconds=PAUSED_RECHECK_SECONDS))
@@ -200,7 +226,7 @@ def _ready(
     if record["attempts"] >= MAX_ATTEMPTS:
         lease.save(txn, record, **_finish(TronNotification.Status.FAILED, now))
         return None, "failed"
-    return _ReadyNotice(record, subscription), ""
+    return notice, ""
 
 
 def _bot_retry_delay(error: Exception) -> int | None:
@@ -249,6 +275,13 @@ def _handle_failure(
 
 
 class TronNotificationDelivery:
+    lease_type = _Lease
+    load_notice = staticmethod(_private_notice)
+
+    @staticmethod
+    def due_ids(store: TronRedisStore) -> list[int]:
+        return store.due_notifications(timezone.now(), BATCH_SIZE)
+
     def __init__(
         self, transport_factory: Callable[[str], NotificationTransport] = _telegram_transport,
         *, store: TronRedisStore | None = None, emit: RuntimeEventSink | None = None,
@@ -285,7 +318,7 @@ class TronNotificationDelivery:
     def deliver_batch(self, *, stopping: Callable[[], bool]) -> dict[str, int]:
         """领取 Redis 待发通知，并在 Telegram 请求前复核数据库中的配置。"""
         store = self._store if self._store is not None else get_tron_store()
-        candidates = store.due_notifications(timezone.now(), BATCH_SIZE)
+        candidates = self.due_ids(store)
         results = dict.fromkeys(RESULTS, 0)
         profiles: dict[str, tuple[NotificationTransport, TelegramBotIdentity]] = {}
         for notification_id in candidates:
@@ -300,11 +333,11 @@ class TronNotificationDelivery:
         profiles: dict[str, tuple[NotificationTransport, TelegramBotIdentity]],
         stopping: Callable[[], bool],
     ) -> str:
-        lease = _Lease(notification_id, str(uuid4()))
+        lease = self.lease_type(notification_id, str(uuid4()))
 
         def claim(txn):
             now = timezone.now()
-            record = txn.get("notifications", notification_id)
+            record = txn.get(lease.collection, notification_id)
             if not record or record["status"] != TronNotification.Status.PENDING:
                 return False
             lease_until = _moment(record["lease_until"])
@@ -337,10 +370,10 @@ class TronNotificationDelivery:
         profiles: dict[str, tuple[NotificationTransport, TelegramBotIdentity]],
         stopping: Callable[[], bool],
     ) -> str:
-        notice, outcome = store.atomic(lambda txn: _ready(txn, lease, timezone.now()))
+        notice, outcome = store.atomic(lambda txn: _ready(txn, lease, timezone.now(), self.load_notice))
         if notice is None:
             return outcome
-        token = notice.subscription.bot.resolve_token()
+        token = notice.bot.resolve_token()
         if not token:
             def defer(txn):
                 current = lease.read(txn)
@@ -361,16 +394,17 @@ class TronNotificationDelivery:
         except REQUEST_ERRORS as error:
             def handle_profile_failure(txn) -> tuple[str, int | None]:
                 # 并发身份请求可能已写入较短的退避，复核租约和配置后仍需合并本次期限。
-                renewed, outcome = _ready(txn, lease, timezone.now(), merging_backoff=_bot_retry_delay(error) is not None)
+                renewed, outcome = _ready(
+                    txn, lease, timezone.now(), self.load_notice, merging_backoff=_bot_retry_delay(error) is not None,
+                )
                 if renewed is None:
                     return outcome, None
-                cfg = renewed.subscription
-                if cfg.bot.resolve_token() != token:
+                if renewed.bot.resolve_token() != token:
                     return "deferred", None
                 outcome = _handle_failure(
-                    txn, lease, error, bot_id=cfg.bot_id, attempts_before_request=renewed.record["attempts"],
+                    txn, lease, error, bot_id=renewed.bot.pk, attempts_before_request=renewed.record["attempts"],
                 )
-                return outcome, cfg.bot_id
+                return outcome, renewed.bot.pk
 
             outcome, bot_id = store.atomic(handle_profile_failure)
             if bot_id is not None:
@@ -379,19 +413,18 @@ class TronNotificationDelivery:
 
         def reserve(txn):
             now = timezone.now()
-            renewed, outcome = _ready(txn, lease, now, with_recipient=self._emit is not None)
+            renewed, outcome = _ready(txn, lease, now, self.load_notice, with_recipient=self._emit is not None)
             if renewed is None:
                 return None, outcome
-            current, cfg = renewed.record, renewed.subscription
-            if cfg.bot.resolve_token() != token:
+            current = renewed.record
+            if renewed.bot.resolve_token() != token:
                 return None, "deferred"
-            if cfg.telegram_bot_id != identity.telegram_id:
+            if renewed.telegram_bot_id != identity.telegram_id:
                 lease.save(txn, current, **_finish(TronNotification.Status.CANCELLED, now))
                 return None, "cancelled"
             if stopping():
                 return None, "skipped"
-            source = notification_source(txn, current, cfg)
-            message = notification_message(current, cfg, source)
+            message = renewed.render(txn)
             if message is None:
                 lease.save(txn, current, **_finish(TronNotification.Status.CANCELLED, now))
                 return None, "cancelled"
@@ -403,22 +436,15 @@ class TronNotificationDelivery:
         if reserved is None:
             return outcome
         notice, message = reserved
-        record, subscription = notice.record, notice.subscription
-        recipient = None
-        if self._emit is not None:
-            recipient = telegram_log_identity({
-                "first_name": subscription.recipient_first_name,
-                "last_name": subscription.recipient_last_name,
-                "username": subscription.recipient_username,
-            }, fallback=f"本地用户 #{subscription.user_id}")
+        record, recipient = notice.record, notice.recipient
         try:
-            transport.send_message(subscription.user.telegram_id, message.text, **message.options)
+            transport.send_message(notice.chat_id, message.text, **message.options)
         except REQUEST_ERRORS as error:
             outcome = store.atomic(lambda txn: _handle_failure(
-                txn, lease, error, bot_id=subscription.bot_id, attempts_before_request=record["attempts"],
+                txn, lease, error, bot_id=notice.bot.pk, attempts_before_request=record["attempts"],
             ))
             self._report_request_failure(
-                lease, error, bot_id=subscription.bot_id, outcome=outcome, stage="send",
+                lease, error, bot_id=notice.bot.pk, outcome=outcome, stage="send",
                 recipient=recipient, notice_event=message.event_label,
             )
             return outcome
@@ -435,7 +461,7 @@ class TronNotificationDelivery:
         if outcome == "sent" and self._emit is not None:
             self._emit(
                 "INFO", "tron.delivery_sent", "TRON 通知已发送。",
-                bot_id=subscription.bot_id, notification_id=lease.notification_id,
+                bot_id=notice.bot.pk, notification_id=lease.notification_id,
                 recipient=recipient, notice_event=message.event_label,
             )
         return outcome

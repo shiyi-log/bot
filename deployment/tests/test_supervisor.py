@@ -294,6 +294,21 @@ class RuntimeWorkerTests(unittest.TestCase):
             spawn.assert_any_call(release, "manage.py", "deliver_tron_notifications")
             spawn.assert_called_with(release, "manage.py", "process_private_messages")
 
+    def test_freeze_sources_require_supported_release_and_at_least_one_configured_network(self):
+        with TemporaryDirectory() as working, patch.dict("os.environ", {}, clear=True):
+            release = Path(working)
+            runtime = Runtime(release / "data/db.sqlite3")
+            runtime.env["ENABLE_TELEGRAM_ACCOUNT_NETWORK"] = "1"
+            self.assertNotIn("monitor_freeze_sources", runtime._worker_commands(release))
+            command = release / "botcore/management/commands/monitor_freeze_sources.py"
+            command.parent.mkdir(parents=True)
+            command.touch()
+            self.assertEqual(runtime._worker_commands(release), ["monitor_freeze_sources"])
+            runtime.env.update(ENABLE_TELEGRAM_ACCOUNT_NETWORK="0", ENABLE_TRON_NETWORK="1")
+            self.assertNotIn("monitor_freeze_sources", runtime._worker_commands(release))
+            runtime.env["TRON_PENDING_API_URL"] = "https://node.example.test"
+            self.assertIn("monitor_freeze_sources", runtime._worker_commands(release))
+
     def test_bark_worker_requires_its_own_flag_and_a_supported_release(self):
         with (
             TemporaryDirectory() as working,

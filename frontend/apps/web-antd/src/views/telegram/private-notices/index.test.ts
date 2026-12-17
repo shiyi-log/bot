@@ -31,7 +31,8 @@ let unmount: (() => void) | undefined;
 function mountPage() {
   const host = document.createElement('div');
   document.body.append(host);
-  const app = createApp(PrivateNotices);
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  const app = createApp(PrivateNotices).use(router);
   app.mount(host);
   unmount = () => app.unmount();
   return host;
@@ -69,6 +70,9 @@ it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   );
   const host = mountPage();
   await nextTick();
+  expect(host.querySelector('a')?.getAttribute('href')).toBe(
+    '/admin/telegram-users',
+  );
   expect(host.textContent).toContain('正在读取投递统计');
   const refresh = host.querySelector('button');
   expect(refresh).toBeTruthy();

@@ -12,10 +12,11 @@ from django.utils import timezone
 from botcore.models import BarkBinding, TronAlert, TronNotification, TronSubscription, TronTransferEvent
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.block_transfers import valid_trc10_numbers
+from botcore.tron.freeze_config import EXTERNAL_TYPES
 from botcore.tron.redis_store import TronRedisTransaction, TronRedisUnavailable
 
 
-FREEZE_ALERT_TYPES = (TronAlert.Type.USDT_FREEZE_PROPOSED, TronAlert.Type.USDT_FROZEN)
+FREEZE_ALERT_TYPES = (TronAlert.Type.USDT_FREEZE_PROPOSED, TronAlert.Type.USDT_FROZEN, *EXTERNAL_TYPES)
 
 
 def notification_subscriptions() -> QuerySet[TronSubscription]:
@@ -215,11 +216,20 @@ def build_chain_notifications(
     alert_id: int, alert: Mapping[str, Any], subscriptions: Iterable[TronSubscription],
 ) -> list[dict]:
     """账户权限、合约授权和 TRC10 转账随资源监听生效，独立于转账和资源阈值。"""
+    kind = alert["alert_type"]
+    if kind in EXTERNAL_TYPES:
+        observed = datetime.fromisoformat(alert["current_value"]["observed_at"])
+        return [
+            {
+                **_notice(sub, TronNotification.Kind.RESOURCE, alert_id, observed, "USDT 冻结线索（未经链上核实）"),
+                "alert_type": kind,
+            }
+            for sub in subscriptions if freeze_subscribed(sub, observed)
+        ]
     observed_at = alert["block_timestamp"]
     if observed_at is None:
         return []
     address = alert["address_value"]
-    kind = alert["alert_type"]
     if kind in FREEZE_ALERT_TYPES:
         state = alert["current_value"]
         heading = (

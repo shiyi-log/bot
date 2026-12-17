@@ -23,6 +23,7 @@ from botcore.tron.block_transfers import (
     parse_transfer_contract,
     parse_trc10_transfer,
 )
+from botcore.tron.freeze_events import prepare_freeze_delivery
 from botcore.tron.freeze_monitor import check_freeze_calls, defer_checks, retry_freeze_checks, write_freeze_alerts
 from botcore.tron.normalization import normalize_permission_state, snapshot_integer
 from botcore.tron.notification_events import (
@@ -231,11 +232,10 @@ def scan_blocks(
             freeze_alerts, deferred = check_freeze_calls(
                 provider, block, number, _block_timestamp(block), store,
             )
-            freeze_addresses = {alert["address_value"] for alert in freeze_alerts}
-            relevant_addresses = {alert["address_value"] for alert in alerts} | freeze_addresses
+            freeze_delivery = prepare_freeze_delivery(freeze_alerts, provider)
+            relevant_addresses = {alert["address_value"] for alert in alerts}
             resource_addresses = {alert["address_value"] for alert in alerts if alert["block_timestamp"] is not None}
-            resource_addresses.update(freeze_addresses)
-            transfer_addresses = freeze_addresses.copy()
+            transfer_addresses = set()
             for event in events:
                 if event["contract_address"] not in monitored_contracts:
                     continue
@@ -265,7 +265,7 @@ def scan_blocks(
                 updated_at = now.isoformat()
                 defer_checks(txn, deferred, now)
                 freeze_count, freeze_notices = write_freeze_alerts(
-                    txn, freeze_alerts, updated_at, monitored, subscriptions,
+                    txn, freeze_alerts, updated_at, *freeze_delivery,
                 )
                 counts = _write_scanned_block(
                     txn, events, alerts, updated_at, monitored=monitored, subscriptions=subscriptions,

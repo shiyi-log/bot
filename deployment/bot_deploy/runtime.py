@@ -59,6 +59,11 @@ class Runtime:
                     commands.append(command)
         if self.env.get("ENABLE_TRON_NETWORK") == "1":
             commands.extend(("monitor_tron", "scan_tron_blocks"))
+        if (
+            self.env.get("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1"
+            or (self.env.get("ENABLE_TRON_NETWORK") == "1" and self.env.get("TRON_PENDING_API_URL", "").strip())
+        ) and (commands_dir / "monitor_freeze_sources.py").is_file():
+            commands.append("monitor_freeze_sources")
         if self.env.get("ENABLE_PRIVATE_NOTICE_NETWORK") == "1" and (
             release / "botcore/management/commands/deliver_private_notices.py"
         ).is_file():

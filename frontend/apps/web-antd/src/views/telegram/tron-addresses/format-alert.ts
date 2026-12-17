@@ -1,4 +1,11 @@
-import type { TronAlert, TronAlertChange, TronAlertType } from '#/api/tron';
+import type {
+  TronAlert,
+  TronAlertChange,
+  TronAlertType,
+  TronFreezeBalances,
+} from '#/api/tron';
+
+import dayjs from 'dayjs';
 
 const labels = new Map(
   Object.entries({
@@ -80,7 +87,9 @@ function formatField(key: string, value: unknown, type: TronAlertType): string {
     if (lines.length === 0) return `${label}：无`;
     return `${label}\n${lines.join('\n').replaceAll(/^/gmu, '  ')}`;
   }
-  if (value == null || value === '') return `${label}：未记录`;
+  if (value === null || value === undefined || value === '') {
+    return `${label}：未记录`;
+  }
 
   // 交易数量、授权额度和标识符保持原始字符串，避免大整数精度损失。
   let text = String(value);
@@ -98,6 +107,29 @@ function formatField(key: string, value: unknown, type: TronAlertType): string {
       : '超出显示精度';
   }
   return `${label}：${text}`;
+}
+
+function freezeAmount(raw?: string) {
+  if (typeof raw !== 'string' || !/^\d{1,78}$/u.test(raw)) return '未读取';
+  // 最小单位可能超过安全整数范围，先拆分六位小数再分组显示整数。
+  const digits = raw.padStart(7, '0');
+  const whole = resourceNumbers.format(BigInt(digits.slice(0, -6)));
+  const fraction = digits.slice(-6).replace(/0+$/u, '');
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
+function freezeSnapshot(fields: string[], balances?: TronFreezeBalances) {
+  if (balances) {
+    const sampledAt = dayjs(balances.sampled_at);
+    fields.push(
+      `USDT 余额：${freezeAmount(balances.usdt_sun)}`,
+      `TRX 余额：${freezeAmount(balances.trx_sun)}`,
+    );
+    if (balances.sampled_at && sampledAt.isValid()) {
+      fields.push(`余额采样时间：${sampledAt.format('YYYY-MM-DD HH:mm:ss')}`);
+    }
+  }
+  return { after: fields.join('\n'), before: '无需对比', expandable: false };
 }
 
 export function formatAlertSnapshots(
@@ -121,7 +153,22 @@ export function formatAlertSnapshots(
           : `提案提交交易 ID：${detail.submission_tx_id}`,
       );
     }
-    return { after: fields.join('\n'), before: '无需对比', expandable: false };
+    return freezeSnapshot(fields, detail.balances);
+  }
+  if (
+    type === 'usdt_freeze_pending' ||
+    type === 'usdt_freeze_sentinel' ||
+    type === 'usdt_frozen_sentinel'
+  ) {
+    const status = {
+      usdt_freeze_pending: '待打包的冻结提案，尚未上链',
+      usdt_freeze_sentinel: 'TRONSentinel 发布冻结预警，待链上核实',
+      usdt_frozen_sentinel: 'TRONSentinel 报告已冻结，待链上核实',
+    };
+    return freezeSnapshot(
+      [`目标地址：${alert.current_value.target_address}`, status[type]],
+      alert.current_value.balances,
+    );
   }
   const after: Record<string, unknown> = alert.current_value ?? {};
   const before = alert.previous_value ?? {};
