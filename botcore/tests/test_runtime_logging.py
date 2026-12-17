@@ -143,7 +143,9 @@ class PrivateSupportWorkerLockTests(TestCase):
             call_command("process_private_messages", "--once", stdout=StringIO())
         lock.assert_not_called()
         supervise.assert_called_once()
-        self.assertEqual([call.args[1] for call in tick.call_args_list], ["relay", "lookup", "recharge", "price_888"])
+        self.assertEqual([call.args[1] for call in tick.call_args_list], [
+            "relay", "lookup", "recharge", "price_888", "broadcast",
+        ])
 
 
 class LauncherLoggingTests(TestCase):
@@ -334,7 +336,7 @@ esac
             result.stdout.splitlines(),
         )
         self.assertNotIn("调试 [启动器]", result.stdout + result.stderr)
-        self.assertIn("将处理客服消息、实时查链、充值到账通知和 +888 到价提醒", result.stdout)
+        self.assertIn("将处理客服消息、实时查链、充值到账通知、+888 到价提醒和后台群发", result.stdout)
         self.assertIn("native private support network=1 -u manage.py process_private_messages --verbosity 1", result.stdout)
         self.assertTrue(Path(f"{self.env['CLEANUP_TRACE']}.support-stopped").is_file())
         self.assertNotIn("native TRON delivery", result.stdout)

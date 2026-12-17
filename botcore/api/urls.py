@@ -3,6 +3,7 @@ from rest_framework.routers import APIRootView, DefaultRouter
 
 from botcore.api.accounts.views import TelegramLoginAccountViewSet
 from botcore.api.backoffice_session import backoffice_session
+from botcore.api.bot.broadcasts import BroadcastViewSet
 from botcore.api.bot.views import (
     TelegramBotButtonPresetViewSet,
     TelegramBotButtonViewSet,
@@ -38,6 +39,7 @@ class _BackofficeRouter(DefaultRouter):
 
 
 router = _BackofficeRouter()
+router.register("broadcasts", BroadcastViewSet, basename="broadcast")
 router.register("bots", TelegramBotViewSet, basename="telegram-bot")
 router.register("bot-buttons", TelegramBotButtonViewSet, basename="telegram-bot-button")
 router.register("button-presets", TelegramBotButtonPresetViewSet, basename="telegram-bot-button-preset")

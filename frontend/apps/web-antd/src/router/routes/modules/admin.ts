@@ -8,6 +8,7 @@ import {
   LayoutGrid,
   Link2,
   Logs,
+  MailCheck,
   MessageCircle,
   MessageSquareCode,
   MonitorSmartphone,
@@ -70,6 +71,18 @@ const routes: RouteRecordRaw[] = [
           fullPathKey: false,
           icon: Link2,
           title: '按钮设置',
+        },
+      },
+      {
+        name: 'TelegramBroadcasts',
+        path: 'broadcasts',
+        component: () => import('#/views/telegram/broadcasts/index.vue'),
+        meta: {
+          moduleKey: 'broadcasts',
+          authority: ['broadcasts.manage'],
+          fullPathKey: false,
+          icon: MailCheck,
+          title: '消息群发',
         },
       },
       {

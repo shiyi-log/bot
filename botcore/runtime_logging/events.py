@@ -67,6 +67,7 @@ _FIELD_LABELS = {
     "lane": "队列",
     "sent": "已发送",
     "failed": "已失败",
+    "unknown": "结果未知",
     "cancelled": "已取消",
     "retried": "已安排重试",
     "deferred": "已推迟",
@@ -84,7 +85,7 @@ _FIELD_UNITS = {
 _FIELD_VALUE_LABELS = {
     "bot_ids": {"all": "全部"},
     "phase": {"identity": "查询机器人身份", "poll": "轮询", "process_update": "处理更新"},
-    "lane": {"relay": "客服转发", "lookup": "地址查询", "recharge": "充值到账", "price_888": "+888 地板价"},
+    "lane": {"broadcast": "消息群发", "relay": "客服转发", "lookup": "地址查询", "recharge": "充值到账", "price_888": "+888 地板价"},
     "outcome": {"failed": "终止投递", "retried": "安排重试", "deferred": "推迟投递"},
     "error_type": {
         "TimeoutError": "超时",

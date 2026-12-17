@@ -200,7 +200,7 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
 
 
 def _capture_message(
-    message: MessageUpdate, bot: TelegramBot,
+    message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int,
 ) -> tuple[UpdateResult, list[dict[str, Any]], TelegramUser | None]:
     private = message.private_user_id is not None and not message.for_other_bot
     directory = module_enabled("directory")
@@ -216,6 +216,12 @@ def _capture_message(
         first_private = bool(TelegramBotUser.objects.filter(pk=link.pk, private_seen=False).update(private_seen=True))
     else:
         user, first_private = None, False
+
+    if private and telegram_bot_id and MEMBER_MESSAGE_FIELDS.intersection(message.message):
+        # 私聊证据与更新回执同事务记录，群聊活动和欢迎开关不影响已确认的身份。
+        TelegramBotUser.objects.filter(bot=bot, user=user).exclude(
+            private_telegram_bot_id=telegram_bot_id,
+        ).update(private_telegram_bot_id=telegram_bot_id)
 
     welcome_users = []
     if bot.welcome_enabled:
@@ -289,7 +295,7 @@ def _record_update(
         group_id = message.chat_id if message.chat.get("type") in TelegramGroup.GroupType.values else None
         return receipt, UpdateResult(user_id=int(message.sender["id"]), group_id=group_id, command=message.command)
 
-    result, welcome_users, user = _capture_message(message, bot)
+    result, welcome_users, user = _capture_message(message, bot, telegram_bot_id)
     # 私聊用户行已锁定。监听变更、客服任务和待发回复沿用更新回执事务。
     receipt.pending_replies = _plan_replies(
         message, bot, welcome_users, telegram_bot_id, receipt_id=receipt.pk, user=user,
@@ -471,7 +477,7 @@ def handle_update(
     if update_id is None:
         # Local callers can still exercise standalone message handling without an update envelope.
         with transaction.atomic():
-            result, welcome_users, _ = _capture_message(message, bot)
+            result, welcome_users, _ = _capture_message(message, bot, _public_bot_id(transport))
             replies = _plan_replies(message, bot, welcome_users)
         for reply in replies:
             reply = _resolve_quote(reply)

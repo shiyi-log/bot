@@ -118,7 +118,7 @@ const columns: TableColumnsType<TelegramBot> = [
     width: 76,
   },
   { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 164 },
-  { title: '操作', key: 'actions', fixed: 'right', width: 320 },
+  { title: '操作', key: 'actions', fixed: 'right', width: 370 },
 ];
 
 function asTelegramBot(record: unknown) {
@@ -402,6 +402,22 @@ useBotListAutoRefresh(refresh, cancelRefresh);
                 按钮
               </Button>
               <Button
+                v-if="
+                  auth.can('broadcasts.manage') &&
+                  auth.moduleEnabled('broadcasts')
+                "
+                size="small"
+                type="link"
+                @click="
+                  router.push({
+                    name: 'TelegramBroadcasts',
+                    query: { bot: String(record.id) },
+                  })
+                "
+              >
+                群发
+              </Button>
+              <Button
                 v-if="canOpenSupport"
                 size="small"
                 type="link"
@@ -411,7 +427,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
               </Button>
               <Popconfirm
                 v-if="auth.can('bots.manage')"
-                title="删除机器人会同时删除它的按钮配置，确认继续？"
+                title="删除机器人会同时删除按钮配置和群发记录，确认继续？"
                 @confirm="removeBot(record.id)"
               >
                 <Button danger size="small" type="link">删除</Button>

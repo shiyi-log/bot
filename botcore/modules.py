@@ -26,6 +26,7 @@ MODULES = {
     "welcome": Module("欢迎消息", "Telegram", "暂停首次欢迎和 /start 欢迎消息。", ("telegram",)),
     "clone": Module("机器人克隆", "Telegram", "停止通过后台或机器人创建克隆。", ("telegram",)),
     "id_query": Module("ID 查询", "Telegram", "停用用户、群组和频道 ID 查询。", ("telegram",)),
+    "broadcasts": Module("消息群发", "Telegram", "暂停后台群发和待发消息，保留已确认的私聊关系与进度。", ("telegram",)),
     "support": Module("私聊客服", "Telegram", "暂停私聊客服转发、回复和客服接收者配置。", ("telegram",)),
     "profile": Module("个人中心", "Telegram", "停用个人中心及余额明细入口。"),
     "private_notices": Module("私聊通知", "通知", "暂停秘书模式私聊消息的接收和第三方投递。"),
