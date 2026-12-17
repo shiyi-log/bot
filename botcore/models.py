@@ -194,6 +194,8 @@ class TelegramBotUser(models.Model):
     language_code = models.CharField(max_length=16, null=True, editable=False)
     message_count = models.PositiveIntegerField(default=0)
     private_seen = models.BooleanField(default=False, editable=False)
+    # 旧版 private_seen 还包含群组用户，只用实际私聊确认的机器人身份筛选群发对象。
+    private_telegram_bot_id = models.PositiveBigIntegerField(null=True, editable=False)
     keyboard_digest = models.CharField(max_length=64, blank=True, default="", db_default="", editable=False)
     # 仅记录已确认下发的键盘。按钮删除后仍需让下次回复识别并刷新旧键盘。
     keyboard_parent_id = models.PositiveBigIntegerField(null=True, blank=True, editable=False)
@@ -205,6 +207,43 @@ class TelegramBotUser(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["bot", "user"], name="unique_telegram_bot_user"),
         ]
+
+
+class TelegramBroadcast(models.Model):
+    """每次预览只允许提交一份正文。取消后仍保留批次以识别重放。"""
+
+    request_id = models.UUIDField(unique=True, editable=False)
+    bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="broadcasts")
+    telegram_bot_id = models.PositiveBigIntegerField()
+    text = models.TextField(max_length=4096)
+    created_at = models.DateTimeField(auto_now_add=True)
+    cancelled_at = models.DateTimeField(null=True)
+    retry_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ["-id"]
+
+
+class BroadcastDelivery(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "待发送"
+        SENDING = "sending", "发送中"
+        SENT = "sent", "已发送"
+        FAILED = "failed", "发送失败"
+        UNKNOWN = "unknown", "结果未知"
+        CANCELLED = "cancelled", "已取消"
+
+    broadcast = models.ForeignKey(TelegramBroadcast, on_delete=models.CASCADE, related_name="deliveries")
+    chat_id = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=9, choices=Status.choices, default=Status.PENDING)
+    sending_until = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["broadcast", "chat_id"], name="unique_broadcast_recipient"),
+            models.CheckConstraint(condition=models.Q(chat_id__gt=0), name="valid_broadcast_recipient"),
+        ]
+        indexes = [models.Index(fields=["status", "sending_until"], name="broadcast_pending_idx")]
 
 
 class TelegramGroup(models.Model):
@@ -422,6 +461,7 @@ class OperationLogSettings(models.Model):
 class OperationLog(models.Model):
     class Resource(models.TextChoices):
         BOTS = "bots", "机器人"
+        BROADCASTS = "broadcasts", "消息群发"
         BOT_BUTTONS = "bot-buttons", "机器人按钮"
         TELEGRAM_ACCOUNTS = "telegram-accounts", "Telegram 账号"
         TRON_ADDRESSES = "tron-addresses", "TRON 地址"
@@ -436,6 +476,7 @@ class OperationLog(models.Model):
         UPDATE = "update", "更新"
         DELETE = "delete", "删除"
         CLONE = "clone", "克隆"
+        CANCEL = "cancel", "取消"
         LOGIN_START = "login_start", "发起登录"
         LOGIN_CODE = "login_code", "提交验证码"
         LOGIN_PASSWORD = "login_password", "提交二级密码"

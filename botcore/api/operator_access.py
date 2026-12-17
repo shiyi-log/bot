@@ -39,7 +39,7 @@ _ORDER_CAPABILITIES = frozenset({
 })
 _LOCAL_CAPABILITIES = _ADMIN_CAPABILITIES | _ORDER_CAPABILITIES | {"modules.manage"}
 _STAFF_ADMIN_CAPABILITIES = _ADMIN_CAPABILITIES | _ORDER_CAPABILITIES | {
-    "commerce.review", "commerce.orders", "modules.manage", "lightsail.manage",
+    "commerce.review", "commerce.orders", "modules.manage", "lightsail.manage", "broadcasts.manage",
 }
 
 _PROXY_HEADER_PREFIXES = ("HTTP_X_FORWARDED_", "HTTP_X_ORIGINAL_FORWARDED_", "HTTP_CF_")

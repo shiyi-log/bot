@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 # 按已注册的路由名和方法记录后台操作，避免读取请求内容和原始路径。
 _OPERATIONS = {
+    ("broadcast-list", "POST"): ("broadcasts", "create"),
+    ("broadcast-cancel", "POST"): ("broadcasts", "cancel"),
     ("module-detail", "PATCH"): ("modules", "update"),
     ("lightsail-accounts", "POST"): ("aws-accounts", "create"),
     ("lightsail-account", "PATCH"): ("aws-accounts", "update"),

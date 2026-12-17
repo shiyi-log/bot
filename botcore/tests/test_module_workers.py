@@ -110,11 +110,12 @@ class TelegramDeliveryModuleTests(TestCase):
     def test_queues_observe_own_and_parent_modules(self):
         for key, expected in (
             ("telegram", []),
-            ("support", ["lookup", "recharge", "price_888"]),
-            ("tron", ["relay", "price_888"]),
-            ("price_888", ["relay", "lookup", "recharge"]),
-            ("commerce", ["relay", "lookup", "price_888"]),
-            ("recharge", ["relay", "lookup", "price_888"]),
+            ("support", ["lookup", "recharge", "price_888", "broadcast"]),
+            ("tron", ["relay", "price_888", "broadcast"]),
+            ("price_888", ["relay", "lookup", "recharge", "broadcast"]),
+            ("commerce", ["relay", "lookup", "price_888", "broadcast"]),
+            ("recharge", ["relay", "lookup", "price_888", "broadcast"]),
+            ("broadcasts", ["relay", "lookup", "recharge", "price_888"]),
         ):
             with self.subTest(key=key):
                 switch = ModuleSwitch.objects.create(key=key, enabled=False)

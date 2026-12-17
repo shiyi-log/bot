@@ -11,6 +11,7 @@ from botcore.modules import disabled_modules
 
 # ViewSet 通过路由器的 basename 同时覆盖集合、详情、自定义动作和格式后缀。
 _RESOURCES = {
+    "broadcast": "broadcasts",
     "telegram-bot": "telegram",
     "telegram-bot-button": "buttons",
     "telegram-bot-button-preset": "buttons",
