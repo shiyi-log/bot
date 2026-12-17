@@ -122,4 +122,7 @@ def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = sen
 
 def prune_personal_notices() -> None:
     # 已完成的消息短期留存用于去重，超过接收窗口的旧消息不会再次入队。
-    BarkPersonalNotice.objects.filter(received_at__lt=timezone.now() - timedelta(days=1)).delete()
+    now = timezone.now()
+    BarkPersonalNotice.objects.filter(received_at__lt=now - timedelta(days=1)).exclude(
+        lease_id__isnull=False, next_attempt_at__gt=now,
+    ).delete()

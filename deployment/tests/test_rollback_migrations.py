@@ -31,7 +31,7 @@ class RollbackMigrationTests(TestCase):
             self.assertEqual(migration_check("rollback"), 0)
             for missing_from in ("0026", "0028", "0029", "0030", "0031", "0032", "0033",
                                  "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043",
-                                 "0044", "0045", "0046", "0047", "0048", "0049"):
+                                 "0044", "0045", "0046", "0047", "0048", "0049", "0050"):
                 with self.subTest(missing_from=missing_from), patch.object(MigrationLoader, "load_disk", load_baseline):
                     self.assertEqual(migration_check("rollback"), 2)
             self.assertEqual(migration_check("rollback"), 0)
@@ -59,6 +59,7 @@ class SmokeScenarioTests(SimpleTestCase):
         def run(command, **options):
             self.assertEqual(options["env"]["ENABLE_PRIVATE_NOTICE_NETWORK"], "0")
             self.assertEqual(options["env"]["ENABLE_PRICE_888_NETWORK"], "0")
+            self.assertEqual(options["env"]["ENABLE_AWS_LIGHTSAIL_NETWORK"], "0")
             if "shell" in command and command[-2] == "-c":
                 compile(command[-1], "<smoke-shell>", "exec")
             if command[0] == "node":
@@ -81,7 +82,7 @@ class SmokeScenarioTests(SimpleTestCase):
 
         fixture_root = None
         with (
-            patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="1", ENABLE_PRICE_888_NETWORK="1"),
+            patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="1", ENABLE_PRICE_888_NETWORK="1", ENABLE_AWS_LIGHTSAIL_NETWORK="1"),
             patch.object(docker_smoke, "tagged_release", release),
             patch.object(docker_smoke, "candidate_release", release),
             patch.object(docker_smoke, "smoke_candidate", candidate),
@@ -95,6 +96,7 @@ class SmokeScenarioTests(SimpleTestCase):
             ("1.3.0", "2.4.0", "upgrade"),
             ("2.4.0", "2.4.1", "switch"),
             ("2.4.0", "1.3.0", "incompatible"),
+            ("2.4.0", "2.3.0", "incompatible"),
             ("2.4.0", "2.2.0", "incompatible"),
             ("2.4.0", "2.1.0", "incompatible"),
             ("2.4.0", "2.0.0", "incompatible"),

@@ -270,3 +270,32 @@ it('过期会话响应仍可撤销角色，不能用过期模块状态覆盖较�
   expect(auth.can('lightsail.manage')).toBe(false);
   expect(auth.can('modules.manage')).toBe(false);
 });
+
+it('账号页只在运行设置开启且已授权时显示配置链接', async () => {
+  const { default: Accounts } = await import('../accounts/index.vue');
+  const auth = useAuthStore();
+  const router = newRouter();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({
+        ...session,
+        capabilities: ['accounts.manage', 'settings.manage'],
+      }),
+    ),
+  );
+  await router.push('/admin/telegram-accounts');
+  request.mockResolvedValue({ data: { count: 0, results: [] } });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const app = createApp(Accounts).use(router);
+  app.mount(host);
+  dispose = () => app.unmount();
+  expect(host.querySelector('.account-settings-link')).not.toBeNull();
+  auth.setDisabledModules(['settings']);
+  await nextTick();
+  expect(host.querySelector('.account-settings-link')).toBeNull();
+  auth.setDisabledModules([]);
+  await nextTick();
+  expect(host.querySelector('.account-settings-link')).not.toBeNull();
+});

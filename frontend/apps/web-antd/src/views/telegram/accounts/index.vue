@@ -25,11 +25,13 @@ import {
   deleteTelegramLoginAccountApi,
   getTelegramLoginAccountsApi,
 } from '#/api/telegram-accounts';
+import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
 import { useLatestList } from '../use-latest-list';
 import AccountLoginModal from './account-login-modal.vue';
 
+const auth = useAuthStore();
 const loginModal = useTemplateRef('loginModal');
 const checkingAccountIds = reactive(new Set<number>());
 const keyword = shallowRef('');
@@ -319,7 +321,10 @@ onMounted(loadAccounts);
       show-icon
       type="info"
     >
-      <template #action>
+      <template
+        v-if="auth.can('settings.manage') && auth.moduleEnabled('settings')"
+        #action
+      >
         <RouterLink class="account-settings-link" to="/admin/settings">
           打开运行设置 <ChevronRight :size="15" aria-hidden="true" />
         </RouterLink>

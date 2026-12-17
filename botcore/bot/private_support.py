@@ -195,7 +195,7 @@ class PrivateSupportMessage:
 
 
 def _admin_reply(
-    message: MessageUpdate, support: PrivateSupportMessage, allowed: bool,
+    message: MessageUpdate, support: PrivateSupportMessage, allowed: bool, *, enabled: bool,
 ) -> list[Reply] | None:
     quote = message.message.get("reply_to_message")
     quoted_id = quote.get("message_id") if isinstance(quote, dict) else None
@@ -205,6 +205,11 @@ def _admin_reply(
             bot_id=support.bot_id, telegram_bot_id=support.telegram_bot_id, admin_chat_id=support.chat_id,
             admin_message_id=quoted_id,
         ).exists()
+        if not enabled:
+            # 普通引用仍可继续输入充值金额或查询地址。保留客服草稿，避免回复被其他功能消费。
+            if was_support_quote or drafts.filter(expires_at__gt=timezone.now()).exists():
+                return _reply(support.chat_id, "私聊客服已停用，发送 /cancel 可取消回复。")
+            return None
         deleted, _ = drafts.delete()
         if was_support_quote or deleted:
             return _reply(support.chat_id, REPLY_LINK_UNAVAILABLE)
@@ -323,14 +328,11 @@ def private_message_replies(
         source_message_id if is_valid_update_id(source_message_id) else None,
         _content_type(message.message, text),
     )
-    admins = ()
-    if module_enabled("support"):
-        admins = support_admin_ids(bot.pk, telegram_bot_id)
-        replies = _admin_reply(message, support, chat_id in admins)
-        if replies is not None:
-            return replies
-    elif message.message.get("reply_to_message") or support.drafts().filter(expires_at__gt=timezone.now()).exists():
-        return _reply(chat_id, "私聊客服已停用，发送 /cancel 可取消回复。")
+    support_enabled = module_enabled("support")
+    admins = support_admin_ids(bot.pk, telegram_bot_id) if support_enabled else ()
+    replies = _admin_reply(message, support, chat_id in admins, enabled=support_enabled)
+    if replies is not None:
+        return replies
     if shared:
         # 转发的命令、金额、地址和按键文字都不是用户的主动输入。
         if drafts.filter(expires_at__gt=timezone.now()).exists():

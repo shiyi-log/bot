@@ -99,14 +99,15 @@ class Command(BaseCommand):
                 try:
                     if not connection.in_atomic_block:
                         close_old_connections()
+                    # 暂停投递时仍按隐私保留期限清理本地记录。
+                    if deliver is deliver_personal_batch and monotonic() >= cleanup:
+                        prune_personal_notices()
+                        cleanup = monotonic() + 600
                     if paused():
                         if once:
                             return
                         stop.wait(2)
                         continue
-                    if deliver is deliver_personal_batch and monotonic() >= cleanup:
-                        prune_personal_notices()
-                        cleanup = monotonic() + 600
                     # 个人队列逐条区分账号提醒和设备测试，监控队列统一复核所需开关。
                     counts = deliver(stopping=stop.is_set if deliver is deliver_personal_batch else paused)
                     if once or any(counts.values()):

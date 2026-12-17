@@ -6,6 +6,7 @@ from datetime import timedelta
 from io import StringIO
 from threading import Event
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from asgiref.sync import async_to_sync
 from django.core.management import call_command
@@ -39,7 +40,7 @@ def _binding():
 @patch.dict(os.environ, ENABLE_BARK_NETWORK="1", ENABLE_TELEGRAM_ACCOUNT_NETWORK="1")
 class BarkWorkerSwitchTests(TestCase):
     @override_settings(TRON_REDIS_URL="redis://isolated.invalid")
-    def test_paused_lanes_skip_cleanup_and_delivery_then_resume(self):
+    def test_paused_lanes_keep_cleanup_and_skip_delivery_then_resume(self):
         with (
             patch.object(worker, "deliver_personal_batch", return_value={"failed": 0}) as personal,
             patch.object(worker, "deliver_monitor_batch", return_value={"failed": 0}) as monitor,
@@ -47,7 +48,7 @@ class BarkWorkerSwitchTests(TestCase):
         ):
             switch = ModuleSwitch.objects.create(key="bark", enabled=False)
             call_command("deliver_bark_notifications", once=True, stdout=StringIO())
-            cleanup.assert_not_called()
+            cleanup.assert_called_once()
             personal.assert_not_called()
             monitor.assert_not_called()
             switch.delete()
@@ -58,6 +59,29 @@ class BarkWorkerSwitchTests(TestCase):
             tron.delete()
             call_command("deliver_bark_notifications", once=True, stdout=StringIO())
             monitor.assert_called_once()
+
+    @override_settings(TRON_REDIS_URL="", REDIS_URL="")
+    def test_paused_worker_prunes_only_expired_unleased_notices(self):
+        binding = _binding()
+        ModuleSwitch.objects.create(key="bark", enabled=False)
+        now = timezone.now()
+        expired = now - timedelta(days=2)
+        notices = BarkPersonalNotice.objects
+        owner = {"binding": binding, "version": binding.version}
+        notices.create(**owner, message_id=1, received_at=expired, next_attempt_at=None)
+        notices.create(**owner, message_id=2, received_at=expired, lease_id=uuid4(), next_attempt_at=expired)
+        notices.create(**owner, message_id=3, received_at=now)
+        lease = uuid4()
+        notices.create(
+            **owner, message_id=4, received_at=expired, lease_id=lease,
+            next_attempt_at=now + timedelta(minutes=1), attempts=1,
+        )
+        with patch.object(worker, "deliver_personal_batch") as deliver:
+            call_command("deliver_bark_notifications", once=True, stdout=StringIO(), stderr=StringIO())
+            deliver.assert_not_called()
+        self.assertCountEqual(
+            notices.values_list("message_id", "lease_id", "attempts"), [(3, None, 0), (4, lease, 1)],
+        )
 
     def test_worker_recovers_from_failed_read_and_stops_claims_during_batch(self):
         command = worker.Command()

@@ -2,9 +2,11 @@
 
 import json
 import os
+from datetime import timedelta
 from io import StringIO
 from threading import Event
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from django.core.management import CommandError, call_command
 from django.db import OperationalError
@@ -15,7 +17,7 @@ from botcore.bot.polling import BotPoller, BotPolling
 from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity
 from botcore.crypto import encrypt_text
 from botcore.management.commands import deliver_private_notices, deliver_tron_notifications, process_private_messages
-from botcore.models import ModuleSwitch, TelegramBot
+from botcore.models import ModuleSwitch, PrivateSupportTask, SupportReplyLink, TelegramBot
 from botcore.private_notices.delivery import deliver_due
 from botcore.private_notices.models import NoticeChannel, PrivateConnection, PrivateDelivery
 
@@ -78,6 +80,33 @@ class PollingModuleTests(TransactionTestCase):
 
 @patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="1")
 class TelegramDeliveryModuleTests(TestCase):
+    def test_paused_support_prunes_expired_links_and_terminal_tasks_only(self):
+        ModuleSwitch.objects.create(key="support", enabled=False)
+        now = timezone.now()
+        bot = TelegramBot.objects.create(name="测试", enabled=True, telegram_id=42)
+        fields = dict(bot=bot, telegram_bot_id=42, kind="forward", chat_id=123)
+        for receipt, expires in ((1, now - timedelta(days=1)), (2, now + timedelta(days=1))):
+            task = PrivateSupportTask.objects.create(
+                **fields, receipt_id=receipt, status="sent", finished_at=now - timedelta(days=8),
+            )
+            SupportReplyLink.objects.create(
+                bot=bot, telegram_bot_id=42, admin_chat_id=123, admin_message_id=receipt,
+                user_chat_id=456, user_message_id=1, expires_at=expires, forward_task=task,
+            )
+        lease = uuid4()
+        active = PrivateSupportTask.objects.create(
+            **fields, receipt_id=3, lease_id=lease, lease_until=now + timedelta(minutes=1),
+        )
+        PrivateSupportTask.objects.create(**fields, receipt_id=4)
+        PrivateSupportTask.objects.create(**fields, receipt_id=5, status="sent", finished_at=now)
+        delivery = Mock()
+        process_private_messages.Command()._tick(delivery, "relay", Event(), show_empty=False, cleanup=True)
+        delivery.assert_not_called()
+        self.assertEqual(SupportReplyLink.objects.get().admin_message_id, 2)
+        self.assertCountEqual(PrivateSupportTask.objects.values_list("receipt_id", flat=True), [2, 3, 4, 5])
+        active.refresh_from_db()
+        self.assertEqual(active.lease_id, lease)
+
     def test_queues_observe_own_and_parent_modules(self):
         for key, expected in (
             ("telegram", []),
@@ -130,6 +159,35 @@ class TelegramDeliveryModuleTests(TestCase):
 
 @patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="1", ENABLE_BARK_NETWORK="1")
 class PrivateNoticeModuleTests(TestCase):
+    def test_paused_worker_erases_expired_payload_and_history_but_respects_lease(self):
+        ModuleSwitch.objects.create(key="private_notices", enabled=False)
+        bot = TelegramBot.objects.create(name="测试", telegram_id=42, enabled=True)
+        connection = PrivateConnection.objects.create(
+            bot=bot, owner_id=123, telegram_bot_id=42, connection_hash="a" * 64, active=True,
+        )
+        now = timezone.now()
+        route = NoticeChannel.objects.create(
+            connection=connection, channel="webhook", enabled=True, enabled_at=now, target=encrypt_text("synthetic"),
+        )
+        fields = dict(route=route, revision=route.revision, body=encrypt_text("合成消息"))
+        old = now - timedelta(hours=2)
+        expired = PrivateDelivery.objects.create(**fields, created_at=old)
+        leased = PrivateDelivery.objects.create(
+            **fields, created_at=old, lease_id=uuid4(), lease_until=now + timedelta(minutes=1),
+        )
+        pending = PrivateDelivery.objects.create(**fields)
+        history = PrivateDelivery.objects.create(**fields, status="sent", finished_at=now - timedelta(days=8))
+        with patch.object(deliver_private_notices, "deliver_due") as deliver:
+            call_command("deliver_private_notices", "--once", stdout=StringIO())
+            deliver.assert_not_called()
+        self.assertFalse(PrivateDelivery.objects.filter(pk=history.pk).exists())
+        expired.refresh_from_db()
+        self.assertEqual((expired.status, expired.body), ("cancelled", ""))
+        for task in (leased, pending):
+            lease = task.lease_id
+            task.refresh_from_db()
+            self.assertEqual((task.status, task.body, task.lease_id), ("pending", fields["body"], lease))
+
     def test_paused_transport_still_receives_connection_revocations(self):
         transport = TelegramBotAPITransport("42:synthetic")
         switch = ModuleSwitch.objects.create(key="private_notices", enabled=False)

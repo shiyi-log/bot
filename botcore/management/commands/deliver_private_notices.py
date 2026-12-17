@@ -57,20 +57,17 @@ class Command(BaseCommand):
             try:
                 if not connection.in_atomic_block:
                     close_old_connections()
-                if not module_enabled("private_notices"):
-                    if once:
-                        return
-                    stop.wait(2)
-                    continue
+                # 暂停对外投递时，仍按原期限擦除过期正文并清理历史记录。
                 if monotonic() >= cleanup_at:
                     cleaned = prune_deliveries()
                     if any(cleaned.values()):
                         self._event("INFO", "pruned", "已清理过期私聊通知。", **cleaned)
                     cleanup_at = monotonic() + 60
-                counts = deliver_due(stopping=stop.is_set)
-                if once or any(counts.values()):
-                    level = "ERROR" if counts["failed"] else "INFO"
-                    self._event(level, "batch_finished", "本批第三方私聊通知已处理。", **counts)
+                if module_enabled("private_notices"):
+                    counts = deliver_due(stopping=stop.is_set)
+                    if once or any(counts.values()):
+                        level = "ERROR" if counts["failed"] else "INFO"
+                        self._event(level, "batch_finished", "本批第三方私聊通知已处理。", **counts)
             except DatabaseError as error:
                 if once:
                     raise

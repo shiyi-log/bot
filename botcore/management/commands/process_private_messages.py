@@ -167,12 +167,13 @@ class Command(BaseCommand):
         def stopping() -> bool:
             return stop.is_set() or not module_enabled("telegram", LANES[lane])
 
-        if stopping():
-            return
-        counts = delivery(stopping=stopping)
-        if cleanup and not stopping():
+        counts = {} if stopping() else delivery(stopping=stopping)
+        # 关闭客服或机器人只暂停投递，回复映射及终态任务仍沿用原保留期限。
+        if cleanup and not stop.is_set():
             counts["expired_links"] = cleanup_expired_reply_links()
             counts["expired_tasks"] = cleanup_expired_support_tasks()
+        if not counts:
+            return
         has_results = any(counts.values())
         if show_empty or has_results:
             self._event(

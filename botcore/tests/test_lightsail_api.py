@@ -203,6 +203,22 @@ class LightsailAPITests(TestCase):
         self.assertEqual(self.action().status_code, 202)
         self.aws.act.assert_called_once()
 
+    def test_late_preflight_cannot_reuse_a_newer_expired_reservation(self):
+        self.account()
+        started = timezone.now()
+
+        def interleave(name):
+            self.aws.instance.side_effect = None
+            self.assertEqual(self.action().status_code, 202)
+            clock.return_value = started + timedelta(seconds=20)
+            return INSTANCE
+
+        self.aws.instance.side_effect = interleave
+        with patch("botcore.lightsail.service.timezone.now", return_value=started) as clock:
+            self.assertEqual(self.action().status_code, 409)
+            self.aws.act.assert_called_once()
+            self.assertEqual(self.action().status_code, 202)
+
     def test_actions_target_current_instance_and_replay_only_once(self):
         self.account()
         for action in ("start", "stop", "reboot", "delete"):

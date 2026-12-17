@@ -11,8 +11,10 @@ from django.utils import timezone
 
 from botcore.bot.transport import TelegramTransport
 from botcore.bot.updates import handle_update
+from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.models import (
-    BarkBinding, BotSupportSettings, ModuleSwitch, PrivateSupportTask, TelegramBot, TelegramGroup,
+    BarkBinding, BotSupportSettings, ModuleSwitch, PrivateSupportTask, SupportReplyDraft, SupportReplyLink,
+    TelegramBot, TelegramGroup,
     TelegramGroupMember, TelegramUpdateReceipt, TelegramUser, TronSubscription, TronSubscriptionDraft,
 )
 from botcore.private_notices.models import NoticePreference, PrivateConnection, PrivateDelivery
@@ -133,6 +135,37 @@ class BotModuleSwitchTests(TestCase):
             usdt.assert_not_called()
             number.assert_not_called()
         self.assertFalse(PrivateSupportTask.objects.exists())
+
+    def test_support_off_routes_ordinary_quotes_to_lookup_and_recharge(self):
+        self.disable("support", "welcome")
+        address = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+        self.message(address, reply_to_message={"message_id": 7})
+        self.assertEqual(PrivateSupportTask.objects.get().kind, PrivateSupportTask.Kind.LOOKUP)
+        self.bot.buttons.create(module="recharge", text="充值")
+        ShopReceivingAddress.objects.create(bot=self.bot, telegram_bot_id=123, address=address)
+        guide = self.message("/shop_recharge")
+        self.click(guide["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+        self.message("10", reply_to_message={"message_id": 8})
+        self.assertEqual(ShopRechargeRequest.objects.count(), 1)
+
+    def test_support_off_keeps_quoted_replies_and_drafts_out_of_lookup(self):
+        self.disable("support", "welcome")
+        task = PrivateSupportTask.objects.create(
+            bot=self.bot, telegram_bot_id=123, receipt_id=1, kind=PrivateSupportTask.Kind.FORWARD,
+            chat_id=41, actor_chat_id=42, source_message_id=5, status=PrivateSupportTask.Status.SENT,
+        )
+        link = SupportReplyLink.objects.create(
+            bot=self.bot, telegram_bot_id=123, admin_chat_id=41, admin_message_id=7,
+            user_chat_id=42, user_message_id=5, forward_task=task, expires_at=timezone.now() + timedelta(hours=1),
+        )
+        address = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+        self.assertIn("客服已停用", self.message(address, reply_to_message={"message_id": 7})["text"])
+        SupportReplyDraft.objects.create(
+            bot=self.bot, telegram_bot_id=123, admin_chat_id=41, link=link, expires_at=link.expires_at,
+        )
+        self.assertIn("客服已停用", self.message(address)["text"])
+        self.assertTrue(SupportReplyDraft.objects.exists())
+        self.assertFalse(PrivateSupportTask.objects.exclude(pk=task.pk).exists())
 
     def test_old_preference_buttons_and_business_authorization_revocation(self):
         rows = self.message("/notifications")["reply_markup"]["inline_keyboard"]
