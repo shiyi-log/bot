@@ -13,6 +13,7 @@ from django.db import close_old_connections, connections
 from django.utils import timezone
 from telethon import errors, events, types
 
+from botcore.modules import module_enabled
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter
 from botcore.services import telegram_accounts
 from botcore.services.bark_personal import private_accounts, queue_private_notice
@@ -42,13 +43,18 @@ def _enabled() -> bool:
 @sync_to_async
 def _targets() -> set[_Target]:
     close_old_connections()
+    # 交给原有的资格变更流程断开监听，保留监督循环以便恢复。
+    if not module_enabled("bark", "accounts"):
+        return set()
     return {_Target(*row) for row in private_accounts().values_list("pk", "telegram_id", "updated_at")}
 
 
 @sync_to_async
 def _prepare(target: _Target):
+    if not _enabled() or not module_enabled("bark", "accounts"):
+        return None
     account = target.current().first()
-    if account is None or not _enabled():
+    if account is None:
         return None
     return telegram_accounts.prepare_listener_client(account)
 
@@ -68,6 +74,8 @@ async def _incoming(client, event, target: _Target, since: datetime) -> bool:
     # 短更新可能只带用户编号。仅补查该用户的资料，不回查原消息。
     sender = event.sender
     if sender is None:
+        if not await sync_to_async(module_enabled)("bark", "accounts"):
+            return False
         sender = await asyncio.wait_for(client.get_entity(types.PeerUser(sender_id)), timeout=5)
     return (
         getattr(sender, "id", None) == sender_id and getattr(sender, "bot", None) is False
@@ -98,7 +106,9 @@ async def _listen(target: _Target, emit: RuntimeEventSink, warnings: RuntimeWarn
             if not me or me.bot or me.id != target.telegram_user_id:
                 raise telegram_accounts.TelegramAccountError("无法核实账号身份。", code="identity_mismatch")
             # 连接期间账号可能被删除、更换或取消订阅，必须在接收更新前再次核对。
-            if not _enabled() or not await target.current().aexists():
+            if not _enabled() or not await sync_to_async(module_enabled)("bark", "accounts"):
+                return
+            if not await target.current().aexists():
                 return
             since = timezone.now().replace(microsecond=0)
             client.add_event_handler(on_message, events.NewMessage(incoming=True))

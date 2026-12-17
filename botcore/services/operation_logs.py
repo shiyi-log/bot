@@ -2,6 +2,7 @@ from django.db import transaction
 from django.db.models import F
 
 from botcore.models import OperationLog, OperationLogSettings
+from botcore.modules import module_enabled
 
 
 MAX_OPERATION_LOG_ENTRIES = 1000
@@ -14,6 +15,8 @@ def get_log_settings() -> OperationLogSettings:
 
 def get_tron_scan_log_enabled() -> bool:
     """读取扫块控制台日志开关，尚未保存配置时默认开启。"""
+    if not module_enabled("logs"):
+        return False
     enabled = OperationLogSettings.objects.filter(pk=1).values_list("tron_scan_log_enabled", flat=True).first()
     return enabled if enabled is not None else True
 
@@ -52,7 +55,7 @@ def record_operation_log(*, resource: str, action: str, status_code: int, durati
         enabled = OperationLogSettings.objects.filter(pk=1, operation_log_enabled=True).update(
             operation_log_enabled=F("operation_log_enabled"),
         )
-        if not enabled:
+        if not enabled or not module_enabled("logs"):
             return False
         OperationLog.objects.create(
             resource=resource,

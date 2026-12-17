@@ -41,7 +41,7 @@ export interface TelegramBotCloneResult extends TelegramBot {
 }
 
 export interface TelegramBotPayload {
-  clone_enabled: boolean;
+  clone_enabled?: boolean;
   enabled: boolean;
   inline_buttons_visible?: boolean;
   name: string;
@@ -50,8 +50,8 @@ export interface TelegramBotPayload {
   token?: string;
   token_env_var?: null | string;
   username: string;
-  welcome_enabled: boolean;
-  welcome_message: string;
+  welcome_enabled?: boolean;
+  welcome_message?: string;
 }
 
 export type TelegramBotButtonModule =

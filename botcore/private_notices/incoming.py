@@ -11,6 +11,7 @@ from django.utils.crypto import salted_hmac
 from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
 from botcore.crypto import decrypt_text, encrypt_text
 from botcore.models import TelegramBot
+from botcore.modules import module_enabled
 from botcore.private_notices.models import NoticeChannel, PrivateConnection
 from botcore.private_notices.preferences import cancel_pending, clear_preferences
 from botcore.private_notices.providers import network_enabled
@@ -43,6 +44,11 @@ def _update_connection(bot: TelegramBot, telegram_bot_id: int, update_id: int, d
         return
     now = timezone.now()
     scope = {"bot": bot, "telegram_bot_id": telegram_bot_id}
+    # 模块暂停期间仍须让已有授权失效，避免重开时恢复已撤销或范围已变化的推送。
+    if not module_enabled("private_notices") and not PrivateConnection.objects.filter(
+        **scope, owner_id=user_id, active=True,
+    ).exists():
+        return
     # 同一公开机器人下，连接标识不能被另一账号认领。
     if PrivateConnection.objects.filter(**scope, connection_hash=identity).exclude(owner_id=user_id).exists():
         return
@@ -132,6 +138,8 @@ def _enqueue(bot: TelegramBot, telegram_bot_id: int, message: dict) -> None:
         "botcore.private-notices.message", f"{identity}:{sender_id}:{message_id}", algorithm="sha256",
     ).hexdigest()
     for route in connection.channels.filter(enabled=True, enabled_at__isnull=False):
+        if route.channel == NoticeChannel.Channel.BARK and not module_enabled("bark"):
+            continue
         if not network_enabled(route.channel) or date <= route.enabled_at:
             continue
         route.deliveries.get_or_create(
@@ -155,7 +163,7 @@ def process_business_update(bot: TelegramBot, telegram_bot_id: int, update: dict
             if not current or (current.telegram_id or telegram_bot_id_from_token(current.resolve_token())) != telegram_bot_id:
                 return
         _update_connection(bot, telegram_bot_id, update["update_id"], data)
-    elif isinstance(message, dict) and network_enabled() and TelegramBot.objects.filter(
+    elif isinstance(message, dict) and module_enabled("private_notices") and network_enabled() and TelegramBot.objects.filter(
         pk=bot.pk, enabled=True, telegram_id=telegram_bot_id,
     ).exists():
         _enqueue(bot, telegram_bot_id, message)

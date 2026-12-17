@@ -12,7 +12,11 @@ LOGGING = {
         },
     },
     "handlers": {"runtime": {"class": "logging.StreamHandler", "formatter": "runtime"}},
-    "loggers": {"botcore": {"handlers": ["runtime"], "level": "INFO", "propagate": False}},
+    "loggers": {
+        "botcore": {"handlers": ["runtime"], "level": "INFO", "propagate": False},
+        # SDK 的调试请求头含访问标识及签名。
+        "botocore": {"level": "WARNING"},
+    },
 }
 
 

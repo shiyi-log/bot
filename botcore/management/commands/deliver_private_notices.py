@@ -8,6 +8,7 @@ from time import monotonic
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connection
 
+from botcore.modules import module_enabled
 from botcore.private_notices.delivery import deliver_due, prune_deliveries
 from botcore.private_notices.providers import network_enabled
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
@@ -56,6 +57,11 @@ class Command(BaseCommand):
             try:
                 if not connection.in_atomic_block:
                     close_old_connections()
+                if not module_enabled("private_notices"):
+                    if once:
+                        return
+                    stop.wait(2)
+                    continue
                 if monotonic() >= cleanup_at:
                     cleaned = prune_deliveries()
                     if any(cleaned.values()):

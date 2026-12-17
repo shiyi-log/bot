@@ -16,7 +16,7 @@ from rest_framework.test import APIClient
 from botcore.api.operator_access import COMMERCE_REVIEWER_GROUP, OPERATOR_GROUP, READ_ONLY_GROUP
 from botcore.commerce.models import ShopProduct, ShopSubscription
 from botcore.commerce.services import ShopOwner, credit_balance, place_order
-from botcore.models import OperationLog, TelegramBot, TelegramUser
+from botcore.models import ModuleSwitch, OperationLog, TelegramBot, TelegramUser
 
 
 @override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True, ALLOWED_HOSTS=["127.0.0.1"])
@@ -207,8 +207,10 @@ class ProductAPITests(TestCase):
                 expected_currency="TRX", expected_price_sun=1, expected_subscription_days=1, request_id=uuid4(),
             )
         client = APIClient(HTTP_HOST="127.0.0.1")
-        with self.assertNumQueries(2):
+        # 每次请求读取一次开关，分页仍仅执行总数和当前页两次查询。
+        with self.assertNumQueries(3) as queries:
             page = client.get(self.subscriptions).json()
+        self.assertEqual(sum(ModuleSwitch._meta.db_table in query["sql"] for query in queries), 1)
         self.assertEqual((page["count"], len(page["results"])), (51, 50))
         self.assertEqual(page["results"][0]["product"], product.pk)
         last = client.get(self.subscriptions, {"page": 2}).json()["results"]

@@ -24,6 +24,7 @@ from botcore.commerce.recharges import (
 )
 from botcore.commerce.services import ShopOwner, format_sun, list_ledger_entries, shop_summary
 from botcore.models import TelegramBotButton
+from botcore.modules import module_enabled
 
 if TYPE_CHECKING:
     from botcore.bot.updates import Reply
@@ -34,6 +35,7 @@ SOURCES = {Module.PROFILE: "p", Module.SHOP: "s", Module.RECHARGE: "r", Module.B
 MODULES = {code: module for module, code in SOURCES.items()}
 CALLBACK = re.compile(r"w:([psrb]):([1-9][0-9]{0,18}):([a-z]+)(?::([a-zA-Z0-9]+))?(?::([1-9][0-9]{0,3}))?")
 PAID_NOTICE = "如已付款，请联系客服核实，请勿重复转账。"
+RECHARGE_PAUSED = f"充值已暂停，请勿转账。{PAID_NOTICE}"
 LEGACY_RECHARGE_NOTICE = (
     "充值方式已升级，旧版付款指引已失效。\n\n"
     f"{PAID_NOTICE}\n尚未付款请打开「充值」或发送 /shop_recharge 重新创建订单。"
@@ -83,13 +85,15 @@ def _profile_action(button: TelegramBotButton, action: str) -> bool:
 
 
 def _deposit_keys(button: TelegramBotButton):
-    return [wallet_key(button, "充值", "deposit")] if deposit_enabled(button) else []
+    return [wallet_key(button, "充值", "deposit")] if module_enabled("recharge") and deposit_enabled(button) else []
 
 
 def _wallet_back(button: TelegramBotButton):
     if button.module in {Module.PROFILE, Module.SHOP} and not submenu_action_enabled(button, "home"):
         label = "返回个人中心" if button.module == Module.PROFILE else "返回商城"
         return [wallet_key(button, label, "back")]
+    if not module_enabled("profile"):
+        return []
     return [wallet_key(button, "返回钱包", "home")]
 
 
@@ -125,19 +129,20 @@ def _deposit_destination(owner: ShopOwner) -> tuple[str | None, str]:
 
 
 def _home(owner: ShopOwner, button: TelegramBotButton) -> Reply:
-    counts = _pending(owner).aggregate(
-        active=Count("pk", filter=Q(expires_at__gt=timezone.now())),
-        legacy=Count("pk", filter=Q(expected_amount_sun__isnull=True)),
-    )
-    text = f"我的钱包\n\n{_balances(owner)}\n\n充值待到账：{counts['active']} 笔"
-    if counts["legacy"]:
-        text += f"\n旧申请待审核：{counts['legacy']} 笔"
+    text = f"我的钱包\n\n{_balances(owner)}"
+    rows = []
+    if module_enabled("recharge"):
+        counts = _pending(owner).aggregate(
+            active=Count("pk", filter=Q(expires_at__gt=timezone.now())),
+            legacy=Count("pk", filter=Q(expected_amount_sun__isnull=True)),
+        )
+        text += f"\n\n充值待到账：{counts['active']} 笔"
+        if counts["legacy"]:
+            text += f"\n旧申请待审核：{counts['legacy']} 笔"
+        rows.append([*_deposit_keys(button), wallet_key(button, "充值记录", "history", 1)])
     text += "\n余额仅用于当前机器人的商城消费。"
     ledger = [wallet_key(button, "余额明细", "ledger", 1)] if _profile_action(button, "ledger") else []
-    rows = [
-        [*_deposit_keys(button), wallet_key(button, "充值记录", "history", 1)],
-        [*ledger, wallet_key(button, "刷新余额", "home")],
-    ]
+    rows.append([*ledger, wallet_key(button, "刷新余额", "home")])
     if button.module in {Module.PROFILE, Module.SHOP}:
         rows.append([wallet_key(button, "返回个人中心" if button.module == Module.PROFILE else "返回商城", "back")])
     return menu_reply(owner.telegram_user_id, text, rows)
@@ -294,6 +299,8 @@ def refresh_recharge_reply(reply: Reply, bot_id: int, telegram_bot_id: int) -> R
         if _legacy_payment_prompt(reply):
             return menu_reply(reply["chat_id"], LEGACY_RECHARGE_NOTICE)
         return reply
+    if not module_enabled("recharge"):
+        return menu_reply(reply["chat_id"], RECHARGE_PAUSED)
     owner = ShopOwner(bot_id, telegram_bot_id, reply["chat_id"])
     record = recharge_history(owner).filter(
         order_number=reply["recharge_order_number"], expected_amount_sun__isnull=False,
@@ -330,6 +337,12 @@ def _render_recharge_detail(
 
 
 def wallet_menu_reply(owner: ShopOwner, button: TelegramBotButton, callback: WalletCallback | None) -> Reply:
+    # 历史按钮可以从其他模块跳入，需同时核对目的功能。
+    wallet = callback.action in {"home", "ledger"} if callback else button.module == Module.BALANCE
+    if wallet and not module_enabled("commerce", "profile"):
+        return menu_reply(owner.telegram_user_id, "钱包已停用。")
+    if not wallet and not module_enabled("recharge"):
+        return menu_reply(owner.telegram_user_id, RECHARGE_PAUSED)
     if callback is None:
         if button.module == Module.BALANCE:
             return with_callback_text(button, _ledger(owner, button, 1))

@@ -5,11 +5,13 @@ from django.db.models import Value
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.renderers import JSONRenderer
 from rest_framework.views import APIView
 
 from botcore.api.commerce import ShopOrderSerializer, shop_order_queryset
 from botcore.api.commerce_reports import CommerceFilters, CommercePagination, CommercePaginator
+from botcore.api.module_middleware import request_disabled_modules
 from botcore.api.operator_access import backoffice_request_capabilities
 from botcore.api.recharges import RechargeSerializer, recharge_queryset
 from botcore.commerce.models import ShopOrder
@@ -40,14 +42,14 @@ class OrderCenterPagination(CommercePagination):
     django_paginator_class = OrderCenterPaginator
 
 
-def order_sources(capabilities, filters):
+def order_sources(capabilities, filters, disabled):
     sources = {}
-    if "commerce.orders.read" in capabilities:
+    if "commerce.orders.read" in capabilities and "orders" not in disabled:
         orders = shop_order_queryset(filters)
         if filters.get("pending"):
             orders = orders.filter(status=ShopOrder.Status.PAID)
         sources["shop"] = orders
-    if "commerce.recharges" in capabilities:
+    if "commerce.recharges" in capabilities and "recharge" not in disabled:
         recharges = recharge_queryset(filters)
         if filters.get("pending"):
             recharges = recharges.filter(effective_status=ShopRechargeRequest.Status.PENDING)
@@ -74,7 +76,11 @@ class OrderCenterView(APIView):
 
     def get(self, request):
         filters = OrderCenterFilters.parse(request.query_params)
-        sources = order_sources(backoffice_request_capabilities(request._request), filters)
+        sources = order_sources(
+            backoffice_request_capabilities(request._request), filters, request_disabled_modules(request._request),
+        )
+        if not sources:
+            raise PermissionDenied("当前账号可查询的订单模块均已关闭。")
         pagination = OrderCenterPagination()
         page = pagination.paginate_queryset(sources, request)
         return pagination.get_paginated_response(serialize_page(sources, page))

@@ -26,6 +26,9 @@ import ProductBotSelect from './product-bot-select.vue';
 
 const auth = useAuthStore();
 const allowed = computed(() => auth.can('commerce.subscriptions.read'));
+const canViewOrders = computed(
+  () => auth.moduleEnabled('orders') && auth.can('commerce.orders.read'),
+);
 const selected = shallowRef<EntityOption>();
 const keyword = shallowRef('');
 const status = shallowRef<SubscriptionStatus>();
@@ -92,6 +95,9 @@ function showOrder(id: number) {
   target.value = items.value.find((row) => row.id === id);
 }
 watch([() => auth.session?.user?.id, allowed], reset, { immediate: true });
+watch(canViewOrders, () => {
+  target.value = undefined;
+});
 onDeactivated(() => {
   target.value = undefined;
   clear();
@@ -224,7 +230,7 @@ onActivated(() => {
           </template>
           <template v-else-if="column.key === 'action'">
             <Button
-              v-if="auth.can('commerce.orders.read')"
+              v-if="canViewOrders"
               :disabled="loading"
               type="link"
               @click="showOrder(record.id)"
@@ -236,7 +242,7 @@ onActivated(() => {
         </template>
       </Table>
       <OrderDetail
-        v-if="target && auth.can('commerce.orders.read')"
+        v-if="target && canViewOrders"
         :key="target.latest_order"
         :target="{
           public_id: target.latest_order,

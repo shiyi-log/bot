@@ -5,9 +5,10 @@ from argparse import ArgumentParser
 from time import monotonic
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DatabaseError, close_old_connections
+from django.db import DatabaseError, close_old_connections, connection
 
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
+from botcore.modules import module_enabled
 from botcore.runtime_logging import (
     RuntimeLogValue, RuntimeWarningLimiter, elapsed_ms, format_runtime_event, write_runtime_event,
 )
@@ -36,6 +37,10 @@ class Command(BaseCommand):
 
         delivery = TronNotificationDelivery(emit=self._event)
         stop = threading.Event()
+
+        def stopping() -> bool:
+            return stop.is_set() or not module_enabled("telegram", "tron")
+
         warnings = RuntimeWarningLimiter()
         previous_handlers = {}
         if threading.current_thread() is threading.main_thread():
@@ -48,8 +53,14 @@ class Command(BaseCommand):
             while not stop.is_set():
                 started = monotonic()
                 try:
-                    close_old_connections()
-                    counts = delivery.deliver_batch(stopping=stop.is_set)
+                    if not connection.in_atomic_block:
+                        close_old_connections()
+                    if stopping():
+                        if once:
+                            return
+                        stop.wait(POLL_INTERVAL)
+                        continue
+                    counts = delivery.deliver_batch(stopping=stopping)
                 except (DatabaseError, TronRedisUnavailable) as error:
                     self._handle_storage_error(error, once, warnings)
                 else:

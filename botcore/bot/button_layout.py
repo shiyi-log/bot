@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
-from botcore.bot.button_presets import MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS
+from botcore.bot.button_presets import MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS, button_enabled
 from botcore.models import TelegramBot, TelegramBotButton
 
 
@@ -19,6 +19,8 @@ _PRIVATE_MODULES = {
 
 
 def button_visible(bot: TelegramBot, button: TelegramBotButton, private_chat: bool) -> bool:
+    if not button_enabled(button.module):
+        return False
     if button.placement == TelegramBotButton.Placement.KEYBOARD:
         if not private_chat or not bot.reply_keyboard_visible:
             return False
@@ -67,6 +69,8 @@ def private_module_entries(bot_id: int, **filters: Any) -> Iterator[TelegramBotB
     )
     parents = None
     for button in buttons:
+        if not button_enabled(button.module):
+            continue
         if button.parent_id is not None:
             if parents is None:
                 parents = _menu_parents(button.bot)

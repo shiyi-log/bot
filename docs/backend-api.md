@@ -6,13 +6,52 @@ Telegram IDs in bot, account, user, group, and member responses use JSON integer
 
 ## Backoffice session and permissions
 
-`GET /api/backoffice/session/` returns `authenticated`, `local_access`, `user`, `capabilities`, and `csrf_token` with caching disabled. The authenticated profile contains `id`, `username`, and `name`. `POST` accepts JSON with `username` and `password` and returns the refreshed status. `DELETE` signs out and rotates the CSRF token. Send the same-origin session cookie and `X-CSRFToken` on writes, including login and logout.
+`GET /api/backoffice/session/` returns `authenticated`, `local_access`, `user`, `capabilities`, `disabled_modules`, and `csrf_token` with caching disabled. The authenticated profile contains `id`, `username`, and `name`. `POST` accepts JSON with `username` and `password` and returns the refreshed status. `DELETE` signs out and rotates the CSRF token. Send the same-origin session cookie and `X-CSRFToken` on writes, including login and logout.
 
 `POST` password login shares its rate limits with Django Admin, private support, and managed deployment. In formal mode the server returns `429` with `Retry-After` when a limit is exceeded, or `503` when the rate-limit store is unavailable. The application rejects these requests before checking credentials. Session lookup, existing sessions, and logout remain available. [Limits and storage](managed-deployment.md#后台登录限流)
 
 `DJANGO_ENV=production` enables the session gate and secure cookies. `BOT_BACKOFFICE_REQUIRE_AUTH=1` enables the same permission checks on loopback HTTP for acceptance testing. Eligible loopback development requests can bootstrap a local identity. Forwarded requests must authenticate. Business APIs return `401` without an effective session, `403` for forbidden roles, fields or CSRF, and retain endpoint validation statuses after authorization. The server derives capabilities from the current account and its role groups. Each role group must have its exact name and its own role permission marker. A legacy group name or a direct user permission conveys no role. [Role matrix](access-control-matrix.md)
 
 Operators can patch the documented bot display and lifecycle fields, but edits containing credential or identity fields are rejected as a whole. Operator bot responses and search omit the credential environment variable name. Operators can create TRON monitor addresses, update their label or enabled state, and run a manual read-only check. Settings, credentials, account login, runtime connections and version switching remain superuser operations. Staff commerce reviewers can inspect recharge orders and mark their handling progress. Only historical claims allow manual review, directly on the Vben recharges page. Django Admin no longer registers receiving addresses or recharge requests.
+
+## Module switches
+
+`GET /api/modules/` returns `{modules: [{key, label, group, description, enabled, effective, requires, version}]}`. `PATCH /api/modules/{key}/` requires the exact JSON fields `enabled` (boolean) and `version` (current integer). A successful save returns the complete list. Unknown keys return 404, invalid bodies 400 and stale versions 409. A missing row starts at version 0. The first insert uses the module key as a unique constraint. Subsequent changes compare and increment the version, including same-value writes. On uncertain results reload before making a new decision. Both endpoints require `modules.manage` (staff superuser or eligible loopback developer). Session and CSRF rules apply.
+
+`enabled` records the operator's choice. `effective` also requires all entries in `requires`. Only `lightsail` defaults off. Session responses include `disabled_modules`, a list of ineffective keys for the current installation. Empty anonymous sessions receive an empty list. Role capabilities remain separate. The disabled module list governs Vben menus and route access, and server checks run on each business request. Disabled resources return 403. The middleware returns 503 if it cannot load module state. Session logout, module management, user and group administration and health checks remain accessible.
+
+| Keys | Effect of disabling |
+| --- | --- |
+| `telegram` | Pauses Bot API polling and delivery and blocks bot management. Also suspends `buttons`, `support`, `clone`, `welcome` and `id_query`. |
+| `buttons`, `support`, `clone`, `welcome`, `id_query` | Independently pause keyboard and inline button navigation, support relays, cloning, welcome messages or Telegram ID queries. Bot writes must omit disabled features' fields. |
+| `directory`, `accounts` | Pause user/group reporting and profile collection or personal account management and listening. Private interactions retain required IDs and conversation state. |
+| `private_notices`, `bark`, `notifications` | Pause Business message handling and third-party delivery, Bark binding and delivery, or the user preference editor respectively. Existing preferences and revocations are respected. |
+| `tron`, `price_888`, `usdt_price` | Pause TRON scans, lookups, resource checks and monitoring notifications, +888 quotes and alerts, or C2C queries respectively. |
+| `commerce`, `recharge`, `products`, `subscriptions`, `orders`, `order_center`, `profile` | Commerce gates all these features except profile. Recharge also requires TRON. The profile can still show non-commerce details. Disabling order queries does not cancel existing purchases. |
+| `dashboard`, `settings`, `logs`, `releases`, `lightsail` | Gate summary statistics, settings and runtime connections, log administration and routine logging, deployment controls or Lightsail respectively. |
+
+`GET /api/bots/?directory=1` and `GET /api/bots/{id}/?directory=1` require `bots.read`, `directory.read` and the directory switch. They return only `id, name, telegram_name, username, telegram_id` for directory selection, even when bot management is disabled. The shared commerce bot selector follows `commerce`. Order center rows and totals are restricted to enabled and authorized sources. Excluded totals are null. With neither source available the center returns 403.
+
+Workers recheck switches at work boundaries. A Telegram update uses one snapshot across dispatch. New operations stop after detection, in-flight requests may finish, and previously committed replies or pending notices may resume subject to their original expiry and deduplication rules. Disabling TRON, commerce or recharge pauses receipt matching. With commerce or recharge disabled ordinary TRON monitoring continues without collecting dedicated recharge evidence. [Review missed transactions after a pause](../README.md#模块管理).
+
+## AWS Lightsail
+
+All paths below start at `/api/lightsail/accounts/`. Access requires the `lightsail` module, a signed-in staff superuser with `lightsail.manage`, and CSRF on mutations. Local bootstrap identities cannot access credentials or instances. Cloud requests additionally require `ENABLE_AWS_LIGHTSAIL_NETWORK=1`, a currently enabled account, its current `version` and an SDK-supported commercial `region`. No default host credentials are used.
+
+| Method and suffix | Request and result |
+| --- | --- |
+| GET collection | `{accounts, regions, network_enabled}`. Each account contains `id, name, region, enabled, access_key_hint, version, updated_at`. Only the last four access ID characters are visible. |
+| POST collection | `{name, region, enabled, access_key_id, secret_access_key}`. Unique local name, long-lived IAM keys only. Both keys are encrypted. Returns 201 and the account. |
+| PATCH `{id}/` | Send `version` and changed fields. Omit both credential fields to keep them or replace both together. Returns the new account version. |
+| DELETE `{id}/?version=N` | Removes local credentials only, returns 204. No cloud call or IAM revocation. |
+| GET `{id}/instances/?region=REGION&version=N` | `{instances: [{name, state, zone, blueprint_id, bundle_id, public_ip, private_ip, created_at, identity}]}`. Retrieves all pages or returns an error. Identity hashes the instance ARN and creation timestamp. |
+| GET `{id}/catalog/?region=REGION&version=N` | `{zones, blueprints: [{id, name, platform, version, min_power}], bundles: [{id, price, ram_gb, cpu, disk_gb, transfer_gb, platforms, power}]}`. Prices are monthly USD. |
+| POST `{id}/instances/` | Send `{version, region, request_id, name, zone, blueprint_id, bundle_id, price, confirm: true}`. Revalidates the zone, active blueprint, compatible dual-stack plan, power and displayed price. Creates one instance using the regional default key pair. |
+| POST `{id}/actions/` | Send `{version, region, request_id, name, identity, action, confirm: true}`. Start requires stopped, stop and reboot require running. Delete accepts either state and additionally requires `confirm_name` to match exactly. The backend rereads the instance before submitting. |
+
+Cloud mutations return 202 with `{operation_id, status}`. Verify completion by refreshing. The UUID `request_id` is permanently bound to the validated payload and local account after preflight. A successful replay returns the same receipt. A different payload or an unconfirmed result returns 409. Across distinct IDs the database reserves each local account, region and instance name for two minutes when an operation is pending or uncertain, shortened to ten seconds after acknowledgement. The SDK makes one attempt. Check AWS before any new attempt, especially after a timeout. Neither a switch nor a credential change cancels a submitted request. AWS actions address instances by name. External changes between the final read and the AWS operation cannot be locked by this server.
+
+A validation failure returns 400. Stale account versions, incompatible states or a changed quote return 409. Rate limits may return 429. Disabled network access returns 503. AWS access or response failures return a sanitized 502 and a timeout returns 504. See [IAM permissions and billing](../README.md#aws-光帆).
 
 ## Managed Docker deployment
 
@@ -74,6 +113,9 @@ The local settings file is `.runtime-connections.json`. Access is limited to its
 | `tron-addresses` | `create`, `update`, `delete`, `check` |
 | `shop-products` | `create`, `update` (including listing and delisting) |
 | `settings` | `update_settings` |
+| `modules` | `update` |
+| `aws-accounts` | `create`, `update`, `delete` |
+| `lightsail` | `create`, `instance_action` |
 
 `operation_log_enabled` is checked when an allowlisted request finishes. When enabled, an HTTP result (including errors) creates one record and one `operation.completed` console line. Each HTTP retry is a separate attempt. Reads, the log settings endpoint, and unregistered operations are excluded. Records contain only the fields above. Request content, original URLs, credentials, and operator and target identifiers are omitted. Disabling preserves history. The most recent 1,000 rows are retained, and insertion and pruning commit together. On a log storage error, the operation keeps its original response and the server emits a rate-limited warning with the error type.
 

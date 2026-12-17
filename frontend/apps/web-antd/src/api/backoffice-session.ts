@@ -8,6 +8,7 @@ export interface BackofficeSession {
   authenticated: boolean;
   capabilities: string[];
   csrf_token: string;
+  disabled_modules?: string[];
   local_access: boolean;
   user: BackofficeUser | null;
 }
@@ -38,6 +39,9 @@ function isSession(value: unknown): value is BackofficeSession {
     typeof value.csrf_token === 'string' &&
     value.csrf_token.length > 0 &&
     (value.user === null || isUser(value.user)) &&
+    (value.disabled_modules === undefined ||
+      (Array.isArray(value.disabled_modules) &&
+        value.disabled_modules.every((key) => typeof key === 'string'))) &&
     Array.isArray(value.capabilities) &&
     value.capabilities.every((code) => typeof code === 'string')
   );

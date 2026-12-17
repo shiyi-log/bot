@@ -37,8 +37,10 @@ _ORDER_CAPABILITIES = frozenset({
     "commerce.recharges", "commerce.recharges.handle", "commerce.orders.read", "commerce.orders.handle",
     "commerce.products.manage", "commerce.subscriptions.read",
 })
-_LOCAL_CAPABILITIES = _ADMIN_CAPABILITIES | _ORDER_CAPABILITIES
-_STAFF_ADMIN_CAPABILITIES = _ADMIN_CAPABILITIES | _ORDER_CAPABILITIES | {"commerce.review", "commerce.orders"}
+_LOCAL_CAPABILITIES = _ADMIN_CAPABILITIES | _ORDER_CAPABILITIES | {"modules.manage"}
+_STAFF_ADMIN_CAPABILITIES = _ADMIN_CAPABILITIES | _ORDER_CAPABILITIES | {
+    "commerce.review", "commerce.orders", "modules.manage", "lightsail.manage",
+}
 
 _PROXY_HEADER_PREFIXES = ("HTTP_X_FORWARDED_", "HTTP_X_ORIGINAL_FORWARDED_", "HTTP_CF_")
 _PROXY_HEADERS = {

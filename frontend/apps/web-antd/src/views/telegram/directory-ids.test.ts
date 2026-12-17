@@ -14,8 +14,8 @@ import Groups from './groups/index.vue';
 import Users from './users/index.vue';
 
 const api = vi.hoisted(() => ({
-  getTelegramBotApi: vi.fn(),
-  getTelegramBotsApi: vi.fn(),
+  getDirectoryBotApi: vi.fn(),
+  getDirectoryBotsApi: vi.fn(),
   getTelegramGroupApi: vi.fn(),
   getTelegramGroupMembersApi: vi.fn(),
   getTelegramGroupsApi: vi.fn(),
@@ -23,9 +23,10 @@ const api = vi.hoisted(() => ({
 }));
 const can = vi.hoisted(() => vi.fn());
 
-vi.mock('#/api/telegram-bots', () => api);
 vi.mock('#/api/telegram-directory', () => api);
-vi.mock('#/store', () => ({ useAuthStore: () => ({ can }) }));
+vi.mock('#/store', () => ({
+  useAuthStore: () => ({ can, moduleEnabled: () => true }),
+}));
 
 const largeUserId = '9007199254740993';
 const largeGroupId = '-9007199254740993';
@@ -63,8 +64,8 @@ const group: TelegramGroup = {
 };
 
 beforeEach(() => {
-  api.getTelegramBotsApi.mockResolvedValue(page([bot, otherBot]));
-  api.getTelegramBotApi.mockImplementation(async (id: number) =>
+  api.getDirectoryBotsApi.mockResolvedValue(page([bot, otherBot]));
+  api.getDirectoryBotApi.mockImplementation(async (id: number) =>
     [bot, otherBot].find((item) => item.id === id),
   );
 });
@@ -398,7 +399,7 @@ it('在群组成员页面选择另一机器人时移除旧群组条件', async (
 });
 
 it('机器人列表为空或目录响应混入其他机器人时不显示记录', async () => {
-  api.getTelegramBotsApi.mockResolvedValueOnce(page([]));
+  api.getDirectoryBotsApi.mockResolvedValueOnce(page([]));
   api.getTelegramGroupsApi.mockResolvedValue(
     page([{ ...group, title: '不应显示的群组' }]),
   );

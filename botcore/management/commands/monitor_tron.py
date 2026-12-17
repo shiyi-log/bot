@@ -9,6 +9,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connection
 
 from botcore import local_process_lock
+from botcore.modules import module_enabled
 from botcore.runtime_logging import (
     RuntimeWarningLimiter,
     elapsed_ms,
@@ -25,6 +26,12 @@ from botcore.tron.redis_store import TronRedisUnavailable
 
 LOG_COMPONENT = "botcore.tron"
 DATABASE_RETRY_SECONDS = 15
+MODULE_RECHECK_SECONDS = 3
+
+
+def _require_module() -> None:
+    if not module_enabled("tron"):
+        raise TronMonitoringPaused("TRON 模块已关闭。", MODULE_RECHECK_SECONDS)
 
 
 def _interval(seconds: int) -> int:
@@ -87,6 +94,9 @@ class Command(BaseCommand):
                 try:
                     if not once and not connection.in_atomic_block:
                         close_old_connections()
+                    # 网络关闭时沿用原配置错误，避免在检查网络开关前访问数据库。
+                    if os.getenv("ENABLE_TRON_NETWORK") == "1":
+                        _require_module()
                     configured, settings = configure_tron_provider(require_monitoring=True, previous=provider)
                     interval = _interval(settings.tron_poll_interval)
                     if provider is None:
@@ -105,7 +115,7 @@ class Command(BaseCommand):
                     if warnings.permits("monitor_configuration", str(exc)):
                         write_runtime_event(
                             self.stderr, LOG_COMPONENT, "WARNING", "tron.monitor_configuration_waiting",
-                            "TRON 地址监控未启用或缺少密钥，等待配置。", retry_in_s=interval,
+                            "TRON 地址监控已暂停，请核对模块开关、运行设置和密钥。", retry_in_s=interval,
                         )
                 except DatabaseError:
                     message = "TRON 资源监控暂时无法读写数据库。"
@@ -137,10 +147,17 @@ class Command(BaseCommand):
         self, provider: TronGridProvider, interval: int, warnings: RuntimeWarningLimiter, *,
         once: bool, verbosity: int, stop: threading.Event,
     ) -> None:
+        def should_stop() -> bool:
+            if stop.is_set():
+                return True
+            # 允许在途快照完成，下一条地址开始前重新检查，避免整批跑完才暂停。
+            _require_module()
+            return False
+
         started = time.monotonic()
         try:
-            result = poll_enabled_addresses(provider, should_stop=stop.is_set)
-        except DatabaseError:
+            result = poll_enabled_addresses(provider, should_stop=should_stop)
+        except (DatabaseError, TronMonitoringPaused):
             raise
         except TronRedisUnavailable as exc:
             message = exc.diagnostic.value if exc.diagnostic else "TRON Redis 持久存储暂时不可用。"

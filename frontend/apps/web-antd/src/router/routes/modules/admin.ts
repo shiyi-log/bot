@@ -5,12 +5,14 @@ import {
   Boxes,
   CalendarClock,
   LayoutDashboard,
+  LayoutGrid,
   Link2,
   Logs,
   MessageCircle,
   MessageSquareCode,
   MonitorSmartphone,
   PackageSearch,
+  Server,
   Settings2,
   ShoppingCart,
   Users,
@@ -23,6 +25,7 @@ const routes: RouteRecordRaw[] = [
     component: () => import('#/views/telegram/overview/index.vue'),
     meta: {
       affixTab: true,
+      moduleKey: 'dashboard',
       authority: ['dashboard.read'],
       icon: LayoutDashboard,
       order: 0,
@@ -40,6 +43,7 @@ const routes: RouteRecordRaw[] = [
         path: 'telegram-bots',
         component: () => import('#/views/telegram/bots/index.vue'),
         meta: {
+          moduleKey: 'telegram',
           authority: ['bots.read'],
           icon: MessageSquareCode,
           title: '机器人管理',
@@ -50,6 +54,7 @@ const routes: RouteRecordRaw[] = [
         path: 'telegram-accounts',
         component: () => import('#/views/telegram/accounts/index.vue'),
         meta: {
+          moduleKey: 'accounts',
           authority: ['accounts.manage'],
           icon: MonitorSmartphone,
           title: 'Telegram 账号',
@@ -60,6 +65,7 @@ const routes: RouteRecordRaw[] = [
         path: 'telegram-buttons',
         component: () => import('#/views/telegram/buttons/index.vue'),
         meta: {
+          moduleKey: 'buttons',
           authority: ['buttons.read'],
           fullPathKey: false,
           icon: Link2,
@@ -71,6 +77,7 @@ const routes: RouteRecordRaw[] = [
         path: 'private-notices',
         component: () => import('#/views/telegram/private-notices/index.vue'),
         meta: {
+          moduleKey: 'private_notices',
           authority: ['settings.manage'],
           icon: Bell,
           title: '私聊通知',
@@ -82,7 +89,12 @@ const routes: RouteRecordRaw[] = [
     name: 'TelegramDirectory',
     path: '/admin/telegram-directory',
     redirect: '/admin/telegram-users',
-    meta: { icon: Users, order: 20, title: '用户与群组' },
+    meta: {
+      moduleKey: 'directory',
+      icon: Users,
+      order: 20,
+      title: '用户与群组',
+    },
     children: [
       {
         name: 'TelegramUsers',
@@ -124,6 +136,7 @@ const routes: RouteRecordRaw[] = [
     path: '/admin/tron-addresses',
     component: () => import('#/views/telegram/tron-addresses/index.vue'),
     meta: {
+      moduleKey: 'tron',
       authority: ['tron.read'],
       fullPathKey: false,
       icon: LayoutDashboard,
@@ -132,10 +145,34 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    name: 'Lightsail',
+    path: '/admin/lightsail',
+    component: () => import('#/views/telegram/lightsail/index.vue'),
+    meta: {
+      authority: ['lightsail.manage'],
+      icon: Server,
+      moduleKey: 'lightsail',
+      order: 36,
+      title: 'AWS 光帆',
+    },
+  },
+  {
+    name: 'ModuleManagement',
+    path: '/admin/modules',
+    component: () => import('#/views/telegram/modules/index.vue'),
+    meta: {
+      authority: ['modules.manage'],
+      icon: LayoutGrid,
+      order: 38,
+      title: '模块管理',
+    },
+  },
+  {
     name: 'TelegramBotSettings',
     path: '/admin/settings',
     component: () => import('#/views/telegram/settings/index.vue'),
     meta: {
+      moduleKey: 'settings',
       authority: ['settings.manage'],
       icon: Settings2,
       order: 40,
@@ -147,6 +184,7 @@ const routes: RouteRecordRaw[] = [
     path: '/admin/logs',
     component: () => import('#/views/telegram/operation-logs/index.vue'),
     meta: {
+      moduleKey: 'logs',
       authority: ['logs.read'],
       icon: Logs,
       order: 45,
@@ -157,13 +195,19 @@ const routes: RouteRecordRaw[] = [
     name: 'Commerce',
     path: '/admin/commerce',
     redirect: '/admin/commerce/center',
-    meta: { icon: ShoppingCart, order: 35, title: '订单系统' },
+    meta: {
+      moduleKey: 'commerce',
+      icon: ShoppingCart,
+      order: 35,
+      title: '订单系统',
+    },
     children: [
       {
         name: 'CommerceCenter',
         path: 'center',
         component: () => import('#/views/telegram/commerce/order-center.vue'),
         meta: {
+          moduleKey: 'order_center',
           authority: [
             'commerce.orders.read',
             'commerce.orders',
@@ -178,6 +222,7 @@ const routes: RouteRecordRaw[] = [
         path: 'products',
         component: () => import('#/views/telegram/commerce/products.vue'),
         meta: {
+          moduleKey: 'products',
           authority: ['commerce.products.manage'],
           icon: Boxes,
           title: '商品管理',
@@ -188,6 +233,7 @@ const routes: RouteRecordRaw[] = [
         path: 'subscriptions',
         component: () => import('#/views/telegram/commerce/subscriptions.vue'),
         meta: {
+          moduleKey: 'subscriptions',
           authority: ['commerce.subscriptions.read'],
           icon: CalendarClock,
           title: '商品订阅',
@@ -198,6 +244,7 @@ const routes: RouteRecordRaw[] = [
         path: 'orders',
         component: () => import('#/views/telegram/commerce/orders.vue'),
         meta: {
+          moduleKey: 'orders',
           authority: ['commerce.orders.read', 'commerce.orders'],
           icon: PackageSearch,
           title: '商城订单',
@@ -208,6 +255,7 @@ const routes: RouteRecordRaw[] = [
         path: 'recharges',
         component: () => import('#/views/telegram/commerce/recharges.vue'),
         meta: {
+          moduleKey: 'recharge',
           authority: ['commerce.recharges'],
           fullPathKey: false,
           icon: ShoppingCart,

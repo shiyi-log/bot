@@ -221,9 +221,11 @@ class TelegramBotAPITransport:
         return message_id
 
     def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]:
+        from botcore.modules import module_enabled
+
         # 停用推送时仍须处理解除授权事件，避免再次开启后沿用已撤销的连接。
         allowed = ["message", "callback_query", "business_connection"]
-        if os.getenv("ENABLE_PRIVATE_NOTICE_NETWORK") == "1":
+        if os.getenv("ENABLE_PRIVATE_NOTICE_NETWORK") == "1" and module_enabled("private_notices"):
             allowed.append("business_message")
         payload: dict[str, Any] = {
             "timeout": timeout,

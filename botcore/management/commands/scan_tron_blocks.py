@@ -9,6 +9,7 @@ from django.db import DatabaseError, close_old_connections, connection
 
 from botcore.local_process_lock import local_database_process_lock
 from botcore.management.recharge_worker import RechargeWorker
+from botcore.modules import disabled_modules
 from botcore.runtime_logging import (
     RuntimeLogValue,
     RuntimeWarningLimiter,
@@ -105,6 +106,7 @@ class Command(BaseCommand):
         warnings = RuntimeWarningLimiter()
         next_progress_at = float("-inf")
         recharges = RechargeWorker(self._recharge_event)
+        wait = stop_event.wait if stop_event is not None else time.sleep
 
         def log_progress(last_scanned_block: int, target_height: int) -> None:
             nonlocal next_progress_at
@@ -123,29 +125,43 @@ class Command(BaseCommand):
                 # 常驻命令没有 HTTP 请求边界，重试前也要回收失效连接，保留调用方事务。
                 if not once and not connection.in_atomic_block:
                     close_old_connections()
-                if reload_config:
-                    try:
+                try:
+                    disabled = disabled_modules()
+                    if "tron" in disabled:
+                        if once:
+                            raise CommandError("TRON 地址监控模块已关闭。")
+                        if provider is not None:
+                            recharges.close()
+                            provider = store = None
+                            reload_config = True
+                        if warnings.permits("module_disabled"):
+                            self._event("INFO", "tron.scan_paused", "TRON 地址监控模块已关闭，等待恢复。")
+                        wait(IDLE_POLL_SECONDS)
+                        continue
+                    if reload_config:
                         if provider is None:
                             configured_provider, _ = configure_tron_provider()
                         else:
                             configured_provider, _ = configure_tron_provider(previous=provider)
                         configured_store = get_tron_store()
-                    except (TronConfigurationError, TronRedisUnavailable, DatabaseError) as error:
-                        # 无法确认配置有效时，停止使用上次的节点和存储。
-                        recharges.close()
-                        provider = store = None
-                        message = "无法读取 TRON 配置。" if isinstance(error, DatabaseError) else str(error)
-                        if stop_event is None:
-                            raise CommandError(format_runtime_event(
-                                LOG_COMPONENT, "ERROR", "tron.scan_configuration_failed", message,
-                            )) from None
-                        if warnings.permits("configuration"):
-                            write_runtime_event(
-                                self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_configuration_waiting",
-                                message, retry_in_s=RETRY_SECONDS,
-                            )
-                        stop_event.wait(RETRY_SECONDS)
-                        continue
+                except (TronConfigurationError, TronRedisUnavailable, DatabaseError) as error:
+                    # 无法确认配置有效时，停止使用上次的节点和存储。
+                    recharges.close()
+                    provider = store = None
+                    reload_config = True
+                    message = "无法读取 TRON 配置。" if isinstance(error, DatabaseError) else str(error)
+                    if stop_event is None:
+                        raise CommandError(format_runtime_event(
+                            LOG_COMPONENT, "ERROR", "tron.scan_configuration_failed", message,
+                        )) from None
+                    if warnings.permits("configuration"):
+                        write_runtime_event(
+                            self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_configuration_waiting",
+                            message, retry_in_s=RETRY_SECONDS,
+                        )
+                    wait(RETRY_SECONDS)
+                    continue
+                if reload_config:
                     if not once and (provider is not configured_provider or store is not configured_store):
                         recharges.start(configured_provider, configured_store)
                     provider, store = configured_provider, configured_store
@@ -168,6 +184,7 @@ class Command(BaseCommand):
                         batch_size=options["batch_size"] if once else workers,
                         fetch_workers=workers, stop_on_conflict=not once,
                         should_stop=stop_event.is_set if stop_event is not None else None,
+                        collect_recharges="recharge" not in disabled,
                         store=store, on_block_committed=None if once else log_progress,
                     )
                 except Exception as error:
@@ -194,10 +211,7 @@ class Command(BaseCommand):
                                 self.stderr, LOG_COMPONENT, "WARNING", "tron.scan_rate_limited",
                                 f"TRON 节点要求稍后重试，扫块暂时等待。{detail}", **fields,
                             )
-                        if stop_event is None:
-                            time.sleep(rate_limit.retry_after)
-                        else:
-                            stop_event.wait(rate_limit.retry_after)
+                        wait(rate_limit.retry_after)
                         continue
                     fields = {"duration_ms": elapsed_ms(started), **runtime_error_fields(error)}
                     if once:
@@ -211,10 +225,7 @@ class Command(BaseCommand):
                         )
                     # 普通扫块失败时，固化核对和过期处理仍可继续。下轮只在配置变更时换线程。
                     reload_config = True
-                    if stop_event is None:
-                        time.sleep(RETRY_SECONDS)
-                    else:
-                        stop_event.wait(RETRY_SECONDS)
+                    wait(RETRY_SECONDS)
                     continue
                 skipped = result.pop("skipped", None)
                 last_scanned_block = result.get("last_scanned_block")
@@ -232,15 +243,13 @@ class Command(BaseCommand):
                         "tron.scan_finished", "TRON 扫块完成。", duration_ms=elapsed_ms(started), **result,
                     )
                 if once:
-                    recharges.tick(provider, store, once=True)
+                    if "recharge" not in disabled:
+                        recharges.tick(provider, store, once=True)
                     return
                 # 本轮提交成功后立即读取新的链头，未提交时等待下一轮。
                 if result["scanned"]:
                     continue
-                if stop_event is None:
-                    time.sleep(IDLE_POLL_SECONDS)
-                else:
-                    stop_event.wait(IDLE_POLL_SECONDS)
+                wait(IDLE_POLL_SECONDS)
         finally:
             recharges.close()
             if announced:

@@ -12,6 +12,8 @@ from botcore.api.bot.views import (
     TelegramUserViewSet,
 )
 from botcore.api.commerce import ShopOrderViewSet
+from botcore.api.lightsail import views as lightsail
+from botcore.api.modules import ModuleDetail, ModuleList
 from botcore.api.order_center import OrderCenterView
 from botcore.api.private_notices import PrivateNoticeOverview
 from botcore.api.private_support import support_session, support_settings
@@ -51,6 +53,13 @@ router.register("tron/events", TronTransferEventViewSet, basename="tron-transfer
 router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")
 
 urlpatterns = [
+    path("modules/", ModuleList.as_view(), name="module-list"),
+    path("modules/<slug:key>/", ModuleDetail.as_view(), name="module-detail"),
+    path("lightsail/accounts/", lightsail.Accounts.as_view(), name="lightsail-accounts"),
+    path("lightsail/accounts/<int:account_id>/", lightsail.Account.as_view(), name="lightsail-account"),
+    path("lightsail/accounts/<int:account_id>/instances/", lightsail.Instances.as_view(), name="lightsail-instances"),
+    path("lightsail/accounts/<int:account_id>/catalog/", lightsail.Catalog.as_view(), name="lightsail-catalog"),
+    path("lightsail/accounts/<int:account_id>/actions/", lightsail.Actions.as_view(), name="lightsail-actions"),
     path("commerce/order-center/", OrderCenterView.as_view(), name="order-center"),
     path("commerce/subscriptions/", SubscriptionList.as_view(), name="shop-subscription-list"),
     re_path(

@@ -14,6 +14,12 @@ logger = logging.getLogger(__name__)
 
 # 按已注册的路由名和方法记录后台操作，避免读取请求内容和原始路径。
 _OPERATIONS = {
+    ("module-detail", "PATCH"): ("modules", "update"),
+    ("lightsail-accounts", "POST"): ("aws-accounts", "create"),
+    ("lightsail-account", "PATCH"): ("aws-accounts", "update"),
+    ("lightsail-account", "DELETE"): ("aws-accounts", "delete"),
+    ("lightsail-instances", "POST"): ("lightsail", "create"),
+    ("lightsail-actions", "POST"): ("lightsail", "instance_action"),
     ("telegram-bot-list", "POST"): ("bots", "create"),
     ("telegram-bot-detail", "PUT"): ("bots", "update"),
     ("telegram-bot-detail", "PATCH"): ("bots", "update"),

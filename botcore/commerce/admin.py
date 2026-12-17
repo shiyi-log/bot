@@ -6,13 +6,14 @@ from django.contrib.admin.utils import unquote
 from django.core import signing
 from django.db import connection, transaction
 
+from botcore.backoffice_admin import ModuleModelAdmin
 from botcore.commerce.models import MAX_SUBSCRIPTION_DAYS, ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct
 from botcore.commerce.services import ShopError, mark_order_delivered
 from botcore.models import TelegramBot
 from botcore.tron.persistence import reserve_sqlite_write
 
 
-class ReadOnlyAdmin(admin.ModelAdmin):
+class ReadOnlyAdmin(ModuleModelAdmin):
     def has_add_permission(self, request):
         return False
 
@@ -23,7 +24,9 @@ class ReadOnlyAdmin(admin.ModelAdmin):
         return False
 
 
-class ShopAdmin(admin.ModelAdmin):
+class ShopAdmin(ModuleModelAdmin):
+    module_key = "commerce"
+
     def has_module_permission(self, request):
         return request.user.is_superuser and super().has_module_permission(request)
 
@@ -103,6 +106,7 @@ class ProductAdminForm(forms.ModelForm):
 
 @admin.register(ShopProduct)
 class ShopProductAdmin(ShopAdmin):
+    module_key = "products"
     form = ProductAdminForm
     list_display = ("name", "bot", "currency", "price_sun", "stock", "row", "position", "subscription_days", "enabled")
     list_filter = ("bot", "currency", "enabled")
@@ -145,6 +149,7 @@ class ShopLedgerEntryAdmin(ShopReadOnlyAdmin):
 
 @admin.register(ShopOrder)
 class ShopOrderAdmin(ShopReadOnlyAdmin):
+    module_key = "orders"
     list_display = ("public_id", "account", "product_name", "quantity", "total_sun", "currency", "status", "created_at")
     list_filter = ("status", "currency")
     list_select_related = ("account__bot", "account__user")
