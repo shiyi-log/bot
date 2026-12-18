@@ -7,12 +7,11 @@ from typing import Any
 
 from django.utils import timezone
 
-from botcore.models import TronAddress, TronAlert, TronSubscription
+from botcore.models import TronAddress, TronAlert, TronFreezeBroadcast, TronSubscription
 from botcore.tron.addresses import is_valid_tron_address
-from botcore.tron.notification_events import build_chain_notifications, load_block_subscriptions, queue_notifications
+from botcore.tron.freeze_events import prepare_freeze_delivery, queue_freeze_delivery, track_evidence
 from botcore.tron.providers import TronBlockProvider
 from botcore.tron.redis_store import TronRedisStore, TronRedisTransaction, TronRedisUnavailable
-from botcore.tron.subscriptions import eligible_addresses
 from botcore.tron.transaction_indexes import alert_index_keys, normalized_tx_id
 from botcore.tron.usdt_freeze import MULTISIG_ADDRESS, freeze_candidates, multisig_proposal_reference, receipt_alerts
 
@@ -105,10 +104,10 @@ def defer_checks(txn: TronRedisTransaction, checks: list[_Record], now: datetime
 def write_freeze_alerts(
     txn: TronRedisTransaction, alerts: list[_Record], created_at: str,
     monitored: dict[str, TronAddress], subscriptions: dict[str, list[TronSubscription]],
+    groups: dict[int, list[TronFreezeBroadcast]],
 ) -> tuple[int, int]:
     """提案索引也记录先到的执行结果，迟到的提案只补历史，不发过时预警。"""
-    count = 0
-    pending = []
+    identifiers = []
     for alert in alerts:
         address = monitored.get(alert["address_value"])
         if address is None:
@@ -146,18 +145,11 @@ def write_freeze_alerts(
             }
             txn.put("alerts", link[other], prior)
         txn.put("freeze_proposals", key, {**link, "target_address": address.address, stage: pk})
+        track_evidence(txn, record)
         txn.put("alerts", pk, record)
         txn.put("alert_index", keys[0], {"id": pk})
-        count += 1
-        if not record.get("resolved_by_tx_id"):
-            pending.extend(build_chain_notifications(pk, alert, subscriptions.get(address.address, ())))
-    # 同块内的提交和执行可能属于不同交易，整块核对完成后再决定是否入队。
-    notices = [
-        item for item in pending
-        if item["alert_type"] != TronAlert.Type.USDT_FREEZE_PROPOSED
-        or not txn.get("alerts", item["source_id"]).get("resolved_by_tx_id")
-    ]
-    return count, queue_notifications(txn, notices)
+        identifiers.append(pk)
+    return len(identifiers), queue_freeze_delivery(txn, identifiers, subscriptions, groups)
 
 
 def retry_freeze_checks(provider: TronBlockProvider, store: TronRedisStore) -> tuple[int, int]:
@@ -179,10 +171,7 @@ def retry_freeze_checks(provider: TronBlockProvider, store: TronRedisStore) -> t
             checked.append((check, _verify(provider, check.copy(), deadline, store, proposal_targets)))
     if not checked:
         return 0, 0
-    targets = {item["address_value"] for _, result in checked for item in result or ()}
-    monitored = eligible_addresses().in_bulk(sorted(targets), field_name="address")
-    ids = {address.pk for address in monitored.values()}
-    subscriptions = load_block_subscriptions(ids, ids)
+    delivery = prepare_freeze_delivery([item for _, result in checked for item in result or ()], provider)
     finished = timezone.now()
 
     def commit(txn):
@@ -207,6 +196,6 @@ def retry_freeze_checks(provider: TronBlockProvider, store: TronRedisStore) -> t
                 txn.delete("freeze_checks", pk)
                 txn.delete("freeze_check_index", _check_key(check))
                 alerts.extend(result)
-        return write_freeze_alerts(txn, alerts, finished.isoformat(), monitored, subscriptions)
+        return write_freeze_alerts(txn, alerts, finished.isoformat(), *delivery)
 
     return store.atomic(commit)

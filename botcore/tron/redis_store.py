@@ -20,7 +20,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 _Result = TypeVar("_Result")
 _Record = dict[str, Any]
 _TRANSACTION_RETRIES = 8
-_DUE_COLLECTIONS = {"notifications", "bark_notifications", "recharge_checks", "freeze_checks"}
+_DUE_COLLECTIONS = {"notifications", "bark_notifications", "recharge_checks", "freeze_checks", "freeze_group_notices"}
 _ACCESS_ERRORS = (AuthenticationError, AuthorizationError, NoPermissionError)
 _TRANSPORT_ERRORS = (RedisConnectionError, RedisTimeoutError)
 
@@ -202,6 +202,9 @@ class TronRedisStore:
     def due_freeze_checks(self, now: datetime, limit: int) -> list[int]:
         return self._due_ids("freeze_checks", now, limit)
 
+    def due_freeze_group_notices(self, now: datetime, limit: int) -> list[int]:
+        return self._due_ids("freeze_group_notices", now, limit)
+
     def due_recharge_checks(self, now: datetime, limit: int) -> list[int]:
         return self._due_ids("recharge_checks", now, limit)
 
@@ -219,6 +222,7 @@ class TronRedisStore:
                 "bark_notifications": "无法读取 TRON Redis 待发 Bark 通知。",
                 "recharge_checks": "无法读取 TRON Redis 充值核对任务。",
                 "freeze_checks": "无法读取 USDT 多签回执核对任务。",
+                "freeze_group_notices": "无法读取冻结群组通知。",
             }[collection]
             raise _redis_io_error(error, message) from None
 

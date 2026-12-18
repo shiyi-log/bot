@@ -48,20 +48,25 @@ import ManagementPage from '../components/management-page.vue';
 import { formatTronBalance } from '../format-tron-balance';
 import { useLatestList } from '../use-latest-list';
 import { formatAlertSnapshots } from './format-alert';
+import FreezeSettings from './freeze-settings.vue';
 
 const auth = useAuthStore();
 const canOperate = computed(() => auth.can('tron.operate'));
+const canManageFreeze = computed(
+  () => auth.can('settings.manage') && auth.moduleEnabled('tron'),
+);
 
 const route = useRoute();
 const router = useRouter();
-const activeTab = computed(() =>
-  route.query.tab === 'alerts' ? 'alerts' : 'addresses',
-);
+const activeTab = computed(() => {
+  if (canManageFreeze.value && route.query.tab === 'freeze') return 'freeze';
+  return route.query.tab === 'alerts' ? 'alerts' : 'addresses';
+});
 
 function changeTab(tab: number | string) {
   if (tab === activeTab.value) return;
   router.replace({
-    query: { ...route.query, tab: tab === 'alerts' ? 'alerts' : undefined },
+    query: { ...route.query, tab: tab === 'addresses' ? undefined : tab },
   });
 }
 
@@ -154,13 +159,32 @@ const alertRows = computed(() =>
       : { color: 'default', text: alert.alert_type };
     const sampled = alert.alert_type === 'resource_changed';
     const hasChainData =
-      alert.block_number != null || alert.block_timestamp || alert.tx_id;
+      typeof alert.block_number === 'number' ||
+      alert.block_timestamp ||
+      alert.tx_id;
     const reference = sampled && !hasChainData;
+    const signal =
+      alert.alert_type === 'usdt_freeze_pending' ||
+      alert.alert_type === 'usdt_freeze_sentinel' ||
+      alert.alert_type === 'usdt_frozen_sentinel'
+        ? alert.current_value
+        : undefined;
+    const sentinel = signal && alert.alert_type !== 'usdt_freeze_pending';
+    const messageId = signal?.message_id;
     return {
       ...alert,
       meta,
       sampled,
       reference,
+      signal,
+      sentinel,
+      messageUrl:
+        sentinel &&
+        messageId &&
+        Number.isSafeInteger(messageId) &&
+        messageId > 0
+          ? `https://t.me/TRONSentinel/${messageId}`
+          : undefined,
       transaction: reference ? alert.sample_transaction : alert,
       transactionUrl:
         meta.transactionLabel && /^[\da-f]{64}$/iu.test(alert.tx_id)
@@ -194,6 +218,22 @@ const alertTypeMeta: Record<TronAlertType, AlertTypeMeta> = {
   permission_changed: { color: 'error', text: '权限变动' },
   resource_changed: { color: 'processing', text: '资源变动' },
   trc10_transfer: { color: 'cyan', text: 'TRC10 转账' },
+  usdt_freeze_pending: {
+    color: 'gold',
+    text: 'USDT 冻结调用（待打包）',
+    explanation: '节点交易池中的调用尚未上链，可能失效或执行失败。',
+    transactionLabel: '待打包交易 ID',
+  },
+  usdt_freeze_sentinel: {
+    color: 'purple',
+    text: 'TRONSentinel 冻结预警',
+    explanation: '第三方群消息，仅供参考，尚未经链上核实。',
+  },
+  usdt_frozen_sentinel: {
+    color: 'purple',
+    text: 'TRONSentinel 报告已冻结',
+    explanation: '第三方报告，冻结结果请核对官方 USDT 合约事件。',
+  },
   usdt_freeze_proposed: {
     color: 'warning',
     text: 'USDT 冻结提案（预警）',
@@ -559,6 +599,16 @@ onMounted(() => {
                 <code class="address-code">{{ record.address_value }}</code>
               </template>
               <template v-else-if="column.key === 'source'">
+                <template v-if="record.signal">
+                  <div>
+                    {{ record.sentinel ? '群消息时间' : '观察时间' }}&emsp;{{
+                      formatDate(record.signal.observed_at)
+                    }}
+                  </div>
+                  <div>
+                    提醒有效期至&emsp;{{ formatDate(record.signal.expires_at) }}
+                  </div>
+                </template>
                 <template v-if="record.sampled">
                   <div v-if="record.previous_sampled_at">
                     上次采样&emsp;{{ formatDate(record.previous_sampled_at) }}
@@ -568,16 +618,27 @@ onMounted(() => {
                   </div>
                   <div v-else class="muted-text">未记录本次采样时间</div>
                 </template>
-                <template v-if="record.transaction">
+                <template v-if="record.sentinel">
+                  <a
+                    v-if="record.messageUrl"
+                    :href="record.messageUrl"
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    查看 TRONSentinel 原消息
+                  </a>
+                  <span v-else class="muted-text">未记录有效消息编号</span>
+                </template>
+                <template v-else-if="record.transaction">
                   <div v-if="record.reference" class="muted-text">
                     最近确认交易（仅供参考）
                   </div>
-                  <div>
+                  <div v-if="!record.signal">
                     区块高度&emsp;{{
                       record.transaction.block_number ?? '未记录'
                     }}
                   </div>
-                  <div>
+                  <div v-if="!record.signal">
                     区块时间&emsp;{{
                       record.transaction.block_timestamp
                         ? formatDate(record.transaction.block_timestamp)
@@ -613,6 +674,9 @@ onMounted(() => {
             </template>
           </Table>
         </Card>
+      </TabPane>
+      <TabPane v-if="canManageFreeze" key="freeze" tab="冻结预警设置">
+        <FreezeSettings :key="auth.session?.user?.id ?? 'local'" />
       </TabPane>
     </Tabs>
 
@@ -662,7 +726,7 @@ onMounted(() => {
 }
 
 .alert-type {
-  width: 13rem;
+  width: 16rem;
   max-width: 100%;
 }
 

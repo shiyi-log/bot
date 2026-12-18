@@ -2,11 +2,13 @@ import os
 import signal
 import threading
 from argparse import ArgumentParser
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from time import monotonic
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DatabaseError, close_old_connections, connection
+from django.db import DatabaseError, close_old_connections, connection, connections
 
+from botcore.bot.freeze_groups import FreezeGroupDelivery
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.modules import module_enabled
 from botcore.runtime_logging import (
@@ -19,14 +21,15 @@ POLL_INTERVAL = 2
 
 
 class Command(BaseCommand):
-    help = "Deliver pending TRON alerts through Telegram (network access is disabled by default)."
+    help = "投递 Telegram 私聊提醒和已绑定的冻结群广播，默认关闭网络。"
 
     def add_arguments(self, parser: ArgumentParser) -> None:
-        parser.add_argument("--once", action="store_true", help="Process one due batch and exit.")
+        parser.add_argument("--once", action="store_true", help="私聊和群组各处理一批到期任务后退出。")
 
     def _event(self, level: str, event: str, message: str, **fields: RuntimeLogValue) -> None:
         stream = self.stderr if level in {"WARNING", "ERROR"} else self.stdout
-        write_runtime_event(stream, LOG_COMPONENT, level, event, message, **fields)
+        with self.output_lock:
+            write_runtime_event(stream, LOG_COMPONENT, level, event, message, **fields)
 
     def handle(self, *args, once: bool, verbosity: int, **options) -> None:
         if os.getenv("ENABLE_TELEGRAM_NETWORK") != "1":
@@ -35,13 +38,9 @@ class Command(BaseCommand):
                 "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
             ))
 
-        delivery = TronNotificationDelivery(emit=self._event)
+        self.output_lock = threading.Lock()
+        deliveries = (TronNotificationDelivery(emit=self._event), FreezeGroupDelivery(emit=self._event))
         stop = threading.Event()
-
-        def stopping() -> bool:
-            return stop.is_set() or not module_enabled("telegram", "tron")
-
-        warnings = RuntimeWarningLimiter()
         previous_handlers = {}
         if threading.current_thread() is threading.main_thread():
             for signum in (signal.SIGINT, signal.SIGTERM):
@@ -49,6 +48,35 @@ class Command(BaseCommand):
         write_runtime_event(
             self.stdout, LOG_COMPONENT, "INFO", "tron.delivery_started", "TRON 通知投递已启动。",
         )
+        try:
+            if once:
+                for index, delivery in enumerate(deliveries):
+                    self._loop(delivery, stop, True, verbosity, groups=index == 1)
+                return
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="tron-delivery") as pool:
+                try:
+                    workers = [
+                        pool.submit(self._loop, worker, stop, False, verbosity, groups=index == 1)
+                        for index, worker in enumerate(deliveries)
+                    ]
+                    done, _ = wait(workers, return_when=FIRST_COMPLETED)
+                    for worker in done:
+                        worker.result()
+                finally:
+                    # 先通知另一条队列退出，再等待线程池回收工作线程。
+                    stop.set()
+        finally:
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
+            write_runtime_event(
+                self.stdout, LOG_COMPONENT, "INFO", "tron.delivery_stopped", "TRON 通知投递已停止。",
+            )
+
+    def _loop(self, delivery, stop: threading.Event, once: bool, verbosity: int, *, groups: bool) -> None:
+        def stopping() -> bool:
+            return stop.is_set() or not module_enabled("telegram", "tron")
+
+        warnings = RuntimeWarningLimiter()
         try:
             while not stop.is_set():
                 started = monotonic()
@@ -65,21 +93,19 @@ class Command(BaseCommand):
                     self._handle_storage_error(error, once, warnings)
                 else:
                     has_results = any(counts.values())
-                    if once or verbosity >= 2 or has_results:
-                        write_runtime_event(
-                            self.stdout, LOG_COMPONENT, "INFO" if once or has_results else "DEBUG",
-                            "tron.delivery_batch_finished", "本批 TRON 通知投递已结束。",
+                    if (once and not groups) or verbosity >= 2 or has_results:
+                        self._event(
+                            "INFO" if once or has_results else "DEBUG",
+                            "tron.group_batch_finished" if groups else "tron.delivery_batch_finished",
+                            "本批冻结群广播投递已结束。" if groups else "本批 TRON 通知投递已结束。",
                             duration_ms=elapsed_ms(started), **counts,
                         )
                 if once:
                     return
                 stop.wait(POLL_INTERVAL)
         finally:
-            for signum, handler in previous_handlers.items():
-                signal.signal(signum, handler)
-            write_runtime_event(
-                self.stdout, LOG_COMPONENT, "INFO", "tron.delivery_stopped", "TRON 通知投递已停止。",
-            )
+            if not once:
+                connections.close_all()
 
     def _handle_storage_error(
         self, error: DatabaseError | TronRedisUnavailable, once: bool, warnings: RuntimeWarningLimiter,
@@ -101,7 +127,4 @@ class Command(BaseCommand):
                 LOG_COMPONENT, "ERROR", event, f"{message}。{detail}", error_type=error_type,
             )) from None
         if warnings.permits(event, error_type, detail):
-            write_runtime_event(
-                self.stderr, LOG_COMPONENT, "WARNING", event, f"{message}，将重试。{detail}",
-                error_type=error_type, retry_in_s=POLL_INTERVAL,
-            )
+            self._event("WARNING", event, f"{message}，将重试。{detail}", error_type=error_type, retry_in_s=POLL_INTERVAL)

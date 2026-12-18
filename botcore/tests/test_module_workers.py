@@ -142,20 +142,28 @@ class TelegramDeliveryModuleTests(TestCase):
         self.assertEqual(delivery.call_count, 2)
 
     def test_tron_does_not_touch_redis_or_provider_while_paused(self):
-        with patch.object(deliver_tron_notifications, "TronNotificationDelivery") as worker:
-            deliver = worker.return_value.deliver_batch
-            deliver.return_value = {"sent": 0}
+        with (
+            patch.object(deliver_tron_notifications, "TronNotificationDelivery") as private,
+            patch.object(deliver_tron_notifications, "FreezeGroupDelivery") as group,
+        ):
+            deliveries = (private.return_value.deliver_batch, group.return_value.deliver_batch)
+            for deliver in deliveries:
+                deliver.return_value = {"sent": 0}
             for key in ("telegram", "tron"):
                 switch = ModuleSwitch.objects.create(key=key, enabled=False)
                 call_command("deliver_tron_notifications", "--once", stdout=StringIO())
-                deliver.assert_not_called()
+                for deliver in deliveries:
+                    deliver.assert_not_called()
                 switch.delete()
             call_command("deliver_tron_notifications", "--once", stdout=StringIO())
-            deliver.assert_called_once()
-            stopping = deliver.call_args.kwargs["stopping"]
-            self.assertFalse(stopping())
-            ModuleSwitch.objects.create(key="tron", enabled=False)
-            self.assertTrue(stopping())
+            for deliver in deliveries:
+                deliver.assert_called_once()
+                stopping = deliver.call_args.kwargs["stopping"]
+                for key in ("telegram", "tron"):
+                    self.assertFalse(stopping())
+                    switch = ModuleSwitch.objects.create(key=key, enabled=False)
+                    self.assertTrue(stopping())
+                    switch.delete()
 
 
 @patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="1", ENABLE_BARK_NETWORK="1")

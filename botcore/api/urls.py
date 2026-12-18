@@ -28,6 +28,7 @@ from botcore.api.system.views import (
     OperationLogListView,
     OperationLogSettingsView,
 )
+from botcore.api.tron.freeze_settings import FreezeBroadcastDetail, FreezeBroadcastList, FreezeSettingsView
 from botcore.api.tron.views import TronAddressViewSet, TronAlertViewSet, TronTransferEventViewSet
 
 class _BackofficeAPIRootView(APIRootView):
@@ -62,6 +63,12 @@ urlpatterns = [
     path("lightsail/accounts/<int:account_id>/instances/", lightsail.Instances.as_view(), name="lightsail-instances"),
     path("lightsail/accounts/<int:account_id>/catalog/", lightsail.Catalog.as_view(), name="lightsail-catalog"),
     path("lightsail/accounts/<int:account_id>/actions/", lightsail.Actions.as_view(), name="lightsail-actions"),
+    path("tron/freeze-settings/", FreezeSettingsView.as_view(), name="tron-freeze-settings"),
+    path("tron/freeze-settings/broadcasts/", FreezeBroadcastList.as_view(), name="tron-freeze-broadcast-list"),
+    path(
+        "tron/freeze-settings/broadcasts/<int:pk>/", FreezeBroadcastDetail.as_view(),
+        name="tron-freeze-broadcast-detail",
+    ),
     path("commerce/order-center/", OrderCenterView.as_view(), name="order-center"),
     path("commerce/subscriptions/", SubscriptionList.as_view(), name="shop-subscription-list"),
     re_path(

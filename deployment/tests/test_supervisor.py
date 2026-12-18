@@ -294,6 +294,42 @@ class RuntimeWorkerTests(unittest.TestCase):
             spawn.assert_any_call(release, "manage.py", "deliver_tron_notifications")
             spawn.assert_called_with(release, "manage.py", "process_private_messages")
 
+    def test_freeze_sources_require_supported_release_and_at_least_one_configured_network(self):
+        with TemporaryDirectory() as working, patch.dict("os.environ", {}, clear=True):
+            release = Path(working)
+            runtime = Runtime(release / "data/db.sqlite3")
+            runtime.env["ENABLE_TELEGRAM_ACCOUNT_NETWORK"] = "1"
+            self.assertNotIn("monitor_freeze_sources", runtime._worker_commands(release))
+            command = release / "botcore/management/commands/monitor_freeze_sources.py"
+            command.parent.mkdir(parents=True)
+            command.touch()
+            self.assertEqual(runtime._worker_commands(release), ["monitor_freeze_sources"])
+            runtime.env.update(ENABLE_TELEGRAM_ACCOUNT_NETWORK="0", ENABLE_TRON_NETWORK="1")
+            self.assertNotIn("monitor_freeze_sources", runtime._worker_commands(release))
+            runtime.env["TRON_PENDING_API_URL"] = "https://node.example.test"
+            self.assertIn("monitor_freeze_sources", runtime._worker_commands(release))
+
+    def test_unconfigured_freeze_worker_stays_stopped_until_environment_changes(self):
+        with (
+            TemporaryDirectory() as working,
+            patch.dict("os.environ", {}, clear=True),
+            patch.object(Runtime, "spawn") as spawn,
+            patch("bot_deploy.runtime.monotonic", return_value=0) as clock,
+            redirect_stdout(StringIO()),
+        ):
+            runtime = Runtime(Path(working) / "data/db.sqlite3")
+            runtime.worker_release = Path(working)
+            runtime.worker_commands = ["monitor_freeze_sources", "monitor_tron"]
+            failed = Mock()
+            failed.poll.return_value = 78
+            runtime.workers["monitor_freeze_sources"] = failed
+            spawn.return_value.poll.return_value = None
+            runtime.maintain_workers()
+            clock.return_value = WORKER_RETRY_SECONDS * 2
+            runtime.maintain_workers()
+            spawn.assert_called_once_with(Path(working), "manage.py", "monitor_tron")
+            self.assertEqual(runtime.worker_commands, ["monitor_tron"])
+
     def test_bark_worker_requires_its_own_flag_and_a_supported_release(self):
         with (
             TemporaryDirectory() as working,

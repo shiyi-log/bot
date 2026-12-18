@@ -128,7 +128,7 @@ it('按层次翻译权限和签名人，保留自定义权限名称、操作范�
   ]) {
     expect(after).toContain(value);
   }
-  expect(after).not.toMatch(/[_{}\[\]]/u);
+  expect(after).not.toMatch(/[_{}[\]]/u);
 });
 
 it('权限类型翻译为中文，保留自定义权限名称的原文和大小写变化', () => {
@@ -193,4 +193,62 @@ it('USDT 提案提交时直接执行，保留零号提案且不重复展示同�
   expect(result.after).toContain('提案编号：0');
   expect(result.after).toContain('提案在同一笔交易中提交并执行');
   expect(result.after).not.toContain(tx);
+});
+
+it('链上提案与执行记录显示精确的双币余额，保留零值并兼容旧记录', () => {
+  const detail = {
+    contract_address: 'TUsdt',
+    multisig_address: 'TAdmin',
+    proposal_id: '1',
+    submission_tx_id: null,
+    target_address: 'TTarget',
+  };
+  for (const type of ['usdt_freeze_proposed', 'usdt_frozen'] as const) {
+    const alert = {
+      alert_type: type,
+      current_value: detail,
+      previous_value: {},
+    };
+    expect(formatAlertSnapshots(alert, false).after).not.toContain('余额');
+    const balances = {
+      sampled_at: '2026-12-17T12:34:56',
+      trx_sun: '0',
+      usdt_sun: '9007199254740993123456',
+    };
+    const snapshot = formatAlertSnapshots(
+      { ...alert, current_value: { ...detail, balances } },
+      false,
+    );
+    expect(snapshot.after).toContain('USDT 余额：9,007,199,254,740,993.123456');
+    expect(snapshot.after).toContain('TRX 余额：0');
+    expect(snapshot.after).toContain('余额采样时间：2026-12-17 12:34:56');
+  }
+});
+
+it('未核实的信号区分来源，余额缺失时仍显示另一项的最小单位', () => {
+  for (const [type, status] of [
+    ['usdt_freeze_pending', '待打包的冻结提案，尚未上链'],
+    ['usdt_freeze_sentinel', 'TRONSentinel 发布冻结预警，待链上核实'],
+    ['usdt_frozen_sentinel', 'TRONSentinel 报告已冻结，待链上核实'],
+  ] as const) {
+    const snapshot = formatAlertSnapshots(
+      {
+        alert_type: type,
+        current_value: {
+          balances: { sampled_at: 'invalid', trx_sun: '1' },
+          expires_at: '2026-12-17T12:39:56',
+          observed_at: '2026-12-17T12:34:56',
+          target_address: 'TTarget',
+        },
+        previous_value: {},
+      },
+      false,
+    );
+    expect(snapshot.before).toBe('无需对比');
+    expect(snapshot.after).toContain('目标地址：TTarget');
+    expect(snapshot.after).toContain(status);
+    expect(snapshot.after).toContain('USDT 余额：未读取');
+    expect(snapshot.after).toContain('TRX 余额：0.000001');
+    expect(snapshot.after).not.toMatch(/Invalid Date|提案编号|_sun/u);
+  }
 });

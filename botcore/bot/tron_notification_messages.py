@@ -12,6 +12,7 @@ from botcore.models import TronAlert, TronNotification, TronSubscription
 from botcore.private_notices.switches import allows
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.approval_history import approval_key
+from botcore.tron.freeze_config import EXTERNAL_TYPES, PENDING, SENTINEL_RESULT, source_active
 from botcore.tron.notification_events import (
     FREEZE_ALERT_TYPES,
     RESOURCE_METRICS,
@@ -70,7 +71,10 @@ class _Notice(TronMessage):
         return _Message("".join(self.parts), {"entities": self.entities}, self.event_label)
 
     def with_button(self, label: str, path: str) -> _Message:
-        button = {"text": label, "url": f"{TRONSCAN_URL}/{path}"}
+        return self.with_url(label, f"{TRONSCAN_URL}/{path}")
+
+    def with_url(self, label: str, url: str) -> _Message:
+        button = {"text": label, "url": url}
         options = {"entities": self.entities, "reply_markup": {"inline_keyboard": [[button]]}}
         return _Message("".join(self.parts), options, self.event_label, detail_url=button["url"])
 
@@ -327,16 +331,83 @@ def _approval_amount(state: _Record, previous: object) -> str:
     return f"授权额度（原始单位）：{prefix}{state['amount_raw']}"
 
 
-def _freeze(subscription: TronSubscription, alert: _Record) -> _Message | None:
-    proposed = alert["alert_type"] == TronAlert.Type.USDT_FREEZE_PROPOSED
-    # 发送和重试都在预留本次尝试的 Redis 事务内复核，执行结果只取消尚未发出的提案。
-    if proposed and alert.get("resolved_by_tx_id"):
+def _balance_lines(message: _Notice, state: _Record) -> None:
+    balances = state.get("balances")
+    if not isinstance(balances, dict):
+        balances = {}
+    lines = []
+    for currency in ("USDT", "TRX"):
+        raw = balances.get(f"{currency.lower()}_sun")
+        amount = "暂不可用"
+        if isinstance(raw, str) and 0 < len(raw) <= 78 and raw.isascii() and raw.isdecimal():
+            amount = _amount(int(raw), currency)
+        lines.append(f"{currency} 余额：{amount}")
+    if stamp := _time(balances.get("sampled_at")):
+        lines.append(f"余额查询时间：{timezone.localtime(stamp):%Y-%m-%d %H:%M:%S}")
+    message.paragraph("\n".join(lines))
+
+
+def _time(raw: object) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except (ValueError, TypeError):
         return None
-    state = alert.get("current_value")
-    tx_id = normalized_tx_id(alert["tx_id"])
+    return stamp if timezone.is_aware(stamp) else None
+
+
+def _signal_message(alert: _Record, state: _Record, remark: str) -> _Message | None:
+    kind = alert["alert_type"]
+    observed = _time(state.get("observed_at"))
+    expires = _time(state.get("expires_at"))
     if (
-        not tx_id or not isinstance(state, dict)
-        or state.get("target_address") != subscription.address.address
+        not observed or not expires or expires <= observed or expires <= timezone.now()
+        or alert.get("block_number") is not None or alert.get("block_timestamp") is not None
+        or not source_active(kind, observed)
+    ):
+        return None
+    if kind == PENDING:
+        tx_id = normalized_tx_id(alert.get("tx_id"))
+        if (
+            not tx_id or state.get("contract_address") != DEFAULT_USDT_CONTRACT
+            or state.get("multisig_address") != MULTISIG_ADDRESS
+        ):
+            return None
+        message = _Notice("USDT 冻结调用待打包")
+        message.paragraph("节点交易池发现冻结提案提交请求，尚未上链，可能失效或执行失败。")
+    else:
+        message_id = state.get("message_id")
+        if type(message_id) is not int or not 0 < message_id < 2**31 or alert.get("tx_id") != "":
+            return None
+        status = "报告已冻结" if kind == SENTINEL_RESULT else "冻结预警"
+        message = _Notice(f"TRONSentinel {status}")
+        message.paragraph("第三方群消息，尚未经本系统链上核实。请以主网 USDT 合约记录为准。")
+    message.address("目标地址", alert["address_value"])
+    if remark:
+        message.paragraph(f"地址备注：{remark}")
+    _balance_lines(message, state)
+    if kind == PENDING:
+        return message.transaction(state["observed_at"], tx_id, label="发现时间")
+    message.paragraph(f"群消息时间：{timezone.localtime(observed):%Y-%m-%d %H:%M:%S}")
+    return message.with_url("查看来源消息", f"https://t.me/TRONSentinel/{message_id}")
+
+
+def freeze_message(alert: _Record, remark: str = "") -> _Message | None:
+    """各渠道在预留发送前复查来源与过期状态，仅私聊传入当前备注。"""
+    kind = alert.get("alert_type")
+    state = alert.get("current_value")
+    address = alert.get("address_value")
+    if (
+        kind not in FREEZE_ALERT_TYPES or not isinstance(state, dict)
+        or not isinstance(address, str) or not is_valid_tron_address(address)
+        or state.get("target_address") != address or alert.get("resolved_by_tx_id") or alert.get("superseded_by")
+    ):
+        return None
+    if kind in EXTERNAL_TYPES:
+        return _signal_message(alert, state, remark)
+    proposed = kind == TronAlert.Type.USDT_FREEZE_PROPOSED
+    tx_id = normalized_tx_id(alert.get("tx_id"))
+    if (
+        not tx_id or not _time(alert.get("block_timestamp"))
         or state.get("contract_address") != DEFAULT_USDT_CONTRACT
         or state.get("multisig_address") != MULTISIG_ADDRESS
         or (proposed and normalized_tx_id(state.get("submission_tx_id")) != tx_id)
@@ -355,10 +426,11 @@ def _freeze(subscription: TronSubscription, alert: _Record) -> _Message | None:
     else:
         message = _Notice("USDT 冻结已执行")
         message.paragraph("该笔交易已将目标地址加入 TRON 主网 USDT 合约黑名单。")
-    message.address("目标地址", subscription.address.address)
-    if subscription.remark:
-        message.paragraph(f"地址备注：{subscription.remark}")
+    message.address("目标地址", address)
+    if remark:
+        message.paragraph(f"地址备注：{remark}")
     message.paragraph(f"提案编号：#{proposal_id}")
+    _balance_lines(message, state)
     return message.transaction(alert["block_timestamp"], tx_id, label="提交时间" if proposed else "执行时间")
 
 
@@ -373,10 +445,15 @@ def _alert(record: _Record, subscription: TronSubscription, alert: _Record) -> _
         return None
     if kind == TronAlert.Type.RESOURCE_CHANGED:
         return _sample(record, subscription, alert)
+    if kind in EXTERNAL_TYPES:
+        state = alert.get("current_value")
+        if not isinstance(state, dict) or state.get("observed_at") != record["observed_at"]:
+            return None
+        return freeze_message(alert, subscription.remark)
     if not _matches_transaction(record, alert):
         return None
     if kind in FREEZE_ALERT_TYPES:
-        return _freeze(subscription, alert)
+        return freeze_message(alert, subscription.remark)
 
     state = alert.get("current_value")
     if kind == TronAlert.Type.PERMISSION_CHANGED:

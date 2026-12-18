@@ -40,6 +40,45 @@ export interface TelegramUser extends TelegramDirectoryEntry {
   usdt_balance?: null | string;
 }
 
+type NotificationSwitches = Record<
+  | 'authorization'
+  | 'permission'
+  | 'private'
+  | 'resource'
+  | 'transfer'
+  | 'trc10'
+  | 'usdt_freeze',
+  boolean
+>;
+
+type SubscriptionFields = {
+  bandwidth_threshold: string;
+  energy_threshold: string;
+  incoming_only: boolean;
+  resource_enabled: boolean;
+  transfer_enabled: boolean;
+  trx_threshold: string;
+  usdt_threshold: string;
+};
+
+export interface UserNotificationSettings {
+  revision: string;
+  subscriptions: Array<
+    SubscriptionFields & {
+      address: string;
+      address_enabled: boolean;
+      id: number;
+    }
+  >;
+  switches: NotificationSwitches;
+}
+
+export interface NotificationSettingsUpdate {
+  revision: string;
+  subscriptions?: Array<Partial<SubscriptionFields> & { id: number }>;
+  switches?: Partial<NotificationSwitches>;
+}
+
 export interface TelegramGroup extends TelegramDirectoryEntry {
   first_seen_at: null | string;
   group_type: 'channel' | 'group' | 'supergroup' | string;
@@ -78,6 +117,28 @@ export function getTelegramUsersApi(params: TelegramDirectoryQuery) {
   return requestBotApi<DrfPaginatedResponse<TelegramUser>>('/users/', {
     params,
   });
+}
+
+export function getUserNotificationSettingsApi(
+  id: number,
+  bot: number,
+  signal: AbortSignal,
+) {
+  return requestBotApi<UserNotificationSettings>(
+    `/users/${id}/notification-settings/`,
+    { params: { bot }, signal },
+  );
+}
+
+export function updateUserNotificationSettingsApi(
+  id: number,
+  bot: number,
+  data: NotificationSettingsUpdate,
+) {
+  return requestBotApi<UserNotificationSettings>(
+    `/users/${id}/notification-settings/`,
+    { data, method: 'PATCH', params: { bot } },
+  );
 }
 
 export function getTelegramGroupsApi(params: TelegramDirectoryQuery) {

@@ -46,6 +46,10 @@ _OPERATIONS = {
     ("shop-product-list", "POST"): ("shop-products", "create"),
     ("shop-product-detail", "PATCH"): ("shop-products", "update"),
     ("bot-settings", "PATCH"): ("settings", "update_settings"),
+    ("tron-freeze-settings", "PATCH"): ("settings", "update_settings"),
+    ("tron-freeze-broadcast-list", "POST"): ("settings", "update_settings"),
+    ("tron-freeze-broadcast-detail", "DELETE"): ("settings", "update_settings"),
+    ("telegram-user-notification-settings", "PATCH"): ("settings", "update_settings"),
 }
 _LOGGED_METHODS = frozenset(method for _, method in _OPERATIONS)
 

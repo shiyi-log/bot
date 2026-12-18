@@ -36,9 +36,12 @@ class ModuleAccessTests(TestCase):
             "dashboard": ["dashboard/summary/"],
             "accounts": ["telegram-accounts/", "telegram-accounts/login/start/", "telegram-accounts/1/check/"],
             "telegram": ["bots/", f"bots/{bot}.json", f"bots/{bot}/clone/", "bot-buttons/", "button-presets/"],
-            "directory": ["users/", "groups/", "members/", "bots/?directory=1"],
+            "directory": ["users/", "users/1/notification-settings/", "groups/", "members/", "bots/?directory=1"],
             "private_notices": ["private-notices/overview/"],
-            "tron": ["tron/addresses/", "tron/addresses/1/check/", "tron/alerts/", "tron/events/"],
+            "tron": [
+                "tron/addresses/", "tron/addresses/1/check/", "tron/alerts/", "tron/events/",
+                "tron/freeze-settings/", "tron/freeze-settings/broadcasts/", "tron/freeze-settings/broadcasts/1/",
+            ],
             "commerce": [
                 "commerce/orders/", "commerce/products/next-slot/", "commerce/products/1/",
                 "commerce/subscriptions/", "commerce/order-center/", "commerce/recharge-bots/",

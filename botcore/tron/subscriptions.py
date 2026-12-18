@@ -33,6 +33,7 @@ def update_managed_address(instance: TronAddress, values: dict[str, Any]) -> Tro
     subscriptions = current.subscriptions.all()
     if "address" in values and values["address"] != current.address:
         subscriptions.delete()
+        current.freeze_broadcasts.all().delete()
         current.monitoring_generation += 1
         current.balance_sun = 0
         current.usdt_balance_sun = 0
@@ -46,6 +47,7 @@ def update_managed_address(instance: TronAddress, values: dict[str, Any]) -> Tro
     elif values.get("enabled") and not current.enabled:
         # 投递进程会复核地址状态和订阅生效时间，恢复监听前的通知将作废。
         resumed_at = timezone.now()
+        current.freeze_broadcasts.all().update(created_at=resumed_at)
         subscriptions.filter(transfer_started_at__isnull=False).update(transfer_started_at=resumed_at)
         subscriptions.filter(resource_started_at__isnull=False).update(resource_started_at=resumed_at)
 

@@ -113,7 +113,7 @@ The local settings file is `.runtime-connections.json`. Access is limited to its
 | `telegram-accounts` | `login_start`, `login_code`, `login_password`, `check`, `delete` |
 | `tron-addresses` | `create`, `update`, `delete`, `check` |
 | `shop-products` | `create`, `update` (including listing and delisting) |
-| `settings` | `update_settings` |
+| `settings` | `update_settings` (including user notification settings, freeze sources and freeze group bindings) |
 | `modules` | `update` |
 | `aws-accounts` | `create`, `update`, `delete` |
 | `lightsail` | `create`, `instance_action` |
@@ -487,6 +487,34 @@ Group responses include `member_count`, which counts distinct users who have spo
 
 Member responses include `bot` and `bot_name`. Member filters: `bot`, `group`, `group__telegram_id`, `user`, and `user__telegram_id`. Member ordering fields: `first_spoke_at`, `last_spoke_at`, and `message_count`. Search covers group ID/title, Telegram user ID, username, first name, and last name.
 
+### User notification settings
+
+`GET` and `PATCH /api/users/{id}/notification-settings/?bot={bot}` require the directory module and `settings.manage` (superuser or eligible direct development session). Both IDs are local primary keys. Supply exactly one positive bot ID. The user must be a human in that bot's directory. The server uses the current Telegram bot identity and the user's Telegram ID to resolve preferences. It never accepts a destination or a Telegram identity in the body. Responses disable caching.
+
+GET does not create a preference or subscription. Both successful methods return the current settings with HTTP 200.
+
+| Field | Meaning |
+| --- | --- |
+| `revision` | Opaque string bound to the owner, current bot identity, notification rules and address settings. |
+| `switches` | Booleans for `transfer`, `trc10`, `resource`, `authorization`, `permission`, `usdt_freeze` and `private`. Absent rules default to true. No switch grants consent or binds a channel. |
+| `subscriptions` | Existing rows in ID order, including paused subscriptions. Each contains local subscription `id`, read-only `address` and `address_enabled`, booleans `transfer_enabled`, `resource_enabled`, `incoming_only`, and four decimal strings. No remarks, credentials, filter words or chat data are exposed. |
+| `trx_threshold`, `usdt_threshold` | Positive whole-currency amounts up to `9223372036854.775807`, at most six fractional digits. |
+| `energy_threshold`, `bandwidth_threshold` | Integers from `"0"` to `"9223372036854775807"`. Zero matches any nonzero change. |
+
+PATCH requires the original `revision` and at least one setting. Vben sends only changed fields. Each submitted subscription needs its own unique `id` and at least one writable field. For example, replacing the two placeholders with the GET values changes just one category and one address.
+
+```json
+{
+  "revision": "<revision>",
+  "switches": {"trc10": false},
+  "subscriptions": [{"id": 12, "incoming_only": true, "trx_threshold": "2.125", "energy_threshold": "0"}]
+}
+```
+
+Invalid fields, unknown categories, duplicate IDs, unconfirmed bot identity and attempts to resume a disabled address return 400. Missing directory associations and unrelated subscription IDs return 404. An outdated revision or SQLite write contention returns 409. Reload before retrying. All changes commit together or roll back together. Repeating unchanged values with the current version preserves activation times and pending deliveries. A retry with a superseded version cannot reapply the edit.
+
+Both entry points use the [same category switches](#private-notices) and per-address controls. Telegram rechecks the signed category menu after a change. A changed threshold expires any open private input for that exact metric and subscription. Amounts, resource thresholds and direction affect newly queued events. Category and listening switches are checked again during delivery. Changing the private switch cancels pending incoming-message alerts and retains manual tests, bindings and disclosure choices. Previously started requests can finish. No Redis writes or network calls are needed to save settings.
+
 ## TRON Addresses
 
 - `GET /api/tron/addresses/`
@@ -510,7 +538,7 @@ Filters: `enabled`, `status`. Search fields: `address`, `label`. Ordering fields
 
 `GET /api/tron/alerts/` is a read-only paginated alert feed. Generic `POST`, `PUT`, `PATCH`, and `DELETE` are not available. Each result includes `address`, `address_value`, `address_label`, `alert_type`, optional `block_number`/`block_timestamp`/`tx_id`, `event_index`, `previous_value`, `current_value`, and `created_at`.
 
-The read-only list and detail also return nullable `previous_sampled_at`, `sampled_at` and `sample_transaction`. The first two fields are the actual previous and current resource sampling times. `created_at` remains the discovery time. For a resource alert, `sample_transaction` can contain the latest confirmed transaction returned by the same poll, with the original hexadecimal `tx_id`, nullable `block_number` and nullable ISO 8601 `block_timestamp`. This reference does not establish what caused the resource change. The top-level transaction fields and block filter remain reserved for chain events. Legacy and SQL archive records return null for missing sample data. The API never substitutes the address's current transaction or latest check time.
+The read-only list and detail also return nullable `previous_sampled_at`, `sampled_at` and `sample_transaction`. The first two fields are the actual previous and current resource sampling times. `created_at` remains the discovery time. For a resource alert, `sample_transaction` can contain the latest confirmed transaction returned by the same poll, with the original hexadecimal `tx_id`, nullable `block_number` and nullable ISO 8601 `block_timestamp`. This reference does not establish what caused the resource change. The block filter applies to chain events. Pending freeze signals can carry a transaction hash without a block number. Legacy and SQL archive records return null for missing sample data. The API never substitutes the address's current transaction or latest check time.
 
 `address_label` uses the current management label for the same address, falling back to the label saved with that alert when blank or when the address value changed. Private subscription remarks are excluded. Vben displays available sample context separately from chain events, translates the before/after fields into Chinese and keeps token identifiers and raw amounts as strings.
 
@@ -522,6 +550,7 @@ Alert types:
 - `trc10_transfer` records a successful native [TRC10 transfer](https://developers.tron.network/docs/trc10) for each distinct monitored endpoint. The scanner reads the token ID from the hexadecimal ASCII encoding of 7–19 decimal digits or a plain seven-digit ID. The ID and positive amount must fit signed 64-bit integers. `current_value` includes Base58 `from_address`, `to_address`, and decimal strings `token_id` and `amount_raw`. The amount has no inferred scaling. This alert creates no transfer history entry or shop receipt.
 - `usdt_freeze_proposed` records a public [USDT freeze proposal](#usdt-freeze-alerts). A proposal may never execute.
 - `usdt_frozen` records an observed addition to the TRON mainnet USDT blacklist. The event describes the execution transaction. It does not establish the address's present status.
+- `usdt_freeze_pending`, `usdt_freeze_sentinel` and `usdt_frozen_sentinel` are [unconfirmed signals](#冻结线索与余额).
 
 Filters: `alert_type`, numeric `address`, and `block_number`. Search covers transaction ID (including the sample reference), monitored address and the displayed label. Ordering fields: `created_at`, `block_number`.
 
@@ -562,7 +591,50 @@ Both types support the existing `alert_type` filter. The top-level `tx_id`, `eve
 
 The block time must be strictly later than at least one active `transfer_started_at` or `resource_started_at` for the address subscription. Both modes together produce one notice per stage. The independent `usdt_freeze` preference in `/notifications` defaults to enabled and controls both stages for that owner and bot identity. Amounts, resource thresholds, incoming-only mode and the other notification preferences have no effect. Stopping both modes, removing the subscription, disabling the address or muting this category invalidates pending notices at delivery. Re-enabling starts a new interval. No earlier events are backfilled.
 
-Telegram and an active personal Bark binding receive separate deliveries with the target, proposal ID, block time and a TRONSCAN link for that stage. Only Telegram includes the current private remark. Each attempt rechecks the source and eligibility. A missing or inconsistent source cancels delivery. Once the matching execution is recorded, workers suppress pending proposal warnings, including retries. Requests already in flight can still arrive. Public submission, scanning and delivery can occur too close to execution to provide advance warning.
+Telegram and an active personal Bark binding receive separate deliveries with the target, proposal ID, block time and a TRONSCAN link for that stage. Only private Telegram deliveries include the current private remark. Each attempt rechecks the source and eligibility. A missing or inconsistent source cancels delivery. Once the matching execution is recorded, workers suppress pending proposal warnings, including retries. Requests already in flight can still arrive. Public submission, scanning and delivery can occur too close to execution to provide advance warning.
+
+### 冻结预警来源及群播配置
+
+Vben 的「TRON 地址 → 冻结预警设置」位于 `/admin/tron-addresses?tab=freeze`。下列接口要求开启 TRON 地址监控模块并具备 `settings.manage` 权限，沿用后台会话和 CSRF 校验。响应禁止缓存。配置及群播绑定保存在 SQL。所有成功请求均返回 `200` 和最新完整配置。
+
+| 方法及路径 | 输入与行为 |
+| --- | --- |
+| `GET /api/tron/freeze-settings/` | 读取配置、可选账号、机器人群组和现有绑定。尚未配置时返回关闭状态，读取不创建记录。 |
+| `PATCH /api/tron/freeze-settings/` | JSON 必须同时包含 `version`、布尔值 `pending_enabled` 和整数或 `null` 的 `sentinel_account`。后者为本地个人账号编号，设为 `null` 关闭群采集。未改动的来源保留生效时间。 |
+| `POST /api/tron/freeze-settings/broadcasts/` | JSON 必须同时包含 `version`、已启用地址的整数 `address_id` 和 Base58Check 字符串 `address`、机器人与群组关联记录的整数 `group_id` 和群的负十进制字符串 `chat_id`。群 ID 范围为 `-9223372036854775808` 至 `-1`，不接受前导零或 JSON 数字。同一地址和机器人群组关联只能绑定一次。 |
+| `DELETE /api/tron/freeze-settings/broadcasts/{id}/` | 使用绑定编号，无需版本或请求体。对已移除的有效编号重复删除仍返回当前配置，不影响后来重新建立的绑定。 |
+
+返回的 `version` 是 64 个小写十六进制字符，PATCH 和 POST 请求应原样带回。`pending_enabled` 默认 `false`，`sentinel_account` 默认 `null`。`pending_available`、`sentinel_available`、`broadcast_available` 分别反映当前 Web 进程的节点和网络配置，不表示采集进程在线、群可访问或消息已送达。允许先保存设置，再配置部署环境。
+
+- `accounts` 返回 `id`、`name`。候选账号须已登录且有会话。Bark 网络已开启时排除用于私聊监听的账号。仅保留绑定且已停用 Bark 网络时，允许选择该账号。原绑定身份变更时，先关闭原绑定再选择新身份。接口不返回手机号、会话或节点密钥。
+- `groups` 返回 `id`、`bot_name`、`title` 和字符串 `chat_id`。`id` 对应写入时的 `group_id`。仅列出已启用且已记录 Telegram 身份的机器人关联的有效群或超级群。创建绑定时另行检查机器人令牌。令牌缺失或令牌对应的机器人 ID 与已保存身份不符时返回 `409`。此检查不会向 Telegram 发送请求。
+- `broadcasts` 返回绑定的 `id`、`address_id`、`address`、`group_id`、`bot_name`、`title` 和字符串 `chat_id`。按绑定时的身份和地址投递。变更地址值会删除该地址原有绑定，重新启用地址会更新原绑定的生效时间。
+
+PATCH 和 POST 拒绝缺失、多余或类型错误的字段，返回 `400`。版本过期、目标身份不匹配或不可用时返回 `409`，整次写入回滚。请求结果未知时先重新读取并核对配置，再决定是否提交。使用最新版本重复保存同一状态或新增完全相同的绑定不会重置生效时间。
+
+### 冻结线索与余额
+
+在 [TRON Alerts](#tron-alerts) 的 `alert_type` 筛选中新增三种线索。它们的 `block_number` 和 `block_timestamp` 为 `null`，`current_value` 包含 `target_address`、`observed_at` 和 `expires_at`。两个时间均为带时区的 ISO 8601 字符串。线索过期后不再推送，历史记录保留。原有的 `usdt_freeze_proposed` 和 `usdt_frozen` 仍由扫块器按链上回执判定。
+
+| `alert_type` | 标识与有效期 |
+| --- | --- |
+| `usdt_freeze_pending` | `tx_id` 为待打包交易哈希，`event_index` 为合约下标，`current_value` 另含 `contract_address` 和 `multisig_address`。最迟在交易到期或发现后 60 秒失效，取较早者。交易可能被丢弃。 |
+| `usdt_freeze_sentinel` | 第三方冻结预警。`tx_id` 为空字符串，`current_value.message_id` 为正整数，来源链接指向该条公开群消息。从群消息时间起 5 分钟内有效。 |
+| `usdt_frozen_sentinel` | 第三方报告已冻结，标识和有效期同上。该类型不能作为已核实的链上执行结果。 |
+
+待打包线索按交易哈希和合约下标关联链上提交。群消息没有提案号，按同一地址的五分钟窗口过滤重复或晚到的提示。链上执行不受群消息影响。三种线索按 `observed_at` 检查监听和来源的生效时间，沿用个人冻结提醒开关及 Bark 绑定。投递前再次检查来源、身份、到期时间和是否已被后续记录取代。关闭来源或重新启用后，旧线索不能继续投递。个人开关不控制管理员明确绑定的群播。
+
+仅有群播绑定、没有个人订阅的地址也能匹配冻结提醒。新增群播绑定不会开启普通转账监听。
+
+五类提醒可在 `current_value.balances` 中附带独立查询的 `usdt_sun`、`trx_sun`（最小单位十进制字符串）和 `sampled_at`（查询时间）。余额使用固定主网 USDT 合约及原生 TRX，每批共享 1 秒预算。只展示本批实际取得的值，零值与缺失分开处理。群消息原文中的数字不用于补全余额。重试复用保存的快照，无法查询时消息显示「暂不可用」。
+
+### 冻结预警采集与群播进程
+
+`monitor_freeze_sources` 使用已初始化的持久 Redis。常驻模式分线程读取两个来源，`--once` 处理一轮。采集不推进普通扫块游标，也不参与商城入账。保存来源或绑定不会开启网络。停用 TRON 模块会暂停两个来源和冻结设置接口，停用 Telegram 账号模块只暂停 TRONSentinel 采集。采集期间发现相关模块已停用时，放弃本批数据并保留原游标。
+
+- 待打包交易池要求 SQL 开关、`ENABLE_TRON_NETWORK=1` 和固定 `TRON_PENDING_API_URL`。HTTPS 主机名必须与 `TRON_PENDING_API_ALLOWED_HOSTS` 中的某一项完全匹配，忽略大小写。名单用逗号分隔，不含协议、端口或路径，留空时禁用 HTTPS 节点。HTTP 仅接受 `localhost` 或私有 IP。拒绝嵌入凭据、查询串或片段。可单独配置 `TRON_PENDING_API_KEY`。首次核对主网创世块，使用 `/wallet/gettransactionlistfrompending` 和 `/wallet/gettransactionfrompending` 轮转抽查，每轮最多 12 笔，共享 2 秒预算，正常轮间等待 1 秒。仅匹配单合约、零金额、目标为主网 USDT 的管理多签冻结提交调用。核对原文摘要、签名格式、有效期及只读 `isOwner(address)` 查询，最终结果以链上回执为准。
+- TRONSentinel 读取要求 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1` 和所选的有效个人账号。首次读取只建立游标，之后每轮最多读取 100 条新消息，正常轮间等待 15 秒，限流时按 Telegram 要求等待。核对账号、群身份及指定机器人，只接受符合固定格式的原始纯文本提示。跳过转发、编辑、附件和其他发送者的消息。无关消息也推进游标。不会自动加群、发言或转发原文。
+- `deliver_tron_notifications` 要求 `ENABLE_TELEGRAM_NETWORK=1`，机器人管理与轮询或 TRON 地址监控模块关闭时暂停投递。常驻时两个线程分别领取私聊和群播，`--once` 依次处理两类到期任务各一批。群播只面向事件发生前已明确绑定的地址和目标群，展示目标地址和余额，省略个人备注。发送前复核绑定编号、绑定时间、地址、群、机器人身份及告警来源。解绑或身份不符会取消尚未发送的旧任务。投递沿用 Telegram 的 90 秒租约、机器人限流和有限重试。外部已接收但确认丢失时重试仍可能重复送达。
 
 ## TRON Redis Storage
 
@@ -595,6 +667,21 @@ Events and alerts retain their existing API fields, numeric IDs, filters, and pa
 Run `python manage.py prune_tron_notifications --days 30` manually against an initialized namespace after taking a Redis backup. The command accepts a positive number of days and defaults to 30. It removes sent, failed, or cancelled notices with no lease, an intact deduplication entry, and a finish time strictly before the cutoff. It removes the corresponding `records:notifications` hash field and any matching `notifications:due` member in the same transaction. The `records:notification_index` field remains a permanent replay guard and may refer to a pruned notice ID. The command also removes `records:notification_bot_retry` fields that expired by the time the run started. Existing SQL backoff values still apply. Pending notices, events, alerts, and shop transaction evidence retain their existing lifetimes.
 
 Cleanup checks current state in each Redis transaction, including when a concurrent write causes a retry. A failed run may leave earlier batches committed and can be rerun safely. Use the matching Redis backup to recover pruned history. Running the command requires no Telegram or TRON network access.
+
+### 冻结线索与群播的 Redis 记录
+
+以下键均位于 `<TRON_REDIS_PREFIX>:tron:v1`，无 TTL。线索的通知有效期由记录中的时间判断。重启或恢复时保留同一命名空间及其配套 SQL 配置。
+
+| 键 | 用途和清理规则 |
+| --- | --- |
+| `records:freeze_signal_index` | 哈希。按待打包交易哈希和合约下标或 TRONSentinel 消息编号去重，保留历史来源索引。 |
+| `records:freeze_activity` | 哈希。按地址记录最近阶段，链上记录使过时线索失效，群消息不能覆盖链上记录。 |
+| `records:freeze_source_cursor` | 哈希。记录 TRONSentinel 已处理的群消息进度，和本轮命中结果原子提交。 |
+| `records:freeze_group_notices` | 哈希。按独立的通知编号保存绑定、来源、到期时间、尝试次数及租约。发送成功、最终失败或取消时移除。 |
+| `freeze_group_notices:due` | 有序集合。按下次尝试与租约到期中的较晚时间调度，和群播任务同时写入、更新和移除。 |
+| `records:freeze_group_index` | 哈希。用 `<binding_id>:<alert_id>` 定位群播通知，任务结束后保留，防止重放再次入队。 |
+
+告警、来源去重、阶段变化和适用的通知通过同一 Redis 仓储提交。外部查询和发送均在 Redis 写事务外进行。提交冲突时复核当前状态，Redis 不可用时不能将本轮结果标为已完成。恢复后依持久游标、索引和租约继续处理，仍在投递前检查有效期。
 
 ### Automatic recharge checks
 

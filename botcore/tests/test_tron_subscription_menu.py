@@ -22,6 +22,7 @@ from botcore.models import (
 )
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.notification_events import build_resource_notifications
+from botcore.tron.subscription_settings import apply_subscription_changes
 
 
 class TronSubscriptionMenuTests(TestCase):
@@ -378,6 +379,7 @@ class TronSubscriptionMenuTests(TestCase):
 
         threshold_input = self.message("1.250001")
         self.assertEqual(self.process(threshold_input).replies_sent, 1)
+        self.assertIn("已更新USDT 转账阈值为 1.250001", self.last_reply()["text"])
         self.assertEqual(self.process(threshold_input).replies_sent, 0)
         subscription.refresh_from_db()
         other.refresh_from_db()
@@ -388,6 +390,7 @@ class TronSubscriptionMenuTests(TestCase):
 
         self.process(self.action("threshold"))
         self.process(self.message(self.ADDRESS))
+        self.assertIn("USDT 转账：1.250001", self.last_reply()["text"])
         self.process(self.choose("能量变化"))
         self.assertIn("任意非零变化", self.last_reply()["text"])
         self.process(self.message("1.5"))
@@ -398,6 +401,55 @@ class TronSubscriptionMenuTests(TestCase):
         subscription.refresh_from_db()
         self.assertEqual(subscription.energy_threshold, 0)
         self.assertEqual(subscription.usdt_threshold_sun, 1_250_001)
+
+    def test_threshold_menu_shows_current_values_and_prompt_refreshes_after_external_change(self):
+        subscription = self.subscription(self.ADDRESS)
+        TronSubscription.objects.filter(pk=subscription.pk).update(
+            trx_threshold_sun=1, usdt_threshold_sun=2**63 - 1, energy_threshold=0, bandwidth_threshold=2**63 - 1,
+        )
+        self.process(self.action("addresses"))
+        self.process(self.choose(self.ADDRESS))
+        self.process(self.choose("设置阈值"))
+        for expected in (
+            "TRX 转账：0.000001", "USDT 转账：9223372036854.775807",
+            "能量变化：0", "带宽变化：9223372036854775807",
+        ):
+            self.assertIn(expected, self.last_reply()["text"])
+
+        TronSubscription.objects.filter(pk=subscription.pk).update(trx_threshold_sun=1_100_000)
+        self.process(self.choose("TRX 转账"))
+        self.assertIn("当前阈值：1.1", self.last_reply()["text"])
+        self.process(self.message(".125"))
+        self.assertIn("已更新TRX 转账阈值为 0.125", self.last_reply()["text"])
+        subscription.refresh_from_db()
+        self.assertEqual(subscription.trx_threshold_sun, 125_000)
+
+    def test_combined_changes_write_once_and_refuse_to_resume_a_disabled_address(self):
+        entry = self.subscription(self.ADDRESS)
+        changes = {
+            "transfer_enabled": False, "resource_enabled": True, "incoming_only": True,
+            "usdt_threshold": 1, "bandwidth_threshold": 0,
+        }
+        entry.address.enabled = False
+        entry.address.save(update_fields=["enabled"])
+        with self.assertNumQueries(0), self.assertRaisesMessage(ValueError, "管理员停用"):
+            apply_subscription_changes(entry, changes)
+        self.assertIsNotNone(entry.transfer_started_at)
+        self.assertIsNone(entry.resource_started_at)
+
+        entry.address.enabled = True
+        entry.address.save(update_fields=["enabled"])
+        with self.assertNumQueries(1):
+            apply_subscription_changes(entry, changes)
+        started_at = entry.resource_started_at
+        with self.assertNumQueries(0):
+            apply_subscription_changes(entry, changes)
+        entry.refresh_from_db()
+        self.assertIsNone(entry.transfer_started_at)
+        self.assertIsNotNone(started_at)
+        self.assertEqual(entry.resource_started_at, started_at)
+        self.assertTrue(entry.incoming_only)
+        self.assertEqual((entry.usdt_threshold_sun, entry.bandwidth_threshold), (1, 0))
 
     def test_remark_from_new_address_appears_in_own_list_and_can_be_cleared(self):
         other = self.subscription(self.ADDRESS, user_id=99)

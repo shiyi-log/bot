@@ -7,7 +7,11 @@ import {
   getTelegramBotApi,
   updateTelegramBotButtonApi,
 } from './telegram-bots';
-import { getTelegramGroupApi } from './telegram-directory';
+import {
+  getTelegramGroupApi,
+  getUserNotificationSettingsApi,
+  updateUserNotificationSettingsApi,
+} from './telegram-directory';
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 
@@ -15,6 +19,31 @@ vi.mock('./request', () => ({ requestClient: { instance: { request } } }));
 
 describe('Bot API errors', () => {
   beforeEach(() => vi.resetAllMocks());
+
+  it('通知参数读写锁定同一机器人和用户，修改携带版本并保留冲突状态', async () => {
+    const url = '/users/39/notification-settings/';
+    const params = { bot: 101 };
+    const { signal } = new AbortController();
+    const data = { revision: 'v1', switches: { transfer: false } };
+    request.mockResolvedValueOnce({ data });
+    await expect(
+      getUserNotificationSettingsApi(39, 101, signal),
+    ).resolves.toEqual(data);
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ url, params, signal }),
+    );
+
+    request.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 409 },
+    });
+    await expect(
+      updateUserNotificationSettingsApi(39, 101, data),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(request).toHaveBeenLastCalledWith(
+      expect.objectContaining({ url, params, data, method: 'PATCH' }),
+    );
+  });
 
   it('retains the DRF conflict status and message for account login', async () => {
     request.mockRejectedValue({

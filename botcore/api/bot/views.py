@@ -1,8 +1,9 @@
 import logging
 import re
+import sqlite3
 
 from django.core.exceptions import ValidationError as ModelValidationError
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.db.models import BigIntegerField, Case, Count, F, FilteredRelation, Q, When
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.db.models.functions import Coalesce
@@ -16,6 +17,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
 from botcore.api.backoffice_permissions import require_backoffice_fields
+from botcore.api.bot.notification_settings import NotificationSettingsUpdate, notification_settings_data
 from botcore.api.bot.serializers import (
     TelegramBotButtonConflict,
     TelegramBotButtonPresetSerializer,
@@ -38,6 +40,10 @@ from botcore.models import (
     TelegramGroup,
     TelegramGroupMember,
     TelegramUser,
+    TronSubscription,
+)
+from botcore.private_notices.user_settings import (
+    NotificationConflict, read_notification_settings, update_notification_settings,
 )
 
 # Preserve the component name used by the existing runtime event.
@@ -275,6 +281,37 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
     filterset_fields = ["is_active", "is_bot", "language_code"]
     search_fields = ["telegram_id", "username", "first_name", "last_name"]
     ordering_fields = ["telegram_id", "first_seen_at", "last_seen_at", "message_count"]
+
+    @action(
+        detail=True, methods=["get", "patch"], url_path="notification-settings",
+        backoffice_permissions="settings.manage", parser_classes=[JSONParser], renderer_classes=[JSONRenderer],
+        serializer_class=NotificationSettingsUpdate,
+    )
+    def notification_settings(self, request, pk=None):
+        bot_id = _directory_bot_id(request)
+        if bot_id is None:
+            raise serializers.ValidationError({"detail": "请先选择机器人。"})
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", pk) or int(pk) >= 1 << 63:
+            raise NotFound()
+        try:
+            if request.method == "PATCH":
+                update = self.get_serializer(data=request.data)
+                update.is_valid(raise_exception=True)
+                settings = update_notification_settings(bot_id, int(pk), **update.validated_data)
+            else:
+                settings = read_notification_settings(bot_id, int(pk))
+        except (TelegramBot.DoesNotExist, TelegramUser.DoesNotExist, TronSubscription.DoesNotExist):
+            raise NotFound("未找到该机器人下的用户或订阅。") from None
+        except ValueError as error:
+            raise serializers.ValidationError({"detail": str(error)}) from error
+        except NotificationConflict as error:
+            return Response({"detail": str(error)}, status=status.HTTP_409_CONFLICT)
+        except OperationalError as error:
+            code = getattr(error.__cause__, "sqlite_errorcode", None)
+            if not isinstance(code, int) or (code & 0xFF) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            return Response({"detail": "通知参数正在更新，请重新加载后再试。"}, status=status.HTTP_409_CONFLICT)
+        return Response(notification_settings_data(settings))
 
     def get_queryset(self):
         bot_id = _directory_bot_id(self.request)

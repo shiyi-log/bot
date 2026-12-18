@@ -99,6 +99,12 @@ def multisig_proposal_reference(value: dict[str, Any]) -> str | None:
     return call[1] if call and call[0] in (_CONFIRM, _EXECUTE) else None
 
 
+def pending_freeze_target(value: dict[str, Any]) -> str | None:
+    """待打包阶段只从多签提交的参数提取目标，确认和执行调用本身没有目标。"""
+    call = _call(value)
+    return call[1] if call and call[0] == _SUBMIT else None
+
+
 def freeze_candidates(block: dict[str, Any]) -> list[tuple[str, int, dict[str, Any]]]:
     """筛出需要查询回执的多签调用，保留原合约下标。"""
     candidates = []

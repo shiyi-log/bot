@@ -212,6 +212,11 @@ pids+=("$!")
 services+=(TRON采样)
 debug_log launcher.child_started 'TRON 资源采样进程已创建。' 'service=TRON采样' "pid=$!"
 
+"${PYTHON[@]}" -u manage.py monitor_freeze_sources --local-launcher --verbosity "${verbosity}" &
+pids+=("$!")
+services+=(TRON冻结来源)
+debug_log launcher.child_started '冻结预警来源进程已创建。' 'service=TRON冻结来源' "pid=$!"
+
 if ((WITH_TRON_NOTIFICATIONS)); then
   runtime_log INFO launcher.tron_delivery_starting '正在启动 TRON 通知投递，将处理已到期提醒。'
   ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py deliver_tron_notifications --verbosity "${verbosity}" &
@@ -252,6 +257,13 @@ while true; do
       if [[ "${services[i]}" == TRON采样 ]]; then
         if ((status)); then
           runtime_log WARNING launcher.tron_monitor_exited 'TRON 资源采样进程异常退出。' "exit_code=${status}" >&2
+        fi
+        unset 'pids[i]'
+        continue
+      fi
+      if [[ "${services[i]}" == TRON冻结来源 ]]; then
+        if ((status)); then
+          runtime_log WARNING launcher.freeze_sources_exited '冻结预警来源进程异常退出。' "exit_code=${status}" >&2
         fi
         unset 'pids[i]'
         continue

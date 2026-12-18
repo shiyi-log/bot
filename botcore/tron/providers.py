@@ -35,7 +35,7 @@ from botcore.tron.normalization import normalize_account_permission_state, norma
 from botcore.tron.transaction_indexes import normalized_tx_id
 from botcore.tron.usdt_freeze import validate_multisig_input
 
-# TIP-474 定义的主网创世块 ID。仅在核验自动充值的自定义节点时查询。
+# TIP-474 定义的主网创世块 ID，用于核验自动充值及待打包来源的主网节点。
 _MAINNET_GENESIS = "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc"
 ADDRESS_LOOKUP_TIMEOUT = 30
 ADDRESS_HISTORY_LIMIT = 20
@@ -501,9 +501,10 @@ class TronGridProvider:
             return result
         raise urllib.error.HTTPError("", 401, "TRON API credentials rejected", None, None)
 
-    def _account_balances(self, account_data: dict[str, Any]) -> dict[str, int]:
+    def _account_balances(self, account_data: dict[str, Any], *, contract: str | None = None) -> dict[str, int]:
         """只返回节点明确提供的余额，缺省值由具体调用方决定。"""
         balances = {}
+        contract = contract or self.usdt_contract
         if "balance" in account_data:
             balances["TRX"] = snapshot_integer(account_data["balance"])
         tokens = account_data.get("trc20", [])
@@ -512,11 +513,20 @@ class TronGridProvider:
         for token in tokens:
             if not isinstance(token, dict) or not token:
                 raise ValueError("无效的 TRON 代币余额记录。")
-            if self.usdt_contract in token:
+            if contract in token:
                 if "USDT" in balances:
                     raise ValueError("重复的 TRON 代币余额记录。")
-                balances["USDT"] = snapshot_integer(token[self.usdt_contract])
+                balances["USDT"] = snapshot_integer(token[contract])
         return balances
+
+    def get_freeze_balances(self, address: str, *, deadline: float) -> dict[str, int]:
+        """冻结目标通常不是交易发起人。按地址独立查询当前余额，不推定未知值为零。"""
+        if not is_valid_tron_address(address):
+            return {}
+        rows = _address_lookup_rows(self._get(f"/v1/accounts/{address}", deadline=deadline), 2)
+        if len(rows) != 1 or not _matches_address(rows[0].get("address"), address):
+            return {}
+        return self._account_balances(_address_lookup_object(rows[0]), contract=DEFAULT_USDT_CONTRACT)
 
     def get_snapshot(self, address: str) -> TronSnapshot:
         account_rows = _address_lookup_rows(self._get(f"/v1/accounts/{address}"), 1)

@@ -29,6 +29,7 @@ def _group(collection: str, row: dict) -> str | None:
         or row.get("alert_type") not in (
             TronAlert.Type.PERMISSION_CHANGED, TronAlert.Type.AUTHORIZATION_CHANGED, TronAlert.Type.TRC10_TRANSFER,
             TronAlert.Type.USDT_FREEZE_PROPOSED, TronAlert.Type.USDT_FROZEN,
+            TronAlert.Type.USDT_FREEZE_PENDING,
         )
     ):
         return None
