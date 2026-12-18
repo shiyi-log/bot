@@ -12,7 +12,7 @@ import PrivateNotices from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const auth = vi.hoisted(() => ({
-  can: vi.fn(() => true),
+  can: vi.fn<(capability: string) => boolean>(() => true),
   moduleEnabled: vi.fn(() => true),
 }));
 vi.mock('#/store', () => ({ useAuthStore: () => auth }));

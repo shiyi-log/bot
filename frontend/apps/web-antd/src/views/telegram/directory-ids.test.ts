@@ -26,7 +26,7 @@ const api = vi.hoisted(() => ({
   getUserNotificationSettingsApi: vi.fn(),
   updateUserNotificationSettingsApi: vi.fn(),
 }));
-const can = vi.hoisted(() => vi.fn());
+const can = vi.hoisted(() => vi.fn<(capability: string) => boolean>());
 const moduleEnabled = vi.hoisted(() => vi.fn((_key: string) => true));
 
 vi.mock('#/api/telegram-directory', () => api);
