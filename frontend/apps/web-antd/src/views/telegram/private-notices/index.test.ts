@@ -80,6 +80,16 @@ it.each(['can', 'moduleEnabled'] as const)(
   },
 );
 
+it('缺少通知参数管理权限时隐藏用户管理入口', async () => {
+  auth.can.mockImplementation(
+    (capability: string) => capability !== 'settings.manage',
+  );
+  request.mockResolvedValueOnce({ data: overview });
+  const host = mountPage();
+  await vi.waitFor(() => expect(host.textContent).toContain('PushPlus'));
+  expect(host.querySelector('a[href="/admin/telegram-users"]')).toBeNull();
+});
+
 it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   let resolve!: (result: { data: PrivateNoticeOverview }) => void;
   request.mockReturnValueOnce(

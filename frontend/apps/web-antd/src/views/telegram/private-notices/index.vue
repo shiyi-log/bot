@@ -62,7 +62,11 @@ onMounted(load);
       查看 Telegram
       授权连接和第三方通知的投递统计。此页不展示聊天内容、用户身份或接收地址。
       <template
-        v-if="auth.can('directory.read') && auth.moduleEnabled('directory')"
+        v-if="
+          auth.can('directory.read') &&
+          auth.can('settings.manage') &&
+          auth.moduleEnabled('directory')
+        "
       >
         要调整个人提醒，请前往
         <RouterLink to="/admin/telegram-users" class="text-primary underline">
