@@ -11,7 +11,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.parsers import JSONParser
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
@@ -29,6 +29,7 @@ from botcore.api.bot.serializers import (
     TelegramUserSerializer,
     update_current_button,
 )
+from botcore.api.module_middleware import disabled_bot_fields, is_directory_selection, request_disabled_modules
 from botcore.api.operator_access import backoffice_request_capabilities
 from botcore.bot.admin_operations import clone_bot, lock_button_bots, save_button_preset
 from botcore.bot.button_presets import SUBMENU_PRESETS
@@ -53,6 +54,11 @@ _OPERATOR_BOT_UPDATE_FIELDS = frozenset({
 })
 
 
+class _DirectoryBotSerializer(TelegramBotSerializer):
+    class Meta(TelegramBotSerializer.Meta):
+        fields = ("id", "name", "telegram_name", "username", "telegram_id")
+
+
 class _OperatorTelegramBotSerializer(TelegramBotSerializer):
     class Meta(TelegramBotSerializer.Meta):
         fields = tuple(field for field in TelegramBotSerializer.Meta.fields if field not in {"token", "token_env_var"})
@@ -71,13 +77,32 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
     search_fields = ["name", "telegram_name", "username", "telegram_id"]
     ordering_fields = ["name", "created_at", "updated_at"]
 
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if is_directory_selection(request._request):
+            if "directory.read" not in backoffice_request_capabilities(request._request):
+                raise PermissionDenied("当前账号无权访问用户与群组。")
+        elif self.action in {"create", "update", "partial_update"} and isinstance(request.data, dict):
+            if not disabled_bot_fields(request._request).isdisjoint(request.data):
+                raise PermissionDenied("请求包含已关闭模块的机器人设置。")
+
+    def get_queryset(self):
+        if is_directory_selection(self.request._request):
+            return TelegramBot.objects.only(*_DirectoryBotSerializer.Meta.fields).order_by("name", "id")
+        return super().get_queryset()
+
     def get_serializer_class(self):
+        if is_directory_selection(self.request._request):
+            return _DirectoryBotSerializer
         if "bots.manage" in backoffice_request_capabilities(self.request._request):
             return self.serializer_class
         return _OperatorTelegramBotSerializer
 
     def filter_queryset(self, queryset):
-        if "bots.manage" in backoffice_request_capabilities(self.request._request):
+        if (
+            not is_directory_selection(self.request._request)
+            and "bots.manage" in backoffice_request_capabilities(self.request._request)
+        ):
             self.search_fields = [*type(self).search_fields, "token_env_var"]
         return super().filter_queryset(queryset)
 
@@ -299,7 +324,10 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
             last_name=Coalesce("bots__last_name", "last_name"),
             language_code=Coalesce("bots__language_code", "language_code"),
         )
-        if "commerce.orders" not in backoffice_request_capabilities(self.request._request):
+        if (
+            "commerce.orders" not in backoffice_request_capabilities(self.request._request)
+            or "commerce" in request_disabled_modules(self.request._request)
+        ):
             return rows
         # 只关联当前身份的钱包，避免切换令牌后展示历史余额或重复目录行。
         return rows.alias(

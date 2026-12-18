@@ -9,10 +9,12 @@ import Subscriptions from './subscriptions.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const grants = shallowRef<string[]>([]);
+const disabledModules = shallowRef<string[]>([]);
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
     can: (code: string) => grants.value.includes(code),
+    moduleEnabled: (key: string) => !disabledModules.value.includes(key),
     session: { user: { id: '5' } },
   }),
 }));
@@ -46,6 +48,7 @@ function mount() {
   unmount = () => app.unmount();
 }
 beforeEach(() => {
+  disabledModules.value = [];
   grants.value = [
     'commerce.subscriptions.read',
     'commerce.recharges',
@@ -93,6 +96,22 @@ it('按有效期显示最新套餐，查看对应订单的续订时段和份数'
   expect(request.mock.lastCall?.[0].url).toBe(
     '/commerce/orders/' + item.latest_order + '/',
   );
+  expect(request).toHaveBeenCalledTimes(2);
+});
+it('关闭商城订单后保留订阅，重新打开模块时不自动重查旧详情', async () => {
+  request
+    .mockResolvedValueOnce(page())
+    .mockReturnValueOnce(new Promise(() => {}));
+  mount();
+  await click('查看订单');
+  expect(request).toHaveBeenCalledTimes(2);
+  disabledModules.value = ['orders'];
+  await nextTick();
+  expect(body()).toContain(item.product_name);
+  expect(body()).not.toContain('查看订单');
+  disabledModules.value = [];
+  await nextTick();
+  expect(body()).toContain('查看订单');
   expect(request).toHaveBeenCalledTimes(2);
 });
 it('维持状态筛选与翻页，重置后不展示旧结果', async () => {

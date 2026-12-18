@@ -16,6 +16,7 @@ from botcore.api.operator_access import (
     backoffice_user_capabilities,
     is_local_backoffice_request,
 )
+from botcore.modules import disabled_modules
 
 
 def _status(request: HttpRequest) -> JsonResponse:
@@ -31,6 +32,7 @@ def _status(request: HttpRequest) -> JsonResponse:
         "local_access": local_access,
         "user": profile,
         "capabilities": sorted(capabilities),
+        "disabled_modules": sorted(disabled_modules()) if capabilities else [],
         "csrf_token": get_token(request),
     })
 

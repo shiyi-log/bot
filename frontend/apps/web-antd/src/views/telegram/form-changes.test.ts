@@ -23,7 +23,9 @@ const settingsApi = vi.hoisted(() => ({
 vi.mock('#/api/request', () => ({ requestClient: {} }));
 vi.mock('#/api/tron', () => tronApi);
 vi.mock('#/api/bot-settings', () => settingsApi);
-vi.mock('#/store', () => ({ useAuthStore: () => ({ can: () => true }) }));
+vi.mock('#/store', () => ({
+  useAuthStore: () => ({ can: () => true, moduleEnabled: () => true }),
+}));
 vi.mock('./settings/runtime-connections.vue', () => ({ default: () => null }));
 
 let unmount: (() => void) | undefined;

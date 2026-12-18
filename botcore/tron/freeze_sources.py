@@ -6,6 +6,7 @@ from datetime import datetime
 from django.utils import timezone
 
 from botcore.models import TronAlert, TronFreezeSettings
+from botcore.modules import module_enabled
 from botcore.tron.contracts import DEFAULT_USDT_CONTRACT
 from botcore.tron.freeze_config import PENDING, SENTINEL_WARNING, availability, pending_url, source_since
 from botcore.tron.freeze_events import prepare_freeze_delivery, queue_freeze_delivery, track_evidence
@@ -77,6 +78,9 @@ class FreezeSource:
         available = availability()
         if not available["pending_available" if pending else "sentinel_available"]:
             return 0, 0
+        modules = ("tron",) if pending else ("tron", "accounts")
+        if not module_enabled(*modules):
+            return 0, 0
         config = _config()
         since = source_since(config, self.kind)
         if not since:
@@ -103,13 +107,13 @@ class FreezeSource:
             if since < row["observed_at"] and now < row["expires_at"]
             and not store.get("freeze_signal_index", _source_key(row))
         }
-        if not candidates and cursor == previous:
+        if (not candidates and cursor == previous) or not module_enabled(*modules):
             return 0, 0
         monitored, subscriptions, groups = prepare_freeze_delivery(
             list(candidates.values()), self._balance_provider() if candidates else None,
         )
         # 慢请求期间可能停用来源或更换账号。旧轮次不得覆盖新基线。
-        if source_since(_config(), self.kind) != since:
+        if not module_enabled(*modules) or source_since(_config(), self.kind) != since:
             return 0, 0
 
         def commit(txn: TronRedisTransaction) -> tuple[int, int]:

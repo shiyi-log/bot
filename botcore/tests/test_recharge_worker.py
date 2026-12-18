@@ -5,7 +5,7 @@ from threading import Event, current_thread
 from unittest.mock import Mock, call, patch
 
 from django.core.management import CommandError, call_command
-from django.test import SimpleTestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase
 
 from botcore.management.commands.scan_tron_blocks import Command
 from botcore.management.recharge_worker import RechargeWorker
@@ -19,7 +19,7 @@ WORKER = "botcore.management.recharge_worker"
 COMMAND = "botcore.management.commands.scan_tron_blocks"
 
 
-class WorkerLifecycleTests(SimpleTestCase):
+class WorkerLifecycleTests(TestCase):
     def test_standalone_scanner_keeps_worker_on_retry_and_replaces_it_on_config_change(self):
         first, second = Mock(), Mock()
         store = MemoryTronStore()

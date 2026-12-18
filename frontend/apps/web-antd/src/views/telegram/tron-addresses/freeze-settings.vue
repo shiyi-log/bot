@@ -56,7 +56,11 @@ const accountOptions = computed(() => [
 ]);
 
 function allowed() {
-  return !lifetime.signal.aborted && auth.can('settings.manage');
+  return (
+    !lifetime.signal.aborted &&
+    auth.can('settings.manage') &&
+    auth.moduleEnabled('tron')
+  );
 }
 
 async function update(action: () => Promise<FreezeSettings>, success?: string) {
@@ -139,7 +143,8 @@ onBeforeUnmount(() => lifetime.abort());
             </div>
             <p class="hint">监听专用 FullNode 中尚未打包的 USDT 冻结调用。</p>
             <p v-if="!data.pending_available" class="hint">
-              需开启 ENABLE_TRON_NETWORK 并配置 TRON_PENDING_API_URL。
+              需开启 ENABLE_TRON_NETWORK 并配置 TRON_PENDING_API_URL。 使用
+              HTTPS 时，还需将节点主机名加入 TRON_PENDING_API_ALLOWED_HOSTS。
             </p>
           </div>
           <Switch

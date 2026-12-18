@@ -102,7 +102,7 @@ onBeforeUnmount(addresses.reset);
     </template>
     <p class="hint">
       仅向绑定的群发送指定地址的冻结提醒。群成员可见地址和 USDT、TRX
-      余额，私聊备注不会公开。
+      余额，私聊备注不会公开。绑定前请确认机器人令牌可用且与当前机器人身份一致。
     </p>
     <p v-if="!settings.broadcast_available" class="hint">
       需开启 ENABLE_TELEGRAM_NETWORK，并运行 deliver_tron_notifications。

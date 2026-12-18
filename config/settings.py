@@ -22,6 +22,7 @@ load_dotenv(BASE_DIR / ".env", override=False)
 _connection_dotenv = {name: os.environ.pop(name, "") for name, value in _connection_env.items() if value is None}
 
 DEBUG = os.getenv("DEBUG", "0") == "1"
+ENABLE_AWS_LIGHTSAIL_NETWORK = os.getenv("ENABLE_AWS_LIGHTSAIL_NETWORK") == "1"
 ENABLE_PRICE_888_NETWORK = os.getenv("ENABLE_PRICE_888_NETWORK", os.getenv("ENABLE_TELEGRAM_NETWORK", "0")) == "1"
 DJANGO_ENV = os.getenv("DJANGO_ENV", "").strip().casefold()
 if DEBUG and DJANGO_ENV == "production":
@@ -78,6 +79,7 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "botcore.api.operation_log_middleware.OperationLogMiddleware",
+    "botcore.api.module_middleware.ModuleAccessMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"

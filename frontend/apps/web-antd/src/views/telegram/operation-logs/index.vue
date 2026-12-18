@@ -33,8 +33,12 @@ const columns: TableColumnsType<LogRow> = [
 ];
 
 const resourceLabels = new Map([
+  ['aws-accounts', 'AWS 账号'],
+  ['lightsail', 'AWS 光帆'],
+  ['modules', '模块管理'],
   ['bot-buttons', '按钮设置'],
   ['bots', '机器人管理'],
+  ['broadcasts', '消息群发'],
   ['settings', '运行设置'],
   ['shop-products', '商城商品'],
   ['telegram-accounts', 'Telegram 账号'],
@@ -42,10 +46,12 @@ const resourceLabels = new Map([
 ]);
 
 const actionLabels = new Map([
+  ['cancel', '取消'],
   ['check', '检查'],
   ['clone', '克隆'],
   ['create', '新增'],
   ['delete', '删除'],
+  ['instance_action', '实例操作'],
   ['login_code', '提交验证码'],
   ['login_password', '验证二级密码'],
   ['login_start', '发起登录'],

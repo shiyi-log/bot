@@ -1,0 +1,377 @@
+"""使用模拟 Telegram 和隔离数据库验证群发的受众、权限、恢复与并发。"""
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from io import StringIO
+from threading import Barrier
+from unittest.mock import Mock, call, patch
+
+from django.contrib.auth import get_user_model
+from django.core.management import CommandError, call_command
+from django.db import connection, connections
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
+from django.urls import reverse
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from botcore.bot.broadcast_delivery import deliver_broadcast_batch
+from botcore.bot.broadcasts import audience, cancel_broadcast, enqueue_broadcast, preview_broadcast
+from botcore.bot.transport import TelegramBotIdentity, TelegramRateLimited, TelegramReplyRejected
+from botcore.bot.updates import handle_update
+from botcore.crypto import encrypt_text
+from botcore.middleware.welcome import _keyboard_digest
+from botcore.models import (
+    BroadcastDelivery, ModuleSwitch, OperationLog, TelegramBot, TelegramBotUser, TelegramBroadcast, TelegramUser,
+)
+
+
+def create_bot():
+    return TelegramBot.objects.create(
+        name="测试机器人", username="example", enabled=True, telegram_id=42, token_ciphertext=encrypt_text("42:fixture"),
+    )
+
+
+def contact(bot, chat_id, identity=42, **fields):
+    return TelegramBotUser.objects.create(
+        bot=bot, user=TelegramUser.objects.create(telegram_id=chat_id, **fields),
+        private_seen=True, private_telegram_bot_id=identity,
+    )
+
+
+class AudienceTests(TestCase):
+    def test_private_source_is_separate_from_first_welcome_and_directory(self):
+        bot = create_bot()
+        transport = Mock(telegram_bot_id=42)
+        contact(bot, 101, identity=None)
+
+        def receive(seq, user, *, kind="private", text="你好", **fields):
+            handle_update({"update_id": seq, "message": {
+                "chat": {"id": user if kind == "private" else -11, "type": kind},
+                "from": {"id": user, "is_bot": False}, "text": text, **fields,
+            }}, transport, bot)
+
+        receive(1, 101, kind="group")
+        receive(2, 102, kind="supergroup")
+        receive(3, 103, text="/start@elsewhere")
+        receive(4, 104, sender_chat={"id": -55})
+        self.assertFalse(audience(bot.pk, 42).exists())
+        receive(5, 101)
+        receive(5, 101)
+        transport.send_message.assert_not_called()
+        receive(6, 105)
+        receive(7, 105, kind="group")
+        transport.send_message.assert_called_once()
+        ModuleSwitch.objects.create(key="directory", enabled=False)
+        receive(8, 106, text="/start")
+        self.assertCountEqual(audience(bot.pk, 42).values_list("user__telegram_id", flat=True), [101, 105, 106])
+        transport.telegram_bot_id = 77
+        receive(9, 101)
+        self.assertEqual(audience(bot.pk, 77).get().user.telegram_id, 101)
+        self.assertFalse(audience(bot.pk, 42).filter(user__telegram_id=101).exists())
+
+
+@override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True)
+class BroadcastAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = get_user_model().objects.create_superuser("测试管理员")
+        self.client.force_login(self.admin)
+        self.bot = create_bot()
+        self.body = {"bot": self.bot.pk, "text": "多行通知\n🌿 <b>普通文本</b>"}
+        self.url = reverse("broadcast-list")
+        self.preview_url = reverse("broadcast-preview")
+
+    def post(self, url, data):
+        return self.client.post(url, data, format="json")
+
+    def preview(self):
+        result = self.post(self.preview_url, self.body)
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertIn("no-store", result["Cache-Control"])
+        return result.json()
+
+    def test_filters_and_64_bit_ids_snapshot_replay_history_and_cancellation(self):
+        chat = 2**62 + 1
+        contact(self.bot, chat)
+        contact(self.bot, 110, identity=None)
+        contact(self.bot, 111, identity=84)
+        contact(self.bot, 112, is_active=False)
+        contact(self.bot, 113, is_bot=True)
+        contact(self.bot, -112)
+        contact(TelegramBot.objects.create(name="其他"), 114)
+        with patch("urllib.request.urlopen") as network:
+            preview = self.preview()
+            self.assertEqual((preview["total"], preview["telegram_bot_id"]), (1, "42"))
+            self.assertFalse(TelegramBroadcast.objects.exists())
+            payload = {**self.body, "confirmation": preview["confirmation"]}
+            with self.assertLogs("botcore.api.operation_log_middleware") as logs:
+                created = self.post(self.url, payload)
+            self.assertEqual(created.status_code, 201, created.content)
+            job = created.json()
+            self.assertEqual((job["total"], job["pending"], job["text"]), (1, 1, payload["text"]))
+            self.assertNotIn("普通文本", str(logs.output))
+            self.assertNotIn(str(chat), created.content.decode())
+            self.assertEqual(BroadcastDelivery.objects.get().chat_id, chat)
+            contact(self.bot, 115)
+            replay = self.post(self.url, payload)
+            self.assertEqual((replay.status_code, replay.json()), (200, job))
+            self.assertEqual(self.client.get(self.url, {"bot": self.bot.pk}).json()["results"], [job])
+            self.assertEqual(self.client.get(self.url).status_code, 400)
+            self.assertEqual(self.client.get(self.url + "?bot=1&bot=2").status_code, 400)
+            url = reverse("broadcast-cancel", args=[job["request_id"]])
+            self.assertEqual(self.post(url, {"bot": self.bot.pk + 1}).status_code, 404)
+            for _ in range(2):
+                result = self.post(url, {"bot": self.bot.pk})
+                self.assertEqual((result.status_code, result.json()["cancelled"]), (200, 1))
+            self.assertEqual(self.post(self.url, payload).json()["pending"], 0)
+            self.assertEqual(TelegramBroadcast.objects.count(), 1)
+            self.assertTrue(OperationLog.objects.filter(resource="broadcasts", action="cancel").exists())
+            network.assert_not_called()
+
+    def test_changes_even_same_size_and_expiry_invalidate_confirmation(self):
+        user = contact(self.bot, 10).user
+        data = {**self.body, "confirmation": self.preview()["confirmation"]}
+        for changes in ({"bot": self.bot.pk + 1}, {"text": "换正文"}, {"confirmation": "非法"}):
+            self.assertEqual(self.post(self.url, {**data, **changes}).status_code, 409)
+        with patch("django.core.signing.time.time", return_value=timezone.now().timestamp() + 620):
+            self.assertEqual(self.post(self.url, data).status_code, 409)
+        user.is_active = False
+        user.save()
+        contact(self.bot, 11)
+        self.assertEqual(self.post(self.url, data).status_code, 409)
+        self.assertFalse(BroadcastDelivery.objects.exists())
+        self.assertFalse(TelegramBroadcast.objects.exists())
+        self.client.force_login(get_user_model().objects.create_superuser("另一管理员"))
+        self.assertEqual(self.post(self.url, data).status_code, 409)
+
+    def test_snapshot_batches_rollback_together_and_do_not_expand_after_submission(self):
+        for number in range(11, 16):
+            contact(self.bot, number)
+        data = {**self.body, "confirmation": self.preview()["confirmation"]}
+        with patch("botcore.bot.broadcasts.SNAPSHOT_BATCH_SIZE", 2):
+            TelegramUser.objects.filter(telegram_id=11).update(is_active=False)
+            self.assertEqual(self.post(self.url, data).status_code, 409)
+            self.assertFalse(BroadcastDelivery.objects.exists())
+            TelegramUser.objects.filter(telegram_id=11).update(is_active=True)
+            self.assertEqual(self.post(self.url, data).json()["total"], 5)
+            contact(self.bot, 16)
+            self.assertEqual(self.post(self.url, data).json()["total"], 5)
+        self.assertEqual(BroadcastDelivery.objects.count(), 5)
+
+    def test_input_and_bot_checks(self):
+        self.assertIsNone(self.preview()["confirmation"])
+        for change in ({"text": " \n "}, {"text": "文" * 4097}, {"text": 3}, {"bot": True}, {"chat_id": 42}):
+            self.assertEqual(self.post(self.preview_url, {**self.body, **change}).status_code, 400)
+        self.assertEqual(self.post(self.url, self.body).status_code, 400)
+        for changes in ({"enabled": False}, {"enabled": True, "telegram_id": 77}, {"token_ciphertext": ""}):
+            TelegramBot.objects.filter(pk=self.bot.pk).update(**changes)
+            self.assertEqual(self.post(self.preview_url, self.body).status_code, 409)
+
+    def test_staff_superuser_csrf_and_modules(self):
+        self.client.logout()
+        self.assertEqual(self.post(self.preview_url, self.body).status_code, 401)
+        with override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=False, DEBUG=True):
+            self.assertNotIn("broadcasts.manage", self.client.get("/api/backoffice/session/").json()["capabilities"])
+            self.assertEqual(self.post(self.preview_url, self.body).status_code, 401)
+        for role in ("is_staff", "is_superuser"):
+            self.client.force_login(get_user_model().objects.create_user(role, **{role: True}))
+            self.assertEqual(self.post(self.url, {}).status_code, 403)
+            self.assertEqual(self.client.get(self.url, {"bot": self.bot.pk}).status_code, 403)
+        self.client = APIClient(enforce_csrf_checks=True)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.post(self.preview_url, self.body).status_code, 403)
+        session = self.client.get("/api/backoffice/session/").json()
+        self.assertIn("broadcasts.manage", session["capabilities"])
+        self.client.credentials(HTTP_X_CSRFTOKEN=session["csrf_token"])
+        self.preview()
+        for module in ("telegram", "broadcasts"):
+            switch = ModuleSwitch.objects.create(key=module, enabled=False)
+            self.assertEqual(self.post(self.preview_url, self.body).status_code, 403)
+            self.assertEqual(self.client.get(self.url, {"bot": self.bot.pk}).status_code, 403)
+            switch.delete()
+
+
+class BroadcastWorkerTests(TestCase):
+    def setUp(self):
+        self.bot = create_bot()
+        self.operator = get_user_model().objects.create_superuser("管理员").pk
+        for chat_id in (100, 101, 102):
+            contact(self.bot, chat_id)
+        args = dict(bot=self.bot.pk, text="合成消息", operator_id=self.operator)
+        self.job, _ = enqueue_broadcast(**args, confirmation=preview_broadcast(**args)["confirmation"])
+        self.transport = self.enterContext(patch("botcore.bot.broadcast_delivery.TelegramBotAPITransport"))
+        self.fake = self.transport.return_value
+        self.fake.get_me.return_value = TelegramBotIdentity(42, "机器人", None)
+        self.send = self.fake.send_message_with_id
+
+    def batch(self):
+        return deliver_broadcast_batch(stopping=lambda: False)
+
+    def statuses(self):
+        return list(self.job.deliveries.order_by("chat_id").values_list("status", flat=True))
+
+    def cancel(self):
+        cancel_broadcast(request_id=self.job.request_id, bot=self.bot.pk, operator_id=self.operator)
+
+    def test_partial_failures_are_isolated_and_not_resent(self):
+        self.send.side_effect = [TelegramReplyRejected(403), TimeoutError("敏感信息"), 6]
+        result = self.batch()
+        self.assertEqual((result["failed"], result["unknown"], result["sent"]), (1, 1, 1))
+        self.batch()
+        self.assertEqual(self.statuses(), ["failed", "unknown", "sent"])
+        self.assertEqual(self.send.call_args_list, [call(n, "合成消息") for n in (100, 101, 102)])
+        self.fake.get_me.assert_called_once()
+
+    def test_cancel_during_send_and_concurrent_claim(self):
+        def callback(*args):
+            self.assertEqual(self.statuses(), ["sending", "pending", "pending"])
+            self.cancel()
+            self.batch()
+            return 1
+        self.send.side_effect = callback
+        self.batch()
+        self.send.assert_called_once()
+        self.assertEqual(self.statuses(), ["sent", "cancelled", "cancelled"])
+
+    def test_rate_limit_defers_other_messages_and_can_resume(self):
+        self.send.side_effect = TelegramRateLimited(81)
+        now = timezone.now()
+        self.assertEqual(self.batch()["deferred"], 1)
+        self.batch()
+        self.send.assert_called_once()
+        self.bot.refresh_from_db()
+        self.assertGreaterEqual(self.bot.private_support_retry_at, now + timedelta(seconds=81))
+        self.assertEqual(self.statuses(), ["pending"] * 3)
+        self.send.side_effect = None
+        with patch("django.utils.timezone.now", return_value=now + timedelta(seconds=90)):
+            self.assertEqual(self.batch()["sent"], 3)
+
+    def test_cancel_while_limited_does_not_restore_pending(self):
+        def limited(*args):
+            self.cancel()
+            raise TelegramRateLimited(5)
+        self.send.side_effect = limited
+        self.batch()
+        self.assertEqual(self.statuses(), ["cancelled"] * 3)
+
+    def test_identity_probe_failure_and_credential_change_cannot_send(self):
+        self.fake.get_me.side_effect = TimeoutError()
+        self.assertEqual(self.batch()["deferred"], 1)
+        TelegramBroadcast.objects.update(retry_at=None)
+        self.fake.get_me.side_effect = None
+        self.fake.get_me.return_value = TelegramBotIdentity(51, "其他", None)
+        self.assertEqual(self.batch()["deferred"], 1)
+        TelegramBroadcast.objects.update(retry_at=None)
+
+        def change():
+            TelegramBot.objects.filter(pk=self.bot.pk).update(token_ciphertext=encrypt_text("98:replacement"))
+            return TelegramBotIdentity(42, "原身份", None)
+        self.fake.get_me.side_effect = change
+        self.batch()
+        self.send.assert_not_called()
+        self.assertEqual(self.statuses(), ["pending"] * 3)
+        TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=98)
+        self.batch()
+        self.assertEqual(self.statuses(), ["cancelled"] * 3)
+
+    def test_identity_temporarily_missing_defers_until_polling_confirms_it_again(self):
+        TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=None)
+        self.assertEqual(self.batch()["deferred"], 1)
+        self.assertEqual(self.statuses(), ["pending"] * 3)
+        TelegramBroadcast.objects.update(retry_at=None)
+        TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=42)
+        self.assertEqual(self.batch()["sent"], 3)
+
+    def test_expired_sends_never_retry_and_inactive_recipients_are_skipped(self):
+        self.job.deliveries.filter(chat_id=100).update(status="sending", sending_until=timezone.now())
+        TelegramUser.objects.filter(telegram_id=101).update(is_active=False)
+        self.batch()
+        self.assertEqual(self.statuses(), ["unknown", "cancelled", "sent"])
+        self.send.assert_called_once_with(102, "合成消息")
+
+    def test_command_gate_module_and_stop_between_sends(self):
+        with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0"), self.assertRaises(CommandError):
+            call_command("process_private_messages", "--once", stdout=StringIO())
+        with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="1"):
+            switch = ModuleSwitch.objects.create(key="broadcasts", enabled=False)
+            call_command("process_private_messages", "--once", stdout=StringIO())
+            self.transport.assert_not_called()
+            switch.delete()
+            self.send.side_effect = lambda *_: ModuleSwitch.objects.create(key="broadcasts", enabled=False)
+            output = StringIO()
+            call_command("process_private_messages", "--once", stdout=output)
+            self.assertIn("队列=消息群发", output.getvalue())
+            self.assertNotIn("合成消息", output.getvalue())
+            self.assertEqual(self.statuses(), ["sent", "pending", "pending"])
+
+
+class BroadcastMigrationTests(TransactionTestCase):
+    @staticmethod
+    def restore():
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+    def test_backfill_needs_matching_private_evidence_and_preserves_welcome_flags(self):
+        self.addCleanup(self.restore)
+        old = [("botcore", "0050_modules_and_lightsail")]
+        new = [("botcore", "0051_telegram_broadcasts")]
+        apps = MigrationExecutor(connection).migrate(old).apps
+        bot = apps.get_model("botcore", "TelegramBot").objects.create(name="测试", telegram_id=42)
+        links = apps.get_model("botcore", "TelegramBotUser").objects
+        apps.get_model("botcore", "TelegramBotButton").objects.create(
+            bot=bot, placement="keyboard", text="帮助", module="menu",
+        )
+        markup = {"keyboard": [[{"text": "帮助"}]], "resize_keyboard": True}
+        for number in range(1, 7):
+            user = apps.get_model("botcore", "TelegramUser").objects.create(telegram_id=number)
+            digest = _keyboard_digest(42 if number == 5 else 43, markup) if number >= 5 else "legacy"
+            links.create(bot=bot, user=user, private_seen=True, keyboard_digest=digest)
+            if number in (2, 3):
+                apps.get_model("botcore", "ShopAccount").objects.create(
+                    bot=bot, user=user, telegram_bot_id=42 if number == 2 else 43,
+                )
+        apps.get_model("botcore", "PrivateSupportTask").objects.create(
+            bot=bot, telegram_bot_id=42, actor_chat_id=4, chat_id=1, kind="forward", receipt_id=1,
+        )
+        for _ in range(2):
+            MigrationExecutor(connection).migrate(new)
+            self.assertEqual(list(TelegramBotUser.objects.order_by("pk").values_list(
+                "private_telegram_bot_id", flat=True,
+            )), [None, 42, None, 42, 42, None])
+            MigrationExecutor(connection).migrate(old)
+            self.assertEqual(links.filter(private_seen=True).count(), 6)
+
+
+@skipUnlessDBFeature("has_select_for_update")
+class ConcurrentBroadcastTests(TransactionTestCase):
+    def test_simultaneous_confirmations_and_workers(self):
+        bot = create_bot()
+        contact(bot, 111)
+        args = dict(bot=bot.pk, operator_id=get_user_model().objects.create_superuser("并发").pk, text="通知")
+        args["confirmation"] = preview_broadcast(**args)["confirmation"]
+
+        def run_twice(operation):
+            def run():
+                try:
+                    return operation()
+                finally:
+                    connections.close_all()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                return list(pool.map(lambda _: run(), range(2)))
+
+        barrier = Barrier(2, timeout=10)
+
+        def enqueue():
+            barrier.wait()
+            return enqueue_broadcast(**args)[1]
+        self.assertCountEqual(run_twice(enqueue), [True, False])
+        with patch("botcore.bot.broadcast_delivery.TelegramBotAPITransport") as transport:
+            def profile():
+                barrier.wait()
+                return TelegramBotIdentity(42, "测试", None)
+            transport.return_value.get_me.side_effect = profile
+            run_twice(lambda: deliver_broadcast_batch(stopping=lambda: False))
+            transport.return_value.send_message_with_id.assert_called_once_with(111, "通知")
+        self.assertEqual(BroadcastDelivery.objects.get().status, "sent")

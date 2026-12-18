@@ -2,6 +2,23 @@ import type { DrfPaginatedResponse, PaginatedQuery } from './pagination';
 
 import { requestBotApi } from './bot-api-error';
 
+interface DirectoryBot {
+  id: number;
+  name: string;
+}
+
+export function getDirectoryBotsApi(params: PaginatedQuery) {
+  return requestBotApi<DrfPaginatedResponse<DirectoryBot>>('/bots/', {
+    params: { ...params, directory: 1 },
+  });
+}
+
+export function getDirectoryBotApi(id: number) {
+  return requestBotApi<DirectoryBot>(`/bots/${id}/`, {
+    params: { directory: 1 },
+  });
+}
+
 export interface TelegramDirectoryEntry {
   bot: number;
   bot_name: string;

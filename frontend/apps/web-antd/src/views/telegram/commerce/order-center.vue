@@ -18,10 +18,19 @@ import CommerceDateFilter from './commerce-date-filter.vue';
 import OrderResults from './order-results.vue';
 
 const auth = useAuthStore();
+const centerEnabled = computed(() => auth.moduleEnabled('order_center'));
 const canShop = computed(
-  () => auth.can('commerce.orders.read') || auth.can('commerce.orders'),
+  () =>
+    centerEnabled.value &&
+    auth.moduleEnabled('orders') &&
+    (auth.can('commerce.orders.read') || auth.can('commerce.orders')),
 );
-const canRecharge = computed(() => auth.can('commerce.recharges'));
+const canRecharge = computed(
+  () =>
+    centerEnabled.value &&
+    auth.moduleEnabled('recharge') &&
+    auth.can('commerce.recharges'),
+);
 const keyword = shallowRef('');
 const currency = shallowRef<CommerceCurrency>();
 const dates = shallowRef<CommerceDates>({});
@@ -61,7 +70,7 @@ function reset() {
   apply();
 }
 
-// 角色变更后清空上一身份的检索条件和机器人候选。
+// 身份或可用订单来源变化时清空检索条件、详情和上次的汇总。
 watch([() => auth.session?.user?.id, canShop, canRecharge], () => {
   reset();
 });
@@ -75,8 +84,8 @@ watch([() => auth.session?.user?.id, canShop, canRecharge], () => {
         按下单时间从新到旧排列，点击订单查看详情和流水。
         <span
           v-if="
-            auth.can('commerce.orders.handle') ||
-            auth.can('commerce.recharges.handle')
+            (canShop && auth.can('commerce.orders.handle')) ||
+            (canRecharge && auth.can('commerce.recharges.handle'))
           "
         >
           标记人工处理进度不会改变交易状态。
@@ -89,7 +98,7 @@ watch([() => auth.session?.user?.id, canShop, canRecharge], () => {
         <div class="management-toolbar">
           <div class="management-toolbar-actions">
             <EntitySelect
-              v-if="canRecharge"
+              v-if="auth.can('commerce.recharges')"
               allow-clear
               class="w-52 max-w-full"
               :has-more="hasMore"

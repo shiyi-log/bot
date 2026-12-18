@@ -12,9 +12,11 @@ import { Alert, Button, Card, Empty, Table, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getPrivateNoticeOverviewApi } from '#/api/private-notices';
+import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
 
+const auth = useAuthStore();
 const channelNames: Record<PrivateNoticeChannel['channel'], string> = {
   bark: 'Bark',
   email: '邮件',
@@ -59,11 +61,15 @@ onMounted(load);
     <template #description>
       查看 Telegram
       授权连接和第三方通知的投递统计。此页不展示聊天内容、用户身份或接收地址。
-      要调整个人提醒，请前往
-      <RouterLink to="/admin/telegram-users" class="text-primary underline">
-        用户列表
-      </RouterLink>
-      选择机器人，点击用户对应的「通知参数」。
+      <template
+        v-if="auth.can('directory.read') && auth.moduleEnabled('directory')"
+      >
+        要调整个人提醒，请前往
+        <RouterLink to="/admin/telegram-users" class="text-primary underline">
+          用户列表
+        </RouterLink>
+        选择机器人，点击用户对应的「通知参数」。
+      </template>
     </template>
     <Card :aria-busy="loading">
       <template #title>

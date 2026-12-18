@@ -8,6 +8,7 @@ from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from django.utils import timezone
 
 from botcore.crypto import decrypt_text
+from botcore.modules import disabled_modules
 from botcore.private_notices import providers
 from botcore.private_notices.models import NoticeChannel, NoticePreference, PrivateDelivery
 
@@ -111,11 +112,22 @@ def deliver_due(*, limit: int = 20, stopping: Callable[[], bool] = lambda: False
     results = dict.fromkeys(("sent", "retried", "failed", "cancelled"), 0)
     if not providers.network_enabled():
         return results
+    disabled = disabled_modules()
+    if "private_notices" in disabled:
+        return results
     now = timezone.now()
     due = _available(now).filter(next_attempt_at__lte=now).order_by("next_attempt_at", "pk")
-    for pk in list(due.values_list("pk", flat=True)[:limit]):
+    # 暂停 Bark 时保留未过期任务，不让排在前面的 Bark 消息阻塞其他渠道。
+    if "bark" in disabled:
+        due = due.exclude(route__channel=NoticeChannel.Channel.BARK)
+    for pk, channel in list(due.values_list("pk", "route__channel")[:limit]):
         if stopping() or not providers.network_enabled():
             break
+        disabled = disabled_modules()
+        if "private_notices" in disabled:
+            break
+        if channel == NoticeChannel.Channel.BARK and "bark" in disabled:
+            continue
         outcome = _deliver(pk)
         if outcome:
             results[outcome] += 1

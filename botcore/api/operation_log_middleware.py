@@ -14,9 +14,14 @@ logger = logging.getLogger(__name__)
 
 # 按已注册的路由名和方法记录后台操作，避免读取请求内容和原始路径。
 _OPERATIONS = {
-    ("tron-freeze-settings", "PATCH"): ("settings", "update_settings"),
-    ("tron-freeze-broadcast-list", "POST"): ("settings", "update_settings"),
-    ("tron-freeze-broadcast-detail", "DELETE"): ("settings", "update_settings"),
+    ("broadcast-list", "POST"): ("broadcasts", "create"),
+    ("broadcast-cancel", "POST"): ("broadcasts", "cancel"),
+    ("module-detail", "PATCH"): ("modules", "update"),
+    ("lightsail-accounts", "POST"): ("aws-accounts", "create"),
+    ("lightsail-account", "PATCH"): ("aws-accounts", "update"),
+    ("lightsail-account", "DELETE"): ("aws-accounts", "delete"),
+    ("lightsail-instances", "POST"): ("lightsail", "create"),
+    ("lightsail-actions", "POST"): ("lightsail", "instance_action"),
     ("telegram-bot-list", "POST"): ("bots", "create"),
     ("telegram-bot-detail", "PUT"): ("bots", "update"),
     ("telegram-bot-detail", "PATCH"): ("bots", "update"),
@@ -41,6 +46,9 @@ _OPERATIONS = {
     ("shop-product-list", "POST"): ("shop-products", "create"),
     ("shop-product-detail", "PATCH"): ("shop-products", "update"),
     ("bot-settings", "PATCH"): ("settings", "update_settings"),
+    ("tron-freeze-settings", "PATCH"): ("settings", "update_settings"),
+    ("tron-freeze-broadcast-list", "POST"): ("settings", "update_settings"),
+    ("tron-freeze-broadcast-detail", "DELETE"): ("settings", "update_settings"),
     ("telegram-user-notification-settings", "PATCH"): ("settings", "update_settings"),
 }
 _LOGGED_METHODS = frozenset(method for _, method in _OPERATIONS)

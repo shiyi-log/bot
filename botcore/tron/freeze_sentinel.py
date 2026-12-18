@@ -11,6 +11,7 @@ from django.utils import timezone
 from telethon import errors, types
 
 from botcore.models import TelegramLoginAccount, TronAlert
+from botcore.modules import module_enabled
 from botcore.services import telegram_accounts
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.freeze_config import sentinel_accounts
@@ -43,6 +44,7 @@ def _eligible(account: TelegramLoginAccount) -> bool:
     # 私聊监听可能运行在其他进程，依据同库的有效绑定避开正在监听的账号。
     return (
         os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1"
+        and module_enabled("tron", "accounts")
         and sentinel_accounts().filter(
             pk=account.pk, telegram_id=account.telegram_id, updated_at=account.updated_at,
         ).exists()

@@ -35,7 +35,10 @@ class Command(BaseCommand):
         if not lanes:
             if local_launcher:
                 return
-            raise CommandError("请配置待打包主网节点并启用 TRON 网络，或启用 Telegram 个人账号网络。")
+            raise CommandError(
+                "请核对待打包节点、HTTPS 主机名单和 TRON 网络开关，或启用 Telegram 个人账号网络。",
+                returncode=78,
+            )
         stop = threading.Event()
         self.output_lock = threading.Lock()
         if once:

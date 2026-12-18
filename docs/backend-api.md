@@ -6,13 +6,52 @@ Telegram IDs in bot, account, user, group, and member responses use JSON integer
 
 ## Backoffice session and permissions
 
-`GET /api/backoffice/session/` returns `authenticated`, `local_access`, `user`, `capabilities`, and `csrf_token` with caching disabled. The authenticated profile contains `id`, `username`, and `name`. `POST` accepts JSON with `username` and `password` and returns the refreshed status. `DELETE` signs out and rotates the CSRF token. Send the same-origin session cookie and `X-CSRFToken` on writes, including login and logout.
+`GET /api/backoffice/session/` returns `authenticated`, `local_access`, `user`, `capabilities`, `disabled_modules`, and `csrf_token` with caching disabled. The authenticated profile contains `id`, `username`, and `name`. `POST` accepts JSON with `username` and `password` and returns the refreshed status. `DELETE` signs out and rotates the CSRF token. Send the same-origin session cookie and `X-CSRFToken` on writes, including login and logout.
 
 `POST` password login shares its rate limits with Django Admin, private support, and managed deployment. In formal mode the server returns `429` with `Retry-After` when a limit is exceeded, or `503` when the rate-limit store is unavailable. The application rejects these requests before checking credentials. Session lookup, existing sessions, and logout remain available. [Limits and storage](managed-deployment.md#后台登录限流)
 
 `DJANGO_ENV=production` enables the session gate and secure cookies. `BOT_BACKOFFICE_REQUIRE_AUTH=1` enables the same permission checks on loopback HTTP for acceptance testing. Eligible loopback development requests can bootstrap a local identity. Forwarded requests must authenticate. Business APIs return `401` without an effective session, `403` for forbidden roles, fields or CSRF, and retain endpoint validation statuses after authorization. The server derives capabilities from the current account and its role groups. Each role group must have its exact name and its own role permission marker. A legacy group name or a direct user permission conveys no role. [Role matrix](access-control-matrix.md)
 
 Operators can patch the documented bot display and lifecycle fields, but edits containing credential or identity fields are rejected as a whole. Operator bot responses and search omit the credential environment variable name. Operators can create TRON monitor addresses, update their label or enabled state, and run a manual read-only check. Settings, credentials, account login, runtime connections and version switching remain superuser operations. Staff commerce reviewers can inspect recharge orders and mark their handling progress. Only historical claims allow manual review, directly on the Vben recharges page. Django Admin no longer registers receiving addresses or recharge requests.
+
+## Module switches
+
+`GET /api/modules/` returns `{modules: [{key, label, group, description, enabled, effective, requires, version}]}`. `PATCH /api/modules/{key}/` requires the exact JSON fields `enabled` (boolean) and `version` (current integer). A successful save returns the complete list. Unknown keys return 404, invalid bodies 400 and stale versions 409. A missing row starts at version 0. The first insert uses the module key as a unique constraint. Subsequent changes compare and increment the version, including same-value writes. On uncertain results reload before making a new decision. Both endpoints require `modules.manage` (staff superuser or eligible loopback developer). Session and CSRF rules apply.
+
+`enabled` records the operator's choice. `effective` also requires all entries in `requires`. Only `lightsail` defaults off. Session responses include `disabled_modules`, a list of ineffective keys for the current installation. Empty anonymous sessions receive an empty list. Role capabilities remain separate. The disabled module list governs Vben menus and route access, and server checks run on each business request. Disabled resources return 403. The middleware returns 503 if it cannot load module state. Session logout, module management, user and group administration and health checks remain accessible.
+
+| Keys | Effect of disabling |
+| --- | --- |
+| `telegram` | Pauses Bot API polling and delivery and blocks bot management. Also suspends `broadcasts`, `buttons`, `support`, `clone`, `welcome` and `id_query`. |
+| `buttons`, `support`, `clone`, `welcome`, `id_query` | Independently pause keyboard and inline button navigation, support relays, cloning, welcome messages or Telegram ID queries. Bot writes must omit disabled features' fields. |
+| `directory`, `accounts` | Pause user/group reporting and profile collection or personal account management and listening. Private interactions retain required IDs and conversation state. |
+| `private_notices`, `bark`, `notifications` | Pause Business message handling and third-party delivery, Bark binding and delivery, or the user preference editor respectively. Existing preferences and revocations are respected. |
+| `tron`, `price_888`, `usdt_price` | Pause TRON scans, lookups, resource checks and monitoring notifications, +888 quotes and alerts, or C2C queries respectively. |
+| `commerce`, `recharge`, `products`, `subscriptions`, `orders`, `order_center`, `profile` | Commerce gates all these features except profile. Recharge also requires TRON. The profile can still show non-commerce details. Disabling order queries does not cancel existing purchases. |
+| `dashboard`, `settings`, `logs`, `releases`, `lightsail` | Gate summary statistics, settings and runtime connections, log administration and routine logging, deployment controls or Lightsail respectively. |
+
+`GET /api/bots/?directory=1` and `GET /api/bots/{id}/?directory=1` require `bots.read`, `directory.read` and the directory switch. They return only `id, name, telegram_name, username, telegram_id` for directory selection, even when bot management is disabled. The shared commerce bot selector follows `commerce`. Order center rows and totals are restricted to enabled and authorized sources. Excluded totals are null. With neither source available the center returns 403.
+
+Workers recheck switches at work boundaries. A Telegram update uses one snapshot across dispatch. New operations stop after detection, in-flight requests may finish, and previously committed replies or pending notices may resume subject to their original expiry and deduplication rules. Disabling TRON, commerce or recharge pauses receipt matching. With commerce or recharge disabled ordinary TRON monitoring continues without collecting dedicated recharge evidence. [Review missed transactions after a pause](../README.md#模块管理).
+
+## AWS Lightsail
+
+All paths below start at `/api/lightsail/accounts/`. Access requires the `lightsail` module, a signed-in staff superuser with `lightsail.manage`, and CSRF on mutations. Local bootstrap identities cannot access credentials or instances. Cloud requests additionally require `ENABLE_AWS_LIGHTSAIL_NETWORK=1`, a currently enabled account, its current `version` and an SDK-supported commercial `region`. No default host credentials are used.
+
+| Method and suffix | Request and result |
+| --- | --- |
+| GET collection | `{accounts, regions, network_enabled}`. Each account contains `id, name, region, enabled, access_key_hint, version, updated_at`. Only the last four access ID characters are visible. |
+| POST collection | `{name, region, enabled, access_key_id, secret_access_key}`. Unique local name, long-lived IAM keys only. Both keys are encrypted. Returns 201 and the account. |
+| PATCH `{id}/` | Send `version` and changed fields. Omit both credential fields to keep them or replace both together. Returns the new account version. |
+| DELETE `{id}/?version=N` | Removes local credentials only, returns 204. No cloud call or IAM revocation. |
+| GET `{id}/instances/?region=REGION&version=N` | `{instances: [{name, state, zone, blueprint_id, bundle_id, public_ip, private_ip, created_at, identity}]}`. Retrieves all pages or returns an error. Identity hashes the instance ARN and creation timestamp. |
+| GET `{id}/catalog/?region=REGION&version=N` | `{zones, blueprints: [{id, name, platform, version, min_power}], bundles: [{id, price, ram_gb, cpu, disk_gb, transfer_gb, platforms, power}]}`. Prices are monthly USD. |
+| POST `{id}/instances/` | Send `{version, region, request_id, name, zone, blueprint_id, bundle_id, price, confirm: true}`. Revalidates the zone, active blueprint, compatible dual-stack plan, power and displayed price. Creates one instance using the regional default key pair. |
+| POST `{id}/actions/` | Send `{version, region, request_id, name, identity, action, confirm: true}`. Start requires stopped, stop and reboot require running. Delete accepts either state and additionally requires `confirm_name` to match exactly. The backend rereads the instance before submitting. |
+
+Cloud mutations return 202 with `{operation_id, status}`. Verify completion by refreshing. The UUID `request_id` is permanently bound to the validated payload and local account after preflight. A successful replay returns the same receipt. A different payload or an unconfirmed result returns 409. Across distinct IDs the database reserves each local account, region and instance name for two minutes when an operation is pending or uncertain, shortened to ten seconds after acknowledgement. A second operation needs a preflight started after the reservation expired. The SDK makes one attempt. Check AWS before any new attempt, especially after a timeout. Neither a switch nor a credential change cancels a submitted request. AWS actions address instances by name. External changes between the final read and the AWS operation cannot be locked by this server.
+
+A validation failure returns 400. Stale account versions, incompatible states or a changed quote return 409. Rate limits may return 429. Disabled network access returns 503. AWS access or response failures return a sanitized 502 and a timeout returns 504. See [IAM permissions and billing](../README.md#aws-光帆).
 
 ## Managed Docker deployment
 
@@ -68,12 +107,16 @@ The local settings file is `.runtime-connections.json`. Access is limited to its
 
 | `resource` | Recorded `action` values |
 | --- | --- |
+| `broadcasts` | `create`, `cancel` |
 | `bots` | `create`, `update` (including enable and disable), `delete`, `clone` |
 | `bot-buttons` | `create` (including saved presets), `update`, `delete` |
 | `telegram-accounts` | `login_start`, `login_code`, `login_password`, `check`, `delete` |
 | `tron-addresses` | `create`, `update`, `delete`, `check` |
 | `shop-products` | `create`, `update` (including listing and delisting) |
-| `settings` | `update_settings` (including user notification settings) |
+| `settings` | `update_settings` (including user notification settings, freeze sources and freeze group bindings) |
+| `modules` | `update` |
+| `aws-accounts` | `create`, `update`, `delete` |
+| `lightsail` | `create`, `instance_action` |
 
 `operation_log_enabled` is checked when an allowlisted request finishes. When enabled, an HTTP result (including errors) creates one record and one `operation.completed` console line. Each HTTP retry is a separate attempt. Reads, the log settings endpoint, and unregistered operations are excluded. Records contain only the fields above. Request content, original URLs, credentials, and operator and target identifiers are omitted. Disabling preserves history. The most recent 1,000 rows are retained, and insertion and pruning commit together. On a log storage error, the operation keeps its original response and the server emits a rate-limited warning with the error type.
 
@@ -94,6 +137,25 @@ A committed skip emits `tron.scan_backlog_skipped` even when routine scan loggin
 The account collection is read-only: generic `POST`, `PUT`, and `PATCH` return `405`. List queries use standard `page`, `page_size`, and `search`; search covers `phone`, `telegram_id`, `username`, `first_name`, `last_name`, and `label`. Login states are `pending`, `code_sent`, `password_required`, `logged_in`, `session_expired`, and `error`. Temporary `code_sent` and `password_required` accounts can be resumed, but only `logged_in` sessions can be checked. Login requests accept an international phone number and never return API Hash, phone-code hash, password, or StringSession. Real Telegram access is fail-closed until `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`; tests use fake Telethon clients.
 
 Login steps return `account`, `account_id`, and `next_step` (`code`, `password`, or `complete`). A session check requires a `logged_in` account with a usable stored session. Other states return `400` before calling Telegram or changing the account. An authorized check refreshes the public profile and check time. Telegram reporting an expired or unauthorized session returns `200` with the updated `session_expired` account. A login or session result superseded by a concurrent change returns `409`. Refresh the account before retrying or resuming.
+
+## Telegram broadcasts
+
+All endpoints require `broadcasts.manage` (authenticated, active staff superusers only), the `broadcasts` module and its `telegram` dependency. The module defaults on. The worker requires explicit Telegram network access. Session and CSRF checks apply. POST accepts only the listed JSON fields. Responses are never cached.
+
+| Request | Contract |
+| --- | --- |
+| `POST /api/broadcasts/preview/` | Send `bot` (positive local integer) and `text` (1–4096 Unicode characters, nonblank plain text). Returns `bot`, `bot_name`, decimal string `telegram_bot_id`, original `text`, `total` and a signed `confirmation` or null for an empty audience. No writes or Telegram calls. |
+| `POST /api/broadcasts/` | Send the original `bot`, `text` and `confirmation`. Returns a summary, 201 on enqueue or 200 for the same submitted preview, including after cancellation. A new preview creates a distinct request. |
+| `GET /api/broadcasts/?bot=1` | One required local bot ID. Returns standard pagination with the newest batches first, including prior identities with their original Telegram bot IDs. |
+| `POST /api/broadcasts/{request_id}/cancel/` | Send only `bot`. Returns 200 with the current summary. Cancels pending rows only. Repetition and cancellation after completion have no further effect. |
+
+A summary includes `request_id` (UUID), `bot`, `bot_name`, `telegram_bot_id` (string), `text`, `created_at`, nullable `cancelled_at` and `retry_at`, and counts `total`, `pending`, `sending`, `sent`, `failed`, `unknown`, `cancelled`. Recipients are never returned. The SQL batch stores the text and each delivery stores a chat ID. Deleting a bot deletes its batches and deliveries. Operation logs record submit and cancel attempts without content or identifiers.
+
+The server binds the preview to the operator, local bot, public bot identity, exact text and ordered recipient digest. New submissions expire after ten minutes. Invalid input returns 400, missing resources or mismatched cancellation targets 404, and stale previews, changed audiences or unavailable bot configuration 409. A lost response can be retried with the same confirmation. One transaction snapshots all recipients with a unique batch and chat pair. No new contacts join an existing batch.
+
+Only active human users with a positive ID and confirmed private interaction with this bot identity qualify. Directory collection can be disabled. Migration `0051` retains first-welcome flags and only backfills private links with matching identity evidence from delivered keyboard layouts, private support actors, shop accounts, TRON subscriptions, Bark bindings or +888 watches. An unverified old link needs a fresh private message.
+
+The broadcast lane in `process_private_messages` checks up to 30 pending rows per pass. It verifies the token and getMe identity and rechecks eligibility, cancellation, bot state and module switches before sending. A conditional update reserves each recipient once. Disabling the bot or module pauses delivery. A replacement identity or ineligible user cancels the affected pending delivery. In-flight calls may finish. Telegram 429 defers the bot for retry_after (default 30 seconds). Credential errors and failed identity probes defer the batch for five minutes. A definitive 400 or 403 fails that recipient. Timeouts, ambiguous send failures and sending reservations older than 90 seconds become unknown and are never automatically resent. Successful delivery means Telegram accepted the message.
 
 ## Telegram Bots and Buttons
 
@@ -400,7 +462,7 @@ The live lookup returns one Telegram card. It shares paragraph breaks and copyab
 
 The lookup samples up to 20 confirmed records for the configured USDT contract and 200 confirmed account operations. It counts matching USDT transfers in that window, separates self-transfers and shows up to five recent TRX and USDT transfers in descending time order. Resource operations can displace TRX transfers from this sample. Valid transaction hashes give the amounts TRONSCAN text links. Two inline buttons lead to the account and transfer list. The worker persists the rendered text, optional entities and keyboard before sending and reuses them on retry. Older rendered tasks without entities remain deliverable. Mismatched account data and invalid balances use the existing lookup retry path.
 
-Run `python manage.py process_private_messages` for the separate support, lookup, recharge and +888 price lanes. The recharge lane delivers the commerce outbox described under [Private Telegram Shop](#private-telegram-shop). The local launcher starts this worker with explicit `--with-bot`, including previously queued tasks. Automatic loopback polling on its own leaves the worker off. TRON alert delivery still requires a separate opt-in. It requires `ENABLE_TELEGRAM_NETWORK=1`, supports a bounded `--once` pass, and uses `ENABLE_TRON_NETWORK=1` with the existing TRONGrid configuration for live queries. On Unix the standalone and launcher-managed continuous private workers share a per-database lock. Managed workers and single passes still use the database leases. On MySQL the lease claim and the pre-send reservation each keep their conditions in a single UPDATE. A correlated EXISTS checks the bot and, when applicable, credentials and the support administrator list at write time. For support and lookup tasks, confirmed progress is persisted per inbound receipt and destination. The worker clears the task payload at completion. It prunes completed task records after seven days once the related tasks and reply links no longer need them. The worker rechecks identity and admin authorization when reserving an outbound request, respects rate limits, and bounds retries on transient errors. A request already reserved can finish after a configuration change. Unknown Telegram send outcomes may produce a duplicate on retry. Managed Docker starts the worker when the image includes the updated supervisor, the Telegram network flag is enabled, and the selected release provides the command.
+Run `python manage.py process_private_messages` for the separate support, lookup, recharge, +888 price and broadcast lanes. The recharge lane delivers the commerce outbox described under [Private Telegram Shop](#private-telegram-shop). The local launcher starts this worker with explicit `--with-bot`, including previously queued tasks. Automatic loopback polling on its own leaves the worker off. TRON alert delivery still requires a separate opt-in. It requires `ENABLE_TELEGRAM_NETWORK=1`, supports a bounded `--once` pass, and uses `ENABLE_TRON_NETWORK=1` with the existing TRONGrid configuration for live queries. On Unix the standalone and launcher-managed continuous private workers share a per-database lock. Managed workers and single passes still use the database leases. On MySQL the lease claim and the pre-send reservation each keep their conditions in a single UPDATE. A correlated EXISTS checks the bot and, when applicable, credentials and the support administrator list at write time. For support and lookup tasks, confirmed progress is persisted per inbound receipt and destination. The worker clears the task payload at completion. It prunes completed task records after seven days once the related tasks and reply links no longer need them. The worker rechecks identity and admin authorization when reserving an outbound request, respects rate limits, and bounds retries on transient errors. A request already reserved can finish after a configuration change. Unknown Telegram send outcomes may produce a duplicate on retry. Managed Docker starts the worker when the image includes the updated supervisor, the Telegram network flag is enabled, and the selected release provides the command.
 
 ## Telegram Users and Groups
 
@@ -427,7 +489,7 @@ Member responses include `bot` and `bot_name`. Member filters: `bot`, `group`, `
 
 ### User notification settings
 
-`GET` and `PATCH /api/users/{id}/notification-settings/?bot={bot}` require `settings.manage` (superuser or eligible direct development session). Both IDs are local primary keys. Supply exactly one positive bot ID. The user must be a human in that bot's directory. The server uses the current Telegram bot identity and the user's Telegram ID to resolve preferences. It never accepts a destination or a Telegram identity in the body. Responses disable caching.
+`GET` and `PATCH /api/users/{id}/notification-settings/?bot={bot}` require the directory module and `settings.manage` (superuser or eligible direct development session). Both IDs are local primary keys. Supply exactly one positive bot ID. The user must be a human in that bot's directory. The server uses the current Telegram bot identity and the user's Telegram ID to resolve preferences. It never accepts a destination or a Telegram identity in the body. Responses disable caching.
 
 GET does not create a preference or subscription. Both successful methods return the current settings with HTTP 200.
 
@@ -476,7 +538,7 @@ Filters: `enabled`, `status`. Search fields: `address`, `label`. Ordering fields
 
 `GET /api/tron/alerts/` is a read-only paginated alert feed. Generic `POST`, `PUT`, `PATCH`, and `DELETE` are not available. Each result includes `address`, `address_value`, `address_label`, `alert_type`, optional `block_number`/`block_timestamp`/`tx_id`, `event_index`, `previous_value`, `current_value`, and `created_at`.
 
-The read-only list and detail also return nullable `previous_sampled_at`, `sampled_at` and `sample_transaction`. The first two fields are the actual previous and current resource sampling times. `created_at` remains the discovery time. For a resource alert, `sample_transaction` can contain the latest confirmed transaction returned by the same poll, with the original hexadecimal `tx_id`, nullable `block_number` and nullable ISO 8601 `block_timestamp`. This reference does not establish what caused the resource change. The top-level transaction fields and block filter remain reserved for chain events. Legacy and SQL archive records return null for missing sample data. The API never substitutes the address's current transaction or latest check time.
+The read-only list and detail also return nullable `previous_sampled_at`, `sampled_at` and `sample_transaction`. The first two fields are the actual previous and current resource sampling times. `created_at` remains the discovery time. For a resource alert, `sample_transaction` can contain the latest confirmed transaction returned by the same poll, with the original hexadecimal `tx_id`, nullable `block_number` and nullable ISO 8601 `block_timestamp`. This reference does not establish what caused the resource change. The block filter applies to chain events. Pending freeze signals can carry a transaction hash without a block number. Legacy and SQL archive records return null for missing sample data. The API never substitutes the address's current transaction or latest check time.
 
 `address_label` uses the current management label for the same address, falling back to the label saved with that alert when blank or when the address value changed. Private subscription remarks are excluded. Vben displays available sample context separately from chain events, translates the before/after fields into Chinese and keeps token identifiers and raw amounts as strings.
 
@@ -488,6 +550,7 @@ Alert types:
 - `trc10_transfer` records a successful native [TRC10 transfer](https://developers.tron.network/docs/trc10) for each distinct monitored endpoint. The scanner reads the token ID from the hexadecimal ASCII encoding of 7–19 decimal digits or a plain seven-digit ID. The ID and positive amount must fit signed 64-bit integers. `current_value` includes Base58 `from_address`, `to_address`, and decimal strings `token_id` and `amount_raw`. The amount has no inferred scaling. This alert creates no transfer history entry or shop receipt.
 - `usdt_freeze_proposed` records a public [USDT freeze proposal](#usdt-freeze-alerts). A proposal may never execute.
 - `usdt_frozen` records an observed addition to the TRON mainnet USDT blacklist. The event describes the execution transaction. It does not establish the address's present status.
+- `usdt_freeze_pending`, `usdt_freeze_sentinel` and `usdt_frozen_sentinel` are [unconfirmed signals](#冻结线索与余额).
 
 Filters: `alert_type`, numeric `address`, and `block_number`. Search covers transaction ID (including the sample reference), monitored address and the displayed label. Ordering fields: `created_at`, `block_number`.
 
@@ -528,23 +591,23 @@ Both types support the existing `alert_type` filter. The top-level `tx_id`, `eve
 
 The block time must be strictly later than at least one active `transfer_started_at` or `resource_started_at` for the address subscription. Both modes together produce one notice per stage. The independent `usdt_freeze` preference in `/notifications` defaults to enabled and controls both stages for that owner and bot identity. Amounts, resource thresholds, incoming-only mode and the other notification preferences have no effect. Stopping both modes, removing the subscription, disabling the address or muting this category invalidates pending notices at delivery. Re-enabling starts a new interval. No earlier events are backfilled.
 
-Telegram and an active personal Bark binding receive separate deliveries with the target, proposal ID, block time and a TRONSCAN link for that stage. Only Telegram includes the current private remark. Each attempt rechecks the source and eligibility. A missing or inconsistent source cancels delivery. Once the matching execution is recorded, workers suppress pending proposal warnings, including retries. Requests already in flight can still arrive. Public submission, scanning and delivery can occur too close to execution to provide advance warning.
+Telegram and an active personal Bark binding receive separate deliveries with the target, proposal ID, block time and a TRONSCAN link for that stage. Only private Telegram deliveries include the current private remark. Each attempt rechecks the source and eligibility. A missing or inconsistent source cancels delivery. Once the matching execution is recorded, workers suppress pending proposal warnings, including retries. Requests already in flight can still arrive. Public submission, scanning and delivery can occur too close to execution to provide advance warning.
 
 ### 冻结预警来源及群播配置
 
-Vben 的「TRON 地址 → 冻结预警设置」位于 `/admin/tron-addresses?tab=freeze`。下列接口要求 `settings.manage` 权限，沿用后台会话和 CSRF 校验。响应禁止缓存。配置及群播绑定保存在 SQL。所有成功请求均返回 `200` 和最新完整配置。
+Vben 的「TRON 地址 → 冻结预警设置」位于 `/admin/tron-addresses?tab=freeze`。下列接口要求开启 TRON 地址监控模块并具备 `settings.manage` 权限，沿用后台会话和 CSRF 校验。响应禁止缓存。配置及群播绑定保存在 SQL。所有成功请求均返回 `200` 和最新完整配置。
 
 | 方法及路径 | 输入与行为 |
 | --- | --- |
 | `GET /api/tron/freeze-settings/` | 读取配置、可选账号、机器人群组和现有绑定。尚未配置时返回关闭状态，读取不创建记录。 |
 | `PATCH /api/tron/freeze-settings/` | JSON 必须同时包含 `version`、布尔值 `pending_enabled` 和整数或 `null` 的 `sentinel_account`。后者为本地个人账号编号，设为 `null` 关闭群采集。未改动的来源保留生效时间。 |
-| `POST /api/tron/freeze-settings/broadcasts/` | JSON 必须同时包含 `version`、已启用地址的整数 `address_id` 和 Base58Check 字符串 `address`、机器人与群组关联记录的整数 `group_id` 和群的负十进制字符串 `chat_id`。同一地址和机器人群组关联只能绑定一次。 |
+| `POST /api/tron/freeze-settings/broadcasts/` | JSON 必须同时包含 `version`、已启用地址的整数 `address_id` 和 Base58Check 字符串 `address`、机器人与群组关联记录的整数 `group_id` 和群的负十进制字符串 `chat_id`。群 ID 范围为 `-9223372036854775808` 至 `-1`，不接受前导零或 JSON 数字。同一地址和机器人群组关联只能绑定一次。 |
 | `DELETE /api/tron/freeze-settings/broadcasts/{id}/` | 使用绑定编号，无需版本或请求体。对已移除的有效编号重复删除仍返回当前配置，不影响后来重新建立的绑定。 |
 
 返回的 `version` 是 64 个小写十六进制字符，PATCH 和 POST 请求应原样带回。`pending_enabled` 默认 `false`，`sentinel_account` 默认 `null`。`pending_available`、`sentinel_available`、`broadcast_available` 分别反映当前 Web 进程的节点和网络配置，不表示采集进程在线、群可访问或消息已送达。允许先保存设置，再配置部署环境。
 
 - `accounts` 返回 `id`、`name`。候选账号须已登录且有会话。Bark 网络已开启时排除用于私聊监听的账号。仅保留绑定且已停用 Bark 网络时，允许选择该账号。原绑定身份变更时，先关闭原绑定再选择新身份。接口不返回手机号、会话或节点密钥。
-- `groups` 返回 `id`、`bot_name`、`title` 和字符串 `chat_id`。`id` 对应写入时的 `group_id`。仅列出已启用且身份已确认的机器人关联的有效群或超级群。
+- `groups` 返回 `id`、`bot_name`、`title` 和字符串 `chat_id`。`id` 对应写入时的 `group_id`。仅列出已启用且已记录 Telegram 身份的机器人关联的有效群或超级群。创建绑定时另行检查机器人令牌。令牌缺失或令牌对应的机器人 ID 与已保存身份不符时返回 `409`。此检查不会向 Telegram 发送请求。
 - `broadcasts` 返回绑定的 `id`、`address_id`、`address`、`group_id`、`bot_name`、`title` 和字符串 `chat_id`。按绑定时的身份和地址投递。变更地址值会删除该地址原有绑定，重新启用地址会更新原绑定的生效时间。
 
 PATCH 和 POST 拒绝缺失、多余或类型错误的字段，返回 `400`。版本过期、目标身份不匹配或不可用时返回 `409`，整次写入回滚。请求结果未知时先重新读取并核对配置，再决定是否提交。使用最新版本重复保存同一状态或新增完全相同的绑定不会重置生效时间。
@@ -561,17 +624,17 @@ PATCH 和 POST 拒绝缺失、多余或类型错误的字段，返回 `400`。�
 
 待打包线索按交易哈希和合约下标关联链上提交。群消息没有提案号，按同一地址的五分钟窗口过滤重复或晚到的提示。链上执行不受群消息影响。三种线索按 `observed_at` 检查监听和来源的生效时间，沿用个人冻结提醒开关及 Bark 绑定。投递前再次检查来源、身份、到期时间和是否已被后续记录取代。关闭来源或重新启用后，旧线索不能继续投递。个人开关不控制管理员明确绑定的群播。
 
-只有群播绑定的地址也能匹配冻结提醒，不会因此采集其普通转账。链上提交回执按交易哈希和合约下标关联待打包线索。TRONSentinel 消息没有提案编号，同地址的重复或晚到群消息按最近阶段和 5 分钟时间范围判断是否静默，不能据此改写链上提案或执行记录。
+仅有群播绑定、没有个人订阅的地址也能匹配冻结提醒。新增群播绑定不会开启普通转账监听。
 
 五类提醒可在 `current_value.balances` 中附带独立查询的 `usdt_sun`、`trx_sun`（最小单位十进制字符串）和 `sampled_at`（查询时间）。余额使用固定主网 USDT 合约及原生 TRX，每批共享 1 秒预算。只展示本批实际取得的值，零值与缺失分开处理。群消息原文中的数字不用于补全余额。重试复用保存的快照，无法查询时消息显示「暂不可用」。
 
 ### 冻结预警采集与群播进程
 
-`monitor_freeze_sources` 使用已初始化的持久 Redis。常驻模式分线程读取两个来源，`--once` 处理一轮。采集不推进普通扫块游标，也不参与商城入账。保存来源或绑定不会开启网络。
+`monitor_freeze_sources` 使用已初始化的持久 Redis。常驻模式分线程读取两个来源，`--once` 处理一轮。采集不推进普通扫块游标，也不参与商城入账。保存来源或绑定不会开启网络。停用 TRON 模块会暂停两个来源和冻结设置接口，停用 Telegram 账号模块只暂停 TRONSentinel 采集。采集期间发现相关模块已停用时，放弃本批数据并保留原游标。
 
-- 待打包交易池要求 SQL 开关、`ENABLE_TRON_NETWORK=1` 和固定 `TRON_PENDING_API_URL`。仅接受 HTTPS 或指向本机、私有 IP 的 HTTP，拒绝嵌入凭据、查询串或片段。可单独配置 `TRON_PENDING_API_KEY`。首次核对主网创世块，使用 `/wallet/gettransactionlistfrompending` 和 `/wallet/gettransactionfrompending` 轮转抽查，每轮最多 12 笔，共享 2 秒预算，正常轮间等待 1 秒。仅匹配单合约、零金额、目标为主网 USDT 的管理多签冻结提交调用。核对原文摘要、签名格式、有效期及只读 `isOwner(address)` 查询，最终结果以链上回执为准。
+- 待打包交易池要求 SQL 开关、`ENABLE_TRON_NETWORK=1` 和固定 `TRON_PENDING_API_URL`。HTTPS 主机名必须与 `TRON_PENDING_API_ALLOWED_HOSTS` 中的某一项完全匹配，忽略大小写。名单用逗号分隔，不含协议、端口或路径，留空时禁用 HTTPS 节点。HTTP 仅接受 `localhost` 或私有 IP。拒绝嵌入凭据、查询串或片段。可单独配置 `TRON_PENDING_API_KEY`。首次核对主网创世块，使用 `/wallet/gettransactionlistfrompending` 和 `/wallet/gettransactionfrompending` 轮转抽查，每轮最多 12 笔，共享 2 秒预算，正常轮间等待 1 秒。仅匹配单合约、零金额、目标为主网 USDT 的管理多签冻结提交调用。核对原文摘要、签名格式、有效期及只读 `isOwner(address)` 查询，最终结果以链上回执为准。
 - TRONSentinel 读取要求 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1` 和所选的有效个人账号。首次读取只建立游标，之后每轮最多读取 100 条新消息，正常轮间等待 15 秒，限流时按 Telegram 要求等待。核对账号、群身份及指定机器人，只接受符合固定格式的原始纯文本提示。跳过转发、编辑、附件和其他发送者的消息。无关消息也推进游标。不会自动加群、发言或转发原文。
-- `deliver_tron_notifications` 要求 `ENABLE_TELEGRAM_NETWORK=1`。常驻时两个线程分别领取私聊和群播，`--once` 依次处理两类到期任务各一批。群播只面向事件发生前已明确绑定的地址和目标群，展示目标地址和余额，省略个人备注。发送前复核绑定编号、绑定时间、地址、群、机器人身份及告警来源。解绑或身份不符会取消尚未发送的旧任务。投递沿用 Telegram 的 90 秒租约、机器人限流和有限重试。外部已接收但确认丢失时重试仍可能重复送达。
+- `deliver_tron_notifications` 要求 `ENABLE_TELEGRAM_NETWORK=1`，机器人管理与轮询或 TRON 地址监控模块关闭时暂停投递。常驻时两个线程分别领取私聊和群播，`--once` 依次处理两类到期任务各一批。群播只面向事件发生前已明确绑定的地址和目标群，展示目标地址和余额，省略个人备注。发送前复核绑定编号、绑定时间、地址、群、机器人身份及告警来源。解绑或身份不符会取消尚未发送的旧任务。投递沿用 Telegram 的 90 秒租约、机器人限流和有限重试。外部已接收但确认丢失时重试仍可能重复送达。
 
 ## TRON Redis Storage
 

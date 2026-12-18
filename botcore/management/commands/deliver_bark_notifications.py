@@ -14,6 +14,7 @@ from django.db import DatabaseError, close_old_connections, connection, connecti
 
 from botcore import local_process_lock
 from botcore.bot.bark_monitoring import deliver_monitor_batch
+from botcore.modules import module_enabled
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
 from botcore.services.bark_incoming import run_bark_incoming
 from botcore.services.bark_personal import deliver_personal_batch, prune_personal_notices
@@ -88,15 +89,27 @@ class Command(BaseCommand):
     def _loop(self, lane, deliver, stop, once=False):
         warnings = RuntimeWarningLimiter()
         cleanup = 0.0
+        required = ("bark", "tron") if deliver is deliver_monitor_batch else ("bark",)
+
+        def paused():
+            return stop.is_set() or not module_enabled(*required)
+
         try:
             while not stop.is_set():
                 try:
                     if not connection.in_atomic_block:
                         close_old_connections()
+                    # 暂停投递时仍按隐私保留期限清理本地记录。
                     if deliver is deliver_personal_batch and monotonic() >= cleanup:
                         prune_personal_notices()
                         cleanup = monotonic() + 600
-                    counts = deliver(stopping=stop.is_set)
+                    if paused():
+                        if once:
+                            return
+                        stop.wait(2)
+                        continue
+                    # 个人队列逐条区分账号提醒和设备测试，监控队列统一复核所需开关。
+                    counts = deliver(stopping=stop.is_set if deliver is deliver_personal_batch else paused)
                     if once or any(counts.values()):
                         self._event(
                             "WARNING" if counts["failed"] else "INFO",

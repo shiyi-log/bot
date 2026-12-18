@@ -10,6 +10,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 
 from botcore.bot.transport import is_valid_update_id
 from botcore.models import TelegramBot
+from botcore.modules import module_enabled
 from botcore.services.bark_bindings import perform_bark_action
 
 if TYPE_CHECKING:
@@ -70,6 +71,9 @@ def bark_reply(
             return reply
         action = callback.action
 
+    if action == "private_on" and not module_enabled("accounts"):
+        reply["text"] = "Telegram 个人账号已停用，无法开启私聊提醒。"
+        return reply
     state = perform_bark_action(
         bot=bot, telegram_bot_id=telegram_bot_id, telegram_user_id=user_id,
         action="status" if action == "ask" else action, value=value, expected_version=version,
@@ -85,7 +89,7 @@ def bark_reply(
             private_status = "已关闭"
         elif not state.enabled:
             private_status = "已随设备暂停"
-        elif not state.private_available:
+        elif not state.private_available or not module_enabled("accounts"):
             private_status = "已暂停，请检查账号登录状态和通知设置"
         else:
             private_status = "已开启"
@@ -113,7 +117,7 @@ def bark_reply(
             rows = [[key("恢复通知", "resume")]]
         if state.private_enabled:
             rows.append([key("关闭私聊提醒", "private_off")])
-        elif state.enabled:
+        elif state.enabled and module_enabled("accounts"):
             rows.append([key("开启私聊提醒", "private_on")])
         rows.append([key("解绑设备", "ask")])
     reply["reply_markup"] = {"inline_keyboard": rows}

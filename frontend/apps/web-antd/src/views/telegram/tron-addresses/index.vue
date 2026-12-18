@@ -52,7 +52,9 @@ import FreezeSettings from './freeze-settings.vue';
 
 const auth = useAuthStore();
 const canOperate = computed(() => auth.can('tron.operate'));
-const canManageFreeze = computed(() => auth.can('settings.manage'));
+const canManageFreeze = computed(
+  () => auth.can('settings.manage') && auth.moduleEnabled('tron'),
+);
 
 const route = useRoute();
 const router = useRouter();

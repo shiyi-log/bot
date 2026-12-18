@@ -26,8 +26,10 @@ export const useAuthStore = defineStore('auth', () => {
     Boolean(session.value?.authenticated || session.value?.local_access),
   );
   const capabilities = computed(() => session.value?.capabilities ?? []);
+  const disabledModules = computed(() => session.value?.disabled_modules ?? []);
   let sessionRequest: Promise<BackofficeSession | null> | undefined;
   let sessionRevision = 0;
+  let moduleRevision = 0;
 
   if (accessStore.accessToken || accessStore.refreshToken) {
     accessStore.unlockScreen();
@@ -39,6 +41,16 @@ export const useAuthStore = defineStore('auth', () => {
 
   function can(capability: string) {
     return canEnter.value && capabilities.value.includes(capability);
+  }
+
+  function moduleEnabled(key: string) {
+    return canEnter.value && !disabledModules.value.includes(key);
+  }
+
+  function setDisabledModules(keys: string[]) {
+    if (!session.value) return;
+    moduleRevision += 1;
+    session.value = { ...session.value, disabled_modules: keys };
   }
 
   function applySession(value: BackofficeSession | null) {
@@ -63,10 +75,18 @@ export const useAuthStore = defineStore('auth', () => {
   function refreshSession() {
     if (sessionRequest) return sessionRequest;
     const revision = sessionRevision;
+    const modulesAtStart = moduleRevision;
     sessionRequest = getBackofficeSession()
       .then((value) => {
         if (revision === sessionRevision) {
+          // 开关写入后的旧响应仍要执行角色撤销和会话过期检查。
           sessionError.value = '';
+          if (
+            modulesAtStart !== moduleRevision &&
+            (value.authenticated || value.local_access)
+          ) {
+            value.disabled_modules = disabledModules.value;
+          }
           applySession(value);
         }
         return session.value;
@@ -122,11 +142,14 @@ export const useAuthStore = defineStore('auth', () => {
     can,
     canEnter,
     capabilities,
+    disabledModules,
     loginLoading,
     logout,
     logoutLoading,
+    moduleEnabled,
     refreshSession,
     session,
     sessionError,
+    setDisabledModules,
   };
 });

@@ -6,10 +6,10 @@ from decimal import Decimal
 from typing import Any
 
 from django.db import connection
-from django.db.models import OuterRef, Q, QuerySet, Subquery
+from django.db.models import Exists, OuterRef, Q, QuerySet, Subquery
 from django.utils import timezone
 
-from botcore.models import BarkBinding, TronAlert, TronNotification, TronSubscription, TronTransferEvent
+from botcore.models import BarkBinding, ModuleSwitch, TronAlert, TronNotification, TronSubscription, TronTransferEvent
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.block_transfers import valid_trc10_numbers
 from botcore.tron.freeze_config import EXTERNAL_TYPES
@@ -21,7 +21,9 @@ FREEZE_ALERT_TYPES = (TronAlert.Type.USDT_FREEZE_PROPOSED, TronAlert.Type.USDT_F
 
 def notification_subscriptions() -> QuerySet[TronSubscription]:
     """在原订阅查询中只取本人在当前机器人下启用的绑定版本，扫描器不接触设备密钥。"""
+    # Bark 默认开启且没有上级依赖。在同一条 SQL 内排除停用的绑定，Redis 重试期间无需再查询。
     bindings = BarkBinding.objects.filter(
+        ~Exists(ModuleSwitch.objects.filter(key="bark", enabled=False)),
         bot_id=OuterRef("bot_id"), telegram_bot_id=OuterRef("telegram_bot_id"),
         user_id=OuterRef("user_id"), enabled=True,
     )

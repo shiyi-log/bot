@@ -1,8 +1,9 @@
 from functools import wraps
 
 from django.conf import settings
-from django.contrib.admin import AdminSite
+from django.contrib.admin import AdminSite, ModelAdmin
 from django.contrib.admin.apps import AdminConfig
+from django.db import DatabaseError
 from django.http import HttpResponseForbidden
 
 
@@ -36,3 +37,33 @@ class BackofficeAdminSite(AdminSite):
 
 class BackofficeAdminConfig(AdminConfig):
     default_site = "botcore.backoffice_admin.BackofficeAdminSite"
+
+
+class ModuleModelAdmin(ModelAdmin):
+    """仅业务模型受开关约束，账号和用户组沿用 Django 管理站权限。"""
+
+    module_key: str
+
+    def module_available(self, request):
+        # 本文件也是配置入口，需在 Django 完成应用加载后再导入业务模型。
+        from botcore.api.module_middleware import request_disabled_modules
+
+        try:
+            return self.module_key not in request_disabled_modules(request)
+        except DatabaseError:
+            return False
+
+    def has_module_permission(self, request):
+        return self.module_available(request) and super().has_module_permission(request)
+
+    def has_view_permission(self, request, obj=None):
+        return self.module_available(request) and super().has_view_permission(request, obj)
+
+    def has_change_permission(self, request, obj=None):
+        return self.module_available(request) and super().has_change_permission(request, obj)
+
+    def has_add_permission(self, request):
+        return self.module_available(request) and super().has_add_permission(request)
+
+    def has_delete_permission(self, request, obj=None):
+        return self.module_available(request) and super().has_delete_permission(request, obj)

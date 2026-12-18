@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from botcore.middleware.base import Handler, MessageContext
+from botcore.modules import module_enabled
 
 
 class CommandRegistry:
@@ -61,6 +62,11 @@ class CommandRegistry:
 
 
 command_registry = CommandRegistry()
+_COMMAND_MODULES = {
+    "/id": "id_query", "/chatid": "id_query", "/monitor": "tron",
+    "/notify": "private_notices", "/notifications": "notifications", "/bark": "bark",
+    "/888": "price_888", "/uprice": "usdt_price", "/shop_recharge": "recharge",
+}
 
 
 def is_known_command(command: str | None) -> bool:
@@ -167,6 +173,11 @@ def _shop_recharge_command(context: MessageContext) -> None:
 def dispatch_middleware(context: MessageContext, next_handler: Handler) -> None:
     """Route the incoming command to its registered handler, then continue."""
     handler = command_registry.get(context.message.command)
-    if handler is not None:
+    module = _COMMAND_MODULES.get(context.message.command)
+    if module and not module_enabled(module):
+        context.replies.append({
+            "chat_id": context.message.chat_id, "text": "此功能已停用。", "reply_markup": None,
+        })
+    elif handler is not None:
         handler(context)
     next_handler(context)

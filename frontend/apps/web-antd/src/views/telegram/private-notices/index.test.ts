@@ -11,6 +11,11 @@ import { accessRoutes, routes } from '#/router/routes';
 import PrivateNotices from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
+const auth = vi.hoisted(() => ({
+  can: vi.fn(() => true),
+  moduleEnabled: vi.fn(() => true),
+}));
+vi.mock('#/store', () => ({ useAuthStore: () => auth }));
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
 
@@ -43,6 +48,8 @@ afterEach(() => {
   unmount = undefined;
   document.body.replaceChildren();
   request.mockReset();
+  auth.can.mockReset();
+  auth.moduleEnabled.mockReset();
 });
 
 it('只给运行设置管理员显示私聊通知，刷新直达地址沿用同一权限', () => {
@@ -60,6 +67,18 @@ it('只给运行设置管理员显示私聊通知，刷新直达地址沿用同�
     name: 'TelegramPrivateNotices',
   });
 });
+
+it.each(['can', 'moduleEnabled'] as const)(
+  '目录权限不足或模块关闭时隐藏用户管理入口（%s）',
+  async (check) => {
+    auth[check].mockReturnValue(false);
+    request.mockResolvedValueOnce({ data: overview });
+    const host = mountPage();
+    await vi.waitFor(() => expect(host.textContent).toContain('PushPlus'));
+    expect(host.querySelector('a[href="/admin/telegram-users"]')).toBeNull();
+    expect(host.textContent).not.toContain('通知参数');
+  },
+);
 
 it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   let resolve!: (result: { data: PrivateNoticeOverview }) => void;

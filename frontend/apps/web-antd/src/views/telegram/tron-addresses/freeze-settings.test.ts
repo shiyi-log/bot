@@ -13,12 +13,14 @@ const api = vi.hoisted(() => ({
   get: vi.fn(),
 }));
 const manage = shallowRef(true);
+const tronEnabled = shallowRef(true);
 vi.mock('#/api/request', () => ({
   requestClient: { get: api.get, instance: { request: api.request } },
 }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
     can: (name: string) => name !== 'settings.manage' || manage.value,
+    moduleEnabled: (key: string) => key !== 'tron' || tronEnabled.value,
     session: { user: { id: '1' } },
   }),
 }));
@@ -76,6 +78,7 @@ function toggle() {
 
 beforeEach(() => {
   manage.value = true;
+  tronEnabled.value = true;
   api.get.mockResolvedValue({ results: [], count: 0 });
   api.request.mockResolvedValue({ data: sources });
 });
@@ -103,6 +106,21 @@ it('只有运行设置管理员能查看预警配置、加载接口和提交', a
   expect(document.body.textContent).not.toContain('冻结预警设置');
 });
 
+it('停用 TRON 模块时关闭预警设置，阻止已打开的草稿提交', async () => {
+  await mountPage();
+  await vi.waitFor(() => expect(button('保存预警来源')).toBeDefined());
+  toggle();
+  await nextTick();
+  const save = button('保存预警来源');
+  assert(save);
+  expect(save.disabled).toBe(false);
+  tronEnabled.value = false;
+  save.click();
+  await nextTick();
+  expect(document.body.textContent).not.toContain('冻结预警设置');
+  expect(api.request).toHaveBeenCalledTimes(1);
+});
+
 it('部署未就绪可保存来源开关和账号，提交期间不允许重复保存或变更群播', async () => {
   let resolve!: (value: unknown) => void;
   api.request.mockResolvedValueOnce({ data: sources }).mockImplementationOnce(
@@ -115,6 +133,8 @@ it('部署未就绪可保存来源开关和账号，提交期间不允许重复�
   await vi.waitFor(() =>
     expect(document.body.textContent).toContain('TRON_PENDING_API_URL'),
   );
+  expect(document.body.textContent).toContain('TRON_PENDING_API_ALLOWED_HOSTS');
+  expect(document.body.textContent).toContain('机器人令牌可用');
   expect(api.request).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ url: path }),
   );

@@ -1,7 +1,10 @@
 from django import forms
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
 from django.db import connection, transaction
 
+from botcore.api.module_middleware import disabled_bot_fields
+from botcore.backoffice_admin import ModuleModelAdmin
 from botcore.bot.admin_operations import lock_button_bots
 from botcore.commerce.admin import ReadOnlyAdmin
 from botcore.tron.persistence import reserve_sqlite_write
@@ -21,13 +24,21 @@ from .models import (
     TronTransferEvent,
 )
 
-admin.site.register([
-    TelegramBot,
-    TelegramBotUser,
-    TelegramGroup,
-    TelegramGroupMember,
-    BotSettings,
-])
+admin.site.register([TelegramBotUser, TelegramGroup, TelegramGroupMember], ModuleModelAdmin, module_key="directory")
+admin.site.register(BotSettings, ModuleModelAdmin, module_key="settings")
+
+
+@admin.register(TelegramBot)
+class TelegramBotAdmin(ModuleModelAdmin):
+    module_key = "telegram"
+
+    def get_exclude(self, request, obj=None):
+        return tuple(disabled_bot_fields(request))
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        if request.method == "POST" and not disabled_bot_fields(request).isdisjoint(request.POST):
+            raise PermissionDenied("提交内容包含已关闭模块的机器人设置。")
+        return super().changeform_view(request, object_id, form_url, extra_context)
 
 
 class ButtonParentField(forms.ModelChoiceField):
@@ -64,7 +75,8 @@ class TelegramBotButtonForm(forms.ModelForm):
 
 
 @admin.register(TelegramBotButton)
-class TelegramBotButtonAdmin(admin.ModelAdmin):
+class TelegramBotButtonAdmin(ModuleModelAdmin):
+    module_key = "buttons"
     form = TelegramBotButtonForm
     list_display = ("text", "bot", "parent_label", "placement", "row", "position", "enabled")
     list_select_related = ("bot", "parent")
@@ -89,7 +101,9 @@ class TelegramBotButtonAdmin(admin.ModelAdmin):
 
 
 @admin.register(TelegramUser)
-class TelegramUserAdmin(admin.ModelAdmin):
+class TelegramUserAdmin(ModuleModelAdmin):
+    module_key = "directory"
+
     def get_readonly_fields(self, request, obj=None):
         # 已采集的 Telegram ID 同时标识商城账户归属，后台只允许编辑公开资料。
         return ("telegram_id",) if obj is not None else ()
@@ -99,15 +113,19 @@ class TelegramUserAdmin(admin.ModelAdmin):
 class LegacyTronArchiveAdmin(ReadOnlyAdmin):
     """旧数据库行仅用于查阅和导入。"""
 
+    module_key = "tron"
+
 
 @admin.register(TronTransferEvent)
 class TronTransferEventAdmin(ReadOnlyAdmin):
+    module_key = "tron"
     search_fields = ("=tx_id", "=from_address", "=to_address")
     list_display = ("tx_id", "event_index", "currency", "amount_sun", "block_number")
 
 
 @admin.register(TronAddress)
-class TronAddressAdmin(admin.ModelAdmin):
+class TronAddressAdmin(ModuleModelAdmin):
+    module_key = "tron"
     readonly_fields = (
         "balance_sun", "usdt_balance_sun", "resource_snapshot", "resource_sampled_at",
         "permission_snapshot", "last_transaction_id", "status", "last_error", "last_checked_at",

@@ -154,6 +154,7 @@ def scan_blocks(
     provider: TronBlockProvider, *, confirmations: int = DEFAULT_CONFIRMATIONS, batch_size: int | None = None,
     fetch_workers: int = 1, single_block: bool = False, stop_on_conflict: bool = False,
     should_stop: Callable[[], bool] | None = None,
+    collect_recharges: bool = True,
     store: TronRedisStore | None = None,
     on_block_committed: Callable[[int, int], None] | None = None,
 ) -> dict[str, int | None]:
@@ -166,6 +167,7 @@ def scan_blocks(
     常驻模式启用 stop_on_conflict，发现游标已推进时丢弃本轮剩余预取，下一轮重新判断积压。
     超过积压上限时，跳过的高度不补发通知。仅在目标区块成功提交后返回 skipped。
     should_stop 返回真时停止取下一块。on_block_committed 在每块提交后接收该区块高度和本次目标高度。
+    关闭充值时仅处理普通监控，不记录商城专用凭证，也不跳过暂停中的固化检查游标。
 
     fetch_workers 仅用于可并发调用的 provider。每个请求读取一个高度，区块仍按高度逐块提交。
     事务外取块并读取配置。SQL 查询失败会中止当前区块并保留其待扫高度。
@@ -225,7 +227,9 @@ def scan_blocks(
                     pending = {height: executor.submit(provider.get_block, height) for height in range(number, end)}
                 block = pending.pop(number).result()
             usdt_contract = getattr(provider, "usdt_contract", DEFAULT_USDT_CONTRACT)
-            events = parse_block_transfers(block, number, usdt_contract, extra_usdt_contracts=SHOP_USDT_CONTRACTS)
+            events = parse_block_transfers(
+                block, number, usdt_contract, extra_usdt_contracts=SHOP_USDT_CONTRACTS if collect_recharges else frozenset(),
+            )
             # 原生 TRX 的合约地址为空。商城额外接受的主网合约不扩大普通监听范围。
             monitored_contracts = {"", usdt_contract}
             alerts = parse_block_alerts(block, number)
@@ -251,7 +255,7 @@ def scan_blocks(
             )
             resolve_revocations(provider, alerts, subscriptions)
             asset_groups = prepare_asset_groups(provider, events, subscriptions, monitored_contracts, block)
-            shop_receipts = match_shop_receipts(events)
+            shop_receipts = match_shop_receipts(events) if collect_recharges else ShopReceiptMatches()
 
             def commit(txn: TronRedisTransaction):
                 current = txn.get("cursor", "mainnet")
@@ -259,7 +263,7 @@ def scan_blocks(
                     raise TronRedisUnavailable(CURSOR_LOST)
                 if expected_next_block != current["next_block"]:
                     return current, None
-                if jumping:
+                if jumping and collect_recharges:
                     skip_recharge_backlog(txn, number)
                 now = timezone.now()
                 updated_at = now.isoformat()

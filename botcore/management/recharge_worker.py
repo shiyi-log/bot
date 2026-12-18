@@ -8,6 +8,7 @@ from django.db import close_old_connections, connections
 
 from botcore.commerce.auto_recharge import expire_recharge_orders
 from botcore.commerce.recharge_checks import process_recharge_checks
+from botcore.modules import module_enabled
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, runtime_error_fields
 from botcore.tron.providers import TronGridProvider
 from botcore.tron.recharge_sweep import sweep_recharge_blocks
@@ -53,12 +54,18 @@ class RechargeWorker:
         finally:
             connections.close_all()
 
+    def _paused(self) -> bool:
+        # 核对线程独立于主扫块，节点限流期间也应及时响应模块开关。
+        return self.stop.is_set() or not module_enabled("recharge")
+
     def tick(self, provider: TronGridProvider, store: TronRedisStore, *, once: bool = False) -> bool:
+        if self._paused():
+            return False
         failure = None
         progress = 0
         if hasattr(provider, "get_solid_block"):
             try:
-                progress = sweep_recharge_blocks(provider, store, should_stop=self.stop.is_set)
+                progress = sweep_recharge_blocks(provider, store, should_stop=self._paused)
             except Exception as error:
                 # 补扫失败时仍要消费普通扫块已提交的候选，且不能让单个节点故障阻塞普通订阅。
                 failure = error
@@ -67,10 +74,10 @@ class RechargeWorker:
                         "WARNING", "tron.recharge_sweep_retry", "固化区块补扫失败，将从原位置继续。",
                         **runtime_error_fields(error),
                     )
-        if self.stop.is_set():
+        if self._paused():
             return False
         try:
-            checks = process_recharge_checks(provider, store, should_stop=self.stop.is_set)
+            checks = process_recharge_checks(provider, store, should_stop=self._paused)
             if checks["credited"] or checks["skipped"]:
                 self.event("INFO", "tron.recharge_checked", "充值核对完成。", **checks)
             if checks["failed"] and self.warnings.permits("check"):
@@ -78,7 +85,7 @@ class RechargeWorker:
                     "WARNING", "tron.recharge_retry", "部分充值核对失败，已保留任务自动重试。",
                     retried=checks["failed"],
                 )
-            if monotonic() >= self.next_expiry:
+            if monotonic() >= self.next_expiry and not self._paused():
                 expire_recharge_orders()
                 self.next_expiry = monotonic() + 30
         except Exception:

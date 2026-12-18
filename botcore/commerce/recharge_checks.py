@@ -31,6 +31,9 @@ def process_recharge_checks(
         identifier = event["id"]
         try:
             receipt = verify_confirmed_receipt(provider, event, deadline=deadline)
+            # 查询期间关闭模块时原样保留候选，重新启用后再次核验。
+            if should_stop and should_stop():
+                break
             if receipt is None:
                 retry_recharge_check(store, identifier, now=timezone.now())
                 counts["deferred"] += 1

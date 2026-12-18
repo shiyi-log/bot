@@ -67,6 +67,7 @@ import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
 import ButtonContentFields from './button-content-fields.vue';
 import {
+  buttonAvailable,
   buttonModules,
   buttonPlacements,
   canHaveChildren,
@@ -83,6 +84,9 @@ import SubmenuEditor from './submenu-editor.vue';
 import { submenuError } from './submenu-validation';
 
 const auth = useAuthStore();
+function moduleAvailable(module: TelegramBotButtonModule = '') {
+  return buttonAvailable(module, auth.moduleEnabled);
+}
 const placementOptions = Object.entries(buttonPlacements).map(
   ([value, label]) => ({ label, value }),
 );
@@ -251,7 +255,11 @@ const standaloneEntries = computed(() => {
     source.module !== form.module
   )
     return;
-  return entryModules[form.module];
+  const entries = entryModules[form.module];
+  if (!entries || !moduleAvailable(form.module)) return;
+  return Object.fromEntries(
+    Object.entries(entries).filter(([, module]) => moduleAvailable(module)),
+  );
 });
 const selectedModule = computed(() => buttonModules[form.module]);
 const isKeyboard = computed(() => form.placement === 'keyboard');
@@ -476,6 +484,7 @@ async function openCloneKeyboard() {
   const bot = selectedBot.value?.value;
   if (
     !auth.can('buttons.manage') ||
+    !auth.moduleEnabled('clone') ||
     !bot ||
     visibilityBot.value?.id !== bot ||
     !visibilityBot.value.clone_enabled ||
@@ -495,7 +504,7 @@ async function openCloneKeyboard() {
       () => scope === routeRequest && !!visibilityBot.value?.clone_enabled,
       'keyboard',
     );
-    if (!keys || scope !== routeRequest) return;
+    if (!keys || scope !== routeRequest || !auth.moduleEnabled('clone')) return;
   } catch (error) {
     if (scope === routeRequest)
       actionError.value = botApiErrorMessage(
@@ -774,7 +783,11 @@ onBeforeUnmount(() => {
             @search="search"
           >
             <Button
-              v-if="auth.can('buttons.manage') && visibilityBot?.clone_enabled"
+              v-if="
+                auth.can('buttons.manage') &&
+                auth.moduleEnabled('clone') &&
+                visibilityBot?.clone_enabled
+              "
               :disabled="!selectedBot || buttonsBusy || loading"
               :loading="checkingKeyboard"
               @click="openCloneKeyboard"
@@ -877,14 +890,18 @@ onBeforeUnmount(() => {
             </a>
           </template>
           <template v-else-if="column.key === 'enabled'">
-            <Tag :color="record.enabled ? 'success' : 'default'">
+            <Tag v-if="!moduleAvailable(record.module)">模块停用</Tag>
+            <Tag v-else :color="record.enabled ? 'success' : 'default'">
               {{ record.enabled ? '已启用' : '已停用' }}
             </Tag>
           </template>
           <template v-else-if="column.key === 'actions'">
             <Space v-if="auth.can('buttons.manage')">
               <Button
-                v-if="canHaveChildren(record as TelegramBotButton)"
+                v-if="
+                  moduleAvailable(record.module) &&
+                  canHaveChildren(record as TelegramBotButton)
+                "
                 size="small"
                 type="link"
                 :disabled="buttonsBusy || loading"

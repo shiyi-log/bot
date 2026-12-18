@@ -20,12 +20,17 @@ const auth = useAuthStore();
 const route = useRoute();
 const selectedUser = shallowRef<TelegramUser>();
 const canManage = computed(
-  () => auth.can('directory.read') && auth.can('settings.manage'),
+  () =>
+    auth.can('directory.read') &&
+    auth.can('settings.manage') &&
+    auth.moduleEnabled('directory'),
 );
 watch([() => route.fullPath, () => auth.session?.user?.id, canManage], () => {
   selectedUser.value = undefined;
 });
-const showBalances = computed(() => auth.can('commerce.orders'));
+const showBalances = computed(
+  () => auth.can('commerce.orders') && auth.moduleEnabled('commerce'),
+);
 const actions: TableColumnsType<TelegramUser> = [
   { title: '操作', key: 'notifications', fixed: 'right', width: 110 },
 ];

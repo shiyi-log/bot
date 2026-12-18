@@ -151,12 +151,19 @@ class Runtime:
         if self.worker_release is None:
             return
         now = monotonic()
-        for command in self.worker_commands:
+        for command in self.worker_commands.copy():
             child = self.workers.get(command)
             if child is not None:
-                if child.poll() is None:
+                status = child.poll()
+                if status is None:
                     continue
                 self.workers.pop(command)
+                # 无可用来源时命令返回配置错误，重启进程无法改变容器的环境变量。
+                if command == "monitor_freeze_sources" and status == 78:
+                    self.worker_commands.remove(command)
+                    self.worker_retry_at.pop(command, None)
+                    print("冻结预警来源配置不可用，请修正配置后重新创建容器。", flush=True)
+                    continue
                 self.worker_retry_at[command] = now + WORKER_RETRY_SECONDS
                 print(f"Bot 后台命令 {command} 已退出，将重试。", flush=True)
             if self.worker_retry_at.get(command, now) <= now:

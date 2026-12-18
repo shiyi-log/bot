@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from botcore.bot.button_layout import build_keyboard_markup, build_reply_markup, current_keyboard
 from botcore.middleware.base import Handler, MessageContext
 from botcore.models import TelegramBotUser, TelegramUser
+from botcore.modules import module_enabled
 
 if TYPE_CHECKING:
     from botcore.bot.updates import Reply
@@ -122,10 +123,14 @@ def welcome_middleware(context: MessageContext, next_handler: Handler) -> None:
     if context.welcome_users and not has_keyboard:
         chat = context.message.chat
         reply_markup = build_welcome_markup(context.bot, private_chat=private_chat)
+        welcome = module_enabled("welcome")
         for user in context.welcome_users:
+            # 单独停用欢迎语时，/start 仍应让用户进入其余启用的功能。
+            if not welcome and (context.message.command != "/start" or not reply_markup):
+                continue
             context.replies.append({
                 "chat_id": context.message.chat_id,
-                "text": render_welcome(context.bot.welcome_message, user, chat),
+                "text": render_welcome(context.bot.welcome_message, user, chat) if welcome else "主菜单",
                 "reply_markup": reply_markup,
             })
     _sync_private_keyboard(context)

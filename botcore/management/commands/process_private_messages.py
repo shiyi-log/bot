@@ -12,6 +12,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connection, connections
 
 from botcore import local_process_lock
+from botcore.bot.broadcast_delivery import deliver_broadcast_batch
 from botcore.bot.price_888_delivery import deliver_price_888_batch
 from botcore.bot.private_support_delivery import (
     PrivateSupportDelivery,
@@ -19,6 +20,7 @@ from botcore.bot.private_support_delivery import (
     cleanup_expired_support_tasks,
 )
 from botcore.bot.recharge_delivery import deliver_recharge_batch
+from botcore.modules import module_enabled
 from botcore.runtime_logging import (
     RuntimeLogValue,
     RuntimeWarningLimiter,
@@ -30,10 +32,14 @@ from botcore.runtime_logging import (
 LOG_COMPONENT = "botcore.telegram"
 POLL_INTERVAL = 2
 CLEANUP_INTERVAL = 60
-LANES = ("relay", "lookup", "recharge", "price_888")
+LANES = {
+    "relay": "support", "lookup": "tron", "recharge": "recharge", "price_888": "price_888", "broadcast": "broadcasts",
+}
 
 
 def _delivery(lane: str) -> Callable[..., dict[str, int]]:
+    if lane == "broadcast":
+        return deliver_broadcast_batch
     if lane == "price_888":
         return deliver_price_888_batch
     if lane == "recharge":
@@ -42,7 +48,7 @@ def _delivery(lane: str) -> Callable[..., dict[str, int]]:
 
 
 class Command(BaseCommand):
-    help = "处理 Telegram 私聊客服、TRON 查询、商城充值到账与 +888 地板价提醒（默认禁用网络）。"
+    help = "处理 Telegram 群发、私聊客服、TRON 查询、商城充值到账与 +888 地板价提醒（默认禁用网络）。"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -162,10 +168,17 @@ class Command(BaseCommand):
         # 单次命令可能由已有事务的调用方执行，不能关闭正在使用的 MySQL 连接。
         if not connection.in_atomic_block:
             close_old_connections()
-        counts = delivery(stopping=stop.is_set)
+
+        def stopping() -> bool:
+            return stop.is_set() or not module_enabled("telegram", LANES[lane])
+
+        counts = {} if stopping() else delivery(stopping=stopping)
+        # 关闭客服或机器人只暂停投递，回复映射及终态任务仍沿用原保留期限。
         if cleanup and not stop.is_set():
             counts["expired_links"] = cleanup_expired_reply_links()
             counts["expired_tasks"] = cleanup_expired_support_tasks()
+        if not counts:
+            return
         has_results = any(counts.values())
         if show_empty or has_results:
             self._event(

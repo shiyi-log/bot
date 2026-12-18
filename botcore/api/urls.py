@@ -3,6 +3,7 @@ from rest_framework.routers import APIRootView, DefaultRouter
 
 from botcore.api.accounts.views import TelegramLoginAccountViewSet
 from botcore.api.backoffice_session import backoffice_session
+from botcore.api.bot.broadcasts import BroadcastViewSet
 from botcore.api.bot.views import (
     TelegramBotButtonPresetViewSet,
     TelegramBotButtonViewSet,
@@ -12,6 +13,8 @@ from botcore.api.bot.views import (
     TelegramUserViewSet,
 )
 from botcore.api.commerce import ShopOrderViewSet
+from botcore.api.lightsail import views as lightsail
+from botcore.api.modules import ModuleDetail, ModuleList
 from botcore.api.order_center import OrderCenterView
 from botcore.api.private_notices import PrivateNoticeOverview
 from botcore.api.private_support import support_session, support_settings
@@ -37,6 +40,7 @@ class _BackofficeRouter(DefaultRouter):
 
 
 router = _BackofficeRouter()
+router.register("broadcasts", BroadcastViewSet, basename="broadcast")
 router.register("bots", TelegramBotViewSet, basename="telegram-bot")
 router.register("bot-buttons", TelegramBotButtonViewSet, basename="telegram-bot-button")
 router.register("button-presets", TelegramBotButtonPresetViewSet, basename="telegram-bot-button-preset")
@@ -52,6 +56,13 @@ router.register("tron/events", TronTransferEventViewSet, basename="tron-transfer
 router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")
 
 urlpatterns = [
+    path("modules/", ModuleList.as_view(), name="module-list"),
+    path("modules/<slug:key>/", ModuleDetail.as_view(), name="module-detail"),
+    path("lightsail/accounts/", lightsail.Accounts.as_view(), name="lightsail-accounts"),
+    path("lightsail/accounts/<int:account_id>/", lightsail.Account.as_view(), name="lightsail-account"),
+    path("lightsail/accounts/<int:account_id>/instances/", lightsail.Instances.as_view(), name="lightsail-instances"),
+    path("lightsail/accounts/<int:account_id>/catalog/", lightsail.Catalog.as_view(), name="lightsail-catalog"),
+    path("lightsail/accounts/<int:account_id>/actions/", lightsail.Actions.as_view(), name="lightsail-actions"),
     path("tron/freeze-settings/", FreezeSettingsView.as_view(), name="tron-freeze-settings"),
     path("tron/freeze-settings/broadcasts/", FreezeBroadcastList.as_view(), name="tron-freeze-broadcast-list"),
     path(

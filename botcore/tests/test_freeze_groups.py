@@ -12,6 +12,7 @@ from botcore.bot.freeze_groups import FreezeGroupDelivery, load_freeze_groups, q
 from botcore.bot.transport import TelegramBotIdentity, TelegramRateLimited, TelegramReplyRejected
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
+from botcore.management.commands import deliver_tron_notifications
 from botcore.models import (
     TelegramBot, TelegramBotGroup, TelegramGroup, TelegramUser, TronAddress, TronFreezeBroadcast,
     TronFreezeSettings, TronSubscription,
@@ -234,17 +235,49 @@ class FreezeBroadcastTests(TestCase):
 class FreezeGroupCommandTests(TransactionTestCase):
     def test_continuous_command_runs_both_workers_independently(self):
         ready = threading.Barrier(2, timeout=5)
+        stop = threading.Event()
+        command_threads = Mock(wraps=threading)
+        command_threads.Event.return_value = stop
 
         def batch(*, stopping):
             ready.wait()
-            stopping.__self__.set()
+            stop.set()
+            self.assertTrue(stopping())
             return {"sent": 0}
 
         with (
             patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1"),
+            patch.object(deliver_tron_notifications, "threading", command_threads),
             patch.object(TronNotificationDelivery, "deliver_batch", side_effect=batch) as private,
             patch.object(FreezeGroupDelivery, "deliver_batch", side_effect=batch) as group,
         ):
             call_command("deliver_tron_notifications", stdout=StringIO())
         private.assert_called_once()
         group.assert_called_once()
+
+    def test_worker_failure_stops_other_queue_before_join(self):
+        ready = threading.Barrier(2, timeout=5)
+        stop = threading.Event()
+        command_threads = Mock(wraps=threading)
+        command_threads.Event.return_value = stop
+        stopped = []
+
+        def fail(*, stopping):
+            ready.wait()
+            raise RuntimeError("群队列异常")
+
+        def observe_shutdown(*, stopping):
+            ready.wait()
+            stopped.append(stop.wait(5))
+            stop.set()
+            return {"sent": 0}
+
+        with (
+            patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1"),
+            patch.object(deliver_tron_notifications, "threading", command_threads),
+            patch.object(TronNotificationDelivery, "deliver_batch", side_effect=observe_shutdown),
+            patch.object(FreezeGroupDelivery, "deliver_batch", side_effect=fail),
+            self.assertRaisesMessage(RuntimeError, "群队列异常"),
+        ):
+            call_command("deliver_tron_notifications", stdout=StringIO())
+        self.assertEqual(stopped, [True])

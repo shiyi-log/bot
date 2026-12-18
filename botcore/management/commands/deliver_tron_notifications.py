@@ -6,10 +6,11 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from time import monotonic
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DatabaseError, close_old_connections, connections
+from django.db import DatabaseError, close_old_connections, connection, connections
 
 from botcore.bot.freeze_groups import FreezeGroupDelivery
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
+from botcore.modules import module_enabled
 from botcore.runtime_logging import (
     RuntimeLogValue, RuntimeWarningLimiter, elapsed_ms, format_runtime_event, write_runtime_event,
 )
@@ -52,7 +53,6 @@ class Command(BaseCommand):
                 for index, delivery in enumerate(deliveries):
                     self._loop(delivery, stop, True, verbosity, groups=index == 1)
                 return
-            # 常驻时分开领取，群组积压或发送超时不会堵塞私聊通知。
             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="tron-delivery") as pool:
                 try:
                     workers = [
@@ -63,6 +63,7 @@ class Command(BaseCommand):
                     for worker in done:
                         worker.result()
                 finally:
+                    # 先通知另一条队列退出，再等待线程池回收工作线程。
                     stop.set()
         finally:
             for signum, handler in previous_handlers.items():
@@ -72,13 +73,22 @@ class Command(BaseCommand):
             )
 
     def _loop(self, delivery, stop: threading.Event, once: bool, verbosity: int, *, groups: bool) -> None:
+        def stopping() -> bool:
+            return stop.is_set() or not module_enabled("telegram", "tron")
+
         warnings = RuntimeWarningLimiter()
         try:
             while not stop.is_set():
                 started = monotonic()
                 try:
-                    close_old_connections()
-                    counts = delivery.deliver_batch(stopping=stop.is_set)
+                    if not connection.in_atomic_block:
+                        close_old_connections()
+                    if stopping():
+                        if once:
+                            return
+                        stop.wait(POLL_INTERVAL)
+                        continue
+                    counts = delivery.deliver_batch(stopping=stopping)
                 except (DatabaseError, TronRedisUnavailable) as error:
                     self._handle_storage_error(error, once, warnings)
                 else:

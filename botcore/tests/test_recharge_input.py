@@ -28,6 +28,7 @@ from botcore.models import (
     TelegramUpdateReceipt,
     TronSubscriptionDraft,
 )
+from botcore.modules import module_snapshot
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.confirmed_receipts import ConfirmedReceipt
 
@@ -144,7 +145,7 @@ class RechargeInputTests(TestCase):
             record = ShopRechargeRequest.objects.latest("id")
             numbers.append(record.order_number)
             self.credit(record, f"{index + 1:064x}")
-        with self.assertNumQueries(3):
+        with module_snapshot(), self.assertNumQueries(3):
             statement = wallet_menu_reply(ShopOwner(self.bot.pk, 123, 42), self.balance, None)
         encoded = statement["text"].encode("utf-16-le")
         self.assertEqual([
@@ -292,7 +293,7 @@ class RechargeInputTests(TestCase):
         self.assertIn("未启用", self.send("/shop_recharge")["text"])
         self.bot.buttons.create(module="recharge", text="另一个停用入口", parent=root, position=2)
         fallback = self.bot.buttons.create(module="recharge", text="直接充值", position=3)
-        with self.assertNumQueries(2):
+        with module_snapshot(), self.assertNumQueries(2):
             self.assertEqual(recharge_entry(ShopOwner(self.bot.pk, self.bot.telegram_id, 42)), fallback)
         guide = self.send("/shop_recharge")
         self.send(data=self.key(guide, "TRX"))

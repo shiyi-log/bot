@@ -8,6 +8,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from botcore.api.operator_access import OPERATOR_GROUP
+from botcore.crypto import encrypt_text
 from botcore.models import (
     BarkBinding, TelegramBot, TelegramBotGroup, TelegramGroup, TelegramLoginAccount, TelegramUser,
     TronAddress, TronFreezeBroadcast, TronFreezeSettings,
@@ -33,7 +34,10 @@ class FreezeSettingsApiTests(TestCase):
             status=TelegramLoginAccount.Status.LOGGED_IN, session_string="session",
             username="reader",
         )
-        self.bot = TelegramBot.objects.create(name="冻结机器人", enabled=True, telegram_id=123456789)
+        self.bot = TelegramBot.objects.create(
+            name="冻结机器人", enabled=True, telegram_id=123456789,
+            token_ciphertext=encrypt_text("123456789:offline"),
+        )
         self.group = TelegramGroup.objects.create(
             telegram_id=-9007199254740993, title="冻结群", username="freeze_group",
             group_type=TelegramGroup.GroupType.SUPERGROUP, is_active=True,
@@ -169,16 +173,44 @@ class FreezeSettingsApiTests(TestCase):
         )
         self.assertEqual(mismatch.status_code, 409)
 
-    def test_broadcast_requires_enabled_bot_token_and_64_bit_chat_id(self):
+    def test_broadcast_requires_matching_token_and_retries_after_recovery(self):
         body = self.broadcast_payload()
-        self.assertEqual(self.client.post(self.broadcast_url, body, format="json").status_code, 409)
-        with patch.object(self.bot, "resolve_token", return_value="123456789:offline"):
+        for token in ("", "123:offline"):
+            with self.subTest(has_token=bool(token)):
+                self.bot.token_ciphertext = encrypt_text(token)
+                self.bot.save(update_fields=["token_ciphertext"])
+                result = self.client.post(self.broadcast_url, body, format="json")
+                self.assertEqual(result.status_code, 409)
+                self.assertNotIn("offline", str(result.json()))
+                self.assertFalse(TronFreezeBroadcast.objects.exists())
+                self.assertFalse(TronFreezeSettings.objects.exists())
+        self.bot.token_ciphertext = encrypt_text("123456789:offline")
+        self.bot.save(update_fields=["token_ciphertext"])
+        self.assertEqual(self.client.post(self.broadcast_url, body, format="json").status_code, 200)
+
+    def test_broadcast_uses_legacy_environment_token_only_when_available(self):
+        self.bot.token_ciphertext = ""
+        self.bot.token_env_var = "FREEZE_TEST_TOKEN"
+        self.bot.save(update_fields=["token_ciphertext", "token_env_var"])
+        body = self.broadcast_payload()
+        with patch.dict("os.environ", FREEZE_TEST_TOKEN=""):
+            self.assertEqual(self.client.post(self.broadcast_url, body, format="json").status_code, 409)
+        self.assertFalse(TronFreezeBroadcast.objects.exists())
+        with patch.dict("os.environ", FREEZE_TEST_TOKEN="123456789:offline"):
             self.assertEqual(self.client.post(self.broadcast_url, body, format="json").status_code, 200)
-        TronFreezeBroadcast.objects.all().delete()
-        for chat_id in ("-9223372036854775808", "-9223372036854775809", "-9999999999999999999"):
+
+    def test_broadcast_requires_negative_64_bit_chat_id(self):
+        self.group.telegram_id = -(1 << 63)
+        self.group.save(update_fields=["telegram_id"])
+        body = self.broadcast_payload()
+        for chat_id in ("0", "-0", "-01", "-9223372036854775809", "-9999999999999999999"):
             with self.subTest(chat_id=chat_id):
                 response = self.client.post(self.broadcast_url, {**body, "chat_id": chat_id}, format="json")
-                self.assertEqual(response.status_code, 400 if int(chat_id) < -(1 << 63) else 409)
+                self.assertEqual(response.status_code, 400)
+        self.assertFalse(TronFreezeBroadcast.objects.exists())
+        response = self.client.post(self.broadcast_url, body, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["broadcasts"][0]["chat_id"], "-9223372036854775808")
 
     def test_broadcast_requires_enabled_address_and_exact_address(self):
         body = self.broadcast_payload(address=_OTHER)
@@ -199,11 +231,7 @@ class FreezeSettingsApiTests(TestCase):
         self.assertEqual(TronFreezeSettings.objects.get().version, current.version)
         self.assertEqual(self.client.post(self.broadcast_url, body, format="json").status_code, 200)
 
-    def test_broadcast_forbids_channel_or_mismatched_bot_token(self):
-        with patch.object(TelegramBot, "resolve_token", return_value="123:offline"):
-            result = self.client.post(self.broadcast_url, self.broadcast_payload(), format="json")
-            self.assertEqual(result.status_code, 409)
-            self.assertNotIn("123:offline", str(result.json()))
+    def test_broadcast_forbids_channel(self):
         self.group.group_type = TelegramGroup.GroupType.CHANNEL
         self.group.save()
         self.assertEqual(self.client.get(self.url).json()["groups"], [])

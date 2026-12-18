@@ -16,7 +16,7 @@ from botcore.bot.transport import TelegramBotIdentity
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import (
-    BarkBinding, TelegramBot, TelegramBotGroup, TelegramGroup, TelegramLoginAccount, TelegramUser,
+    BarkBinding, ModuleSwitch, TelegramBot, TelegramBotGroup, TelegramGroup, TelegramLoginAccount, TelegramUser,
     TronAddress, TronFreezeBroadcast, TronFreezeSettings, TronSubscription,
 )
 from botcore.tests.test_freeze_pending import GENESIS, MEMBER, pending
@@ -41,7 +41,8 @@ class SourceTests(TestCase):
         self.enterContext(patch("django.utils.timezone.now", side_effect=lambda: self.now))
         self.enterContext(patch.dict(
             os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="1", ENABLE_TRON_NETWORK="1",
-            TRON_PENDING_API_URL="https://fullnode.example.test", ENABLE_BARK_NETWORK="1",
+            TRON_PENDING_API_URL="https://fullnode.example.test",
+            TRON_PENDING_API_ALLOWED_HOSTS="fullnode.example.test", ENABLE_BARK_NETWORK="1",
         ))
         self.store = MemoryTronStore()
         self.storage = self.enterContext(patch("botcore.tron.freeze_sources.get_tron_store", return_value=self.store))
@@ -216,8 +217,9 @@ class SourceTests(TestCase):
 
     def test_network_switch_and_account_replacement(self):
         with patch.dict(os.environ, ENABLE_TRON_NETWORK="0", ENABLE_TELEGRAM_ACCOUNT_NETWORK="0"):
-            with self.assertRaises(CommandError):
+            with self.assertRaises(CommandError) as error:
                 call_command("monitor_freeze_sources", "--once")
+            self.assertEqual(error.exception.returncode, 78)
             call_command("monitor_freeze_sources", "--local-launcher")
         TelegramLoginAccount.objects.update(telegram_id=302)
         self.stream.poll()
@@ -226,9 +228,59 @@ class SourceTests(TestCase):
         self.sentinel.assert_not_called()
         self.pending.assert_not_called()
         self.storage.assert_not_called()
-        for url in ("http://untrusted.example.test", "https://x:y@node.example.test", "https://node.test?secret=x"):
+
+    def test_paused_modules_skip_storage_and_external_reads(self):
+        switch = ModuleSwitch.objects.create(key="tron", enabled=False)
+        self.assertEqual(self.pool.poll(), (0, 0))
+        self.assertEqual(self.stream.poll(), (0, 0))
+        switch.delete()
+        ModuleSwitch.objects.create(key="accounts", enabled=False)
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.storage.assert_not_called()
+        self.sentinel.assert_not_called()
+        self.pending.assert_not_called()
+        self.pending.side_effect = [GENESIS, {"txId": []}]
+        self.assertEqual(self.pool.poll(), (0, 0))
+        self.assertEqual(self.pending.call_count, 2)
+
+    def test_pause_while_reading_does_not_commit_cursor_or_lookup_balances(self):
+        def pause(*args):
+            ModuleSwitch.objects.create(key="accounts", enabled=False)
+            return 11, [self.signal(11)]
+
+        self.sentinel.side_effect = pause
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+        self.balance.get_freeze_balances.assert_not_called()
+        ModuleSwitch.objects.filter(key="accounts").delete()
+        self.sentinel.side_effect = None
+        self.sentinel.return_value = (12, [])
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 12)
+
+    def test_pending_requires_exact_https_host_before_accessing_storage_or_provider(self):
+        for hosts in ("", "example.test", "*.example.test", "other.example.test"):
+            with self.subTest(hosts=hosts), patch.dict(os.environ, TRON_PENDING_API_ALLOWED_HOSTS=hosts):
+                self.assertEqual(pending_url(), "")
+                self.assertEqual(self.pool.poll(), (0, 0))
+        self.storage.assert_not_called()
+        self.pending.assert_not_called()
+        with patch.dict(os.environ, TRON_PENDING_API_ALLOWED_HOSTS="other.example.test, FULLNODE.EXAMPLE.TEST "):
+            self.assertEqual(pending_url(), "https://fullnode.example.test")
+            self.pending.side_effect = [GENESIS, {"txId": []}]
+            self.assertEqual(self.pool.poll(), (0, 0))
+        self.assertEqual(self.pending.call_count, 2)
+
+    def test_pending_url_rejects_embedded_credentials_and_preserves_local_http(self):
+        for url in (
+            "http://fullnode.example.test", "https://x:y@fullnode.example.test",
+            "https://fullnode.example.test?secret=x", "https://fullnode.example.test#fragment",
+        ):
             with patch.dict(os.environ, TRON_PENDING_API_URL=url):
                 self.assertFalse(pending_url())
+        for url in ("http://localhost", "http://127.0.0.1", "http://10.0.0.1"):
+            with patch.dict(os.environ, TRON_PENDING_API_URL=url, TRON_PENDING_API_ALLOWED_HOSTS=""):
+                self.assertEqual(pending_url(), url)
 
     def test_once_runs_other_lane_on_failure_and_redacts(self):
         self.pending.side_effect = TimeoutError("secret-key")

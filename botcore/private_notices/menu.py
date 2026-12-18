@@ -11,6 +11,7 @@ from django.utils.http import urlsafe_base64_encode
 
 from botcore.bot.id_query import is_id_share
 from botcore.bot.transport import is_valid_update_id
+from botcore.modules import module_enabled
 from botcore.private_notices.models import NoticeChannel, PrivateConnection, PrivateDelivery
 from botcore.private_notices.preferences import configure
 from botcore.private_notices.providers import network_enabled
@@ -139,7 +140,10 @@ def _render(
             "需要单独同意才会发送。点击渠道设置或暂停通知。\n\n发送 /notifications 可打开通知管理。"
         )
         routes = {route.channel: route for route in channels}
-        entries = [button(f"{name} · {_state(routes.get(key))}", "show", key) for key, name in CHANNELS.items()]
+        entries = [
+            button(f"{name} · {_state(routes.get(key))}", "show", key) for key, name in CHANNELS.items()
+            if key != NoticeChannel.Channel.BARK or module_enabled("bark")
+        ]
         rows = [entries[:2], entries[2:], [button("关键词与免打扰", "rules"), button("通知记录", "records")]]
         rows.append([button("清除私聊通知设置", "askclear")])
     if page != "home" or channel:
@@ -178,6 +182,8 @@ def command_reply(context: MessageContext) -> Reply:
         if len(binding) != 2 or binding[0].lower() not in CHANNELS:
             return {"chat_id": user_id, "text": "请发送 /notify 选择渠道并查看绑定方法。", "reply_markup": None}
         channel, value = binding[0].lower(), binding[1]
+        if channel == NoticeChannel.Channel.BARK and not module_enabled("bark"):
+            return {"chat_id": user_id, "text": "Bark 通知已停用。请删除包含密钥的命令。", "reply_markup": None}
     elif action in {"include", "exclude", "quiet"}:
         page = "rules"
     else:
@@ -197,6 +203,8 @@ def callback_reply(bot: TelegramBot, telegram_bot_id: int, user_id: int, data: s
         return {"chat_id": user_id, "text": EXPIRED, "reply_markup": None}
     page, code, revision, _ = match.groups()
     channel = next((name for name in CHANNELS if name[0] == code), "")
+    if channel == NoticeChannel.Channel.BARK and not module_enabled("bark"):
+        return {"chat_id": user_id, "text": "Bark 通知已停用。", "reply_markup": None}
     action, value = "status", ""
     if page.startswith("ok") and page[2:] in MODES:
         action, value = "enable", page[2:]

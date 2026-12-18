@@ -17,8 +17,8 @@ import Groups from './groups/index.vue';
 import Users from './users/index.vue';
 
 const api = vi.hoisted(() => ({
-  getTelegramBotApi: vi.fn(),
-  getTelegramBotsApi: vi.fn(),
+  getDirectoryBotApi: vi.fn(),
+  getDirectoryBotsApi: vi.fn(),
   getTelegramGroupApi: vi.fn(),
   getTelegramGroupMembersApi: vi.fn(),
   getTelegramGroupsApi: vi.fn(),
@@ -27,10 +27,12 @@ const api = vi.hoisted(() => ({
   updateUserNotificationSettingsApi: vi.fn(),
 }));
 const can = vi.hoisted(() => vi.fn());
+const moduleEnabled = vi.hoisted(() => vi.fn((_key: string) => true));
 
-vi.mock('#/api/telegram-bots', () => api);
 vi.mock('#/api/telegram-directory', () => api);
-vi.mock('#/store', () => ({ useAuthStore: () => ({ can }) }));
+vi.mock('#/store', () => ({
+  useAuthStore: () => ({ can, moduleEnabled }),
+}));
 
 const largeUserId = '9007199254740993';
 const largeGroupId = '-9007199254740993';
@@ -68,8 +70,8 @@ const group: TelegramGroup = {
 };
 
 beforeEach(() => {
-  api.getTelegramBotsApi.mockResolvedValue(page([bot, otherBot]));
-  api.getTelegramBotApi.mockImplementation(async (id: number) =>
+  api.getDirectoryBotsApi.mockResolvedValue(page([bot, otherBot]));
+  api.getDirectoryBotApi.mockImplementation(async (id: number) =>
     [bot, otherBot].find((item) => item.id === id),
   );
 });
@@ -165,6 +167,27 @@ it(
     }
   },
 );
+
+it('关闭商城时隐藏用户余额，关闭目录时移除通知参数入口', async () => {
+  can.mockReturnValue(true);
+  const directory = shallowRef(true);
+  moduleEnabled.mockImplementation(
+    (key) => key === 'directory' && directory.value,
+  );
+  api.getTelegramUsersApi.mockResolvedValue(
+    page([{ ...user, trx_balance: '0.000001', usdt_balance: '1234.5678' }]),
+  );
+  const { host, unmount } = await mountDirectory('/admin/telegram-users');
+  try {
+    await vi.waitFor(() => expect(host.textContent).toContain('通知参数'));
+    expect(host.textContent).not.toContain('余额');
+    expect(host.textContent).not.toContain('1234.5678');
+    directory.value = false;
+    await vi.waitFor(() => expect(host.textContent).not.toContain('通知参数'));
+  } finally {
+    unmount();
+  }
+});
 
 it('用户余额保留完整精度，区分零和未知，权限撤销后隐藏两列', async () => {
   const allowed = shallowRef(true);
@@ -404,7 +427,7 @@ it('在群组成员页面选择另一机器人时移除旧群组条件', async (
 });
 
 it('机器人列表为空或目录响应混入其他机器人时不显示记录', async () => {
-  api.getTelegramBotsApi.mockResolvedValueOnce(page([]));
+  api.getDirectoryBotsApi.mockResolvedValueOnce(page([]));
   api.getTelegramGroupsApi.mockResolvedValue(
     page([{ ...group, title: '不应显示的群组' }]),
   );
