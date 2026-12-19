@@ -7,9 +7,11 @@ import { Alert, Button, Input, Modal } from 'ant-design-vue';
 
 import { useAccountLogin } from './use-account-login';
 
-const { onAccountChanged } = defineProps<{
+const { onAccountChanged, ready } = defineProps<{
   onAccountChanged: () => Promise<void>;
+  ready: boolean;
 }>();
+const emit = defineEmits<{ runtimeUnavailable: [] }>();
 const {
   closeLoginModal,
   loginError,
@@ -21,7 +23,11 @@ const {
   resendCode,
   saving,
   submitLoginStep,
-} = useAccountLogin(onAccountChanged);
+} = useAccountLogin(
+  onAccountChanged,
+  () => ready,
+  () => emit('runtimeUnavailable'),
+);
 defineExpose({ openLogin });
 const inputId = useId();
 const loginSteps = ['手机号', '验证码', '二级密码'];
@@ -52,7 +58,14 @@ const loginSteps = ['手机号', '验证码', '二级密码'];
     </ol>
 
     <Alert
-      v-if="loginError"
+      v-if="!ready"
+      message="登录暂不可用。请关闭弹窗，在账号页检查登录开关和 API 配置。"
+      class="mb-4"
+      show-icon
+      type="warning"
+    />
+    <Alert
+      v-else-if="loginError"
       :message="loginError"
       class="mb-4"
       show-icon
@@ -114,7 +127,7 @@ const loginSteps = ['手机号', '验证码', '二级密码'];
       </div>
       <Button
         class="login-resend"
-        :disabled="saving"
+        :disabled="saving || !ready"
         type="link"
         @click="resendCode"
       >
@@ -149,7 +162,12 @@ const loginSteps = ['手机号', '验证码', '二级密码'];
           上一步
         </Button>
         <Button :disabled="saving" @click="closeLoginModal">取消</Button>
-        <Button :loading="saving" type="primary" @click="submitLoginStep">
+        <Button
+          :disabled="!ready"
+          :loading="saving"
+          type="primary"
+          @click="submitLoginStep"
+        >
           {{
             loginStep === 0 ? '发送验证码' : loginStep === 1 ? '验证' : '登录'
           }}

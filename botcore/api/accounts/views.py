@@ -1,3 +1,5 @@
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -10,7 +12,7 @@ from botcore.api.accounts.serializers import (
 )
 from botcore.models import TelegramLoginAccount
 from botcore.services import telegram_account_login
-from botcore.services.telegram_accounts import TelegramAccountError
+from botcore.services.telegram_accounts import TelegramAccountError, login_runtime_status
 
 
 class TelegramLoginAccountViewSet(
@@ -40,6 +42,11 @@ class TelegramLoginAccountViewSet(
         except TelegramAccountError as exc:
             return self._error_response(exc)
         return self._step_response(step)
+
+    @action(detail=False, methods=["get"], url_path="runtime-status")
+    @method_decorator(never_cache)
+    def runtime_status(self, request):
+        return Response(login_runtime_status())
 
     @action(detail=False, methods=["post"], url_path="login/code")
     def login_code(self, request):

@@ -12,6 +12,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from botcore.models import TelegramLoginAccount
+from botcore.modules import module_snapshot
 from botcore.services import telegram_accounts
 from botcore.services.telegram_accounts import LoginResult, TelegramAccountError, TelegramUserInfo
 
@@ -44,8 +45,9 @@ class _AttemptSnapshot:
         )
 
 
+@module_snapshot()
 def start_login(phone: str, label: str) -> LoginStep:
-    """Reserve a login attempt before sending a code and apply only its own result."""
+    """预检和发码使用同一份开关快照，避免预留登录尝试后因开关变化而覆盖原会话状态。"""
     telegram_accounts.validate_runtime_configuration()
     account_id, attempt_id = _begin_login_attempt(phone, label)
 
@@ -95,7 +97,7 @@ def submit_code(account: TelegramLoginAccount, code: str) -> LoginStep:
             attempt.session_string,
         )
     except TelegramAccountError as exc:
-        _record_attempt_error(account.pk, attempt, exc.message)
+        _record_attempt_error(account.pk, attempt, exc)
         raise
 
     return _finish_login(account.pk, attempt, result)
@@ -110,7 +112,7 @@ def submit_password(account: TelegramLoginAccount, password: str) -> LoginStep:
     try:
         result = telegram_accounts.sign_in_with_password(password, attempt.session_string)
     except TelegramAccountError as exc:
-        _record_attempt_error(account.pk, attempt, exc.message)
+        _record_attempt_error(account.pk, attempt, exc)
         raise
 
     return _finish_login(account.pk, attempt, result)
@@ -126,7 +128,7 @@ def check_account(account: TelegramLoginAccount) -> TelegramLoginAccount:
         result = telegram_accounts.check_session(attempt.session_string)
     except TelegramAccountError as exc:
         if exc.code != "session_unauthorized":
-            _record_attempt_error(account.pk, attempt, exc.message)
+            _record_attempt_error(account.pk, attempt, exc)
             raise
         with _account_write():
             locked = _lock_matching_attempt(account.pk, attempt)
@@ -243,11 +245,14 @@ def _require_session(attempt: _AttemptSnapshot) -> None:
         raise TelegramAccountError("登录会话不存在，请重新登录。", code="session_missing")
 
 
-def _record_attempt_error(account_id: int, attempt: _AttemptSnapshot, message: str) -> None:
+def _record_attempt_error(account_id: int, attempt: _AttemptSnapshot, error: TelegramAccountError) -> None:
+    # 站点开关和凭据配置错误不属于账号，不覆盖续登或会话的上次检查结果。
+    if error.code in {"network_disabled", "credentials_missing", "invalid_api_id"}:
+        return
     with _account_write():
         account = _lock_matching_attempt(account_id, attempt)
-        # Keep updated_at unchanged so an overlapping successful result can still apply.
-        account.last_error = safe_error_message(message)
+        # 保持更新时间不变，让并发成功的请求仍可写回。
+        account.last_error = safe_error_message(error.message)
         account.save(update_fields=["last_error"])
 
 

@@ -19,7 +19,11 @@ export function getModulesApi() {
   return requestBotApi<ModuleList>('/modules/');
 }
 
-export function setModuleApi({ enabled, key, version }: ModuleState) {
+export function setModuleApi({
+  enabled,
+  key,
+  version,
+}: Pick<ModuleState, 'enabled' | 'key' | 'version'>) {
   return requestBotApi<ModuleList>(`/modules/${encodeURIComponent(key)}/`, {
     data: { enabled: !enabled, version },
     method: 'PATCH',

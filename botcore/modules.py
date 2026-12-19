@@ -1,5 +1,6 @@
 """按数据库中的独立开关计算各模块实际可用状态。"""
 
+import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -18,9 +19,16 @@ class Module:
     default: bool = True
 
 
+ACCOUNT_LOGIN_MODULE = "telegram_account_network"
+
 MODULES = {
     "telegram": Module("机器人管理与轮询", "Telegram", "暂停所有机器人的消息收取与 Bot API 投递，保留每台机器人的启停设置。"),
-    "accounts": Module("Telegram 账号", "Telegram", "关闭个人账号登录、会话检查和个人账号消息监听。"),
+    "accounts": Module("Telegram 账号", "Telegram", "关闭个人账号管理及账号网络功能。"),
+    ACCOUNT_LOGIN_MODULE: Module(
+        "Telegram 账号登录与会话检查", "Telegram",
+        "允许从后台手动发送验证码、提交登录步骤和检查会话，不会启动个人账号后台监听。",
+        ("accounts",), default=False,
+    ),
     "buttons": Module("按钮设置", "Telegram", "停用自定义按钮和键盘入口，保留排版。", ("telegram",)),
     "directory": Module("用户与群组", "Telegram", "停止用户资料、群组和发言统计采集。私聊业务仍保留必要的用户编号。"),
     "welcome": Module("欢迎消息", "Telegram", "暂停首次欢迎和 /start 欢迎消息。", ("telegram",)),
@@ -49,8 +57,21 @@ MODULES = {
 }
 
 
+def account_network_from_environment() -> bool:
+    return os.environ.get("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1"
+
+
+def _configured(rows, key):
+    if key in rows:
+        return rows[key].enabled
+    # 兼容已有部署。管理员首次保存后，手动登录不再继承后台进程的网络设置。
+    if key == ACCOUNT_LOGIN_MODULE:
+        return account_network_from_environment()
+    return MODULES[key].default
+
+
 def _disabled(rows):
-    off = {key for key, spec in MODULES.items() if not (rows[key].enabled if key in rows else spec.default)}
+    off = {key for key in MODULES if not _configured(rows, key)}
     while True:
         blocked = {key for key, spec in MODULES.items() if not off.isdisjoint(spec.requires)}
         if blocked <= off:
@@ -87,7 +108,7 @@ def module_states() -> list[dict]:
         {
             "key": key, "label": spec.label, "group": spec.group, "description": spec.description,
             "requires": list(spec.requires), "effective": key not in disabled,
-            "enabled": rows[key].enabled if key in rows else spec.default,
+            "enabled": _configured(rows, key),
             "version": rows[key].version if key in rows else 0,
         }
         for key, spec in MODULES.items()

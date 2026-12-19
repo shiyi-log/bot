@@ -43,7 +43,7 @@ describe('account login workflow', () => {
       next_step: 'password',
     });
     const onChanged = vi.fn().mockResolvedValue(undefined);
-    const login = useAccountLogin(onChanged);
+    const login = useAccountLogin(onChanged, () => true, vi.fn());
 
     login.openLogin(account);
     expect(login.loginStep.value).toBe(1);
@@ -73,7 +73,7 @@ describe('account login workflow', () => {
       new BotApiError(409, '账号状态已更新，请刷新后重试。'),
     );
     const onChanged = vi.fn().mockResolvedValue(undefined);
-    const login = useAccountLogin(onChanged);
+    const login = useAccountLogin(onChanged, () => true, vi.fn());
 
     login.openLogin({ ...account, status: 'password_required' });
     login.loginForm.password = 'test-password';
@@ -98,7 +98,11 @@ describe('account login workflow', () => {
       account_id: account.id,
       next_step: 'complete',
     });
-    const login = useAccountLogin(vi.fn().mockResolvedValue(undefined));
+    const login = useAccountLogin(
+      vi.fn().mockResolvedValue(undefined),
+      () => true,
+      vi.fn(),
+    );
 
     login.openLogin(account);
     login.loginForm.code = 'old-code';
@@ -116,6 +120,38 @@ describe('account login workflow', () => {
       code: 'new-code',
     });
     expect(login.modalOpen.value).toBe(false);
+    expect(api.password).not.toHaveBeenCalled();
+  });
+
+  it('关闭后拦住弹窗、回车提交和重发，重新开启后沿用同一登录步骤', async () => {
+    let ready = false;
+    const unavailable = vi.fn(() => {
+      ready = false;
+    });
+    const login = useAccountLogin(vi.fn(), () => ready, unavailable);
+    login.openLogin(account);
+    expect(login.modalOpen.value).toBe(false);
+    ready = true;
+    login.openLogin(account);
+    login.loginForm.code = '00000';
+    api.code.mockRejectedValueOnce(new BotApiError(503, '账号登录已关闭'));
+    await login.submitLoginStep();
+    expect(unavailable).toHaveBeenCalledOnce();
+    await login.submitLoginStep();
+    await login.resendCode();
+    expect(api.start).not.toHaveBeenCalled();
+    expect(api.code).toHaveBeenCalledOnce();
+    expect(login.loginStep.value).toBe(1);
+    ready = true;
+    api.code.mockResolvedValueOnce({
+      account_id: account.id,
+      next_step: 'password',
+    });
+    await login.submitLoginStep();
+    expect(login.loginStep.value).toBe(2);
+    ready = false;
+    login.loginForm.password = 'fake-password';
+    await login.submitLoginStep();
     expect(api.password).not.toHaveBeenCalled();
   });
 });

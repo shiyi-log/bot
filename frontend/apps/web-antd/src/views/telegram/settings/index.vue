@@ -19,6 +19,7 @@ import {
 } from 'ant-design-vue';
 
 import { getBotSettingsApi, updateBotSettingsApi } from '#/api/bot-settings';
+import { useAuthStore } from '#/store';
 
 import { changedFields } from '../changed-fields';
 import ManagementPage from '../components/management-page.vue';
@@ -30,6 +31,7 @@ interface BotSettingsForm extends BotSettings {
   tron_api_key_append: string;
 }
 
+const auth = useAuthStore();
 const defaultThresholds = {
   tron_default_bandwidth_threshold: '1',
   tron_default_energy_threshold: '1',
@@ -257,9 +259,17 @@ onMounted(loadSettings);
               placeholder="仅写入；留空且未修改时保留现有配置"
             />
           </FormItem>
-          <p class="settings-note">
-            真实账号登录还需在服务端开启
-            <code>ENABLE_TELEGRAM_ACCOUNT_NETWORK</code>。
+          <p
+            v-if="auth.can('accounts.manage') && auth.moduleEnabled('accounts')"
+            class="settings-note"
+          >
+            保存后，前往
+            <RouterLink to="/admin/telegram-accounts">Telegram 账号</RouterLink>
+            开启「账号登录与会话检查」。
+          </p>
+          <p v-else class="settings-note">
+            登录前请联系管理员在「模块管理」开启 Telegram
+            账号及其登录与会话检查功能。
           </p>
           <SettingsSave
             v-if="loaded"

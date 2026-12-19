@@ -18,7 +18,7 @@
 - [TRON 主网 USDT 冻结预警与结果](#usdt-冻结预警与结果)随地址监听生效，区分多签提案和实际执行
 - Vben 机器人、按钮、用户、群组、群组成员、TRON 地址和运行设置页面
 - 商城商品管理、储值下单和商品订阅，支持私聊查看有效期及手动续订
-- Vben Telegram 账号管理页：手机号、验证码、二级密码三步登录，续登、状态检查、搜索和本地删除
+- Vben [Telegram 账号管理页](#telegram-个人账号登录)支持切换登录与会话检查、手机号和验证码登录、二级密码续登、搜索和本地删除
 - Docker 托管实例从 Fuwu 在线升级或回退，切换前备份 SQLite，目标启动失败时自动恢复
 - 本地普通 Run 恢复已启用且有可用令牌的机器人轮询，开启 TRON 网络时自动运行扫块器
 - 项目专属技能：`skills/telegram-tron-bot/`
@@ -329,6 +329,14 @@ uv run python manage.py import_tron_redis
 - 关闭上级不会改写下级开关。「等待依赖」表示该模块已打开，但仍有前置模块关闭。关闭机器人轮询会暂停 Bot API 收发，关闭欢迎消息仍可用 `/start` 打开其余菜单。关闭用户与群组采集后，私聊仍保存业务需要的编号、首访和键盘状态。关闭私聊通知期间，已有授权的撤销与范围变更仍可处理。
 - **暂停 TRON、商城或充值可能漏单。** 关闭 TRON 会暂停扫块、采样、查链和充值核验。单独关闭商城或充值时，普通地址监控继续，暂停商城凭证收集及入账。停用前核对未到账订单，恢复后人工核对暂停时段。原有 50 块积压上限、订单有效期及通知过期规则不变，不能保证补齐所有交易和通知。已入队记录按原规则继续处理。
 
+## Telegram 个人账号登录
+
+1. 在「运行设置」保存 Telegram API ID 和 API Hash，或配置 `TELEGRAM_API_ID` 和 `TELEGRAM_API_HASH`。数据库中的值优先。账号会话、验证码哈希和 API Hash 加密保存。
+2. 员工超级管理员在「Telegram 账号」打开「账号登录与会话检查」。它和「模块管理 → Telegram 账号登录与会话检查」共用一个全局开关。若没有账号页，先在「模块管理」开启上级「Telegram 账号」。
+3. 开启后无需重启。输入国际格式手机号，点击「发送验证码」才会请求 Telegram 发码。关闭后暂停发码、续登和会话检查，仍可搜索和删除本地记录。已发出的请求可能继续完成。
+
+开关默认关闭。首次保存前沿用 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1` 的旧配置，保存后以数据库为准，包括明确关闭的情况。切换开关不会启停后台任务。Bark 私聊监听、TRONSentinel 采集和测试网领币命令的实际发送仍要求 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。
+
 ## AWS 光帆
 
 1. 备份数据库和 `CONFIG_ENCRYPTION_KEY`，安装锁定依赖并执行 `uv run python manage.py migrate`。使用已登录的员工超级管理员，在「模块管理」打开默认关闭的「AWS 光帆」。
@@ -367,8 +375,6 @@ ENABLE_TRON_NETWORK=1 uv run python manage.py scan_tron_blocks --once
 ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py deliver_tron_notifications
 ENABLE_TELEGRAM_NETWORK=1 ENABLE_TRON_NETWORK=1 uv run python manage.py process_private_messages
 ```
-
-个人 Telegram 账号登录需要另外配置 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH` 或运行设置中的对应值，并显式开启 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。账号会话、验证码哈希和 API Hash 使用上述凭据加密设置保存。接口返回公开身份、状态和脱敏预览。测试使用假 Telegram 客户端。
 
 独立 `run_bot` 默认并发运行全部已启用且有可用令牌的机器人。`--bot-id` 可重复指定范围，`--once` 只读取当前配置并获取一批更新。两个选项均要求 `ENABLE_TELEGRAM_NETWORK=1`。
 
