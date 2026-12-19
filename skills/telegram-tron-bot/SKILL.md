@@ -19,7 +19,7 @@ Work from the repository root. Keep Django at the root and Vben under `frontend/
 7. Use `[IP]:2001` for Django and `[IP]:2000` for Vben by default. The root launcher selects alternate ports within `2000–2020`.
 8. Add focused backend tests for bot/runtime changes. Run frontend typecheck and build for UI/API changes.
 9. Record user-visible changes in `CHANGELOG.md` and `docs/version-record.md`.
-10. Keep Telegram client-account login separate from Bot API bot polling. Use Telethon only behind `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`; encrypt API Hash, phone-code hash, and StringSession with the project encryption helper, and never return or log them.
+10. Keep Telegram client-account login separate from Bot API polling and background listeners. Encrypt API Hash, phone-code hash, and StringSession with the project encryption helper, and never return or log them.
 
 ## Commands
 
@@ -43,7 +43,7 @@ pnpm --filter @vben/web-antd build
 ## Runtime Boundaries
 
 - Run the Telegram polling supervisor only with `ENABLE_TELEGRAM_NETWORK=1`. It stays alive when idle and polls enabled bots with available tokens as their configuration changes. Use the stored token when configured and resolve the legacy environment fallback only when no stored token exists.
-- Start personal Telegram account login only with `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1` and valid API ID/API Hash; tests must use fake Telethon clients.
+- Require the effective `telegram_account_network` module and valid API ID/API Hash for manual login and session checks. The module inherits `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1` until its first explicit save. Background listeners and network commands still require the environment flag. Use fake Telethon clients in tests.
 - Keep account login state resumable across `code_sent` and `password_required`, but do not run session checks against those temporary states.
 - Keep welcome messages and URL inline buttons scoped per bot. Attach buttons only to `/start` and welcome messages.
 - Start TRON polling only with `ENABLE_TRON_NETWORK=1`, a configured API key, and `tron_monitor_enabled=true`.

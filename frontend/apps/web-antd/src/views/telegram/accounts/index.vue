@@ -15,11 +15,12 @@ import {
   message,
   Popconfirm,
   Space,
+  Switch,
   Table,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
-import { botApiErrorMessage } from '#/api/bot-api-error';
+import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import {
   checkTelegramLoginAccountApi,
   deleteTelegramLoginAccountApi,
@@ -30,11 +31,21 @@ import { useAuthStore } from '#/store';
 import ManagementPage from '../components/management-page.vue';
 import { useLatestList } from '../use-latest-list';
 import AccountLoginModal from './account-login-modal.vue';
+import { useAccountNetwork } from './use-account-network';
 
 const auth = useAuthStore();
 const loginModal = useTemplateRef('loginModal');
 const checkingAccountIds = reactive(new Set<number>());
 const keyword = shallowRef('');
+const {
+  busy: networkBusy,
+  canManage: canManageNetwork,
+  ready: loginReady,
+  refresh: refreshNetwork,
+  saving: savingNetwork,
+  status: network,
+  toggle: toggleNetwork,
+} = useAccountNetwork();
 const {
   items: accounts,
   load: loadAccounts,
@@ -126,7 +137,7 @@ function reloginText(account: TelegramLoginAccount) {
 }
 
 async function checkAccount(account: TelegramLoginAccount) {
-  if (account.status !== 'logged_in') return;
+  if (!loginReady.value || account.status !== 'logged_in') return;
   if (checkingAccountIds.has(account.id)) return;
   checkingAccountIds.add(account.id);
   try {
@@ -142,6 +153,12 @@ async function checkAccount(account: TelegramLoginAccount) {
     await loadAccounts();
   } catch (error) {
     message.error(botApiErrorMessage(error, '账号状态检查失败'));
+    if (
+      error instanceof BotApiError &&
+      [403, 503].includes(error.status ?? 0)
+    ) {
+      await refreshNetwork();
+    }
   } finally {
     checkingAccountIds.delete(account.id);
   }
@@ -179,6 +196,11 @@ function showTotal(total: number) {
   return `共 ${total} 个账号`;
 }
 
+function refreshPage() {
+  void loadAccounts();
+  void refreshNetwork();
+}
+
 onMounted(loadAccounts);
 </script>
 
@@ -191,7 +213,11 @@ onMounted(loadAccounts);
       <template #title>
         <div class="management-toolbar">
           <h2 class="text-base font-semibold">账号列表</h2>
-          <Button type="primary" @click="loginModal?.openLogin()">
+          <Button
+            :disabled="!loginReady"
+            type="primary"
+            @click="loginModal?.openLogin()"
+          >
             <template #icon>
               <MonitorSmartphone :size="15" aria-hidden="true" />
             </template>
@@ -199,6 +225,47 @@ onMounted(loadAccounts);
           </Button>
         </div>
       </template>
+
+      <section class="account-network">
+        <div>
+          <h3 class="font-semibold">账号登录与会话检查</h3>
+          <p v-if="!network && networkBusy">正在读取开关状态…</p>
+          <p v-else-if="!network" role="alert">
+            未能读取开关状态，请刷新重试。
+          </p>
+          <p v-else-if="!canManageNetwork && !network.network_enabled">
+            如需登录，请联系有模块管理权限的管理员开启。
+          </p>
+          <p v-else>
+            开启后可手动发送验证码、继续登录和检查会话。对所有账号生效，不启动后台监听。
+          </p>
+        </div>
+        <Switch
+          v-if="network"
+          aria-label="账号登录与会话检查"
+          :checked="network.network_enabled"
+          checked-children="开"
+          :disabled="!canManageNetwork || networkBusy"
+          :loading="savingNetwork"
+          un-checked-children="关"
+          @change="toggleNetwork"
+        />
+      </section>
+      <Alert
+        class="account-setup-note mb-4"
+        message="Telegram API ID 和 API Hash 在运行设置中配置。手动登录网络开关在本页调整。"
+        show-icon
+        :type="network && !network.credentials_configured ? 'warning' : 'info'"
+      >
+        <template
+          v-if="auth.can('settings.manage') && auth.moduleEnabled('settings')"
+          #action
+        >
+          <RouterLink class="account-settings-link" to="/admin/settings">
+            打开运行设置 <ChevronRight :size="15" aria-hidden="true" />
+          </RouterLink>
+        </template>
+      </Alert>
 
       <div class="management-toolbar account-directory-filters">
         <div class="management-toolbar-actions">
@@ -211,7 +278,11 @@ onMounted(loadAccounts);
             class="management-search"
             @search="search"
           />
-          <Button :loading="loading" @click="loadAccounts">
+          <Button
+            :loading="loading"
+            :disabled="networkBusy"
+            @click="refreshPage"
+          >
             <template v-if="!loading" #icon>
               <RotateCw :size="14" aria-hidden="true" />
             </template>
@@ -288,12 +359,14 @@ onMounted(loadAccounts);
               <Button
                 size="small"
                 type="link"
+                :disabled="!loginReady"
                 @click="loginModal?.openLogin(asTelegramAccount(record))"
               >
                 {{ reloginText(asTelegramAccount(record)) }}
               </Button>
               <Button
                 v-if="record.status === 'logged_in'"
+                :disabled="!loginReady"
                 :loading="checkingAccountIds.has(record.id)"
                 size="small"
                 type="link"
@@ -315,27 +388,36 @@ onMounted(loadAccounts);
       </Table>
     </Card>
 
-    <Alert
-      class="account-setup-note"
-      message="首次登录需要配置 Telegram API ID 和 API Hash，并在服务端开启账号登录。"
-      show-icon
-      type="info"
-    >
-      <template
-        v-if="auth.can('settings.manage') && auth.moduleEnabled('settings')"
-        #action
-      >
-        <RouterLink class="account-settings-link" to="/admin/settings">
-          打开运行设置 <ChevronRight :size="15" aria-hidden="true" />
-        </RouterLink>
-      </template>
-    </Alert>
-
-    <AccountLoginModal ref="loginModal" :on-account-changed="loadAccounts" />
+    <AccountLoginModal
+      ref="loginModal"
+      :ready="loginReady"
+      :on-account-changed="loadAccounts"
+      @runtime-unavailable="refreshNetwork"
+    />
   </ManagementPage>
 </template>
 
 <style scoped>
+.account-network {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 1rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--bot-border, var(--management-divider));
+}
+
+.account-network p {
+  margin: 0.25rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--bot-muted, var(--management-secondary));
+}
+
+.account-network :deep(.ant-switch) {
+  flex-shrink: 0;
+}
+
 .account-directory-filters {
   margin-block-end: 1rem;
 }
@@ -418,7 +500,6 @@ onMounted(loadAccounts);
 .account-setup-note {
   flex-wrap: wrap;
   row-gap: 0.5rem;
-  margin-block-start: 1rem;
 }
 
 .account-settings-link {

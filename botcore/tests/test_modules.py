@@ -1,5 +1,8 @@
 """验证模块管理入口、并发更新和运行时依赖关系。"""
 
+import os
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
@@ -36,8 +39,9 @@ class ModuleManagementTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(module_enabled("logs"))
 
+    @patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="0")
     def test_fresh_database_parent_and_independent_child_switches(self):
-        self.assertEqual(disabled_modules(), {"lightsail"})
+        self.assertEqual(disabled_modules(), {"lightsail", "telegram_account_network"})
         initial = self.client.get("/api/modules/")
         self.assertIn("no-store", initial["Cache-Control"])
         self.assertEqual({item["key"] for item in initial.json()["modules"]}, MODULES.keys())
@@ -55,7 +59,7 @@ class ModuleManagementTests(TestCase):
         self.assertFalse(recharge["effective"])
         self.assertEqual(
             set(self.client.get("/api/backoffice/session/").json()["disabled_modules"]),
-            {"recharge", "orders", "lightsail", "tron"},
+            {"recharge", "orders", "lightsail", "tron", "telegram_account_network"},
         )
         self.assertEqual(self.update("lightsail", True).status_code, 200)
         self.assertTrue(module_enabled("lightsail"))

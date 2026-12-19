@@ -1,7 +1,13 @@
 <script lang="ts" setup>
 import type { ModuleState } from '#/api/modules';
 
-import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onMounted,
+  shallowRef,
+} from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 
 import { LOGIN_PATH } from '@vben/constants';
@@ -128,6 +134,7 @@ async function save() {
 }
 
 onMounted(load);
+onActivated(load);
 onBeforeUnmount(() => {
   active = false;
 });

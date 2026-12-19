@@ -29,6 +29,13 @@ export interface TelegramLoginAccount {
 export type TelegramLoginAccountPage =
   DrfPaginatedResponse<TelegramLoginAccount>;
 
+export interface TelegramAccountLoginRuntimeStatus {
+  credentials_configured: boolean;
+  network_enabled: boolean;
+  network_version: number;
+  ready: boolean;
+}
+
 export interface TelegramLoginStartPayload {
   label?: string;
   phone: string;
@@ -66,6 +73,12 @@ export function getTelegramLoginAccountsApi(params: PaginatedQuery = {}) {
   return requestBotApi<TelegramLoginAccountPage>('/telegram-accounts/', {
     params,
   });
+}
+
+export function getTelegramAccountLoginRuntimeStatusApi() {
+  return requestBotApi<TelegramAccountLoginRuntimeStatus>(
+    '/telegram-accounts/runtime-status/',
+  );
 }
 
 export function deleteTelegramLoginAccountApi(id: number) {
