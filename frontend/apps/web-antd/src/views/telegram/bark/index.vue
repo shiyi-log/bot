@@ -68,12 +68,10 @@ async function loadActiveBots() {
         if (results.length > expectedCount) {
           throw new Error('Bot 列表分页响应不完整。');
         }
+        if (results.length >= expectedCount) break;
         if (!result.next) break;
         if (page >= 200) {
           throw new Error('Bot 列表分页响应不完整。');
-        }
-        if (results.length >= expectedCount) {
-          throw new Error('Bot 列表已达预期数量但服务端仍返回 next，分页响应异常。');
         }
       }
       if (expectedCount !== results.length) {
@@ -92,6 +90,8 @@ async function load() {
   if (loading.value) return;
   loading.value = true;
   failed.value = false;
+  overview.value = undefined;
+  bots.value = [];
   try {
     const [noticeResult, botResult] = await Promise.all([
       getPrivateNoticeOverviewApi(),
@@ -102,7 +102,6 @@ async function load() {
   } catch {
     failed.value = true;
     overview.value = undefined;
-    bots.value = [];
   } finally {
     loading.value = false;
   }
