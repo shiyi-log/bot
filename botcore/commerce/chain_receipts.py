@@ -159,15 +159,19 @@ def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
 def retry_recharge_check(
     store: TronRedisStore, check_id: int, *, now: datetime, pending: bool = False,
 ) -> None:
-    """无法核验时无限重试。延迟到达的重试不能恢复已完成的任务或重复延后。"""
+    """无法核验时无限重试，未固化和异常路径保留各自的退避计数。"""
     def defer(txn: TronRedisTransaction) -> None:
         check = txn.get("recharge_checks", check_id)
         if check is None:
             return
         try:
             ready = datetime.fromisoformat(check["next_attempt_at"])
-            if ready.utcoffset() is None or type(check.get("attempts", 0)) is not int or check.get("attempts", 0) < 0:
+            if ready.utcoffset() is None:
                 raise ValueError
+            for key in ("attempts", "pending_attempts"):
+                value = check.get(key, 0)
+                if type(value) is not int or value < 0:
+                    raise ValueError
         except (TypeError, ValueError, KeyError):
             raise TronRedisUnavailable("充值核对任务重试记录无效。") from None
         if ready > now:
