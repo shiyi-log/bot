@@ -44,7 +44,10 @@ def bark_worker_enabled() -> bool:
 
 
 def network_enabled(channel: str = "") -> bool:
-    """绑定、入队和最终投递均检查本渠道的网络开关。"""
+    """绑定、入队和最终投递均检查本渠道的网络开关。
+
+    Bark 秘书模式渠道还要求独立的 Bark 网络开关，其它渠道只检查总开关。
+    """
     return os.getenv("ENABLE_PRIVATE_NOTICE_NETWORK") == "1" and (
         channel != "bark" or bark_worker_enabled()
     )
