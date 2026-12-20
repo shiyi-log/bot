@@ -159,7 +159,11 @@ def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
 def retry_recharge_check(
     store: TronRedisStore, check_id: int, *, now: datetime, pending: bool = False,
 ) -> None:
-    """无法核验时无限重试，未固化和异常路径保留各自的退避计数。"""
+    """无法核验时无限重试，未固化和异常路径保留各自的退避计数。
+
+    计数器按路径独立且只增不减，旧记录缺少新字段时从零开始。store.atomic
+    负责在并发修改时重放整个读取和写入事务，保证计数单调递增。
+    """
     def defer(txn: TronRedisTransaction) -> None:
         check = txn.get("recharge_checks", check_id)
         if check is None:
@@ -172,6 +176,7 @@ def retry_recharge_check(
                 value = check.get(key, 0)
                 if type(value) is not int or value < 0:
                     raise ValueError
+                check.setdefault(key, 0)
         except (TypeError, ValueError, KeyError):
             raise TronRedisUnavailable("充值核对任务重试记录无效。") from None
         if ready > now:
