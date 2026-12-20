@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils import timezone
@@ -122,13 +123,19 @@ def bark_reply(
         if not state.message:
             user = TelegramUser.objects.filter(telegram_id=user_id, is_active=True, is_bot=False).first()
             if user is not None:
-                draft, _ = BarkSetupDraft.objects.update_or_create(
+                draft = BarkSetupDraft.objects.filter(
                     bot=bot, telegram_bot_id=telegram_bot_id, user=user,
-                    defaults={
-                        "activated": False,
-                        "expires_at": timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES),
-                    },
-                )
+                ).first()
+                if draft is None:
+                    draft = BarkSetupDraft.objects.create(
+                        bot=bot, telegram_bot_id=telegram_bot_id, user=user,
+                        expires_at=timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES),
+                    )
+                else:
+                    draft.revision = uuid4()
+                    draft.activated = False
+                    draft.expires_at = timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES)
+                    draft.save(update_fields=["revision", "activated", "expires_at"])
                 signature = _signature(bot.pk, telegram_bot_id, user_id, "setup", draft.revision.hex)
                 reply["reply_markup"] = {"inline_keyboard": [[{
                     "text": "设置设备密钥",

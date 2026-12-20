@@ -174,6 +174,14 @@ class BarkMenuTests(TestCase):
         draft.refresh_from_db()
         self.assertEqual(draft.expires_at, expiry)
 
+    def test_reopening_bark_invalidates_the_previous_setup_button(self):
+        old_keys = self.buttons(self.process(self.message("/bark")))
+        new_keys = self.buttons(self.process(self.message("/bark")))
+        self.assertNotEqual(old_keys["设置设备密钥"], new_keys["设置设备密钥"])
+        stale = self.process(self.click(old_keys["设置设备密钥"]))
+        self.assertIn("失效", stale["text"])
+        self.assertFalse(BarkSetupDraft.objects.get().activated)
+
     def test_support_admin_can_setup_bark_from_the_button(self):
         keys = self.buttons(self.process(self.message("/bark", user_id=51)))
         self.assertIn("设置设备密钥", keys)
