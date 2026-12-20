@@ -73,6 +73,8 @@ onMounted(load);
           用户列表
         </RouterLink>
         选择机器人，点击用户对应的「通知参数」。
+      </template>
+      <template v-if="auth.can('settings.manage') && auth.moduleEnabled('bark')">
         Bark 设备入口位于
         <RouterLink to="/admin/bark" class="text-primary underline">
           Bark 通知

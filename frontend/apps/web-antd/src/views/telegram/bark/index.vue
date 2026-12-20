@@ -16,10 +16,9 @@ import { getPrivateNoticeOverviewApi } from '#/api/private-notices';
 
 import ManagementPage from '../components/management-page.vue';
 
-const overview = shallowRef<PrivateNoticeOverview>();
-const bots = shallowRef<TelegramBot[]>([]);
-const loading = shallowRef(false);
-const failed = shallowRef(false);
+// 两个接口独立加载。undefined 表示尚未返回，null 表示读取失败。
+const overview = shallowRef<null | PrivateNoticeOverview>();
+const bots = shallowRef<null | TelegramBot[]>();
 const copied = shallowRef(false);
 let disposed = false;
 
@@ -27,7 +26,7 @@ const barkChannel = computed<PrivateNoticeChannel | undefined>(() =>
   overview.value?.channels.find((channel) => channel.channel === 'bark'),
 );
 const activeBots = computed(() =>
-  bots.value.filter((bot) => bot.enabled && bot.username),
+  bots.value?.filter((bot) => bot.enabled && bot.username) ?? [],
 );
 
 function botUrl(bot: TelegramBot) {
@@ -84,38 +83,19 @@ async function loadActiveBots(): Promise<TelegramBot[]> {
       }
     } catch (error) {
       if (attempt === 1) throw error;
-      console.warn('[BarkPage] Bot 列表首次分页读取失败，准备重试。', error);
     }
   }
   throw new Error('Bot 列表分页响应不完整。');
 }
 
-async function load() {
-  if (loading.value) return;
-  loading.value = true;
-  failed.value = false;
-  overview.value = undefined;
-  bots.value = [];
-  try {
-    const [noticeResult, botResult] = await Promise.all([
-      getPrivateNoticeOverviewApi(),
-      loadActiveBots(),
-    ]);
-    if (disposed) return;
-    overview.value = noticeResult;
-    bots.value = botResult;
-  } catch {
-    if (!disposed) {
-      failed.value = true;
-      overview.value = undefined;
-      bots.value = [];
-    }
-  } finally {
-    if (!disposed) loading.value = false;
-  }
-}
-
-onMounted(load);
+onMounted(async () => {
+  const result = await getPrivateNoticeOverviewApi().catch(() => null);
+  if (!disposed) overview.value = result;
+});
+onMounted(async () => {
+  const result = await loadActiveBots().catch(() => null);
+  if (!disposed) bots.value = result;
+});
 onUnmounted(() => {
   disposed = true;
 });
@@ -126,33 +106,33 @@ onUnmounted(() => {
     description="Bark 设备由本人在 Telegram Bot 私聊中管理，后台只提供安全入口和投递状态。"
     title="Bark 通知"
   >
-    <Card :aria-busy="loading" class="bark-entry-card">
+    <Card :aria-busy="bots === undefined" class="bark-entry-card">
       <template #title>
         <div class="management-toolbar">
           <h2 class="text-base font-semibold">设备设置入口</h2>
           <Tag
-            v-if="!failed && overview"
+            v-if="overview"
             :color="overview.bark_worker_enabled ? 'blue' : 'default'"
           >
             {{
               overview.bark_worker_enabled
-                ? 'Bark worker 已开启'
-                : 'Bark worker 已关闭'
+                ? '个人 Bark 推送开关已开启'
+                : '个人 Bark 推送开关已关闭'
             }}
           </Tag>
-          <Tag v-else-if="failed">状态不可用</Tag>
+          <Tag v-else-if="overview === null">个人 Bark 推送状态不可用</Tag>
         </div>
       </template>
 
       <Alert
-        message="设备密钥不会在后台展示或保存为可读文本。请只在本人和 Bot 的私聊中发送绑定命令。"
+        message="设备密钥不会在后台展示或保存为可读文本。请勿将密钥发给客服或发送到群聊。"
         show-icon
         type="info"
       />
 
       <section class="bark-steps" aria-label="Bark 设置步骤">
-        <p>1. 打开一个已启用的 Bot 私聊。</p>
-        <p>2. 发送 <code>/bark</code> 和 Bark 设备密钥或官方 Bark 链接。</p>
+        <p>1. 打开 Bot 私聊，发送 <code>/bark</code>，点击「设置设备密钥」。</p>
+        <p>2. 在 10 分钟内直接以纯文本发送设备密钥或官方 Bark 链接，请勿转发消息。</p>
         <p>3. 在 Bot 返回的菜单中测试、暂停、恢复或解除设备绑定。</p>
       </section>
 
@@ -185,40 +165,61 @@ onUnmounted(() => {
           </a>
         </div>
       </div>
+      <Alert
+        v-else-if="bots === null"
+        class="mt-4"
+        message="无法读取 Bot 列表，请刷新页面重试。"
+        show-icon
+        type="error"
+      />
       <Empty
-        v-else-if="!loading"
+        v-else-if="bots"
         description="没有已同步用户名的启用 Bot，请先在机器人管理中确认 Bot 身份。"
       />
     </Card>
 
-    <Card class="mt-5" title="Bark 投递状态">
-      <div v-if="!failed" class="bark-status-grid">
+    <Card :aria-busy="overview === undefined" class="mt-5">
+      <template #title>
+        <div class="management-toolbar">
+          <h2 class="text-base font-semibold">秘书模式 Bark 投递状态</h2>
+          <Tag
+            v-if="overview"
+            :color="overview.bark_network_enabled ? 'blue' : 'default'"
+          >
+            {{
+              overview.bark_network_enabled
+                ? '秘书模式 Bark 网络已开启'
+                : '秘书模式 Bark 网络已关闭'
+            }}
+          </Tag>
+        </div>
+      </template>
+      <div v-if="barkChannel" class="bark-status-grid">
         <div>
           <span>已启用绑定</span>
-          <strong>{{ barkChannel?.enabled ?? 0 }}</strong>
+          <strong>{{ barkChannel.enabled }}</strong>
         </div>
         <div>
           <span>待投递</span>
-          <strong>{{ barkChannel?.pending ?? 0 }}</strong>
+          <strong>{{ barkChannel.pending }}</strong>
         </div>
         <div>
           <span>近 24 小时成功</span>
-          <strong>{{ barkChannel?.sent_24h ?? 0 }}</strong>
+          <strong>{{ barkChannel.sent_24h }}</strong>
         </div>
         <div>
           <span>近 24 小时失败</span>
-          <strong>{{ barkChannel?.failed_24h ?? 0 }}</strong>
+          <strong>{{ barkChannel.failed_24h }}</strong>
         </div>
       </div>
       <Alert
-        v-if="failed"
-        class="mt-4"
-        message="无法读取 Bark 状态，请刷新页面重试。"
+        v-else-if="overview !== undefined"
+        message="无法读取 Bark 状态，请确认秘书模式已启用并刷新页面。"
         show-icon
         type="error"
       />
       <p class="bark-status-note">
-        状态统计不会展示设备密钥、用户身份、聊天正文或接收地址。
+        统计仅涵盖秘书模式的 Bark 渠道，不含个人设备绑定和个人推送。
       </p>
     </Card>
   </ManagementPage>
