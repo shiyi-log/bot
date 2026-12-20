@@ -96,6 +96,24 @@ class RechargeCheckTests(TestCase):
         self.assertEqual(self.due(now=now + timedelta(seconds=7)), [])
         self.assertEqual(self.due(now=now + timedelta(seconds=8)), [event])
 
+    def test_pending_backoff_keeps_a_separate_counter_after_network_failures(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        now = timezone.now()
+
+        for delay in (15, 30, 60):
+            retry_recharge_check(self.store, event["id"], now=now)
+            now += timedelta(seconds=delay)
+        record = self.store.get("recharge_checks", event["id"])
+        self.assertEqual(record["attempts"], 3)
+
+        retry_recharge_check(self.store, event["id"], now=now, pending=True)
+        record = self.store.get("recharge_checks", event["id"])
+        self.assertEqual(record["attempts"], 3)
+        self.assertEqual(record["pending_attempts"], 1)
+        self.assertEqual(record["next_attempt_at"], (now + timedelta(seconds=3)).isoformat())
+
     def test_payment_window_asset_amount_and_explicit_success_all_required(self):
         load_scan_cursor(self.store, 100)
         wrong_amount = {**native_transfer(amount=self.amount - 1), "txID": "c1" * 32}
