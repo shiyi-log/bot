@@ -54,7 +54,7 @@ def network_enabled(channel: str = "") -> bool:
 
 
 def bark_network_enabled() -> bool:
-    """返回秘书模式 Bark 渠道是否具备完整的网络开关。"""
+    """返回秘书模式 Bark 渠道的完整网络开关状态，等价于 network_enabled("bark")。"""
     return network_enabled("bark")
 
 

@@ -120,14 +120,17 @@ onMounted(load);
       <template #title>
         <div class="management-toolbar">
           <h2 class="text-base font-semibold">设备设置入口</h2>
-          <Tag v-if="!failed" :color="overview?.bark_worker_enabled ? 'blue' : 'default'">
+          <Tag
+            v-if="!failed && overview"
+            :color="overview.bark_worker_enabled ? 'blue' : 'default'"
+          >
             {{
-              overview?.bark_worker_enabled
+              overview.bark_worker_enabled
                 ? 'Bark worker 已开启'
                 : 'Bark worker 已关闭'
             }}
           </Tag>
-          <Tag v-else>状态不可用</Tag>
+          <Tag v-else-if="failed">状态不可用</Tag>
         </div>
       </template>
 
