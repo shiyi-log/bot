@@ -12,7 +12,7 @@ class PrivateNoticeOverviewApiTests(TestCase):
         self.client.force_login(get_user_model().objects.create_superuser("notice-overview-admin"))
 
     @patch.dict(os.environ, {"ENABLE_PRIVATE_NOTICE_NETWORK": "0", "ENABLE_BARK_NETWORK": "1"}, clear=True)
-    def test_bark_network_status_is_independent_from_private_notice_network(self):
+    def test_bark_worker_and_secretary_channel_status_are_separate(self):
         response = self.client.get("/api/private-notices/overview/")
 
         self.assertEqual(response.status_code, 200)
