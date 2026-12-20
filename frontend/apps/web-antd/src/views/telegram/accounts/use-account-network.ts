@@ -42,12 +42,14 @@ export function useAccountNetwork() {
     const current = status.value;
     if (!current || !canManage.value || busy.value) return;
     saving.value = true;
+    let saved = false;
     try {
       const { modules } = await setModuleApi({
         enabled: current.network_enabled,
         key: moduleKey,
         version: current.network_version,
       });
+      saved = true;
       auth.setDisabledModules(
         modules.filter((item) => !item.effective).map((item) => item.key),
       );
@@ -61,6 +63,14 @@ export function useAccountNetwork() {
       // 保存冲突或响应丢失时只回读，不重放切换。凭据也可能已在运行设置中更新。
       await readStatus();
       saving.value = false;
+      if (
+        saved &&
+        !current.network_enabled &&
+        status.value &&
+        !status.value.ready
+      ) {
+        message.warning('开关已保存，但登录仍未生效，请确认 Telegram 账号模块和 API 凭据已配置。');
+      }
     }
   }
 

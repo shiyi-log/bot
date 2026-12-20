@@ -12,9 +12,10 @@ from botcore.bot.transport import TelegramTransport
 from botcore.bot.updates import handle_update
 from botcore.crypto import decrypt_text
 from botcore.middleware.update import build_update_pipeline
+from botcore.commerce.models import ShopRechargeDraft
 from botcore.models import (
     BarkBinding, BarkPersonalNotice, BarkSetupDraft, BotSupportSettings, PrivateSupportTask, TelegramBot,
-    TelegramBotButton,
+    TelegramBotButton, SupportReplyDraft, SupportReplyLink,
     TelegramLoginAccount, TelegramUpdateReceipt,
 )
 
@@ -126,12 +127,117 @@ class BarkMenuTests(TestCase):
         self.assertIn("已取消 Bark 设备设置", cancelled["text"])
         self.assertFalse(BarkBinding.objects.exists())
 
+    def test_cancel_confirms_bark_and_recharge_drafts_together(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.process(self.click(keys["设置设备密钥"]))
+        ShopRechargeDraft.objects.create(
+            bot=self.bot, telegram_bot_id=901, telegram_user_id=self.USER, button_id=1,
+            module="wallet", receiving_address="T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
+            expires_at=timezone.now() + timedelta(minutes=10),
+        )
+        cancelled = self.process(self.message("/cancel"))
+        self.assertIn("已取消金额输入", cancelled["text"])
+        self.assertIn("已取消 Bark 设备设置", cancelled["text"])
+        self.assertFalse(ShopRechargeDraft.objects.exists())
+        self.assertFalse(BarkSetupDraft.objects.exists())
+
+    def create_support_reply_draft(self, admin_id):
+        task = PrivateSupportTask.objects.create(
+            bot=self.bot, telegram_bot_id=901, receipt_id=1001,
+            kind=PrivateSupportTask.Kind.FORWARD, chat_id=admin_id,
+            actor_chat_id=self.USER, source_message_id=2001,
+            status=PrivateSupportTask.Status.SENT,
+        )
+        link = SupportReplyLink.objects.create(
+            bot=self.bot, telegram_bot_id=901, admin_chat_id=admin_id,
+            admin_message_id=2002, user_chat_id=self.USER, user_message_id=2001,
+            forward_task=task, expires_at=timezone.now() + timedelta(minutes=10),
+        )
+        return SupportReplyDraft.objects.create(
+            bot=self.bot, telegram_bot_id=901, admin_chat_id=admin_id, link=link,
+            expires_at=timezone.now() + timedelta(minutes=10),
+        )
+
+    def test_cancel_confirms_bark_and_support_drafts_together(self):
+        keys = self.buttons(self.process(self.message("/bark", user_id=51)))
+        self.process(self.click(keys["设置设备密钥"], user_id=51))
+        self.create_support_reply_draft(51)
+        cancelled = self.process(self.message("/cancel", user_id=51))
+        self.assertIn("已取消客服回复", cancelled["text"])
+        self.assertIn("已取消 Bark 设备设置", cancelled["text"])
+        self.assertFalse(SupportReplyDraft.objects.exists())
+        self.assertFalse(BarkSetupDraft.objects.exists())
+
+    def test_cancel_without_an_input_state_explains_that_nothing_was_cancelled(self):
+        cancelled = self.process(self.message("/cancel"))
+        self.assertIn("当前没有可取消的输入", cancelled["text"])
+
+    def test_repeated_setup_click_does_not_extend_activated_draft(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.process(self.click(keys["设置设备密钥"]))
+        draft = BarkSetupDraft.objects.get()
+        expiry = draft.expires_at
+        self.process(self.click(keys["设置设备密钥"]))
+        draft.refresh_from_db()
+        self.assertEqual(draft.expires_at, expiry)
+
+    def test_reopening_bark_invalidates_the_previous_setup_button(self):
+        old_keys = self.buttons(self.process(self.message("/bark")))
+        new_keys = self.buttons(self.process(self.message("/bark")))
+        self.assertNotEqual(old_keys["设置设备密钥"], new_keys["设置设备密钥"])
+        stale = self.process(self.click(old_keys["设置设备密钥"]))
+        self.assertIn("失效", stale["text"])
+        self.assertFalse(BarkSetupDraft.objects.get().activated)
+
     def test_support_admin_can_setup_bark_from_the_button(self):
         keys = self.buttons(self.process(self.message("/bark", user_id=51)))
         self.assertIn("设置设备密钥", keys)
         self.process(self.click(keys["设置设备密钥"], user_id=51))
         self.process(self.message(self.KEY, user_id=51))
         self.assertEqual(decrypt_text(BarkBinding.objects.get().device_key), self.KEY)
+
+    def test_expired_setup_draft_is_removed_before_plain_message_processing(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.process(self.click(keys["设置设备密钥"]))
+        BarkSetupDraft.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+        self.process(self.message("普通客服消息"))
+        self.assertFalse(BarkSetupDraft.objects.exists())
+        self.assertFalse(BarkBinding.objects.exists())
+        self.assertTrue(PrivateSupportTask.objects.exists())
+
+    def test_expired_bare_key_is_not_forwarded_to_support(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.process(self.click(keys["设置设备密钥"]))
+        BarkSetupDraft.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+        reply = self.process(self.message(self.KEY))
+        self.assertIn("设置窗口已过期", reply["text"])
+        self.assertFalse(PrivateSupportTask.objects.exists())
+        self.assertFalse(BarkBinding.objects.exists())
+
+    def test_expired_bare_key_is_not_used_as_admin_support_reply(self):
+        keys = self.buttons(self.process(self.message("/bark", user_id=51)))
+        self.process(self.click(keys["设置设备密钥"], user_id=51))
+        draft = self.create_support_reply_draft(51)
+        BarkSetupDraft.objects.filter(user__telegram_id=51).update(
+            expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        reply = self.process(self.message(self.KEY, user_id=51))
+        self.assertIn("设置窗口已过期", reply["text"])
+        self.assertFalse(BarkBinding.objects.exists())
+        self.assertFalse(BarkSetupDraft.objects.exists())
+        self.assertEqual(SupportReplyDraft.objects.get(), draft)
+        self.assertFalse(PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.REPLY).exists())
+        self.process(self.message("正常客服回复", user_id=51))
+        self.assertEqual(PrivateSupportTask.objects.get(kind=PrivateSupportTask.Kind.REPLY).chat_id, self.USER)
+
+    def test_invalid_setup_input_deactivates_the_draft_for_a_new_click(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.process(self.click(keys["设置设备密钥"]))
+        failed = self.process(self.message("bad"))
+        self.assertIn("格式无效", failed["text"])
+        draft = BarkSetupDraft.objects.get()
+        self.assertFalse(draft.activated)
+        self.assertFalse(BarkBinding.objects.exists())
 
     def test_old_tampered_other_user_and_cross_bot_clicks_do_not_manage_another_device(self):
         keys = self.buttons(self.process(self.message(f"/bark {self.KEY}")))
