@@ -202,6 +202,30 @@ class BarkMenuTests(TestCase):
         self.assertFalse(BarkBinding.objects.exists())
         self.assertTrue(PrivateSupportTask.objects.exists())
 
+    def test_expired_bare_key_is_not_forwarded_to_support(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.process(self.click(keys["设置设备密钥"]))
+        BarkSetupDraft.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+        reply = self.process(self.message(self.KEY))
+        self.assertIn("设置窗口已过期", reply["text"])
+        self.assertFalse(PrivateSupportTask.objects.exists())
+        self.assertFalse(BarkBinding.objects.exists())
+
+    def test_expired_bare_key_is_not_used_as_admin_support_reply(self):
+        keys = self.buttons(self.process(self.message("/bark", user_id=51)))
+        self.process(self.click(keys["设置设备密钥"], user_id=51))
+        link = self.support_link_for_admin(51)
+        SupportReplyDraft.objects.create(
+            bot=self.bot, telegram_bot_id=901, admin_chat_id=51, link=link,
+            expires_at=timezone.now() + timedelta(minutes=10),
+        )
+        BarkSetupDraft.objects.filter(user__telegram_id=51).update(
+            expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        reply = self.process(self.message(self.KEY, user_id=51))
+        self.assertIn("设置窗口已过期", reply["text"])
+        self.assertFalse(PrivateSupportTask.objects.exclude(kind=PrivateSupportTask.Kind.FORWARD).exists())
+
     def test_invalid_setup_input_deactivates_the_draft_for_a_new_click(self):
         keys = self.buttons(self.process(self.message("/bark")))
         self.process(self.click(keys["设置设备密钥"]))

@@ -14,6 +14,7 @@ from django.utils import timezone
 from botcore.bot.transport import is_valid_update_id
 from botcore.models import BarkBinding, BarkSetupDraft, TelegramBot, TelegramUser
 from botcore.modules import module_enabled
+from botcore.services.bark import parse_device_key
 from botcore.services.bark_bindings import perform_bark_action
 
 if TYPE_CHECKING:
@@ -179,10 +180,26 @@ def bark_setup_input_reply(message: MessageUpdate, bot: TelegramBot, telegram_bo
     if user_id is None or message.command or not message.text.strip():
         return None
     now = timezone.now()
+    expired = BarkSetupDraft.objects.filter(
+        bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
+        activated=True, expires_at__lte=now,
+    )
+    expired_setup = expired.exists()
     BarkSetupDraft.objects.filter(
         bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
         expires_at__lte=now,
     ).delete()
+    if expired_setup:
+        try:
+            parse_device_key(message.text.strip())
+        except ValueError:
+            pass
+        else:
+            return {
+                "chat_id": user_id,
+                "text": "Bark 设置窗口已过期。请重新打开 Bark 通知，点击「设置设备密钥」后再发送密钥。",
+                "reply_markup": None,
+            }
     draft = BarkSetupDraft.objects.filter(
         bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
         activated=True, expires_at__gt=now,
