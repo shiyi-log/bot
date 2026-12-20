@@ -192,7 +192,8 @@ def bark_setup_input_reply(message: MessageUpdate, bot: TelegramBot, telegram_bo
     value = message.text or message.message.get("caption")
     if user_id is None or message.command or not isinstance(value, str) or not value.strip():
         return None
-    draft = BarkSetupDraft.objects.filter(
+    # _record_update 已在回执事务中锁定用户，按相同顺序锁定草稿直到绑定或失活。
+    draft = BarkSetupDraft.objects.select_for_update().filter(
         bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
     ).first()
     if draft is None:

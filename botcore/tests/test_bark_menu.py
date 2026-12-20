@@ -1,11 +1,14 @@
 """从真实更新入口验证私聊 Bark 菜单，所有外部传输使用替身。"""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from itertools import count
+from threading import Barrier
 from unittest.mock import Mock, patch
 
-from django.test import TestCase
+from django.db import connections
+from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
 from django.utils import timezone
 
 from botcore.bot.transport import TelegramTransport
@@ -16,7 +19,7 @@ from botcore.commerce.models import ShopRechargeDraft
 from botcore.models import (
     BarkBinding, BarkPersonalNotice, BarkSetupDraft, BotSupportSettings, ModuleSwitch, PrivateSupportTask, TelegramBot,
     TelegramBotButton, SupportReplyDraft, SupportReplyLink,
-    TelegramLoginAccount, TelegramUpdateReceipt,
+    TelegramLoginAccount, TelegramUpdateReceipt, TelegramUser,
 )
 
 
@@ -354,3 +357,40 @@ class BarkMenuTests(TestCase):
         button.save(update_fields=["submenu"])
         self.assertIn("已停用", self.process(self.click(entry))["text"])
         self.assertIn("未绑定", self.process(self.message("/bark"))["text"])
+
+
+@skipUnlessDBFeature("has_select_for_update")
+class ConcurrentBarkSetupTests(TransactionTestCase):
+    @patch.dict(os.environ, ENABLE_BARK_NETWORK="1")
+    def test_two_private_inputs_consume_one_activated_draft_once(self):
+        bot = TelegramBot.objects.create(name="并发设置", enabled=True, telegram_id=901, welcome_enabled=False)
+        user = TelegramUser.objects.create(telegram_id=42)
+        BarkSetupDraft.objects.create(
+            bot=bot, telegram_bot_id=901, user=user, activated=True,
+            expires_at=timezone.now() + timedelta(minutes=10),
+        )
+        ready = Barrier(2, timeout=15)
+
+        def submit(update_id):
+            key = f"Synthetic-Bark-Key-{update_id}"
+            update = {"update_id": update_id, "message": {
+                "message_id": update_id, "from": {"id": 42}, "chat": {"id": 42, "type": "private"},
+                "text": key,
+            }}
+            transport = Mock(spec=TelegramTransport, telegram_bot_id=901)
+            try:
+                ready.wait()
+                handle_update(update, transport, bot=bot)
+                replies = [call.kwargs["text"] for call in transport.send_message.call_args_list]
+                self.assertNotIn(key, str(replies))
+                return key if any("绑定成功" in text for text in replies) else None
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            accepted = [key for key in workers.map(submit, (1, 2)) if key]
+
+        self.assertEqual(len(accepted), 1)
+        self.assertEqual(decrypt_text(BarkBinding.objects.get().device_key), accepted[0])
+        self.assertFalse(BarkSetupDraft.objects.exists())
+        self.assertEqual(TelegramUpdateReceipt.objects.count(), 2)
