@@ -5,7 +5,7 @@ import type {
   PrivateNoticeOverview,
 } from '#/api/private-notices';
 
-import { computed, onMounted, shallowRef } from 'vue';
+import { computed, onMounted, onUnmounted, shallowRef } from 'vue';
 
 import { Copy, ExternalLink } from '@vben/icons';
 
@@ -21,6 +21,7 @@ const bots = shallowRef<TelegramBot[]>([]);
 const loading = shallowRef(false);
 const failed = shallowRef(false);
 const copied = shallowRef(false);
+let disposed = false;
 
 const barkChannel = computed<PrivateNoticeChannel | undefined>(() =>
   overview.value?.channels.find((channel) => channel.channel === 'bark'),
@@ -52,6 +53,9 @@ async function loadActiveBots(): Promise<TelegramBot[]> {
       const results: TelegramBot[] = [];
       let expectedCount: number | undefined;
       for (let page = 1; ; page++) {
+        if (expectedCount !== undefined && page > Math.ceil(expectedCount / 100) + 1) {
+          throw new Error('Bot 列表分页响应与总数不一致。');
+        }
         const result = await getTelegramBotsApi({
           enabled: true,
           page,
@@ -74,7 +78,7 @@ async function loadActiveBots(): Promise<TelegramBot[]> {
           }
           return results;
         }
-        if (results.length >= expectedCount || page >= 200) {
+        if (results.length >= expectedCount) {
           throw new Error('Bot 列表分页响应与总数不一致。');
         }
       }
@@ -97,6 +101,7 @@ async function load() {
       getPrivateNoticeOverviewApi(),
       loadActiveBots(),
     ]);
+    if (disposed) return;
     overview.value = noticeResult;
     bots.value = botResult;
   } catch {
@@ -109,6 +114,9 @@ async function load() {
 }
 
 onMounted(load);
+onUnmounted(() => {
+  disposed = true;
+});
 </script>
 
 <template>

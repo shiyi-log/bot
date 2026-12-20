@@ -53,11 +53,6 @@ def network_enabled(channel: str = "") -> bool:
     )
 
 
-def bark_network_enabled() -> bool:
-    """返回秘书模式 Bark 渠道的完整网络开关状态，等价于 network_enabled("bark")。"""
-    return network_enabled("bark")
-
-
 def _mapped_target(channel: str, alias: str) -> tuple[str, str]:
     """用户只能选择预设的目标。将本次授权绑定到确切目标，避免同名配置被替换后误发。"""
     try:
