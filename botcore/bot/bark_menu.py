@@ -123,15 +123,11 @@ def bark_reply(
         if not state.message:
             user = TelegramUser.objects.filter(telegram_id=user_id, is_active=True, is_bot=False).first()
             if user is not None:
-                draft = BarkSetupDraft.objects.filter(
+                draft, created = BarkSetupDraft.objects.get_or_create(
                     bot=bot, telegram_bot_id=telegram_bot_id, user=user,
-                ).first()
-                if draft is None:
-                    draft = BarkSetupDraft.objects.create(
-                        bot=bot, telegram_bot_id=telegram_bot_id, user=user,
-                        expires_at=timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES),
-                    )
-                else:
+                    defaults={"expires_at": timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES)},
+                )
+                if not created:
                     draft.revision = uuid4()
                     draft.activated = False
                     draft.expires_at = timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES)
@@ -194,9 +190,7 @@ def bark_setup_input_reply(message: MessageUpdate, bot: TelegramBot, telegram_bo
     if draft is None:
         return None
     reply = bark_reply(bot, telegram_bot_id, user_id, value=message.text.strip())
-    if BarkBinding.objects.filter(
-        bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
-    ).exists():
+    if "绑定成功" in reply.get("text", ""):
         draft.delete()
     else:
         draft.activated = False

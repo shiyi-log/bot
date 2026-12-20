@@ -329,6 +329,7 @@ def private_message_replies(
                 notices.append("已取消 Bark 设备设置。")
             if notices:
                 return _reply(chat_id, "\n".join(notices))
+            return _reply(chat_id, "当前没有可取消的输入。")
         return replies
 
     if not TelegramBot.objects.filter(pk=bot.pk, enabled=True).exists():

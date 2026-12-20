@@ -165,6 +165,10 @@ class BarkMenuTests(TestCase):
         self.assertFalse(SupportReplyDraft.objects.exists())
         self.assertFalse(BarkSetupDraft.objects.exists())
 
+    def test_cancel_without_an_input_state_explains_that_nothing_was_cancelled(self):
+        cancelled = self.process(self.message("/cancel"))
+        self.assertIn("当前没有可取消的输入", cancelled["text"])
+
     def test_repeated_setup_click_does_not_extend_activated_draft(self):
         keys = self.buttons(self.process(self.message("/bark")))
         self.process(self.click(keys["设置设备密钥"]))
