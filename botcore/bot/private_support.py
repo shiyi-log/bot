@@ -306,7 +306,6 @@ def private_message_replies(
     if text.startswith("/") and not shared:
         recharge_cancelled = 0
         bark_cancelled = 0
-        cancelled = False
         if message.command in {"/start", "/cancel"}:
             recharge_cancelled, _ = drafts.delete()
             bark_cancelled, _ = BarkSetupDraft.objects.filter(
@@ -315,7 +314,6 @@ def private_message_replies(
             deleted, _ = SupportReplyDraft.objects.filter(
                 bot=bot, telegram_bot_id=telegram_bot_id, admin_chat_id=chat_id,
             ).delete()
-            cancelled = bool((deleted or bark_cancelled) and message.command == "/cancel")
         replies = subscription_message_replies(message, bot, telegram_bot_id, user)
         if message.command == "/cancel":
             notices: list[str] = []
