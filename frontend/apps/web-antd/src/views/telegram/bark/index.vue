@@ -46,7 +46,7 @@ async function copyCommand() {
   }
 }
 
-async function loadActiveBots() {
+async function loadActiveBots(): Promise<TelegramBot[]> {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const results: TelegramBot[] = [];
@@ -68,16 +68,16 @@ async function loadActiveBots() {
         if (results.length > expectedCount) {
           throw new Error('Bot 列表分页响应不完整。');
         }
-        if (results.length >= expectedCount) break;
-        if (!result.next) break;
-        if (page >= 200) {
-          throw new Error('Bot 列表分页响应不完整。');
+        if (!result.next) {
+          if (results.length !== expectedCount) {
+            throw new Error('Bot 列表分页响应不完整。');
+          }
+          return results;
+        }
+        if (results.length >= expectedCount || page >= 200) {
+          throw new Error('Bot 列表分页响应与总数不一致。');
         }
       }
-      if (expectedCount !== results.length) {
-        throw new Error('Bot 列表分页响应不完整。');
-      }
-      return results;
     } catch (error) {
       if (attempt === 1) throw error;
       console.warn('[BarkPage] Bot 列表首次分页读取失败，准备重试。', error);
@@ -102,6 +102,7 @@ async function load() {
   } catch {
     failed.value = true;
     overview.value = undefined;
+    bots.value = [];
   } finally {
     loading.value = false;
   }
