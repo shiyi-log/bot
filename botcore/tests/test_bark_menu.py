@@ -193,7 +193,8 @@ class BarkMenuTests(TestCase):
     def test_invalid_setup_input_deactivates_the_draft_for_a_new_click(self):
         keys = self.buttons(self.process(self.message("/bark")))
         self.process(self.click(keys["设置设备密钥"]))
-        self.process(self.message("bad"))
+        failed = self.process(self.message("bad"))
+        self.assertIn("格式无效", failed["text"])
         draft = BarkSetupDraft.objects.get()
         self.assertFalse(draft.activated)
         self.assertFalse(BarkBinding.objects.exists())

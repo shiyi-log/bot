@@ -62,3 +62,32 @@ it('开启设置已保存但因父模块或凭据条件仍未生效时提示管�
     app.unmount();
   }
 });
+
+it('网络开关已开启但凭据缺失时提示管理员', async () => {
+  api.getStatus
+    .mockResolvedValueOnce(runtime(false, 0, true))
+    .mockResolvedValueOnce(runtime(true, 1, false));
+  api.setModule.mockResolvedValue({
+    modules: [{ key: 'telegram_account_network', effective: true }],
+  });
+
+  let network!: ReturnType<typeof useAccountNetwork>;
+  const app = createApp({
+    setup() {
+      network = useAccountNetwork();
+      return () => null;
+    },
+  });
+  const host = document.createElement('div');
+  app.mount(host);
+  try {
+    await vi.waitFor(() => expect(network.status.value?.network_version).toBe(0));
+    await network.toggle();
+    expect(network.status.value?.network_enabled).toBe(true);
+    expect(network.status.value?.credentials_configured).toBe(false);
+    expect(network.ready.value).toBe(false);
+    expect(feedback.warning).toHaveBeenCalledOnce();
+  } finally {
+    app.unmount();
+  }
+});

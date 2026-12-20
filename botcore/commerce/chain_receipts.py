@@ -173,10 +173,10 @@ def retry_recharge_check(
             if ready.utcoffset() is None:
                 raise ValueError
             for key in ("attempts", "pending_attempts"):
-                value = check.get(key, 0)
+                check.setdefault(key, 0)
+                value = check[key]
                 if type(value) is not int or value < 0:
                     raise ValueError
-                check.setdefault(key, 0)
         except (TypeError, ValueError, KeyError):
             raise TronRedisUnavailable("充值核对任务重试记录无效。") from None
         if ready > now:

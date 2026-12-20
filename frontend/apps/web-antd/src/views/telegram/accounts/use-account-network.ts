@@ -67,7 +67,7 @@ export function useAccountNetwork() {
         saved &&
         !current.network_enabled &&
         status.value &&
-        !status.value.network_enabled
+        !status.value.ready
       ) {
         message.warning('开关已保存，但登录仍未生效，请确认 Telegram 账号模块和 API 凭据已配置。');
       }
