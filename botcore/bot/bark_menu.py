@@ -11,7 +11,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils import timezone
 
 from botcore.bot.transport import is_valid_update_id
-from botcore.models import BarkBinding, BarkSetupDraft, TelegramBot, TelegramUser
+from botcore.models import BarkSetupDraft, TelegramBot, TelegramUser
 from botcore.bot.support_config import support_admin_ids
 from botcore.modules import module_enabled
 from botcore.services.bark_bindings import perform_bark_action
@@ -84,6 +84,10 @@ def bark_reply(
         if draft is None:
             reply["text"] = "此按钮已失效，请重新打开 Bark 通知。"
             return reply
+        if not draft.activated:
+            draft.activated = True
+            draft.expires_at = timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES)
+            draft.save(update_fields=["activated", "expires_at"])
         reply["text"] = BARK_SETUP_PROMPT
         return reply
 
@@ -121,7 +125,10 @@ def bark_reply(
             if user is not None and user_id not in support_admin_ids(bot.pk, telegram_bot_id):
                 draft, _ = BarkSetupDraft.objects.update_or_create(
                     bot=bot, telegram_bot_id=telegram_bot_id, user=user,
-                    defaults={"expires_at": timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES)},
+                    defaults={
+                        "activated": False,
+                        "expires_at": timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES),
+                    },
                 )
                 signature = _signature(bot.pk, telegram_bot_id, user_id, "setup", draft.revision.hex)
                 reply["reply_markup"] = {"inline_keyboard": [[{
@@ -171,11 +178,10 @@ def bark_setup_input_reply(message: MessageUpdate, bot: TelegramBot, telegram_bo
         return None
     draft = BarkSetupDraft.objects.filter(
         bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
-        expires_at__gt=timezone.now(),
+        activated=True, expires_at__gt=timezone.now(),
     ).first()
     if draft is None:
         return None
     reply = bark_reply(bot, telegram_bot_id, user_id, value=message.text.strip())
-    if BarkBinding.objects.filter(bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id).exists():
-        draft.delete()
+    draft.delete()
     return reply

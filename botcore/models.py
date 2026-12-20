@@ -403,6 +403,7 @@ class BarkSetupDraft(models.Model):
     telegram_bot_id = models.PositiveBigIntegerField()
     user = models.ForeignKey(TelegramUser, on_delete=models.CASCADE, related_name="bark_setup_drafts")
     revision = models.UUIDField(default=uuid4, unique=True, editable=False)
+    activated = models.BooleanField(default=False)
     expires_at = models.DateTimeField(db_index=True)
 
     class Meta:

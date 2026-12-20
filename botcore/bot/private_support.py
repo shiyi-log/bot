@@ -305,20 +305,25 @@ def private_message_replies(
     drafts = recharge_drafts(bot.pk, telegram_bot_id, chat_id)
     if text.startswith("/") and not shared:
         recharge_cancelled = 0
+        bark_cancelled = 0
         cancelled = False
         if message.command in {"/start", "/cancel"}:
             recharge_cancelled, _ = drafts.delete()
-            BarkSetupDraft.objects.filter(
+            bark_cancelled, _ = BarkSetupDraft.objects.filter(
                 bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=chat_id,
             ).delete()
             deleted, _ = SupportReplyDraft.objects.filter(
                 bot=bot, telegram_bot_id=telegram_bot_id, admin_chat_id=chat_id,
             ).delete()
-            cancelled = bool(deleted and message.command == "/cancel")
+            cancelled = bool((deleted or bark_cancelled) and message.command == "/cancel")
         replies = subscription_message_replies(message, bot, telegram_bot_id, user)
         if message.command == "/cancel" and recharge_cancelled:
             return _reply(chat_id, "已取消金额输入。已创建的充值订单不受影响。")
-        return _reply(chat_id, "已取消客服回复。") if replies is None and cancelled else replies
+        if replies is None and cancelled:
+            if bark_cancelled and not deleted:
+                return _reply(chat_id, "已取消 Bark 设备设置。")
+            return _reply(chat_id, "已取消客服回复。")
+        return replies
 
     if not TelegramBot.objects.filter(pk=bot.pk, enabled=True).exists():
         drafts.delete()
