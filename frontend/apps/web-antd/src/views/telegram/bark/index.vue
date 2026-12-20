@@ -69,7 +69,7 @@ async function loadActiveBots() {
           throw new Error('Bot 列表分页响应不完整。');
         }
         if (!result.next) break;
-        if (results.length >= expectedCount || page >= 1000) {
+        if (results.length >= expectedCount || page >= 200) {
           throw new Error('Bot 列表分页响应不完整。');
         }
       }
@@ -119,8 +119,8 @@ onMounted(load);
           <Tag :color="overview?.bark_worker_enabled ? 'blue' : 'default'">
             {{
               overview?.bark_worker_enabled
-                ? 'Bark 网络已开启'
-                : 'Bark 网络已关闭'
+                ? 'Bark worker 已开启'
+                : 'Bark worker 已关闭'
             }}
           </Tag>
         </div>
