@@ -140,7 +140,7 @@ def bark_reply(
                 draft, _ = BarkSetupDraft.objects.update_or_create(
                     bot=bot, telegram_bot_id=telegram_bot_id, user=user,
                     defaults={
-                        "revision": uuid4,
+                        "revision": uuid4(),
                         "activated": False,
                         "expires_at": timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES),
                     },
