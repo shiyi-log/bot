@@ -1,17 +1,20 @@
 """从真实更新入口验证私聊 Bark 菜单，所有外部传输使用替身。"""
 
 import os
+from datetime import timedelta
 from itertools import count
 from unittest.mock import Mock, patch
 
 from django.test import TestCase
+from django.utils import timezone
 
 from botcore.bot.transport import TelegramTransport
 from botcore.bot.updates import handle_update
 from botcore.crypto import decrypt_text
 from botcore.middleware.update import build_update_pipeline
 from botcore.models import (
-    BarkBinding, BarkPersonalNotice, BotSupportSettings, PrivateSupportTask, TelegramBot, TelegramBotButton,
+    BarkBinding, BarkPersonalNotice, BarkSetupDraft, BotSupportSettings, PrivateSupportTask, TelegramBot,
+    TelegramBotButton,
     TelegramLoginAccount, TelegramUpdateReceipt,
 )
 
@@ -97,6 +100,30 @@ class BarkMenuTests(TestCase):
         self.assertTrue(BarkBinding.objects.exists())
         confirm = self.buttons(self.process(self.click(active["解绑设备"])))
         self.assertIn("已解除", self.process(self.click(confirm["确认解绑"]))["text"])
+        self.assertFalse(BarkBinding.objects.exists())
+
+    def test_setup_button_accepts_plain_device_key_after_click(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.assertIn("设置设备密钥", keys)
+        prompt = self.process(self.click(keys["设置设备密钥"]))
+        self.assertIn("请直接发送 Bark 设备密钥", prompt["text"])
+        draft = BarkSetupDraft.objects.get()
+        self.assertTrue(draft.activated)
+        self.assertGreater(draft.expires_at, timezone.now() + timedelta(minutes=9, seconds=50))
+        self.process(self.message(self.KEY))
+        self.assertEqual(decrypt_text(BarkBinding.objects.get().device_key), self.KEY)
+
+    def test_plain_message_before_setup_click_is_not_consumed_as_device_key(self):
+        self.buttons(self.process(self.message("/bark")))
+        self.process(self.message("普通客服消息"))
+        self.assertFalse(BarkBinding.objects.exists())
+        self.assertTrue(PrivateSupportTask.objects.exists())
+
+    def test_cancel_clears_activated_setup_and_confirms(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.process(self.click(keys["设置设备密钥"]))
+        cancelled = self.process(self.message("/cancel"))
+        self.assertIn("已取消 Bark 设备设置", cancelled["text"])
         self.assertFalse(BarkBinding.objects.exists())
 
     def test_old_tampered_other_user_and_cross_bot_clicks_do_not_manage_another_device(self):

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from django.utils.crypto import constant_time_compare, salted_hmac
+from django.utils import timezone
 
 from botcore.bot.transport import is_valid_update_id
-from botcore.models import TelegramBot
+from botcore.models import BarkSetupDraft, TelegramBot, TelegramUser
+from botcore.bot.support_config import support_admin_ids
 from botcore.modules import module_enabled
 from botcore.services.bark_bindings import perform_bark_action
 
@@ -17,12 +20,14 @@ if TYPE_CHECKING:
     from botcore.bot.updates import MessageUpdate, Reply
 
 
-BARK_HELP = "私聊发送 /bark 设备密钥\n也可在 /bark 和空格后粘贴 Bark 官方推送链接。请勿单独发送密钥。"
+BARK_HELP = "点击「设置设备密钥」，然后直接发送 Bark 设备密钥或官方推送链接。也可发送 /bark <设备密钥>。"
+BARK_SETUP_PROMPT = "请直接发送 Bark 设备密钥或官方推送链接。\n发送 /cancel 取消设置。"
 BARK_PRIVATE = "请在机器人私聊中设置 Bark，勿在群里发送设备密钥。"
 _BARK_CALLBACK = re.compile(
-    r"bark:(status|test|pause|resume|private_on|private_off|ask|unbind):([a-f0-9]{32}):([a-f0-9]{14})",
+    r"bark:(status|setup|test|pause|resume|private_on|private_off|ask|unbind):([a-f0-9]{32}):([a-f0-9]{14})",
 )
 _BARK_INPUT = re.compile(r"api\.day\.app|(?:^|\s)/bark", re.IGNORECASE)
+BARK_DRAFT_MINUTES = 10
 
 
 def contains_bark_input(message: dict[str, Any]) -> bool:
@@ -71,6 +76,21 @@ def bark_reply(
             return reply
         action = callback.action
 
+    if action == "setup":
+        draft = BarkSetupDraft.objects.filter(
+            bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
+            revision=version, expires_at__gt=timezone.now(),
+        ).first()
+        if draft is None:
+            reply["text"] = "此按钮已失效，请重新打开 Bark 通知。"
+            return reply
+        if not draft.activated:
+            draft.activated = True
+            draft.expires_at = timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES)
+            draft.save(update_fields=["activated", "expires_at"])
+        reply["text"] = BARK_SETUP_PROMPT
+        return reply
+
     if action == "private_on" and not module_enabled("accounts"):
         reply["text"] = "Telegram 个人账号已停用，无法开启私聊提醒。"
         return reply
@@ -99,9 +119,26 @@ def bark_reply(
         "开启后，你在本机器人的监控提醒正文将发送至 Bark 官方服务。"
         "私聊提醒仅提示本人已登录的 Telegram 账号收到新消息，不含消息正文。"
     )
-    reply["text"] = "\n\n".join(lines)
     if not state.bound:
+        if not state.message:
+            user = TelegramUser.objects.filter(telegram_id=user_id, is_active=True, is_bot=False).first()
+            if user is not None and user_id not in support_admin_ids(bot.pk, telegram_bot_id):
+                draft, _ = BarkSetupDraft.objects.update_or_create(
+                    bot=bot, telegram_bot_id=telegram_bot_id, user=user,
+                    defaults={
+                        "activated": False,
+                        "expires_at": timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES),
+                    },
+                )
+                signature = _signature(bot.pk, telegram_bot_id, user_id, "setup", draft.revision.hex)
+                reply["reply_markup"] = {"inline_keyboard": [[{
+                    "text": "设置设备密钥",
+                    "callback_data": f"bark:setup:{draft.revision.hex}:{signature}",
+                }]]}
+        reply["text"] = "\n\n".join(lines)
         return reply
+
+    reply["text"] = "\n\n".join(lines)
 
     def key(label: str, operation: str) -> dict[str, str]:
         signature = _signature(bot.pk, telegram_bot_id, user_id, operation, state.version)
@@ -129,4 +166,22 @@ def bark_command_reply(message: MessageUpdate, bot: TelegramBot, telegram_bot_id
     if user_id is None:
         return {"chat_id": message.chat_id, "text": BARK_PRIVATE, "reply_markup": None}
     parts = message.text.split(maxsplit=1)
+    if len(parts) == 2:
+        BarkSetupDraft.objects.filter(bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id).delete()
     return bark_reply(bot, telegram_bot_id, user_id, value=parts[1] if len(parts) == 2 else "")
+
+
+def bark_setup_input_reply(message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int) -> Reply | None:
+    """消费按钮打开后的下一条私聊输入，成功绑定后立即清理草稿。"""
+    user_id = message.private_user_id
+    if user_id is None or message.command or not message.text.strip():
+        return None
+    draft = BarkSetupDraft.objects.filter(
+        bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
+        activated=True, expires_at__gt=timezone.now(),
+    ).first()
+    if draft is None:
+        return None
+    reply = bark_reply(bot, telegram_bot_id, user_id, value=message.text.strip())
+    draft.delete()
+    return reply
