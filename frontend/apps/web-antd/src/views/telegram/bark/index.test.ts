@@ -100,6 +100,7 @@ it('复制 Bark 命令并隐藏原始接口错误', async () => {
     expect(host.textContent).toContain('无法读取 Bark 状态'),
   );
   expect(host.textContent).not.toContain('private failure');
+  expect(host.textContent).not.toContain('近 24 小时成功');
   const copy = [...host.querySelectorAll('button')].find((item) =>
     item.textContent?.includes('复制命令'),
   );

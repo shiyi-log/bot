@@ -59,9 +59,15 @@ async function loadActiveBots() {
     if (expectedCount !== result.count) {
       throw new Error('Bot 列表在分页读取期间发生变化。');
     }
+    if (expectedCount > 0 && !result.results.length) {
+      throw new Error('Bot 列表分页响应不完整。');
+    }
     results.push(...result.results);
+    if (results.length > expectedCount) {
+      throw new Error('Bot 列表分页响应不完整。');
+    }
     if (!result.next) break;
-    if (!result.results.length || results.length >= expectedCount || page >= 1000) {
+    if (results.length >= expectedCount || page >= 1000) {
       throw new Error('Bot 列表分页响应不完整。');
     }
   }
@@ -161,7 +167,7 @@ onMounted(load);
     </Card>
 
     <Card class="mt-5" title="Bark 投递状态">
-      <div class="bark-status-grid">
+      <div v-if="!failed" class="bark-status-grid">
         <div>
           <span>已启用绑定</span>
           <strong>{{ barkChannel?.enabled ?? 0 }}</strong>
