@@ -14,7 +14,7 @@ from botcore.crypto import decrypt_text
 from botcore.middleware.update import build_update_pipeline
 from botcore.commerce.models import ShopRechargeDraft
 from botcore.models import (
-    BarkBinding, BarkPersonalNotice, BarkSetupDraft, BotSupportSettings, PrivateSupportTask, TelegramBot,
+    BarkBinding, BarkPersonalNotice, BarkSetupDraft, BotSupportSettings, ModuleSwitch, PrivateSupportTask, TelegramBot,
     TelegramBotButton, SupportReplyDraft, SupportReplyLink,
     TelegramLoginAccount, TelegramUpdateReceipt,
 )
@@ -113,6 +113,32 @@ class BarkMenuTests(TestCase):
         self.assertGreater(draft.expires_at, timezone.now() + timedelta(minutes=9, seconds=50))
         self.process(self.message(self.KEY))
         self.assertEqual(decrypt_text(BarkBinding.objects.get().device_key), self.KEY)
+        self.assertFalse(BarkSetupDraft.objects.exists())
+
+    def test_only_direct_text_can_bind_after_setup_click(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.process(self.click(keys["设置设备密钥"]))
+        for update in (
+            self.message(self.KEY, forward_origin={"type": "hidden_user"}),
+            self.message(f"https://api.day.app/{self.KEY}", forward_date=1000),
+            self.message("", photo=[{"file_id": "synthetic"}], caption=self.KEY),
+        ):
+            with self.subTest(update_id=update["update_id"]):
+                self.assertIn("请直接发送", self.process(update)["text"])
+                self.assertTrue(BarkSetupDraft.objects.get().activated)
+                self.assertFalse(BarkBinding.objects.exists())
+                self.assertFalse(PrivateSupportTask.objects.exists())
+        self.process(self.message(f"https://api.day.app/{self.KEY}"))
+        self.assertEqual(decrypt_text(BarkBinding.objects.get().device_key), self.KEY)
+
+    def test_disabling_bark_after_click_blocks_binding_and_support_forwarding(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.process(self.click(keys["设置设备密钥"]))
+        ModuleSwitch.objects.create(key="bark", enabled=False)
+        self.assertIn("已停用", self.process(self.message(self.KEY))["text"])
+        self.assertFalse(BarkSetupDraft.objects.filter(activated=True).exists())
+        self.assertFalse(BarkBinding.objects.exists())
+        self.assertFalse(PrivateSupportTask.objects.exists())
 
     def test_plain_message_before_setup_click_is_not_consumed_as_device_key(self):
         self.buttons(self.process(self.message("/bark")))
@@ -209,10 +235,32 @@ class BarkMenuTests(TestCase):
         keys = self.buttons(self.process(self.message("/bark")))
         self.process(self.click(keys["设置设备密钥"]))
         BarkSetupDraft.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
-        reply = self.process(self.message(self.KEY))
+        update = self.message(self.KEY)
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.handler(update, self.transport, bot=self.bot)
+        receipt = TelegramUpdateReceipt.objects.get(update_id=update["update_id"])
+        self.assertNotIn(self.KEY, str(receipt.pending_replies))
+        self.assertFalse(BarkSetupDraft.objects.exists())
+        self.transport.send_message.side_effect = None
+        reply = self.process(update)
         self.assertIn("设置窗口已过期", reply["text"])
         self.assertFalse(PrivateSupportTask.objects.exists())
         self.assertFalse(BarkBinding.objects.exists())
+
+    def test_admin_key_in_media_caption_never_consumes_support_reply_draft(self):
+        keys = self.buttons(self.process(self.message("/bark", user_id=51)))
+        self.process(self.click(keys["设置设备密钥"], user_id=51))
+        support = self.create_support_reply_draft(51)
+        for expired in (False, True):
+            with self.subTest(expired=expired):
+                if expired:
+                    BarkSetupDraft.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+                update = self.message("", user_id=51, photo=[{"file_id": "synthetic"}], caption=self.KEY)
+                self.assertIn("已过期" if expired else "请直接发送", self.process(update)["text"])
+                self.assertEqual(SupportReplyDraft.objects.get(), support)
+                self.assertFalse(PrivateSupportTask.objects.filter(kind=PrivateSupportTask.Kind.REPLY).exists())
+                self.assertFalse(BarkBinding.objects.exists())
 
     def test_expired_bare_key_is_not_used_as_admin_support_reply(self):
         keys = self.buttons(self.process(self.message("/bark", user_id=51)))
@@ -238,6 +286,9 @@ class BarkMenuTests(TestCase):
         draft = BarkSetupDraft.objects.get()
         self.assertFalse(draft.activated)
         self.assertFalse(BarkBinding.objects.exists())
+        self.process(self.click(keys["设置设备密钥"]))
+        self.process(self.message(self.KEY))
+        self.assertTrue(BarkBinding.objects.exists())
 
     def test_old_tampered_other_user_and_cross_bot_clicks_do_not_manage_another_device(self):
         keys = self.buttons(self.process(self.message(f"/bark {self.KEY}")))

@@ -86,10 +86,68 @@ it('显示 Bark 私聊入口、Bot 链接和脱敏投递状态', async () => {
   await vi.waitFor(() => expect(host.textContent).toContain('测试机器人'));
   expect(host.textContent).toContain('设备设置入口');
   expect(host.textContent).toContain('发送 /bark');
+  expect(host.textContent).toContain('点击「设置设备密钥」');
+  expect(host.textContent).toContain('10 分钟内');
+  expect(host.textContent).toContain('请勿将密钥发给客服');
   expect(host.querySelector('a[href="https://t.me/test_bot"]')).not.toBeNull();
-  expect(host.textContent).toContain('2');
+  expect(host.textContent).toContain('个人 Bark 推送开关已开启');
+  expect(host.textContent).toContain('秘书模式 Bark 投递状态');
+  expect(host.textContent).toContain('秘书模式 Bark 网络已关闭');
+  expect(host.textContent).toContain('已启用绑定2');
   expect(host.textContent).toContain('不会在后台展示或保存为可读文本');
   expect(host.querySelector('input')).toBeNull();
+});
+
+it('秘书模式返回 403 时仍可打开 Bot 私聊，不显示虚假统计', async () => {
+  request.mockImplementation(({ url }) => {
+    if (url === '/bots/') {
+      return { data: { count: 1, next: null, previous: null, results: [bot] } };
+    }
+    throw {
+      isAxiosError: true,
+      response: { data: { detail: 'private failure' }, status: 403 },
+    };
+  });
+  const host = mountPage();
+  await vi.waitFor(() => {
+    expect(host.textContent).toContain('无法读取 Bark 状态');
+    expect(host.querySelector('a[href="https://t.me/test_bot"]')).not.toBeNull();
+  });
+  expect(host.textContent).not.toContain('private failure');
+  expect(host.textContent).not.toContain('近 24 小时成功');
+  expect(host.textContent).not.toContain('没有已同步用户名');
+  expect(host.textContent).not.toContain('个人 Bark 推送开关已关闭');
+});
+
+it('Bot 列表重试失败时保留投递统计并区分加载失败和空列表', async () => {
+  request.mockImplementation(({ url }) => {
+    if (url === '/private-notices/overview/') return { data: overview };
+    throw new Error('private failure');
+  });
+  const host = mountPage();
+  await vi.waitFor(() => {
+    expect(host.textContent).toContain('无法读取 Bot 列表');
+    expect(host.textContent).toContain('近 24 小时成功4');
+  });
+  expect(request.mock.calls.filter(([config]) => config.url === '/bots/')).toHaveLength(2);
+  expect(host.textContent).not.toContain('没有已同步用户名');
+  expect(host.textContent).not.toContain('private failure');
+  expect(host.textContent).not.toContain('无法读取 Bark 状态');
+});
+
+it('Bot 列表为空时提示检查身份，秘书模式网络沿用独立开关', async () => {
+  request.mockImplementation(({ url }) => {
+    if (url === '/private-notices/overview/') {
+      return { data: { ...overview, bark_network_enabled: true, network_enabled: true } };
+    }
+    return { data: { count: 0, next: null, previous: null, results: [] } };
+  });
+  const host = mountPage();
+  await vi.waitFor(() => {
+    expect(host.textContent).toContain('没有已同步用户名');
+    expect(host.textContent).toContain('秘书模式 Bark 网络已开启');
+  });
+  expect(host.textContent).not.toContain('无法读取 Bot 列表');
 });
 
 it('复制 Bark 命令并隐藏原始接口错误', async () => {

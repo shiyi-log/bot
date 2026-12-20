@@ -8,11 +8,12 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare, salted_hmac
 
+from botcore.bot.id_query import is_id_share
 from botcore.bot.transport import is_valid_update_id
-from botcore.models import BarkBinding, BarkSetupDraft, TelegramBot, TelegramUser
+from botcore.models import BarkSetupDraft, TelegramBot, TelegramUser
 from botcore.modules import module_enabled
 from botcore.services.bark import parse_device_key
 from botcore.services.bark_bindings import perform_bark_action
@@ -62,6 +63,7 @@ def _signature(bot_id: int, telegram_bot_id: int, user_id: int, action: str, ver
 def bark_reply(
     bot: TelegramBot, telegram_bot_id: int, user_id: int,
     *, value: str = "", callback: BarkCallback | None = None,
+    setup_draft: BarkSetupDraft | None = None,
 ) -> Reply:
     reply: Reply = {"chat_id": user_id, "text": "", "reply_markup": None}
     if not is_valid_update_id(telegram_bot_id):
@@ -78,16 +80,21 @@ def bark_reply(
         action = callback.action
 
     if action == "setup":
+        # 与普通私聊、重开菜单和取消操作按同一用户串行，拿到锁后再校验按钮。
+        user = TelegramUser.objects.select_for_update().filter(
+            telegram_id=user_id, is_active=True, is_bot=False,
+        ).first()
+        now = timezone.now()
         draft = BarkSetupDraft.objects.filter(
-            bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
-            revision=version, expires_at__gt=timezone.now(),
+            bot=bot, telegram_bot_id=telegram_bot_id, user=user,
+            revision=version, expires_at__gt=now,
         ).first()
         if draft is None:
             reply["text"] = "此按钮已失效，请重新打开 Bark 通知。"
             return reply
         if not draft.activated:
             draft.activated = True
-            draft.expires_at = timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES)
+            draft.expires_at = now + timedelta(minutes=BARK_DRAFT_MINUTES)
             draft.save(update_fields=["activated", "expires_at"])
         reply["text"] = BARK_SETUP_PROMPT
         return reply
@@ -99,6 +106,12 @@ def bark_reply(
         bot=bot, telegram_bot_id=telegram_bot_id, telegram_user_id=user_id,
         action="status" if action == "ask" else action, value=value, expected_version=version,
     )
+    if setup_draft is not None:
+        if state.bound:
+            setup_draft.delete()
+        else:
+            setup_draft.activated = False
+            setup_draft.save(update_fields=["activated"])
     lines = ["🔔 Bark 通知"]
     if state.message:
         lines.append(state.message)
@@ -124,15 +137,14 @@ def bark_reply(
         if not state.message:
             user = TelegramUser.objects.filter(telegram_id=user_id, is_active=True, is_bot=False).first()
             if user is not None:
-                draft, created = BarkSetupDraft.objects.get_or_create(
+                draft, _ = BarkSetupDraft.objects.update_or_create(
                     bot=bot, telegram_bot_id=telegram_bot_id, user=user,
-                    defaults={"expires_at": timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES)},
+                    defaults={
+                        "revision": uuid4,
+                        "activated": False,
+                        "expires_at": timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES),
+                    },
                 )
-                if not created:
-                    draft.revision = uuid4()
-                    draft.activated = False
-                    draft.expires_at = timezone.now() + timedelta(minutes=BARK_DRAFT_MINUTES)
-                    draft.save(update_fields=["revision", "activated", "expires_at"])
                 signature = _signature(bot.pk, telegram_bot_id, user_id, "setup", draft.revision.hex)
                 reply["reply_markup"] = {"inline_keyboard": [[{
                     "text": "设置设备密钥",
@@ -175,41 +187,31 @@ def bark_command_reply(message: MessageUpdate, bot: TelegramBot, telegram_bot_id
 
 
 def bark_setup_input_reply(message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int) -> Reply | None:
-    """消费按钮打开后的下一条私聊输入，成功绑定后立即清理草稿。"""
+    """仅消费本人直接输入的文本，避免延迟或转发的密钥落入客服。"""
     user_id = message.private_user_id
-    if user_id is None or message.command or not message.text.strip():
+    value = message.text or message.message.get("caption")
+    if user_id is None or message.command or not isinstance(value, str) or not value.strip():
         return None
-    now = timezone.now()
-    expired = BarkSetupDraft.objects.filter(
-        bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
-        activated=True, expires_at__lte=now,
-    )
-    expired_setup = expired.exists()
-    BarkSetupDraft.objects.filter(
-        bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
-        expires_at__lte=now,
-    ).delete()
-    if expired_setup:
-        try:
-            parse_device_key(message.text.strip())
-        except ValueError:
-            pass
-        else:
-            return {
-                "chat_id": user_id,
-                "text": "Bark 设置窗口已过期。请重新打开 Bark 通知，点击「设置设备密钥」后再发送密钥。",
-                "reply_markup": None,
-            }
     draft = BarkSetupDraft.objects.filter(
         bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
-        activated=True, expires_at__gt=now,
     ).first()
     if draft is None:
         return None
-    reply = bark_reply(bot, telegram_bot_id, user_id, value=message.text.strip())
-    if "绑定成功" in reply.get("text", ""):
+    expired = draft.expires_at <= timezone.now()
+    if expired:
         draft.delete()
-    else:
-        draft.activated = False
-        draft.save(update_fields=["activated"])
-    return reply
+    if not draft.activated:
+        return None
+
+    # 非直接输入只拦截符合密钥格式的内容，普通媒体和转发仍走原有流程。
+    if expired or not message.text or is_id_share(message.message):
+        try:
+            parse_device_key(value)
+        except ValueError:
+            return None
+        prompt = "Bark 设置窗口已过期。请发送 /bark 重新打开设置。" if expired else BARK_SETUP_PROMPT
+        return {"chat_id": user_id, "text": prompt, "reply_markup": None}
+    if not module_enabled("bark"):
+        draft.delete()
+        return {"chat_id": user_id, "text": "Bark 通知已停用。", "reply_markup": None}
+    return bark_reply(bot, telegram_bot_id, user_id, value=message.text, setup_draft=draft)
