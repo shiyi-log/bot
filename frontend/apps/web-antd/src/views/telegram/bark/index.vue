@@ -73,7 +73,7 @@ async function loadActiveBots() {
           throw new Error('Bot 列表分页响应不完整。');
         }
         if (results.length >= expectedCount) {
-          throw new Error('Bot 列表分页响应不完整。');
+          throw new Error('Bot 列表已达预期数量但服务端仍返回 next，分页响应异常。');
         }
       }
       if (expectedCount !== results.length) {
@@ -100,6 +100,7 @@ async function load() {
     bots.value = botResult;
   } catch {
     failed.value = true;
+    overview.value = undefined;
     bots.value = [];
   } finally {
     loading.value = false;

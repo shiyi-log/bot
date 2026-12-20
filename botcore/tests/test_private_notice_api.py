@@ -11,7 +11,7 @@ class PrivateNoticeOverviewApiTests(TestCase):
     def setUp(self):
         self.client.force_login(get_user_model().objects.create_superuser("notice-overview-admin"))
 
-    @patch.dict(os.environ, {"ENABLE_PRIVATE_NOTICE_NETWORK": "0", "ENABLE_BARK_NETWORK": "1"}, clear=False)
+    @patch.dict(os.environ, {"ENABLE_PRIVATE_NOTICE_NETWORK": "0", "ENABLE_BARK_NETWORK": "1"}, clear=True)
     def test_bark_network_status_is_independent_from_private_notice_network(self):
         response = self.client.get("/api/private-notices/overview/")
 
@@ -20,7 +20,7 @@ class PrivateNoticeOverviewApiTests(TestCase):
         self.assertFalse(response.json()["bark_network_enabled"])
         self.assertTrue(response.json()["bark_worker_enabled"])
 
-    @patch.dict(os.environ, {"ENABLE_PRIVATE_NOTICE_NETWORK": "1", "ENABLE_BARK_NETWORK": "0"}, clear=False)
+    @patch.dict(os.environ, {"ENABLE_PRIVATE_NOTICE_NETWORK": "1", "ENABLE_BARK_NETWORK": "0"}, clear=True)
     def test_private_notice_network_can_run_without_bark(self):
         response = self.client.get("/api/private-notices/overview/")
 
