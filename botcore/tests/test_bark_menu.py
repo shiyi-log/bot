@@ -99,6 +99,14 @@ class BarkMenuTests(TestCase):
         self.assertIn("已解除", self.process(self.click(confirm["确认解绑"]))["text"])
         self.assertFalse(BarkBinding.objects.exists())
 
+    def test_setup_button_accepts_plain_device_key_after_click(self):
+        keys = self.buttons(self.process(self.message("/bark")))
+        self.assertIn("设置设备密钥", keys)
+        prompt = self.process(self.click(keys["设置设备密钥"]))
+        self.assertIn("请直接发送 Bark 设备密钥", prompt["text"])
+        self.process(self.message(self.KEY))
+        self.assertEqual(decrypt_text(BarkBinding.objects.get().device_key), self.KEY)
+
     def test_old_tampered_other_user_and_cross_bot_clicks_do_not_manage_another_device(self):
         keys = self.buttons(self.process(self.message(f"/bark {self.KEY}")))
         self.assertIn("失效", self.process(self.click(keys["测试推送"], user_id=43))["text"])
