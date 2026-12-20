@@ -17,6 +17,8 @@ from botcore.tron.transaction_indexes import normalized_tx_id
 SHOP_ASSETS = {("TRX", ""), ("USDT", DEFAULT_USDT_CONTRACT)}
 SHOP_USDT_CONTRACTS = frozenset(contract for currency, contract in SHOP_ASSETS if currency == "USDT")
 _RETRY_SECONDS = (15, 30, 60, 120, 240, 300)
+# 未固化只代表暂时不可见，短退避可以更快捕捉固化结果，不能绕过固化校验。
+PENDING_RETRY_SECONDS = (3, 5, 10, 20, 30, 60)
 _UNCREDITED = Q(
     expected_amount_sun__gt=0,
     status__in=(ShopRechargeRequest.Status.PENDING, ShopRechargeRequest.Status.EXPIRED),
@@ -154,22 +156,36 @@ def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
     store.atomic(lambda txn: txn.delete("recharge_checks", check_id))
 
 
-def retry_recharge_check(store: TronRedisStore, check_id: int, *, now: datetime) -> None:
-    """无法核验时无限重试。延迟到达的重试不能恢复已完成的任务或重复延后。"""
+def retry_recharge_check(
+    store: TronRedisStore, check_id: int, *, now: datetime, pending: bool = False,
+) -> None:
+    """无法核验时无限重试，未固化和异常路径保留各自的退避计数。
+
+    计数器按路径独立且只增不减，旧记录缺少新字段时从零开始。store.atomic
+    负责在并发修改时重放整个读取和写入事务，保证计数单调递增。
+    """
     def defer(txn: TronRedisTransaction) -> None:
         check = txn.get("recharge_checks", check_id)
         if check is None:
             return
         try:
             ready = datetime.fromisoformat(check["next_attempt_at"])
-            if ready.utcoffset() is None or type(check["attempts"]) is not int or check["attempts"] < 0:
+            if ready.utcoffset() is None:
                 raise ValueError
+            for key in ("attempts", "pending_attempts"):
+                check.setdefault(key, 0)
+                value = check[key]
+                if type(value) is not int or value < 0:
+                    raise ValueError
         except (TypeError, ValueError, KeyError):
             raise TronRedisUnavailable("充值核对任务重试记录无效。") from None
         if ready > now:
             return
-        delay = _RETRY_SECONDS[min(check["attempts"], len(_RETRY_SECONDS) - 1)]
-        check["attempts"] += 1
+        counter_key = "pending_attempts" if pending else "attempts"
+        attempts = check[counter_key]
+        delays = PENDING_RETRY_SECONDS if pending else _RETRY_SECONDS
+        delay = delays[min(attempts, len(delays) - 1)]
+        check[counter_key] = attempts + 1
         check["next_attempt_at"] = (now + timedelta(seconds=delay)).isoformat()
         txn.put("recharge_checks", check_id, check)
 

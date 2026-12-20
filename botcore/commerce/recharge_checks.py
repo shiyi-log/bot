@@ -35,7 +35,7 @@ def process_recharge_checks(
             if should_stop and should_stop():
                 break
             if receipt is None:
-                retry_recharge_check(store, identifier, now=timezone.now())
+                retry_recharge_check(store, identifier, now=timezone.now(), pending=True)
                 counts["deferred"] += 1
                 continue
             order = credit_confirmed_recharge(receipt)

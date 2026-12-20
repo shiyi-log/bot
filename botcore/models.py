@@ -396,6 +396,25 @@ class BarkBinding(models.Model):
         return super().save(*args, **kwargs)
 
 
+class BarkSetupDraft(models.Model):
+    """记录按钮打开后的短期 Bark 密钥输入状态。"""
+
+    bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="bark_setup_drafts")
+    telegram_bot_id = models.PositiveBigIntegerField()
+    user = models.ForeignKey(TelegramUser, on_delete=models.CASCADE, related_name="bark_setup_drafts")
+    revision = models.UUIDField(default=uuid4, unique=True, editable=False)
+    activated = models.BooleanField(default=False)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bot", "telegram_bot_id", "user"], name="unique_bark_setup_draft_owner",
+            ),
+            models.CheckConstraint(condition=models.Q(telegram_bot_id__gt=0), name="valid_bark_setup_bot_identity"),
+        ]
+
+
 class BarkPersonalNotice(models.Model):
     """非链上提醒只记录去重编号和投递进度。测试通知没有消息编号。"""
 

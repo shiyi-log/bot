@@ -46,6 +46,9 @@ const canOpenButtons = computed(
 const canOpenSupport = computed(
   () => auth.can('support.manage') && auth.moduleEnabled('support'),
 );
+const canOpenRechargeSettings = computed(
+  () => auth.can('commerce.orders') && auth.moduleEnabled('recharge'),
+);
 const editorModal = useTemplateRef('editorModal');
 const privateSupportModal = useTemplateRef('privateSupportModal');
 const keyword = shallowRef('');
@@ -174,6 +177,13 @@ async function cloneBot(id: number) {
 function openButtons(id: number) {
   router.push({
     path: '/admin/telegram-buttons',
+    query: { bot: String(id) },
+  });
+}
+
+function openRechargeSettings(id: number) {
+  router.push({
+    path: '/admin/commerce/recharges',
     query: { bot: String(id) },
   });
 }
@@ -424,6 +434,14 @@ useBotListAutoRefresh(refresh, cancelRefresh);
                 @click="privateSupportModal?.open(asTelegramBot(record))"
               >
                 客服设置
+              </Button>
+              <Button
+                v-if="canOpenRechargeSettings"
+                size="small"
+                type="link"
+                @click="openRechargeSettings(record.id)"
+              >
+                充值设置
               </Button>
               <Popconfirm
                 v-if="auth.can('bots.manage')"

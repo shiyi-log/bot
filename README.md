@@ -17,8 +17,9 @@
 - TRON 资源变动、合约授权与取消、账户权限变动和 TRC10 转账提醒流；管理页支持类型筛选、搜索、分页和前后快照查看
 - [TRON 主网 USDT 冻结预警与结果](#usdt-冻结预警与结果)随地址监听生效，区分多签提案和实际执行
 - Vben 机器人、按钮、用户、群组、群组成员、TRON 地址和运行设置页面
+- Vben Bark 通知入口提供 Bot 私聊入口和投递状态，设备密钥仍由本人在 Telegram 私聊中管理
 - 商城商品管理、储值下单和商品订阅，支持私聊查看有效期及手动续订
-- Vben Telegram 账号管理页：手机号、验证码、二级密码三步登录，续登、状态检查、搜索和本地删除
+- Vben [Telegram 账号管理页](#telegram-个人账号登录)支持切换登录与会话检查、手机号和验证码登录、二级密码续登、搜索和本地删除
 - Docker 托管实例从 Fuwu 在线升级或回退，切换前备份 SQLite，目标启动失败时自动恢复
 - 本地普通 Run 恢复已启用且有可用令牌的机器人轮询，开启 TRON 网络时自动运行扫块器
 - 项目专属技能：`skills/telegram-tron-bot/`
@@ -157,10 +158,12 @@ ENABLE_TRON_NETWORK=1 python3 run.py
 
 Bark 为可选渠道，默认关闭。部署方在 `.env` 或 PyCharm 运行配置中设置 `ENABLE_BARK_NETWORK=1` 并重启。使用本机启动器或新版 Docker 托管进程时，独立的 `deliver_bark_notifications` 任务会处理个人推送。手动部署可运行 `python manage.py deliver_bark_notifications`。加 `--once` 只处理一批已入队的提醒，不连接个人账号。
 
-1. 在机器人私聊发送 `/bark`，或进入「地址监控 → Bark 通知」。要绑定设备，发送 `/bark <设备密钥>` 或 `/bark https://api.day.app/<设备密钥>`，把占位符替换为自己的值。请勿在群里或以普通客服消息单独发送密钥。绑定后删除含密钥的私聊消息。
+1. 在机器人私聊发送 `/bark`，或进入「地址监控 → Bark 通知」。未绑定时点击最新菜单的「设置设备密钥」，在 10 分钟内用一条纯文本消息直接发送设备密钥或官方 Bark 链接。请勿转发、附在图片说明中或发给客服。格式有误时重新点击按钮，窗口过期时重新发送 `/bark` 打开菜单。也可在同一条私聊消息中发送 `/bark <设备密钥>` 或 `/bark https://api.day.app/<设备密钥>`。绑定后删除含密钥的私聊消息。
 2. 点击「测试推送」检查设备。绑定后，本机器人下本人订阅的转账、能量、带宽、权限、授权、TRC10 及 USDT 冻结提醒会同时发往 Bark。监控继续使用已初始化的持久 Redis 和原有阈值。推送正文会经过 Bark 官方服务，可能包含地址与金额。Telegram 仍按原队列投递。
 3. 要接收本人 Telegram 账号的新私聊提示，部署方还需开启 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`，本人在后台完成账号登录，再在 `/bark` 中点「开启私聊提醒」。匹配依据是本人的 Telegram 用户 ID。每个已登录账号只能选择一个 Bark 设备接收私聊提醒。若在 `/notifications` 中关闭了「私聊第三方提醒」，这里也会暂停。提示仅含收到消息的时间，不含发送者、正文或验证码。仅处理在线期间新收到的真人私聊，不读历史、不标记已读，不提醒自己发出的消息、群组、频道、机器人或系统通知。
 4. 可暂停、恢复、关闭私聊提醒或确认解绑。重新发送绑定命令可更换设备，旧任务不改投新设备，新设备需重新开启私聊提醒。已经发出的请求无法撤回。卸载或回退前应先关闭 Bark 任务。
+
+后台「Bark 通知」分别加载机器人私聊入口和秘书模式的投递统计。关闭秘书模式后仍可通过可用的机器人入口设置个人设备。个人推送开关反映服务端配置，实际送达情况请通过「测试推送」核对。
 
 ### 通知管理与私聊提醒
 
@@ -329,6 +332,14 @@ uv run python manage.py import_tron_redis
 - 关闭上级不会改写下级开关。「等待依赖」表示该模块已打开，但仍有前置模块关闭。关闭机器人轮询会暂停 Bot API 收发，关闭欢迎消息仍可用 `/start` 打开其余菜单。关闭用户与群组采集后，私聊仍保存业务需要的编号、首访和键盘状态。关闭私聊通知期间，已有授权的撤销与范围变更仍可处理。
 - **暂停 TRON、商城或充值可能漏单。** 关闭 TRON 会暂停扫块、采样、查链和充值核验。单独关闭商城或充值时，普通地址监控继续，暂停商城凭证收集及入账。停用前核对未到账订单，恢复后人工核对暂停时段。原有 50 块积压上限、订单有效期及通知过期规则不变，不能保证补齐所有交易和通知。已入队记录按原规则继续处理。
 
+## Telegram 个人账号登录
+
+1. 在「运行设置」保存 Telegram API ID 和 API Hash，或配置 `TELEGRAM_API_ID` 和 `TELEGRAM_API_HASH`。数据库中的值优先。账号会话、验证码哈希和 API Hash 加密保存。
+2. 员工超级管理员在「Telegram 账号」打开「账号登录与会话检查」。它和「模块管理 → Telegram 账号登录与会话检查」共用一个全局开关。若没有账号页，先在「模块管理」开启上级「Telegram 账号」。
+3. 开启后无需重启。输入国际格式手机号，点击「发送验证码」才会请求 Telegram 发码。关闭后暂停发码、续登和会话检查，仍可搜索和删除本地记录。已发出的请求可能继续完成。
+
+开关默认关闭。首次保存前沿用 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1` 的旧配置，保存后以数据库为准，包括明确关闭的情况。切换开关不会启停后台任务。Bark 私聊监听、TRONSentinel 采集和测试网领币命令的实际发送仍要求 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。
+
 ## AWS 光帆
 
 1. 备份数据库和 `CONFIG_ENCRYPTION_KEY`，安装锁定依赖并执行 `uv run python manage.py migrate`。使用已登录的员工超级管理员，在「模块管理」打开默认关闭的「AWS 光帆」。
@@ -367,8 +378,6 @@ ENABLE_TRON_NETWORK=1 uv run python manage.py scan_tron_blocks --once
 ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py deliver_tron_notifications
 ENABLE_TELEGRAM_NETWORK=1 ENABLE_TRON_NETWORK=1 uv run python manage.py process_private_messages
 ```
-
-个人 Telegram 账号登录需要另外配置 `TELEGRAM_API_ID`、`TELEGRAM_API_HASH` 或运行设置中的对应值，并显式开启 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`。账号会话、验证码哈希和 API Hash 使用上述凭据加密设置保存。接口返回公开身份、状态和脱敏预览。测试使用假 Telegram 客户端。
 
 独立 `run_bot` 默认并发运行全部已启用且有可用令牌的机器人。`--bot-id` 可重复指定范围，`--once` 只读取当前配置并获取一批更新。两个选项均要求 `ENABLE_TELEGRAM_NETWORK=1`。
 

@@ -11,7 +11,7 @@ from uuid import UUID
 from django.db.models import F, QuerySet
 from django.utils import timezone
 
-from botcore.bot.bark_menu import BARK_HELP, contains_bark_input
+from botcore.bot.bark_menu import BARK_HELP, bark_setup_input_reply, contains_bark_input
 from botcore.bot.button_layout import keyboard_parent
 from botcore.bot.button_presets import MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS, button_enabled
 from botcore.bot.id_query import SELECTION_FIELDS, is_id_share, shared_id_reply
@@ -21,6 +21,7 @@ from botcore.bot.support_config import support_admin_ids
 from botcore.bot.transport import is_valid_update_id
 from botcore.bot.tron_subscription_menu import subscription_message_replies
 from botcore.models import (
+    BarkSetupDraft,
     PrivateSupportTask,
     SupportReplyDraft,
     SupportReplyLink,
@@ -284,6 +285,8 @@ def private_message_replies(
         return _reply(chat_id, "请本人在私聊中直接发送 /notify 设置通知，勿转发绑定信息。")
     if message.command == "/bark":
         return None
+    if setup_reply := bark_setup_input_reply(message, bot, telegram_bot_id):
+        return [setup_reply]
     if contains_bark_input(message.message):
         return _reply(chat_id, BARK_HELP if module_enabled("bark") else "Bark 通知已停用。")
     shared = is_id_share(message.message)
@@ -302,17 +305,32 @@ def private_message_replies(
     drafts = recharge_drafts(bot.pk, telegram_bot_id, chat_id)
     if text.startswith("/") and not shared:
         recharge_cancelled = 0
-        cancelled = False
+        bark_cancelled = 0
         if message.command in {"/start", "/cancel"}:
             recharge_cancelled, _ = drafts.delete()
+            bark_cancelled, _ = BarkSetupDraft.objects.filter(
+                bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=chat_id,
+            ).delete()
             deleted, _ = SupportReplyDraft.objects.filter(
                 bot=bot, telegram_bot_id=telegram_bot_id, admin_chat_id=chat_id,
             ).delete()
-            cancelled = bool(deleted and message.command == "/cancel")
         replies = subscription_message_replies(message, bot, telegram_bot_id, user)
-        if message.command == "/cancel" and recharge_cancelled:
-            return _reply(chat_id, "已取消金额输入。已创建的充值订单不受影响。")
-        return _reply(chat_id, "已取消客服回复。") if replies is None and cancelled else replies
+        if message.command == "/cancel":
+            notices: list[str] = []
+            if recharge_cancelled:
+                notices.append("已取消金额输入。已创建的充值订单不受影响。")
+            if replies:
+                notices.extend(
+                    reply["text"] for reply in replies if reply.get("text")
+                )
+            if deleted:
+                notices.append("已取消客服回复。")
+            if bark_cancelled:
+                notices.append("已取消 Bark 设备设置。")
+            if notices:
+                return _reply(chat_id, "\n".join(notices))
+            return _reply(chat_id, "当前没有可取消的输入。")
+        return replies
 
     if not TelegramBot.objects.filter(pk=bot.pk, enabled=True).exists():
         drafts.delete()

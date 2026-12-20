@@ -12,6 +12,7 @@ from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
 
 from botcore.models import BotSettings, TelegramLoginAccount
+from botcore.modules import ACCOUNT_LOGIN_MODULE, account_network_from_environment, module_enabled, module_states
 
 
 OPERATION_TIMEOUT_SECONDS = 20.0
@@ -134,11 +135,19 @@ def prepare_logged_in_client(account: TelegramLoginAccount, *, request_retries: 
     session = account.session_string_plain
     if not session:
         raise TelegramAccountError("Telegram 会话无效，请重新登录。", code="session_invalid")
-    return _prepare_client(session, request_retries=request_retries)
+    if not account_network_from_environment():
+        raise TelegramAccountError("Telegram 账号后台网络访问未启用。", code="network_disabled")
+    return _build_client(session, _load_credentials(), request_retries=request_retries)
 
 
-def _prepare_client(session_string: str, *, request_retries: int = 2) -> TelegramClient:
-    api_id, api_hash = _load_runtime_configuration()
+def _prepare_client(session_string: str) -> TelegramClient:
+    return _build_client(session_string, _load_runtime_configuration())
+
+
+def _build_client(
+    session_string: str, credentials: tuple[int, str], *, request_retries: int = 2,
+) -> TelegramClient:
+    api_id, api_hash = credentials
     client_error: TelegramAccountError | None = None
     try:
         return create_telegram_client(session_string, api_id, api_hash, request_retries=request_retries)
@@ -159,20 +168,33 @@ def validate_runtime_configuration() -> None:
 
 
 def _load_runtime_configuration() -> tuple[int, str]:
-    _require_network_enabled()
+    if not module_enabled(ACCOUNT_LOGIN_MODULE):
+        raise TelegramAccountError(
+            "账号登录与会话检查已关闭，请在 Telegram 账号页开启。",
+            code="network_disabled",
+        )
     return _load_credentials()
 
 
-def _require_network_enabled() -> None:
-    if os.environ.get("ENABLE_TELEGRAM_ACCOUNT_NETWORK") != "1":
-        raise TelegramAccountError(
-            "Telegram 账号网络访问未启用。",
-            code="network_disabled",
-        )
+def login_runtime_status() -> dict[str, bool | int]:
+    """返回不含凭据内容的手动登录状态。"""
+    network = next(item for item in module_states() if item["key"] == ACCOUNT_LOGIN_MODULE)
+    try:
+        _load_credentials()
+    except TelegramAccountError:
+        credentials_configured = False
+    else:
+        credentials_configured = True
+    return {
+        "network_enabled": network["effective"],
+        "network_version": network["version"],
+        "credentials_configured": credentials_configured,
+        "ready": network["effective"] and credentials_configured,
+    }
 
 
 def _load_credentials() -> tuple[int, str]:
-    settings = BotSettings.load()
+    settings = BotSettings.objects.filter(singleton_key=1).first() or BotSettings()
     api_id_value = (settings.telegram_api_id or os.environ.get("TELEGRAM_API_ID", "")).strip()
     api_hash = (settings.telegram_api_hash_plain or os.environ.get("TELEGRAM_API_HASH", "")).strip()
     if not api_id_value or not api_hash:

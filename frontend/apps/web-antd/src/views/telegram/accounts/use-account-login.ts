@@ -11,7 +11,11 @@ import {
   submitTelegramLoginPasswordApi,
 } from '../../../api/telegram-accounts';
 
-export function useAccountLogin(onAccountChanged: () => Promise<void>) {
+export function useAccountLogin(
+  onAccountChanged: () => Promise<void>,
+  isReady: () => boolean,
+  onRuntimeUnavailable: () => void,
+) {
   const loginForm = reactive({ code: '', label: '', password: '', phone: '' });
   const loginStep = shallowRef<0 | 1 | 2>(0);
   const loginError = shallowRef('');
@@ -27,7 +31,7 @@ export function useAccountLogin(onAccountChanged: () => Promise<void>) {
   }
 
   function openLogin(account?: TelegramLoginAccount) {
-    if (saving.value) {
+    if (saving.value || !isReady()) {
       return;
     }
     reset();
@@ -84,6 +88,12 @@ export function useAccountLogin(onAccountChanged: () => Promise<void>) {
         await onAccountChanged();
       } else {
         loginError.value = botApiErrorMessage(error, fallback);
+        if (
+          error instanceof BotApiError &&
+          [403, 503].includes(error.status ?? 0)
+        ) {
+          onRuntimeUnavailable();
+        }
       }
     } finally {
       saving.value = false;
@@ -151,7 +161,7 @@ export function useAccountLogin(onAccountChanged: () => Promise<void>) {
   }
 
   async function submitLoginStep() {
-    if (saving.value || !modalOpen.value) {
+    if (saving.value || !modalOpen.value || !isReady()) {
       return;
     }
     if (loginStep.value === 0) {
@@ -166,7 +176,12 @@ export function useAccountLogin(onAccountChanged: () => Promise<void>) {
   }
 
   async function resendCode() {
-    if (!saving.value && modalOpen.value && loginStep.value === 1) {
+    if (
+      !saving.value &&
+      modalOpen.value &&
+      loginStep.value === 1 &&
+      isReady()
+    ) {
       await startLogin(true);
     }
   }
