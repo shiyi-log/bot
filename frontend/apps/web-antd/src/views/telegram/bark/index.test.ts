@@ -106,3 +106,27 @@ it('复制 Bark 命令并隐藏原始接口错误', async () => {
   copy?.click();
   await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('/bark'));
 });
+
+it('读取多页启用 Bot，避免超过一页后静默截断', async () => {
+  const secondBot = { ...bot, id: 2, name: '第二测试机器人', username: 'second_bot' };
+  request.mockImplementation((config) => {
+    if (config.url === '/private-notices/overview/') {
+      return { data: overview };
+    }
+    if (config.url === '/bots/') {
+      const page = config.params?.page;
+      return {
+        data: {
+          count: 2,
+          next: page === 1 ? '/api/bots/?page=2' : null,
+          previous: null,
+          results: page === 1 ? [bot] : [secondBot],
+        },
+      };
+    }
+    throw new Error('unexpected URL ' + config.url);
+  });
+  const host = mountPage();
+  await vi.waitFor(() => expect(host.textContent).toContain('第二测试机器人'));
+  expect(request.mock.calls.filter(([config]) => config.url === '/bots/')).toHaveLength(2);
+});

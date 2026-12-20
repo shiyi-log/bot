@@ -46,6 +46,31 @@ async function copyCommand() {
   }
 }
 
+async function loadActiveBots() {
+  const results: TelegramBot[] = [];
+  let expectedCount: number | undefined;
+  for (let page = 1; ; page++) {
+    const result = await getTelegramBotsApi({
+      enabled: true,
+      page,
+      page_size: 100,
+    });
+    expectedCount ??= result.count;
+    if (expectedCount !== result.count) {
+      throw new Error('Bot 列表在分页读取期间发生变化。');
+    }
+    results.push(...result.results);
+    if (!result.next) break;
+    if (!result.results.length || results.length >= expectedCount || page >= 1000) {
+      throw new Error('Bot 列表分页响应不完整。');
+    }
+  }
+  if (expectedCount !== results.length) {
+    throw new Error('Bot 列表分页响应不完整。');
+  }
+  return results;
+}
+
 async function load() {
   if (loading.value) return;
   loading.value = true;
@@ -53,10 +78,10 @@ async function load() {
   try {
     const [noticeResult, botResult] = await Promise.all([
       getPrivateNoticeOverviewApi(),
-      getTelegramBotsApi({ enabled: true, page: 1, page_size: 100 }),
+      loadActiveBots(),
     ]);
     overview.value = noticeResult;
-    bots.value = botResult.results;
+    bots.value = botResult;
   } catch {
     failed.value = true;
     overview.value = undefined;
