@@ -317,12 +317,20 @@ def private_message_replies(
             ).delete()
             cancelled = bool((deleted or bark_cancelled) and message.command == "/cancel")
         replies = subscription_message_replies(message, bot, telegram_bot_id, user)
-        if message.command == "/cancel" and recharge_cancelled:
-            return _reply(chat_id, "已取消金额输入。已创建的充值订单不受影响。")
-        if replies is None and cancelled:
-            if bark_cancelled and not deleted:
-                return _reply(chat_id, "已取消 Bark 设备设置。")
-            return _reply(chat_id, "已取消客服回复。")
+        if message.command == "/cancel":
+            notices: list[str] = []
+            if recharge_cancelled:
+                notices.append("已取消金额输入。已创建的充值订单不受影响。")
+            if replies:
+                notices.extend(
+                    reply["text"] for reply in replies if reply.get("text")
+                )
+            if deleted:
+                notices.append("已取消客服回复。")
+            if bark_cancelled:
+                notices.append("已取消 Bark 设备设置。")
+            if notices:
+                return _reply(chat_id, "\n".join(notices))
         return replies
 
     if not TelegramBot.objects.filter(pk=bot.pk, enabled=True).exists():

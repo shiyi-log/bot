@@ -182,9 +182,7 @@ def retry_recharge_check(
         if ready > now:
             return
         counter_key = "pending_attempts" if pending else "attempts"
-        attempts = check.get(counter_key, 0)
-        if type(attempts) is not int or attempts < 0:
-            raise TronRedisUnavailable("充值核对重试计数无效。")
+        attempts = check[counter_key]
         delays = PENDING_RETRY_SECONDS if pending else _RETRY_SECONDS
         delay = delays[min(attempts, len(delays) - 1)]
         check[counter_key] = attempts + 1

@@ -11,7 +11,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils import timezone
 
 from botcore.bot.transport import is_valid_update_id
-from botcore.models import BarkSetupDraft, TelegramBot, TelegramUser
+from botcore.models import BarkBinding, BarkSetupDraft, TelegramBot, TelegramUser
 from botcore.modules import module_enabled
 from botcore.services.bark_bindings import perform_bark_action
 
@@ -175,12 +175,23 @@ def bark_setup_input_reply(message: MessageUpdate, bot: TelegramBot, telegram_bo
     user_id = message.private_user_id
     if user_id is None or message.command or not message.text.strip():
         return None
+    now = timezone.now()
+    BarkSetupDraft.objects.filter(
+        bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
+        expires_at__lte=now,
+    ).delete()
     draft = BarkSetupDraft.objects.filter(
         bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
-        activated=True, expires_at__gt=timezone.now(),
+        activated=True, expires_at__gt=now,
     ).first()
     if draft is None:
         return None
     reply = bark_reply(bot, telegram_bot_id, user_id, value=message.text.strip())
-    draft.delete()
+    if BarkBinding.objects.filter(
+        bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=user_id,
+    ).exists():
+        draft.delete()
+    else:
+        draft.activated = False
+        draft.save(update_fields=["activated"])
     return reply
