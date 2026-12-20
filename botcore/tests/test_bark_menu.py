@@ -126,6 +126,13 @@ class BarkMenuTests(TestCase):
         self.assertIn("已取消 Bark 设备设置", cancelled["text"])
         self.assertFalse(BarkBinding.objects.exists())
 
+    def test_support_admin_can_setup_bark_from_the_button(self):
+        keys = self.buttons(self.process(self.message("/bark", user_id=51)))
+        self.assertIn("设置设备密钥", keys)
+        self.process(self.click(keys["设置设备密钥"], user_id=51))
+        self.process(self.message(self.KEY, user_id=51))
+        self.assertEqual(decrypt_text(BarkBinding.objects.get().device_key), self.KEY)
+
     def test_old_tampered_other_user_and_cross_bot_clicks_do_not_manage_another_device(self):
         keys = self.buttons(self.process(self.message(f"/bark {self.KEY}")))
         self.assertIn("失效", self.process(self.click(keys["测试推送"], user_id=43))["text"])

@@ -12,7 +12,6 @@ from django.utils import timezone
 
 from botcore.bot.transport import is_valid_update_id
 from botcore.models import BarkSetupDraft, TelegramBot, TelegramUser
-from botcore.bot.support_config import support_admin_ids
 from botcore.modules import module_enabled
 from botcore.services.bark_bindings import perform_bark_action
 
@@ -122,7 +121,7 @@ def bark_reply(
     if not state.bound:
         if not state.message:
             user = TelegramUser.objects.filter(telegram_id=user_id, is_active=True, is_bot=False).first()
-            if user is not None and user_id not in support_admin_ids(bot.pk, telegram_bot_id):
+            if user is not None:
                 draft, _ = BarkSetupDraft.objects.update_or_create(
                     bot=bot, telegram_bot_id=telegram_bot_id, user=user,
                     defaults={
