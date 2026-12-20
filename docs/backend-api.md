@@ -447,6 +447,7 @@ The private-only `notifications` module accepts both button placements. It opens
 | Field | Meaning |
 | --- | --- |
 | `network_enabled` | Boolean state of `ENABLE_PRIVATE_NOTICE_NETWORK` in the web process. This does not probe the worker. |
+| `bark_network_enabled` | Boolean state of the independent `ENABLE_BARK_NETWORK` switch used by Bark binding and personal delivery. It is separate from `network_enabled`. |
 | `connections` | Active connections matching enabled bot identities. |
 | `subscribers` | Distinct active connections with the private switch on and at least one enabled channel. |
 | `channels` | One row per `bark`, `pushplus`, `email`, `webhook` with `channel`, `enabled` binding count, `pending` count and `sent_24h`, `failed_24h` counts by finish time. Includes tests in delivery counts. |

@@ -20,6 +20,7 @@ vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
 
 const overview: PrivateNoticeOverview = {
+  bark_network_enabled: true,
   channels: [
     { channel: 'bark', enabled: 8, failed_24h: 2, pending: 1, sent_24h: 32 },
     { channel: 'pushplus', enabled: 0, failed_24h: 0, pending: 0, sent_24h: 0 },
@@ -143,6 +144,7 @@ it('统计读取失败时可恢复，空记录与网络停用均有明确提示'
     .mockRejectedValueOnce(new Error('不应展示原始错误'))
     .mockResolvedValueOnce({
       data: {
+        bark_network_enabled: false,
         channels: [],
         connections: 0,
         last_delivery_at: null,

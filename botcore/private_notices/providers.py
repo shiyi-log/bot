@@ -41,8 +41,13 @@ class DeliveryError(Exception):
 def network_enabled(channel: str = "") -> bool:
     """绑定、入队和最终投递均检查本渠道的网络开关。"""
     return os.getenv("ENABLE_PRIVATE_NOTICE_NETWORK") == "1" and (
-        channel != "bark" or os.getenv("ENABLE_BARK_NETWORK") == "1"
+        channel != "bark" or bark_network_enabled()
     )
+
+
+def bark_network_enabled() -> bool:
+    """返回 Bark 个人通知 worker 使用的独立网络开关。"""
+    return os.getenv("ENABLE_BARK_NETWORK") == "1"
 
 
 def _mapped_target(channel: str, alias: str) -> tuple[str, str]:

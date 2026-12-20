@@ -38,12 +38,13 @@ const bot: TelegramBot = {
 };
 
 const overview: PrivateNoticeOverview = {
+  bark_network_enabled: true,
   channels: [
     { channel: 'bark', enabled: 2, failed_24h: 1, pending: 1, sent_24h: 4 },
   ],
   connections: 2,
   last_delivery_at: null,
-  network_enabled: true,
+  network_enabled: false,
   subscribers: 1,
 };
 

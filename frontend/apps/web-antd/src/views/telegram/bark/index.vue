@@ -78,9 +78,11 @@ onMounted(load);
       <template #title>
         <div class="management-toolbar">
           <h2 class="text-base font-semibold">设备设置入口</h2>
-          <Tag :color="overview?.network_enabled ? 'blue' : 'default'">
+          <Tag :color="overview?.bark_network_enabled ? 'blue' : 'default'">
             {{
-              overview?.network_enabled ? 'Bark 网络已开启' : 'Bark 网络已关闭'
+              overview?.bark_network_enabled
+                ? 'Bark 网络已开启'
+                : 'Bark 网络已关闭'
             }}
           </Tag>
         </div>
