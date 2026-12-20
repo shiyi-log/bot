@@ -83,6 +83,19 @@ class RechargeCheckTests(TestCase):
             now += timedelta(seconds=seconds)
             self.assertEqual(self.due(now=now), [second, first])
 
+    def test_unconfirmed_receipt_uses_short_pending_backoff(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        now = timezone.now()
+
+        retry_recharge_check(self.store, event["id"], now=now, pending=True)
+        self.assertEqual(self.due(now=now + timedelta(seconds=2)), [])
+        self.assertEqual(self.due(now=now + timedelta(seconds=3)), [event])
+        retry_recharge_check(self.store, event["id"], now=now + timedelta(seconds=3), pending=True)
+        self.assertEqual(self.due(now=now + timedelta(seconds=7)), [])
+        self.assertEqual(self.due(now=now + timedelta(seconds=8)), [event])
+
     def test_payment_window_asset_amount_and_explicit_success_all_required(self):
         load_scan_cursor(self.store, 100)
         wrong_amount = {**native_transfer(amount=self.amount - 1), "txID": "c1" * 32}

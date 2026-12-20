@@ -17,6 +17,8 @@ from botcore.tron.transaction_indexes import normalized_tx_id
 SHOP_ASSETS = {("TRX", ""), ("USDT", DEFAULT_USDT_CONTRACT)}
 SHOP_USDT_CONTRACTS = frozenset(contract for currency, contract in SHOP_ASSETS if currency == "USDT")
 _RETRY_SECONDS = (15, 30, 60, 120, 240, 300)
+# 未固化只代表暂时不可见，短退避可以更快捕捉固化结果，不能绕过固化校验。
+PENDING_RETRY_SECONDS = (3, 5, 10, 20, 30, 60)
 _UNCREDITED = Q(
     expected_amount_sun__gt=0,
     status__in=(ShopRechargeRequest.Status.PENDING, ShopRechargeRequest.Status.EXPIRED),
@@ -154,7 +156,9 @@ def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
     store.atomic(lambda txn: txn.delete("recharge_checks", check_id))
 
 
-def retry_recharge_check(store: TronRedisStore, check_id: int, *, now: datetime) -> None:
+def retry_recharge_check(
+    store: TronRedisStore, check_id: int, *, now: datetime, pending: bool = False,
+) -> None:
     """无法核验时无限重试。延迟到达的重试不能恢复已完成的任务或重复延后。"""
     def defer(txn: TronRedisTransaction) -> None:
         check = txn.get("recharge_checks", check_id)
@@ -168,7 +172,8 @@ def retry_recharge_check(store: TronRedisStore, check_id: int, *, now: datetime)
             raise TronRedisUnavailable("充值核对任务重试记录无效。") from None
         if ready > now:
             return
-        delay = _RETRY_SECONDS[min(check["attempts"], len(_RETRY_SECONDS) - 1)]
+        delays = PENDING_RETRY_SECONDS if pending else _RETRY_SECONDS
+        delay = delays[min(check["attempts"], len(delays) - 1)]
         check["attempts"] += 1
         check["next_attempt_at"] = (now + timedelta(seconds=delay)).isoformat()
         txn.put("recharge_checks", check_id, check)
