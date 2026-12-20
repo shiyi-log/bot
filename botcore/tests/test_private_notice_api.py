@@ -17,7 +17,8 @@ class PrivateNoticeOverviewApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["network_enabled"])
-        self.assertTrue(response.json()["bark_network_enabled"])
+        self.assertFalse(response.json()["bark_network_enabled"])
+        self.assertTrue(response.json()["bark_worker_enabled"])
 
     @patch.dict(os.environ, {"ENABLE_PRIVATE_NOTICE_NETWORK": "1", "ENABLE_BARK_NETWORK": "0"}, clear=False)
     def test_private_notice_network_can_run_without_bark(self):
@@ -26,3 +27,4 @@ class PrivateNoticeOverviewApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["network_enabled"])
         self.assertFalse(response.json()["bark_network_enabled"])
+        self.assertFalse(response.json()["bark_worker_enabled"])

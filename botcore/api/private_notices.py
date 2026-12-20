@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from botcore.private_notices.delivery import RETENTION
 from botcore.private_notices.models import NoticeChannel, NoticePreference, PrivateConnection, PrivateDelivery
-from botcore.private_notices.providers import bark_network_enabled, network_enabled
+from botcore.private_notices.providers import bark_network_enabled, bark_worker_enabled, network_enabled
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -46,6 +46,7 @@ class PrivateNoticeOverview(APIView):
         return Response({
             "network_enabled": network_enabled(),
             "bark_network_enabled": bark_network_enabled(),
+            "bark_worker_enabled": bark_worker_enabled(),
             "connections": active.count(),
             "subscribers": channels.values("connection_id").distinct().count(),
             "channels": rows,

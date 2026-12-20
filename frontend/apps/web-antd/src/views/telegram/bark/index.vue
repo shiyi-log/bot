@@ -47,34 +47,41 @@ async function copyCommand() {
 }
 
 async function loadActiveBots() {
-  const results: TelegramBot[] = [];
-  let expectedCount: number | undefined;
-  for (let page = 1; ; page++) {
-    const result = await getTelegramBotsApi({
-      enabled: true,
-      page,
-      page_size: 100,
-    });
-    expectedCount ??= result.count;
-    if (expectedCount !== result.count) {
-      throw new Error('Bot 列表在分页读取期间发生变化。');
-    }
-    if (expectedCount > 0 && !result.results.length) {
-      throw new Error('Bot 列表分页响应不完整。');
-    }
-    results.push(...result.results);
-    if (results.length > expectedCount) {
-      throw new Error('Bot 列表分页响应不完整。');
-    }
-    if (!result.next) break;
-    if (results.length >= expectedCount || page >= 1000) {
-      throw new Error('Bot 列表分页响应不完整。');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const results: TelegramBot[] = [];
+      let expectedCount: number | undefined;
+      for (let page = 1; ; page++) {
+        const result = await getTelegramBotsApi({
+          enabled: true,
+          page,
+          page_size: 100,
+        });
+        expectedCount ??= result.count;
+        if (expectedCount !== result.count) {
+          throw new Error('Bot 列表在分页读取期间发生变化。');
+        }
+        if (expectedCount > 0 && !result.results.length) {
+          throw new Error('Bot 列表分页响应不完整。');
+        }
+        results.push(...result.results);
+        if (results.length > expectedCount) {
+          throw new Error('Bot 列表分页响应不完整。');
+        }
+        if (!result.next) break;
+        if (results.length >= expectedCount || page >= 1000) {
+          throw new Error('Bot 列表分页响应不完整。');
+        }
+      }
+      if (expectedCount !== results.length) {
+        throw new Error('Bot 列表分页响应不完整。');
+      }
+      return results;
+    } catch (error) {
+      if (attempt === 1) throw error;
     }
   }
-  if (expectedCount !== results.length) {
-    throw new Error('Bot 列表分页响应不完整。');
-  }
-  return results;
+  throw new Error('Bot 列表分页响应不完整。');
 }
 
 async function load() {
@@ -109,9 +116,9 @@ onMounted(load);
       <template #title>
         <div class="management-toolbar">
           <h2 class="text-base font-semibold">设备设置入口</h2>
-          <Tag :color="overview?.bark_network_enabled ? 'blue' : 'default'">
+          <Tag :color="overview?.bark_worker_enabled ? 'blue' : 'default'">
             {{
-              overview?.bark_network_enabled
+              overview?.bark_worker_enabled
                 ? 'Bark 网络已开启'
                 : 'Bark 网络已关闭'
             }}
