@@ -20,6 +20,8 @@ vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
 
 const overview: PrivateNoticeOverview = {
+  bark_network_enabled: true,
+  bark_worker_enabled: true,
   channels: [
     { channel: 'bark', enabled: 8, failed_24h: 2, pending: 1, sent_24h: 32 },
     { channel: 'pushplus', enabled: 0, failed_24h: 0, pending: 0, sent_24h: 0 },
@@ -62,9 +64,18 @@ it('只给运行设置管理员显示私聊通知，刷新直达地址沿用同�
   }
   expect(menusFor(['bots.read', 'directory.read'])).not.toContain(path);
   expect(menusFor(['settings.manage'])).toContain(path);
+  expect(menusFor(['settings.manage'])).toContain('/admin/bark');
   expect(router.resolve(path)).toMatchObject({
     meta: { authority: ['settings.manage'], title: '私聊通知' },
     name: 'TelegramPrivateNotices',
+  });
+  expect(router.resolve('/admin/bark')).toMatchObject({
+    meta: {
+      authority: ['settings.manage'],
+      moduleKey: 'bark',
+      title: 'Bark 通知',
+    },
+    name: 'TelegramBark',
   });
 });
 
@@ -134,6 +145,8 @@ it('统计读取失败时可恢复，空记录与网络停用均有明确提示'
     .mockRejectedValueOnce(new Error('不应展示原始错误'))
     .mockResolvedValueOnce({
       data: {
+        bark_network_enabled: false,
+        bark_worker_enabled: false,
         channels: [],
         connections: 0,
         last_delivery_at: null,

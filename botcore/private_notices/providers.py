@@ -38,10 +38,18 @@ class DeliveryError(Exception):
         super().__init__(self.code)
 
 
+def bark_worker_enabled() -> bool:
+    """返回 Bark 个人通知 worker 使用的独立网络开关。"""
+    return os.getenv("ENABLE_BARK_NETWORK") == "1"
+
+
 def network_enabled(channel: str = "") -> bool:
-    """绑定、入队和最终投递均检查本渠道的网络开关。"""
+    """绑定、入队和最终投递均检查本渠道的网络开关。
+
+    Bark 秘书模式渠道还要求独立的 Bark 网络开关，其它渠道只检查总开关。
+    """
     return os.getenv("ENABLE_PRIVATE_NOTICE_NETWORK") == "1" and (
-        channel != "bark" or os.getenv("ENABLE_BARK_NETWORK") == "1"
+        channel != "bark" or bark_worker_enabled()
     )
 
 

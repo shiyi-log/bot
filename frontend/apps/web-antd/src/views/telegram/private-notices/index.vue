@@ -73,6 +73,11 @@ onMounted(load);
           用户列表
         </RouterLink>
         选择机器人，点击用户对应的「通知参数」。
+        Bark 设备入口位于
+        <RouterLink to="/admin/bark" class="text-primary underline">
+          Bark 通知
+        </RouterLink>
+        页面，设备密钥仍由用户本人在 Bot 私聊中管理。
       </template>
     </template>
     <Card :aria-busy="loading">

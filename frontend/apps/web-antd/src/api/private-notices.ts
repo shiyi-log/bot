@@ -9,6 +9,8 @@ export interface PrivateNoticeChannel {
 }
 
 export interface PrivateNoticeOverview {
+  bark_network_enabled: boolean;
+  bark_worker_enabled: boolean;
   channels: PrivateNoticeChannel[];
   connections: number;
   last_delivery_at: null | string;

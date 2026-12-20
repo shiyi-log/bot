@@ -140,7 +140,7 @@ it('菜单、直达和刷新共用模块限制，关闭总览后仍有可达首�
       ['settings.manage'],
       ['settings'],
     )[0]?.children?.map((c) => c.path),
-  ).toEqual(['/admin/private-notices']);
+  ).toEqual(['/admin/private-notices', '/admin/bark']);
 });
 
 it('启用光帆仅发送一次带版本的写入并同步菜单和路由', async () => {

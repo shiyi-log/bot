@@ -96,6 +96,17 @@ const routes: RouteRecordRaw[] = [
           title: '私聊通知',
         },
       },
+      {
+        name: 'TelegramBark',
+        path: 'bark',
+        component: () => import('#/views/telegram/bark/index.vue'),
+        meta: {
+          moduleKey: 'bark',
+          authority: ['settings.manage'],
+          icon: Bell,
+          title: 'Bark 通知',
+        },
+      },
     ],
   },
   {

@@ -22,7 +22,8 @@ vi.mock('#/store', () => ({
 
 it('停用相关模块后仍可管理机器人，关闭按钮、克隆和客服入口', async () => {
   moduleEnabled.mockImplementation(
-    (key) => !['buttons', 'support', 'clone', 'welcome'].includes(key),
+    (key) =>
+      !['buttons', 'support', 'clone', 'welcome', 'recharge'].includes(key),
   );
   api.getTelegramBotsApi.mockResolvedValueOnce({
     count: 1,
@@ -62,6 +63,7 @@ it('停用相关模块后仍可管理机器人，关闭按钮、克隆和客服�
       expect(actions).not.toContain('按钮');
       expect(actions).not.toContain('5');
       expect(actions).not.toContain('客服设置');
+      expect(actions).not.toContain('充值设置');
     });
   } finally {
     app.unmount();
