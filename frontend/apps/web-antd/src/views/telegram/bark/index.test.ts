@@ -110,7 +110,13 @@ it('复制 Bark 命令并隐藏原始接口错误', async () => {
 });
 
 it('读取多页启用 Bot，避免超过一页后静默截断', async () => {
-  const secondBot = { ...bot, id: 2, name: '第二测试机器人', username: 'second_bot' };
+  const firstPage = Array.from({ length: 100 }, (_, index) => ({
+    ...bot,
+    id: index + 1,
+    name: `测试机器人 ${index + 1}`,
+    username: `test_bot_${index + 1}`,
+  }));
+  const secondBot = { ...bot, id: 101, name: '第二测试机器人', username: 'second_bot' };
   request.mockImplementation((config) => {
     if (config.url === '/private-notices/overview/') {
       return { data: overview };
@@ -119,10 +125,10 @@ it('读取多页启用 Bot，避免超过一页后静默截断', async () => {
       const page = config.params?.page;
       return {
         data: {
-          count: 2,
+          count: 101,
           next: page === 1 ? '/api/bots/?page=2' : null,
           previous: null,
-          results: page === 1 ? [bot] : [secondBot],
+          results: page === 1 ? firstPage : [secondBot],
         },
       };
     }

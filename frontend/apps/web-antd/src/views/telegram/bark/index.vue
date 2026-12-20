@@ -53,7 +53,7 @@ async function loadActiveBots(): Promise<TelegramBot[]> {
       const results: TelegramBot[] = [];
       let expectedCount: number | undefined;
       for (let page = 1; ; page++) {
-        if (expectedCount !== undefined && page > Math.ceil(expectedCount / 100) + 1) {
+        if (expectedCount !== undefined && page > Math.ceil(expectedCount / 100)) {
           throw new Error('Bot 列表分页响应与总数不一致。');
         }
         const result = await getTelegramBotsApi({
@@ -105,11 +105,13 @@ async function load() {
     overview.value = noticeResult;
     bots.value = botResult;
   } catch {
-    failed.value = true;
-    overview.value = undefined;
-    bots.value = [];
+    if (!disposed) {
+      failed.value = true;
+      overview.value = undefined;
+      bots.value = [];
+    }
   } finally {
-    loading.value = false;
+    if (!disposed) loading.value = false;
   }
 }
 
