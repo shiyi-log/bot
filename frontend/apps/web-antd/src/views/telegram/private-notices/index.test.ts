@@ -13,7 +13,7 @@ import PrivateNotices from './index.vue';
 const request = vi.hoisted(() => vi.fn());
 const auth = vi.hoisted(() => ({
   can: vi.fn<(capability: string) => boolean>(() => true),
-  moduleEnabled: vi.fn(() => true),
+  moduleEnabled: vi.fn<(key: string) => boolean>(() => true),
 }));
 vi.mock('#/store', () => ({ useAuthStore: () => auth }));
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
@@ -99,7 +99,24 @@ it('缺少通知参数管理权限时隐藏用户管理入口', async () => {
   const host = mountPage();
   await vi.waitFor(() => expect(host.textContent).toContain('PushPlus'));
   expect(host.querySelector('a[href="/admin/telegram-users"]')).toBeNull();
+  expect(host.querySelector('a[href="/admin/bark"]')).toBeNull();
 });
+
+it.each(['directory', 'bark'])(
+  '停用 %s 时只隐藏对应入口',
+  async (disabled) => {
+    auth.moduleEnabled.mockImplementation((key) => key !== disabled);
+    request.mockResolvedValueOnce({ data: overview });
+    const host = mountPage();
+    await vi.waitFor(() => expect(host.textContent).toContain('PushPlus'));
+    expect(Boolean(host.querySelector('a[href="/admin/telegram-users"]'))).toBe(
+      disabled !== 'directory',
+    );
+    expect(Boolean(host.querySelector('a[href="/admin/bark"]'))).toBe(
+      disabled !== 'bark',
+    );
+  },
+);
 
 it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   let resolve!: (result: { data: PrivateNoticeOverview }) => void;
