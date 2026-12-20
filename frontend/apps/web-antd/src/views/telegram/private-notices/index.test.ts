@@ -62,9 +62,18 @@ it('只给运行设置管理员显示私聊通知，刷新直达地址沿用同�
   }
   expect(menusFor(['bots.read', 'directory.read'])).not.toContain(path);
   expect(menusFor(['settings.manage'])).toContain(path);
+  expect(menusFor(['settings.manage'])).toContain('/admin/bark');
   expect(router.resolve(path)).toMatchObject({
     meta: { authority: ['settings.manage'], title: '私聊通知' },
     name: 'TelegramPrivateNotices',
+  });
+  expect(router.resolve('/admin/bark')).toMatchObject({
+    meta: {
+      authority: ['settings.manage'],
+      moduleKey: 'bark',
+      title: 'Bark 通知',
+    },
+    name: 'TelegramBark',
   });
 });
 
