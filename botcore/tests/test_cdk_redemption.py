@@ -444,6 +444,23 @@ class CdkAdminApiTests(TestCase):
         self.assertNotIn("code", revoked.json())
         self.assertEqual(self.client.get(self.codes, {"bot": self.bot.pk, "status": "active"}).json()["count"], 1)
 
+    def test_status_filter_and_serialization_share_one_clock_per_request(self):
+        expiry = timezone.now() + timedelta(minutes=5)
+        issue_product_codes(
+            bot_id=self.bot.pk, product_id=self.product.pk, count=2, request_id=uuid4(),
+            operator_id=self.admin.pk, local_access=False, expires_at=expiry,
+        )
+        with patch("botcore.api.cdks.timezone") as clock:
+            clock.now.side_effect = [expiry - timedelta(seconds=1), expiry, expiry]
+            active = self.client.get(self.codes, {"status": "active"}).json()
+            self.assertEqual(active["count"], 2)
+            self.assertEqual([row["status"] for row in active["results"]], ["active", "active"])
+            self.assertEqual(self.client.get(self.codes, {"status": "active"}).json()["count"], 0)
+            expired = self.client.get(self.codes, {"status": "expired"}).json()
+            self.assertEqual(expired["count"], 2)
+            self.assertEqual([row["status"] for row in expired["results"]], ["expired", "expired"])
+            self.assertEqual(clock.now.call_count, 3)
+
     def test_generation_and_settings_bind_telegram_identity_and_reject_stale_selection(self):
         identity = str(self.bot.telegram_id)
         settings = {"recharge_enabled": True, "telegram_bot_id": identity}

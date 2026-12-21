@@ -7,7 +7,14 @@ import type {
 } from '#/api/commerce-cdks';
 import type { CommerceProduct } from '#/api/commerce-products';
 
-import { computed, onBeforeUnmount, reactive, shallowRef, watch } from 'vue';
+import {
+  computed,
+  onBeforeUnmount,
+  reactive,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue';
 
 import {
   Alert,
@@ -88,8 +95,8 @@ const draft = reactive({
   amount: '',
   count: '1',
   currency: 'USDT' as CommerceCurrency,
-  expiresAt: '',
 });
+const expiryInput = useTemplateRef<HTMLInputElement>('expiryInput');
 const loading = shallowRef(false);
 const error = shallowRef('');
 const uncertain = shallowRef(Boolean(restored));
@@ -133,12 +140,6 @@ const validation = computed(() => {
   if (props.kind === 'recharge' && !isCommerceAmount(draft.amount.trim())) {
     return '充值金额须大于零且不超过 9223372036854.775807，最多保留六位小数。';
   }
-  if (draft.expiresAt) {
-    const expiry = new Date(draft.expiresAt).getTime();
-    if (!Number.isFinite(expiry) || expiry <= Date.now()) {
-      return '过期时间须晚于当前时间。';
-    }
-  }
   return '';
 });
 const title = computed(() =>
@@ -170,14 +171,26 @@ async function generate() {
     error.value = validation.value;
     return;
   }
+  // 未填完日期时浏览器也会返回空字符串，只有原生校验通过的空值才表示永久有效。
+  const input = expiryInput.value;
+  if (!input || input.validity.badInput || !input.validity.valid) {
+    error.value = '请填写完整的过期时间，或清空以生成永久码。';
+    return;
+  }
+  const expiresAt = input.value ? new Date(input.value) : null;
+  if (
+    expiresAt &&
+    (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now())
+  ) {
+    error.value = '过期时间须晚于当前时间。';
+    return;
+  }
   const common = {
     bot: props.bot,
     telegram_bot_id: props.telegramBotId,
     count: Number(draft.count),
     request_id: createRequestId(),
-    ...(draft.expiresAt
-      ? { expires_at: new Date(draft.expiresAt).toISOString() }
-      : {}),
+    ...(expiresAt ? { expires_at: expiresAt.toISOString() } : {}),
   };
   submitted.value =
     props.kind === 'product'
@@ -388,7 +401,7 @@ onBeforeUnmount(() => {
         <input
           :disabled="locked"
           id="cdk-expiry"
-          v-model="draft.expiresAt"
+          ref="expiryInput"
           aria-label="过期时间"
           class="cdk-date"
           type="datetime-local"

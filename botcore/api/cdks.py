@@ -1,6 +1,7 @@
 """管理商品码、充值码和各机器人充值码渠道。"""
 
 from decimal import Decimal
+from functools import cached_property
 from uuid import UUID
 
 from django.db.models import Q
@@ -137,7 +138,7 @@ class ShopCdkCodeSerializer(serializers.ModelSerializer):
             return "redeemed"
         if code.revoked_at is not None:
             return "revoked"
-        if code.batch.expires_at is not None and code.batch.expires_at <= timezone.now():
+        if code.batch.expires_at is not None and code.batch.expires_at <= self.context["status_at"]:
             return "expired"
         return "active"
 
@@ -159,6 +160,14 @@ class ShopCdkViewSet(viewsets.ReadOnlyModelViewSet):
     lookup_field = "pk"
     lookup_value_regex = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 
+    @cached_property
+    def status_at(self):
+        # ViewSet 每次请求单独实例化，分页统计、筛选和各行状态共用这个时间。
+        return timezone.now()
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), "status_at": self.status_at}
+
     def get_queryset(self):
         filters = CdkFilters.parse(self.request.query_params) if self.action == "list" else {}
         codes = ShopCdkCode.objects.select_related("batch__product", "redemption")
@@ -176,10 +185,10 @@ class ShopCdkViewSet(viewsets.ReadOnlyModelViewSet):
             elif status == "revoked":
                 codes = codes.filter(revoked_at__isnull=False, redemption__isnull=True)
             elif status == "expired":
-                codes = codes.filter(batch__expires_at__lte=timezone.now(), revoked_at__isnull=True, redemption__isnull=True)
+                codes = codes.filter(batch__expires_at__lte=self.status_at, revoked_at__isnull=True, redemption__isnull=True)
             else:
                 codes = codes.filter(revoked_at__isnull=True, redemption__isnull=True).filter(
-                    Q(batch__expires_at__gt=timezone.now()) | Q(batch__expires_at__isnull=True)
+                    Q(batch__expires_at__gt=self.status_at) | Q(batch__expires_at__isnull=True)
                 )
         return codes.order_by("-created_at", "-pk")
 

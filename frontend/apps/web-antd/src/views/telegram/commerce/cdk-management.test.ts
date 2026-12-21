@@ -740,3 +740,80 @@ it('首次明确拒绝与收到有效明文后都清理本批编号，提交前�
   expect(stored[0]).not.toBe(stored[1]);
   expect(sessionStorage.length).toBe(0);
 });
+
+it.each(['product', 'recharge'] as const)(
+  '%s 过期时间仅填写一部分时禁止发码，主动清空后才可生成永久码',
+  async (kind) => {
+    request.mockResolvedValue({
+      data: {
+        batch: 14,
+        codes: ['BOT-' + 'D'.repeat(48)],
+        count: 1,
+        expires_at: null,
+        kind,
+      },
+    });
+    mount({
+      setup: () => () =>
+        h(CdkGenerateDialog, {
+          bot: product.bot,
+          telegramBotId: product.telegram_bot_id,
+          kind,
+          product: kind === 'product' ? product : undefined,
+        }),
+    });
+    if (kind === 'recharge') await input('单个充值金额', '1');
+    const expiry = document.querySelector<HTMLInputElement>(
+      '[aria-label="过期时间"]',
+    )!;
+    // happy-dom 无法模拟分段日期输入。浏览器在未填完时保留空值并报告 badInput。
+    const native = expiry.validity;
+    Object.defineProperty(expiry, 'validity', {
+      configurable: true,
+      value: { badInput: true, valid: false },
+    });
+    expect(expiry.value).toBe('');
+    await click('生成并显示一次');
+    expect(document.body.textContent).toContain('请填写完整的过期时间');
+    expect(request).not.toHaveBeenCalled();
+    expect(sessionStorage.length).toBe(0);
+    Object.defineProperty(expiry, 'validity', {
+      configurable: true,
+      value: native,
+    });
+    await input('过期时间', '2099-01-01T00:00');
+    await input('过期时间', '');
+    await click('生成并显示一次');
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.lastCall?.[0].data).not.toHaveProperty('expires_at');
+  },
+);
+
+it('无需改动输入，重新提交时仍要按当前时间判断过期', async () => {
+  request.mockRejectedValue({
+    isAxiosError: true,
+    response: { status: 400, data: { detail: '请重试' } },
+  });
+  mount({
+    components: { CdkGenerateDialog },
+    template:
+      '<CdkGenerateDialog :bot="42" telegram-bot-id="9007199254740993" kind="recharge" />',
+  });
+  const future = '2099-01-01T00:00';
+  await input('单个充值金额', '1');
+  await input('过期时间', future);
+  await click('生成并显示一次');
+  await vi.waitFor(() => expect(document.body.textContent).toContain('请重试'));
+  expect(request.mock.lastCall?.[0].data.expires_at).toBe(
+    new Date(future).toISOString(),
+  );
+  const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(future).getTime());
+  try {
+    button('生成并显示一次')!.click();
+    await nextTick();
+  } finally {
+    now.mockRestore();
+  }
+  expect(document.body.textContent).toContain('过期时间须晚于');
+  expect(request).toHaveBeenCalledOnce();
+});
