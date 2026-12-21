@@ -1,10 +1,11 @@
-"""通知参数仅接受显式开关和精确的十进制阈值，不返回用户备注或渠道信息。"""
+"""通知参数只返回开关、内容范围和地址阈值，不返回用户备注、私聊内容或渠道凭据。"""
 
 from rest_framework import serializers
 
 from botcore.bot.transport import is_valid_update_id
 from botcore.private_notices.switches import SWITCH_CATEGORIES, switch_states
 from botcore.private_notices.user_settings import UserNotificationSettings
+from botcore.services.bark_content import CONTENT_MODES
 from botcore.tron.subscription_settings import METRICS, parse_threshold, threshold_text
 
 
@@ -15,6 +16,9 @@ _THRESHOLDS = {f"{metric}_threshold": metric for metric in METRICS}
 class NotificationSettingsUpdate(serializers.Serializer):
     revision = serializers.RegexField(r"^[0-9a-f]{64}$")
     switches = serializers.DictField(required=False)
+    bark_content = serializers.ChoiceField(
+        choices=CONTENT_MODES, required=False, error_messages={"invalid_choice": "请选择隐私、摘要或正文。"},
+    )
     subscriptions = serializers.ListField(child=serializers.DictField(), required=False)
 
     def validate_switches(self, values):
@@ -42,16 +46,18 @@ class NotificationSettingsUpdate(serializers.Serializer):
     def validate(self, attrs):
         if set(self.initial_data).difference(self.fields) or not isinstance(self.initial_data.get("revision"), str):
             raise serializers.ValidationError({"detail": "请只提交通知参数和原版本。"})
-        if not attrs.setdefault("switches", {}) and not attrs.get("subscriptions"):
+        if not attrs.setdefault("switches", {}) and not attrs.get("subscriptions") and "bark_content" not in attrs:
             raise serializers.ValidationError({"detail": "请至少修改一项通知参数。"})
         attrs.setdefault("subscriptions", {})
         return attrs
 
 
 def notification_settings_data(settings: UserNotificationSettings) -> dict:
+    content = settings.bark_content
     return {
         "revision": settings.revision,
         "switches": switch_states(settings.preference.rules),
+        "bark_content": {"mode": content.mode, "pending": content.pending or None} if content else None,
         "subscriptions": [
             {
                 "id": item.pk,

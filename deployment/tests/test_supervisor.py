@@ -45,7 +45,7 @@ class FakeRuntime:
         (release / ".venv").mkdir()
 
     def migration_mode(self, release, operation):
-        assert self.web_version and self.worker_version
+        assert self.web_version and (self.worker_version or operation == "rollback")
         return self.mode
 
     def migrate(self, release, action):
@@ -187,6 +187,34 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(self.bot_names(), ["after-upgrade", "before-upgrade"])
             self.assertEqual(self.bot_names(self.supervisor.backup_path(rollback)), self.bot_names())
         self.assertEqual(self.runtime.migrations, [(PREVIOUS.version, "install")])
+
+    def test_rollback_rechecks_pending_data_after_stopping_the_last_writer(self):
+        self.runtime.mode = MigrationMode.COMPATIBLE
+        self.supervisor.process(self.queue_upgrade())
+        rollback = self.state.enqueue("rollback", CANDIDATE.version, PREVIOUS.version)
+        prepare = self.runtime.prepare_web
+
+        def late_notice(target, previous):
+            prepare(target, previous)
+            self.add_bot("late-preview")
+
+        def recheck(target, operation):
+            if "late-preview" in self.bot_names():
+                self.assertIsNone(self.runtime.worker_version)
+                raise RuntimeFailure("仍有待清理的预览。")
+            return MigrationMode.COMPATIBLE
+
+        with (
+            patch.object(self.runtime, "prepare_web", side_effect=late_notice),
+            patch.object(self.runtime, "migration_mode", side_effect=recheck) as check,
+            patch.object(self.runtime, "stop", side_effect=AssertionError("中断 HTTP")),
+        ):
+            self.supervisor.process(rollback)
+        self.assertEqual(check.call_count, 2)
+        self.assert_running(CANDIDATE.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertIsNone(self.runtime.pending)
+        self.assertIn("late-preview", self.bot_names())
 
     def online_upgrade(self):
         self.runtime.mode = MigrationMode.ONLINE

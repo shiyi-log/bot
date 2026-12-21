@@ -297,6 +297,13 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
             if request.method == "PATCH":
                 update = self.get_serializer(data=request.data)
                 update.is_valid(raise_exception=True)
+                if "bark_content" in update.validated_data and request_disabled_modules(request._request) & {
+                    "bark", "accounts",
+                }:
+                    return Response(
+                        {"detail": "Bark 或 Telegram 个人账号模块已关闭。", "code": "module_disabled"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
                 settings = update_notification_settings(bot_id, int(pk), **update.validated_data)
             else:
                 settings = read_notification_settings(bot_id, int(pk))

@@ -86,13 +86,12 @@ class RollbackMigrationTests(TestCase):
             for missing_from in ("0026", "0028", "0029", "0030", "0031", "0032", "0033",
                                  "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043",
                                  "0044", "0045", "0046", "0047", "0048", "0049", "0050", "0051", "0052",
-                                 "0053", "0054", "0055"):
+                                 "0053", "0054", "0055", "0056"):
                 with self.subTest(missing_from=missing_from), patch.object(MigrationLoader, "load_disk", load_baseline):
                     self.assertEqual(migration_check("rollback"), 2)
                     self.assertEqual(migration_check("plan"), 2)
                     self.assertEqual(migration_check("online"), 2)
-                    if missing_from != "0055":
-                        self.assertEqual(migration_check("rollback-plan"), 2)
+                    self.assertEqual(migration_check("rollback-plan"), 0 if missing_from in {"0055", "0056"} else 2)
             self.assertEqual(migration_check("rollback"), 0)
 
 

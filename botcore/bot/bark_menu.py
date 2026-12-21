@@ -17,19 +17,31 @@ from botcore.models import BarkSetupDraft, TelegramBot, TelegramUser
 from botcore.modules import module_enabled
 from botcore.services.bark import parse_device_key
 from botcore.services.bark_bindings import perform_bark_action
+from botcore.services.bark_content import CONTENT_ACTIONS, CONTENT_MODES
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from botcore.bot.updates import MessageUpdate, Reply
+    from botcore.services.bark_bindings import BarkState
 
 
 BARK_HELP = "点击「设置设备密钥」，然后直接发送 Bark 设备密钥或官方推送链接。也可发送 /bark <设备密钥>。"
 BARK_SETUP_PROMPT = "请直接发送 Bark 设备密钥或官方推送链接。\n发送 /cancel 取消设置。"
 BARK_PRIVATE = "请在机器人私聊中设置 Bark，勿在群里发送设备密钥。"
 _BARK_CALLBACK = re.compile(
-    r"bark:(status|setup|test|pause|resume|private_on|private_off|ask|unbind):([a-f0-9]{32}):([a-f0-9]{14})",
+    r"bark:(status|setup|test|pause|resume|private_on|private_off|ask|unbind|"
+    + "|".join(sorted(CONTENT_ACTIONS)) + r"):([a-f0-9]{32}):([a-f0-9]{14})",
 )
 _BARK_INPUT = re.compile(r"api\.day\.app|(?:^|\s)/bark", re.IGNORECASE)
 BARK_DRAFT_MINUTES = 10
+
+_CONTENT_LABELS = {mode: mode.label for mode in CONTENT_MODES}
+_CONTENT_DESCRIPTIONS = {
+    "private": "仅提示收到新私聊和时间，隐藏发送者与正文。",
+    "summary": "包含发送者显示名、时间和消息类型，不含正文。",
+    "full": "包含发送者显示名、时间、消息类型及最多 1000 字的正文或媒体说明，不发送附件。",
+}
 
 
 def contains_bark_input(message: dict[str, Any]) -> bool:
@@ -58,6 +70,45 @@ def _signature(bot_id: int, telegram_bot_id: int, user_id: int, action: str, ver
     # 最长操作 private_off 刚好占满 Telegram 的 64 字节回调上限。
     value = f"{bot_id}:{telegram_bot_id}:{user_id}:{action}:{version}"
     return salted_hmac("botcore.bark.callback", value, algorithm="sha256").hexdigest()[:14]
+
+
+def _content_status(state: BarkState) -> str:
+    text = f"推送内容：{_CONTENT_LABELS[state.content_mode]} · {_CONTENT_DESCRIPTIONS[state.content_mode]}"
+    if state.content_pending:
+        text += f"\n后台申请切换到「{_CONTENT_LABELS[state.content_pending]}」，待本人确认。"
+    return text
+
+
+def _content_menu(
+    user_id: int, state: BarkState, action: str, key: Callable[[str, str], dict[str, str]],
+) -> Reply:
+    lines = ["🔔 Bark 私聊推送内容", _content_status(state)]
+    if state.message:
+        lines.append(state.message)
+    if action == "content":
+        lines.extend(
+            f"{label} · {_CONTENT_DESCRIPTIONS[mode]}"
+            for mode, label in _CONTENT_LABELS.items() if mode != state.content_mode
+        )
+        lines.append("选择隐私立即生效。摘要和正文可先预览，确认后才会发送到 Bark 官方服务。")
+        rows = [[key(label, f"c_{mode}") for mode, label in _CONTENT_LABELS.items()]]
+        if state.content_pending:
+            lines.append(f"点击「{_CONTENT_LABELS[state.content_pending]}」查看后台申请的预览，或拒绝此次变更。")
+            rows.append([key("拒绝后台变更", "c_cancel")])
+        rows.append([key("返回 Bark 通知", "status")])
+    else:
+        mode = action.removeprefix("c_")
+        label = _CONTENT_LABELS[mode]
+        example = "14:30 · 小林 · 文字消息" + (" · 明天上午见。" if mode == "full" else "")
+        lines.extend([
+            f"{label}预览（示例）\n{example}",
+            f"确认后，新私聊提醒会通过 Bark 官方服务推送。{_CONTENT_DESCRIPTIONS[mode]}",
+        ])
+        if mode == "full":
+            lines.append("遇到受保护的消息或识别出疑似验证码时，仅提示收到消息的时间。")
+        rows = [[key(f"确认使用{label}", f"ok_{mode}")], [key("返回选择", "content")]]
+    lines.append("更改内容不会自动开启私聊提醒，也不影响地址监控。")
+    return {"chat_id": user_id, "text": "\n\n".join(lines), "reply_markup": {"inline_keyboard": rows}}
 
 
 def bark_reply(
@@ -106,6 +157,19 @@ def bark_reply(
         bot=bot, telegram_bot_id=telegram_bot_id, telegram_user_id=user_id,
         action="status" if action == "ask" else action, value=value, expected_version=version,
     )
+    if action in CONTENT_ACTIONS and not state.bound:
+        reply["text"] = state.message or "此按钮已失效，请发送 /bark 重新打开。"
+        return reply
+
+    def key(label: str, operation: str) -> dict[str, str]:
+        # 启用按钮同时承诺当前显示的内容范围，模式变更后不能用旧按钮启用监听。
+        revision = state.content_revision if operation in CONTENT_ACTIONS or operation == "private_on" else state.version
+        signature = _signature(bot.pk, telegram_bot_id, user_id, operation, revision)
+        return {"text": label, "callback_data": f"bark:{operation}:{revision}:{signature}"}
+
+    # 过期预览不能用新版本重新签出确认按钮。
+    if action in ("content", "c_summary", "c_full") and version == state.content_revision:
+        return _content_menu(user_id, state, action, key)
     if setup_draft is not None:
         if state.bound:
             setup_draft.delete()
@@ -128,11 +192,9 @@ def bark_reply(
         else:
             private_status = "已开启"
         lines.append(f"私聊提醒：{private_status}")
+        lines.append(_content_status(state))
         lines.append("更换设备请重新发送 /bark 新设备密钥。")
-    lines.append(
-        "开启后，你在本机器人的监控提醒正文将发送至 Bark 官方服务。"
-        "私聊提醒仅提示本人已登录的 Telegram 账号收到新消息，不含消息正文。"
-    )
+    lines.append("启用后，地址监控提醒正文和已授权的私聊提醒内容会发送到 Bark 官方服务。")
     if not state.bound:
         if not state.message:
             user = TelegramUser.objects.filter(telegram_id=user_id, is_active=True, is_bot=False).first()
@@ -155,10 +217,6 @@ def bark_reply(
 
     reply["text"] = "\n\n".join(lines)
 
-    def key(label: str, operation: str) -> dict[str, str]:
-        signature = _signature(bot.pk, telegram_bot_id, user_id, operation, state.version)
-        return {"text": label, "callback_data": f"bark:{operation}:{state.version}:{signature}"}
-
     if action == "ask" and state.version == version:
         reply["text"] = "确认解绑当前 Bark 设备？解绑后将停止 Bark 通知，Telegram 地址监控不受影响。"
         rows = [[key("确认解绑", "unbind"), key("取消", "status")]]
@@ -171,6 +229,8 @@ def bark_reply(
             rows.append([key("关闭私聊提醒", "private_off")])
         elif state.enabled and module_enabled("accounts"):
             rows.append([key("开启私聊提醒", "private_on")])
+        if state.content_revision:
+            rows.append([key("推送内容", "content")])
         rows.append([key("解绑设备", "ask")])
     reply["reply_markup"] = {"inline_keyboard": rows}
     return reply

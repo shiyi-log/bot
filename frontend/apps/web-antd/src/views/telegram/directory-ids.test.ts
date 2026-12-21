@@ -1,4 +1,5 @@
 import type {
+  BarkContentMode,
   TelegramGroup,
   TelegramGroupMember,
   TelegramUser,
@@ -534,6 +535,14 @@ function field(label: string) {
   return element;
 }
 
+function barkChoice(mode: BarkContentMode) {
+  const input = document.querySelector<HTMLInputElement>(
+    `[role="radiogroup"][aria-label="推送内容"] input[value="${mode}"]`,
+  );
+  if (!input) throw new Error(`找不到 Bark 推送内容选项 ${mode}`);
+  return input;
+}
+
 async function input(label: string, value: string) {
   const element = field(label);
   element.value = value;
@@ -589,6 +598,8 @@ it('按用户和机器人提交修改的开关及地址参数，保留阈值精�
       bot.id,
       expect.any(AbortSignal),
     );
+    // 旧服务器不会返回 bark_content，保留原先的通知类别和阈值功能。
+    expect(document.body.textContent).not.toContain('Bark 私聊推送内容');
     expect(button('保存').disabled).toBe(true);
     expect(
       toggle(
@@ -639,6 +650,138 @@ it('按用户和机器人提交修改的开关及地址参数，保留阈值精�
     unmount();
   }
 });
+
+it('Bark 内容变更仅提交目标模式，遇到冲突保留草稿并可撤销重载后的待确认申请', async () => {
+  can.mockReturnValue(true);
+  api.getTelegramUsersApi.mockResolvedValue(page([user]));
+  const saved = {
+    ...notifications,
+    subscriptions: [],
+    bark_content: { mode: 'private', pending: null },
+  };
+  api.getUserNotificationSettingsApi
+    .mockResolvedValueOnce(saved)
+    .mockResolvedValueOnce({
+      ...saved,
+      revision: 'v2',
+      bark_content: { mode: 'private', pending: 'summary' },
+    });
+  api.updateUserNotificationSettingsApi
+    .mockRejectedValueOnce(new BotApiError(409, '已过期'))
+    .mockResolvedValueOnce({ ...saved, revision: 'v3' });
+  const { unmount } = await mountDirectory('/admin/telegram-users');
+  try {
+    (await vi.waitFor(() => button('通知参数'))).click();
+    await vi.waitFor(() => expect(barkChoice('private').checked).toBe(true));
+    expect(button('保存').disabled).toBe(true);
+    expect(document.body.textContent).toContain('隐藏发送者及正文');
+    barkChoice('full').click();
+    await nextTick();
+    expect(document.body.textContent).toContain('最多 1000 字');
+    expect(document.body.textContent).toContain('疑似验证码仅提示时间');
+    expect(document.body.textContent).toContain('需本人在 /bark 确认');
+    button('保存').click();
+    await vi.waitFor(() => expect(barkChoice('full').disabled).toBe(true));
+    expect(barkChoice('full').checked).toBe(true);
+    expect(
+      api.updateUserNotificationSettingsApi,
+    ).toHaveBeenCalledExactlyOnceWith(user.id, bot.id, {
+      revision: 'v1',
+      bark_content: 'full',
+    });
+    (await vi.waitFor(() => button('重新加载'))).click();
+    await vi.waitFor(() => expect(barkChoice('summary').checked).toBe(true));
+    expect(document.body.textContent).toContain('当前模式 · 隐私');
+    expect(document.body.textContent).toContain('待本人确认 · 摘要');
+    expect(button('保存').disabled).toBe(true);
+    barkChoice('private').click();
+    await nextTick();
+    expect(document.body.textContent).toContain('撤销待确认的申请');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')).toBeNull(),
+    );
+    expect(api.updateUserNotificationSettingsApi).toHaveBeenLastCalledWith(
+      user.id,
+      bot.id,
+      { revision: 'v2', bark_content: 'private' },
+    );
+  } finally {
+    unmount();
+  }
+});
+
+it('Bark 摘要可以和私聊总开关单独设置，扩大内容范围显示待本人确认', async () => {
+  can.mockReturnValue(true);
+  api.getTelegramUsersApi.mockResolvedValue(page([user]));
+  api.getUserNotificationSettingsApi.mockResolvedValue({
+    ...notifications,
+    switches: { ...notifications.switches, private: false },
+    bark_content: { mode: 'private', pending: null },
+  });
+  api.updateUserNotificationSettingsApi.mockResolvedValue({
+    ...notifications,
+    bark_content: { mode: 'private', pending: 'summary' },
+  });
+  const { unmount } = await mountDirectory('/admin/telegram-users');
+  try {
+    (await vi.waitFor(() => button('通知参数'))).click();
+    (await vi.waitFor(() => barkChoice('summary'))).click();
+    await nextTick();
+    expect(document.body.textContent).toContain('发送者名称、时间和消息类型');
+    expect(toggle('私聊第三方提醒').getAttribute('aria-checked')).toBe('false');
+    button('保存').click();
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('等待本人在 /bark 确认'),
+    );
+    expect(
+      api.updateUserNotificationSettingsApi,
+    ).toHaveBeenCalledExactlyOnceWith(user.id, bot.id, {
+      revision: 'v1',
+      bark_content: 'summary',
+    });
+  } finally {
+    unmount();
+  }
+});
+
+it.each(['bark', 'accounts'])(
+  '关闭 %s 后不再提交被隐藏的推送内容草稿',
+  async (module) => {
+    can.mockReturnValue(true);
+    const enabled = shallowRef(true);
+    moduleEnabled.mockImplementation((key) => key !== module || enabled.value);
+    api.getTelegramUsersApi.mockResolvedValue(page([user]));
+    api.getUserNotificationSettingsApi.mockResolvedValue({
+      ...notifications,
+      bark_content: { mode: 'full', pending: null },
+    });
+    api.updateUserNotificationSettingsApi.mockResolvedValue(notifications);
+    const { unmount } = await mountDirectory('/admin/telegram-users');
+    try {
+      (await vi.waitFor(() => button('通知参数'))).click();
+      (await vi.waitFor(() => barkChoice('summary'))).click();
+      await nextTick();
+      expect(document.body.textContent).toContain('保存后立即');
+      expect(button('保存').disabled).toBe(false);
+      enabled.value = false;
+      await nextTick();
+      expect(document.body.textContent).not.toContain('Bark 私聊推送内容');
+      expect(button('保存').disabled).toBe(true);
+      toggle('私聊第三方提醒').click();
+      await nextTick();
+      button('保存').click();
+      expect(
+        api.updateUserNotificationSettingsApi,
+      ).toHaveBeenCalledExactlyOnceWith(user.id, bot.id, {
+        revision: 'v1',
+        switches: { private: false },
+      });
+    } finally {
+      unmount();
+    }
+  },
+);
 
 it('冲突时保留草稿，重新加载后可在无订阅时只修改通知类别', async () => {
   can.mockReturnValue(true);
@@ -705,7 +848,11 @@ it('切换机器人时丢弃上一用户的迟到回包，加载失败可重试�
       }),
     )
     .mockRejectedValueOnce(new Error('offline'))
-    .mockResolvedValueOnce({ ...notifications, subscriptions: [] });
+    .mockResolvedValueOnce({
+      ...notifications,
+      bark_content: null,
+      subscriptions: [],
+    });
   const { host, router, unmount } = await mountDirectory(
     '/admin/telegram-users',
   );
@@ -725,9 +872,11 @@ it('切换机器人时丢弃上一用户的迟到回包，加载失败可重试�
     await vi.waitFor(() =>
       expect(document.body.textContent).toContain('尚未在此机器人订阅地址'),
     );
-    finish(notifications);
+    finish({ ...notifications, bark_content: { mode: 'full', pending: null } });
     await nextTick();
     expect(document.body.textContent).not.toContain(subscription.address);
+    expect(document.body.textContent).toContain('暂无可配置的设备');
+    expect(document.querySelector('[aria-label="推送内容"]')).toBeNull();
     expect(api.getUserNotificationSettingsApi).toHaveBeenLastCalledWith(
       user.id,
       otherBot.id,

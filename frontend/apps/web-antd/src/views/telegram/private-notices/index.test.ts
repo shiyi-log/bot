@@ -88,6 +88,7 @@ it.each(['can', 'moduleEnabled'] as const)(
     await vi.waitFor(() => expect(host.textContent).toContain('PushPlus'));
     expect(host.querySelector('a[href="/admin/telegram-users"]')).toBeNull();
     expect(host.textContent).not.toContain('通知参数');
+    expect(host.textContent).not.toContain('设置推送内容');
   },
 );
 
@@ -102,7 +103,7 @@ it('缺少通知参数管理权限时隐藏用户管理入口', async () => {
   expect(host.querySelector('a[href="/admin/bark"]')).toBeNull();
 });
 
-it.each(['directory', 'bark'])(
+it.each(['directory', 'bark', 'accounts'])(
   '停用 %s 时只隐藏对应入口',
   async (disabled) => {
     auth.moduleEnabled.mockImplementation((key) => key !== disabled);
@@ -115,6 +116,8 @@ it.each(['directory', 'bark'])(
     expect(Boolean(host.querySelector('a[href="/admin/bark"]'))).toBe(
       disabled !== 'bark',
     );
+    expect(host.textContent).not.toContain('设置推送内容');
+    expect(host.textContent).not.toContain('Bark 私聊推送内容');
   },
 );
 
@@ -130,6 +133,9 @@ it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   expect(host.querySelector('a')?.getAttribute('href')).toBe(
     '/admin/telegram-users',
   );
+  expect(host.querySelector('a')?.textContent).toContain('设置推送内容');
+  expect(host.textContent).toContain('Bark 私聊推送内容');
+  expect(host.textContent).toContain('须由本人在 /bark 中确认');
   expect(host.textContent).toContain('正在读取投递统计');
   const refresh = host.querySelector('button');
   expect(refresh).toBeTruthy();

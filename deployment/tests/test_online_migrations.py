@@ -18,6 +18,7 @@ from django.db.migrations.recorder import MigrationRecorder
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
 MIGRATION = ("botcore", "0055_add_support_relay_index")
+PREVIEW = ("botcore", "0056_bark_personal_preview")
 Expansion = import_module("botcore.migrations." + MIGRATION[1]).Migration
 INDEX = "support_relay_due_idx"
 TABLE = "botcore_privatesupporttask"
@@ -83,12 +84,15 @@ class OnlineMigrationTests(TestCase):
             os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"]), BOT_DEPLOY_ROOT=str(self.root),
         ))
         self.recorder = MigrationRecorder(connection)
+        self.recorder.record_unapplied(*PREVIEW)
         self.recorder.record_unapplied(*MIGRATION)
         with connection.cursor() as cursor:
+            cursor.execute("ALTER TABLE botcore_barkpersonalnotice DROP COLUMN private_preview")
             cursor.execute(f'DROP INDEX "{INDEX}"')
 
     def assert_pending(self):
         self.assertNotIn(MIGRATION, self.recorder.applied_migrations())
+        self.assertNotIn(PREVIEW, self.recorder.applied_migrations())
         with connection.cursor() as cursor:
             cursor.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = %s", [INDEX])
             self.assertIsNone(cursor.fetchone())
@@ -104,6 +108,7 @@ class OnlineMigrationTests(TestCase):
         self.assertEqual(check("plan"), 0)
         self.assertEqual(check("online"), 0)
         self.assertEqual(self.recorder.migration_qs.filter(app=MIGRATION[0], name=MIGRATION[1]).count(), 1)
+        self.assertEqual(self.recorder.migration_qs.filter(app=PREVIEW[0], name=PREVIEW[1]).count(), 1)
         with connection.cursor() as cursor:
             cursor.execute("SELECT name FROM pragma_index_info(%s) ORDER BY seqno", [INDEX])
             self.assertEqual(cursor.fetchall(), [("status",), ("next_attempt_at",)])
@@ -211,6 +216,8 @@ class OnlineCommandTests(TransactionTestCase):
                 connection.ensure_connection()
                 connection.connection.backup(writer)
                 writer.execute("PRAGMA journal_mode=DELETE")
+                writer.execute("DELETE FROM django_migrations WHERE app=? AND name=?", PREVIEW)
+                writer.execute("ALTER TABLE botcore_barkpersonalnotice DROP COLUMN private_preview")
                 writer.execute("DELETE FROM django_migrations WHERE app=? AND name=?", MIGRATION)
                 writer.execute(f'DROP INDEX "{INDEX}"')
                 writer.execute("CREATE TABLE old_writes(value TEXT)")

@@ -420,11 +420,12 @@ class BarkSetupDraft(models.Model):
 
 
 class BarkPersonalNotice(models.Model):
-    """非链上提醒只记录去重编号和投递进度。测试通知没有消息编号。"""
+    """默认仅记录去重和进度，授权的临时预览仅保存密文，投递结束即清空。"""
 
     binding = models.ForeignKey(BarkBinding, on_delete=models.CASCADE)
     version = models.UUIDField()
     message_id = models.PositiveBigIntegerField(null=True)
+    private_preview = models.TextField(null=True, editable=False)
     received_at = models.DateTimeField(default=timezone.now, db_index=True)
     attempts = models.PositiveSmallIntegerField(default=0)
     next_attempt_at = models.DateTimeField(default=timezone.now, null=True, db_index=True)

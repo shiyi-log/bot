@@ -204,11 +204,16 @@ class Supervisor:
                 self.runtime.prepare_web(target, job.source_version)
             snapshot(self.state.database, self.backup_path(job))
             self.state.mark(job, "switching")
-            if online:
+            if online or job.action == "rollback":
                 self.runtime.stop_workers()
                 workers_stopped = True
+            if online:
                 self.runtime.migrate_online(target)
                 self.runtime.prepare_web(target, job.source_version)
+            elif job.action == "rollback":
+                # 预热和备份期间监听仍可能入队。最后一个写入者退出后再复核旧版能否接管。
+                if self.runtime.migration_mode(target, job.action) is not MigrationMode.COMPATIBLE:
+                    raise RuntimeFailure("回退前数据库状态已变化，继续运行当前版本。")
         except (RuntimeFailure, StateError, OSError, sqlite3.Error) as error:
             self.runtime.discard_web()
             if workers_stopped:

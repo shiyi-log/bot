@@ -1,4 +1,4 @@
-"""仅为主动订阅的本人账号监听实时私聊，永不读取正文或补拉历史。"""
+"""仅为主动订阅的本人账号监听新私聊，按已确认的范围生成预览，不补拉历史。"""
 
 import asyncio
 import os
@@ -6,6 +6,7 @@ import threading
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from time import monotonic
 
 from asgiref.sync import ThreadSensitiveContext, sync_to_async
@@ -17,6 +18,7 @@ from botcore.modules import module_enabled
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter
 from botcore.services import telegram_accounts
 from botcore.services.bark_personal import private_accounts, queue_private_notice
+from botcore.services.bark_preview import render_preview
 
 
 REFRESH_SECONDS = 5
@@ -59,28 +61,30 @@ def _prepare(target: _Target):
     return telegram_accounts.prepare_listener_client(account)
 
 
-async def _incoming(client, event, target: _Target, since: datetime) -> bool:
+async def _incoming_sender(client, event, target: _Target, since: datetime) -> types.User | None:
     if not event.is_private or event.out or event.is_group or event.is_channel or event.action:
-        return False
+        return None
     if type(event.id) is not int or event.id <= 0 or not isinstance(event.date, datetime):
-        return False
+        return None
     if timezone.is_naive(event.date) or event.date < since:
-        return False
+        return None
     sender_id = event.sender_id
     if type(sender_id) is not int or sender_id <= 0 or sender_id in _SERVICE_SENDERS:
-        return False
+        return None
     if sender_id == target.telegram_user_id or sender_id != event.chat_id:
-        return False
+        return None
     # 短更新可能只带用户编号。仅补查该用户的资料，不回查原消息。
     sender = event.sender
     if sender is None:
         if not await sync_to_async(module_enabled)("bark", "accounts"):
-            return False
+            return None
         sender = await asyncio.wait_for(client.get_entity(types.PeerUser(sender_id)), timeout=5)
-    return (
+    if (
         getattr(sender, "id", None) == sender_id and getattr(sender, "bot", None) is False
         and not getattr(sender, "support", False) and not getattr(sender, "deleted", False)
-    )
+    ):
+        return sender
+    return None
 
 
 async def _listen(target: _Target, emit: RuntimeEventSink, warnings: RuntimeWarningLimiter) -> None:
@@ -90,11 +94,17 @@ async def _listen(target: _Target, emit: RuntimeEventSink, warnings: RuntimeWarn
 
     async def on_message(event):
         try:
-            if _enabled() and await _incoming(client, event, target, since):
-                await sync_to_async(queue_private_notice)(
-                    account_id=target.account_id, telegram_user_id=target.telegram_user_id,
-                    message_id=event.id, received_at=event.date,
-                )
+            if not _enabled():
+                return
+            sender = await _incoming_sender(client, event, target, since)
+            if sender is None:
+                return
+            await sync_to_async(queue_private_notice)(
+                account_id=target.account_id, telegram_user_id=target.telegram_user_id,
+                message_id=event.id, received_at=event.date,
+                # 仅在入队时确认授权且首次接收后才访问预览所需字段。
+                preview=partial(render_preview, event, sender),
+            )
         except Exception as error:
             if warnings.permits("event", type(error).__name__):
                 emit("WARNING", "bark.private_enqueue_failed", "私聊提醒未能入队。", error_type=type(error).__name__)

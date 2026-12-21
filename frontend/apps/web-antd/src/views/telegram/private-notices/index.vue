@@ -6,7 +6,7 @@ import type {
   PrivateNoticeOverview,
 } from '#/api/private-notices';
 
-import { onMounted, shallowRef } from 'vue';
+import { computed, onMounted, shallowRef } from 'vue';
 
 import { Alert, Button, Card, Empty, Table, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
@@ -17,6 +17,9 @@ import { useAuthStore } from '#/store';
 import ManagementPage from '../components/management-page.vue';
 
 const auth = useAuthStore();
+const personalBarkEnabled = computed(
+  () => auth.moduleEnabled('bark') && auth.moduleEnabled('accounts'),
+);
 const channelNames: Record<PrivateNoticeChannel['channel'], string> = {
   bark: 'Bark',
   email: '邮件',
@@ -68,13 +71,19 @@ onMounted(load);
           auth.moduleEnabled('directory')
         "
       >
-        要调整个人提醒，请前往
         <RouterLink to="/admin/telegram-users" class="text-primary underline">
-          用户列表
+          前往用户列表{{ personalBarkEnabled ? '设置推送内容' : '' }}
         </RouterLink>
-        选择机器人，点击用户对应的「通知参数」。
+        ，选择机器人，打开用户的「通知参数」。
+        <template v-if="personalBarkEnabled">
+          「Bark
+          私聊推送内容」可选隐私、摘要或正文。若要显示更多信息，须由本人在
+          <code>/bark</code> 中确认。
+        </template>
       </template>
-      <template v-if="auth.can('settings.manage') && auth.moduleEnabled('bark')">
+      <template
+        v-if="auth.can('settings.manage') && auth.moduleEnabled('bark')"
+      >
         Bark 设备入口位于
         <RouterLink to="/admin/bark" class="text-primary underline">
           Bark 通知
