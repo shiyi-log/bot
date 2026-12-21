@@ -9,8 +9,9 @@ import subprocess
 from pathlib import Path
 
 
-REPOSITORY = "shiyi-log/bot"
+REPOSITORY = "shiyi-work/bot"
 REPOSITORY_API = f"repos/{REPOSITORY}"
+LAST_PERSONAL_VERSION = "2.6.6"
 VERSION = re.compile(r"[0-9]\.[0-9]\.[0-9]")
 VERSION_TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 REVISION = re.compile(r"[0-9a-f]{40}")
@@ -211,6 +212,9 @@ def missing_assets(assets: list[dict], expected: dict[str, tuple[int, str]]) -> 
 def publish_release(github: GitHub, directory: Path, version: str, revision: str) -> str:
     if not VERSION.fullmatch(version) or not REVISION.fullmatch(revision):
         raise ReleaseError("需要三段单数字版本及完整 40 位 Git SHA")
+    # 组织仓库的发行列表不含个人仓库历史，Fuwu 已占用的版本号仍须保留。
+    if version <= LAST_PERSONAL_VERSION:
+        raise ReleaseError(f"组织发行版本必须高于 v{LAST_PERSONAL_VERSION}")
     expected = validate_artifacts(directory, version, revision)
     tag = f"v{version}"
     releases = github.releases()

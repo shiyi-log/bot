@@ -16,7 +16,7 @@ from urllib.response import addinfourl
 from bot_deploy.releases import ReleaseError, ReleaseSource
 
 BASE_URL = "http://release-fixture/api/downloads/bot"
-VERSION = "0.8.1"
+VERSION = "2.6.7"
 REVISION = "d" * 40
 SOURCE = "heyue-release-storage"
 NAME = f"bot-python-{VERSION}.tar.gz"
@@ -31,7 +31,8 @@ def encode(document):
     return json.dumps(document).encode()
 
 
-def create_archive(*, project_version=VERSION, extra_entries=(), extra_files=None):
+def create_archive(*, version=VERSION, project_version=None, extra_entries=(), extra_files=None):
+    project_version = project_version or version
     files = {
         "LICENSE": b"bot",
         "README.md": b"bot",
@@ -49,7 +50,7 @@ def create_archive(*, project_version=VERSION, extra_entries=(), extra_files=Non
     result = io.BytesIO()
     with tarfile.open(fileobj=result, mode="w:gz") as archive:
         for name, body in files.items():
-            member = tarfile.TarInfo(f"bot-{VERSION}/{name}")
+            member = tarfile.TarInfo(f"bot-{version}/{name}")
             member.size = len(body)
             archive.addfile(member, io.BytesIO(body))
         for member in extra_entries:
@@ -57,32 +58,33 @@ def create_archive(*, project_version=VERSION, extra_entries=(), extra_files=Non
     return result.getvalue()
 
 
-def fuwu_documents(archive):
+def fuwu_documents(archive, *, version=VERSION, repository="shiyi-work/bot"):
+    name = f"bot-python-{version}.tar.gz"
     base = {"project": "bot", "channel": "stable", "schemaVersion": 1}
-    prefix = f"releases/bot/v{VERSION}"
+    prefix = f"releases/bot/v{version}"
     release = {
-        "version": VERSION,
-        "tag": f"v{VERSION}",
+        "version": version,
+        "tag": f"v{version}",
         "revision": REVISION,
-        "releaseId": f"bot-v{VERSION}",
+        "releaseId": f"bot-v{version}",
         "manifestKey": f"{prefix}/manifest.json",
         "publishedAt": "2026-12-09T20:36:14Z",
     }
     archive_sha = digest(archive)
-    sums = f"{archive_sha}  {NAME}\n".encode()
+    sums = f"{archive_sha}  {name}\n".encode()
     manifest = encode(
         {
             **base,
             **release,
-            "repository": "shiyi-log/bot",
+            "repository": repository,
             "assets": {
-                "python": {"name": NAME, "key": f"{prefix}/{NAME}", "size": len(archive), "sha256": archive_sha}
+                "python": {"name": name, "key": f"{prefix}/{name}", "size": len(archive), "sha256": archive_sha}
             },
             "checksums": {
                 "name": "SHA256SUMS",
                 "key": f"{prefix}/SHA256SUMS",
                 "sha256": digest(sums),
-                "entries": {NAME: archive_sha},
+                "entries": {name: archive_sha},
             },
             "draft": False,
             "prerelease": False,
@@ -94,9 +96,9 @@ def fuwu_documents(archive):
     return {
         "stable/latest.json": encode({**base, **release, "immutable": True, "verificationSource": SOURCE}),
         "versions.json": encode({**base, "versions": [release]}),
-        f"{VERSION}/manifest.json": manifest,
-        f"{VERSION}/SHA256SUMS": sums,
-        f"{VERSION}/{NAME}": archive,
+        f"{version}/manifest.json": manifest,
+        f"{version}/SHA256SUMS": sums,
+        f"{version}/{name}": archive,
     }
 
 
@@ -148,6 +150,42 @@ class ReleaseSourceTests(unittest.TestCase):
                 f"{VERSION}/{NAME}",
             ],
         )
+
+    def test_unrecognized_and_unpinned_personal_manifests_are_rejected_before_download(self):
+        for repository in ("shiyi-log/bot", "another/bot", "shiyi-work/other"):
+            with self.subTest(repository=repository):
+                self.install_fixture(fuwu_documents(create_archive(), repository=repository))
+                with self.assertRaisesRegex(ReleaseError, "清单身份"):
+                    self.source.materialize(self.source.latest(), self.target)
+                self.assertEqual(self.opener.paths, ["stable/latest.json", f"{VERSION}/manifest.json"])
+                self.assertFalse(self.target.exists())
+
+    def test_rejects_unregistered_or_reissued_historical_versions(self):
+        for version in ("2.5.9", "2.6.6"):
+            for repo in ("shiyi-work/bot", "shiyi-log/bot"):
+                with self.subTest(version=version, repository=repo):
+                    docs = fuwu_documents(create_archive(version=version), version=version, repository=repo)
+                    self.install_fixture(docs)
+                    with self.assertRaisesRegex(ReleaseError, "历史清单"):
+                        self.source.latest()
+                    with self.assertRaisesRegex(ReleaseError, "历史清单"):
+                        self.source.versions()
+                    self.assertFalse(self.target.exists())
+
+    def test_old_repository_requires_exact_version_and_manifest_digest(self):
+        version = "2.6.6"
+        original = fuwu_documents(create_archive(version=version), version=version, repository="shiyi-log/bot")
+        original_hash = digest(original[f"{version}/manifest.json"])
+        with patch.dict("bot_deploy.releases.LEGACY_MANIFEST_SHA256", {version: original_hash}):
+            self.install_fixture(original)
+            self.source.materialize(self.source.versions()[0], self.target)
+            self.assertTrue((self.target / "frontend-dist/index.html").is_file())
+
+            # 即使目录与替换的制品自洽，历史版本也只能安装原清单。
+            changed = create_archive(version=version, extra_files={"botcore/changed.py": b"# changed"})
+            self.install_fixture(fuwu_documents(changed, version=version, repository="shiyi-log/bot"))
+            with self.assertRaisesRegex(ReleaseError, "历史清单"):
+                self.source.latest()
 
     def test_failure_leaves_no_artifact_or_partial_target(self):
         for filename, change in (
@@ -221,7 +259,7 @@ class ReleaseSourceTests(unittest.TestCase):
         listing["versions"] *= 2
         documents["versions.json"] = encode(listing)
         pointer = json.loads(documents["stable/latest.json"])
-        pointer["manifestKey"] = "releases/another-project/v0.8.1/manifest.json"
+        pointer["manifestKey"] = f"releases/another-project/v{VERSION}/manifest.json"
         documents["stable/latest.json"] = encode(pointer)
         self.install_fixture(documents)
         with self.assertRaises(ReleaseError):
