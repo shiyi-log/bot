@@ -124,7 +124,11 @@ class PrivateSupportTask(models.Model):
     finished_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        indexes = [models.Index(fields=["status", "kind", "next_attempt_at"], name="private_support_due_idx")]
+        indexes = [
+            models.Index(fields=["status", "kind", "next_attempt_at"], name="private_support_due_idx"),
+            # 转发与回复队列排除 lookup，不能用 kind 等值前缀定位下一项。
+            models.Index(fields=["status", "next_attempt_at"], name="support_relay_due_idx"),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["receipt_id", "kind", "chat_id"], name="unique_private_support_receipt_destination",

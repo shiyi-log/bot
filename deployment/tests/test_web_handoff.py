@@ -6,6 +6,7 @@ import os
 import shutil
 import signal
 import socket
+import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +15,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from bot_deploy import handoff, runtime
 from bot_deploy.state import State, StateError
@@ -62,6 +63,19 @@ def application(environ, start_response):
 
 class HandoffSignalTests(unittest.TestCase):
     alive = True
+
+    def test_exiting_master_is_reaped_before_retrying_group_signal(self):
+        process = Mock(pid=42)
+        with patch.object(os, "killpg", side_effect=[PermissionError, ProcessLookupError]) as send:
+            runtime._signal_group(process, signal.SIGKILL)
+        process.wait.assert_called_once_with(timeout=0.2)
+        self.assertEqual(send.call_count, 2)
+
+    def test_signal_permission_error_on_live_group_is_not_ignored(self):
+        process = Mock(pid=42)
+        process.wait.side_effect = subprocess.TimeoutExpired("gunicorn", 0.2)
+        with patch.object(os, "killpg", side_effect=PermissionError), self.assertRaises(PermissionError):
+            runtime._signal_group(process, signal.SIGKILL)
 
     @staticmethod
     def wsgi(environ, start_response):

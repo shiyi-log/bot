@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from bot_deploy import releases
+from bot_deploy.schema_lock import guard_requests
 from bot_deploy.state import State, StateError
 from django.conf import settings
 from django.core.wsgi import get_wsgi_application
@@ -68,7 +69,8 @@ def _add_previous_assets(frontend: WhiteNoise, dist: Path) -> None:
 
 def create_application() -> WSGIApplication:
     settings.ROOT_URLCONF = "bot_deploy.operator"
-    django_app = get_wsgi_application()
+    root = Path(os.environ.get("BOT_DEPLOY_ROOT", "/var/lib/bot"))
+    django_app = guard_requests(get_wsgi_application(), root)
 
     from django.contrib import admin
 
@@ -79,7 +81,6 @@ def create_application() -> WSGIApplication:
     version_ui.add_files(Path("/opt/bot-version-ui"), prefix="/version-management/")
     admin_static = WhiteNoise(django_app, max_age=0)
     admin_static.add_files(Path(admin.__file__).parent / "static" / "admin", prefix="/static/admin/")
-    root = Path(os.environ.get("BOT_DEPLOY_ROOT", "/var/lib/bot"))
     previous_dist = _previous_dist(root, os.environ.get("BOT_PREVIOUS_RELEASE", ""))
     if previous_dist is not None:
         try:

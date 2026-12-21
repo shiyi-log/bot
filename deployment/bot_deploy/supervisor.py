@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from time import sleep
 
 from .releases import Release, ReleaseError, ReleaseSource
-from .runtime import Runtime, RuntimeFailure
+from .runtime import MigrationMode, Runtime, RuntimeFailure
 from .state import TERMINAL_STATUSES, Job, State, StateError, sync_directory
 
 
@@ -128,7 +128,7 @@ class Supervisor:
             self.state.activate(release.version)
             version = release.version
         elif job is not None and job.status == "switching" and version == job.target_version:
-            # 无维护日志说明没有改表。current 已切换，可能已有新写入，不能恢复旧快照。
+            # 无维护日志时旧站始终允许写入。包括已提交的在线扩展在内，保留当前数据库。
             source = self.state.releases / job.source_version
             target = self.state.releases / version
             try:
@@ -163,15 +163,15 @@ class Supervisor:
             try:
                 if self.state.current_version() != job.source_version:
                     raise RuntimeFailure("当前版本已变化，请刷新后重试。")
-                needs_migration = self.runtime.requires_migration(target, job.action)
+                mode = self.runtime.migration_mode(target, job.action)
             except (RuntimeFailure, StateError, OSError) as error:
                 self.state.mark(job, "failed", failure_message(error))
                 return
-            if not needs_migration:
-                self.switch_compatible(job, target)
+            if mode is not MigrationMode.MAINTENANCE:
+                self.switch_compatible(job, target, online=mode is MigrationMode.ONLINE)
                 return
 
-            # 实际改表仍需独占数据库，沿用原有维护日志及失败恢复流程。
+            # 仅在显式开放的维护窗口执行不兼容的正向迁移。
             self.state.mark(job, "switching")
             self.runtime.stop()
             try:
@@ -195,19 +195,29 @@ class Supervisor:
             self.runtime.start_workers(target)
             print(f"Bot {job.source_version} → {job.target_version} 切换成功。", flush=True)
 
-    def switch_compatible(self, job: Job, target: Path) -> None:
-        """不改表时先验证候选 Web，保持监听端口，后台任务按单实例交接。"""
+    def switch_compatible(self, job: Job, target: Path, *, online: bool = False) -> None:
+        """旧 Web 持续响应，在线扩展先提交再启动依赖新结构的候选进程。"""
         source = self.state.releases / job.source_version
+        workers_stopped = False
         try:
-            self.runtime.prepare_web(target, job.source_version)
+            if not online:
+                self.runtime.prepare_web(target, job.source_version)
             snapshot(self.state.database, self.backup_path(job))
             self.state.mark(job, "switching")
+            if online:
+                self.runtime.stop_workers()
+                workers_stopped = True
+                self.runtime.migrate_online(target)
+                self.runtime.prepare_web(target, job.source_version)
         except (RuntimeFailure, StateError, OSError, sqlite3.Error) as error:
             self.runtime.discard_web()
+            if workers_stopped:
+                self.runtime.start_workers(source)
             self.state.mark(job, "failed", failure_message(error))
             return
 
-        self.runtime.stop_workers()
+        if not workers_stopped:
+            self.runtime.stop_workers()
         try:
             self.state.activate(job.target_version)
             self.runtime.promote_web(target)

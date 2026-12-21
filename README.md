@@ -20,7 +20,7 @@
 - Vben Bark 通知入口提供 Bot 私聊入口和投递状态，设备密钥仍由本人在 Telegram 私聊中管理
 - 商城商品管理、储值下单和商品订阅，支持私聊查看有效期及手动续订
 - Vben [Telegram 账号管理页](#telegram-个人账号登录)支持切换登录与会话检查、手机号和验证码登录、二级密码续登、搜索和本地删除
-- Docker 托管实例从 Fuwu 在线升级或回退。新托管镜像在无需数据库迁移时预热新版并[平滑交接 Web 请求](docs/managed-deployment.md#平滑升级与回退)，实际改表时保留维护和恢复流程。
+- Docker 托管实例从 Fuwu 在线升级或回退。托管更新器支持[兼容迁移期间持续提供 Web 服务](docs/managed-deployment.md#平滑升级与回退)。使用 Caddy 的实例可以[在保留 HTTPS 长连接的同时更换镜像](docs/managed-deployment.md#保留长连接更换托管镜像)。
 - 本地普通 Run 恢复已启用且有可用令牌的机器人轮询，开启 TRON 网络时自动运行扫块器
 - 项目专属技能：`skills/telegram-tron-bot/`
 

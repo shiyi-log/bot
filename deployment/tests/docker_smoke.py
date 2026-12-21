@@ -245,6 +245,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         **os.environ,
         "BOT_HTTP_PORT": str(port),
         "BOT_INITIAL_VERSION": BASELINE,
+        "BOT_ALLOW_MAINTENANCE_MIGRATIONS": "1",  # 历史大版本跨越多次不兼容改表。
         "BOT_RELEASE_URL": FIXTURE_SOURCE,
         "BOT_SECRET_KEY": secrets.token_urlsafe(48),
         "BOT_ALLOWED_HOSTS": "",
