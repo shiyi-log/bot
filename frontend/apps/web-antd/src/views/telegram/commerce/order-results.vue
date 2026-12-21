@@ -17,7 +17,11 @@ import { getLocalOrderCenter, getOrderCenterApi } from '#/api/commerce-center';
 import { useAuthStore } from '#/store';
 
 import { useLatestList } from '../use-latest-list';
-import { formatCommerceTime, handlingLabel } from './commerce-display';
+import {
+  formatCommerceTime,
+  handlingLabel,
+  paymentLabel,
+} from './commerce-display';
 import OrderDetail from './order-detail.vue';
 import RechargeDetail from './recharge-detail.vue';
 
@@ -134,7 +138,7 @@ onActivated(() => {
           </span>
         </div>
         <div v-if="summary?.shop">
-          <span>商城实付</span>
+          <span>商城订单金额（含商品码）</span>
           <strong>{{ summary.shop.amounts.USDT }} USDT</strong>
           <strong>{{ summary.shop.amounts.TRX }} TRX</strong>
         </div>
@@ -179,6 +183,9 @@ onActivated(() => {
             </span>
             <span class="value">
               <strong>{{ amount(row) }}</strong>
+              <span v-if="row.kind === 'shop'" class="meta">
+                {{ paymentLabel(row.payment_channel) }}
+              </span>
               <time class="meta" :datetime="row.created_at">{{
                 formatCommerceTime(row.created_at, 'YYYY-MM-DD HH:mm:ss')
               }}</time>

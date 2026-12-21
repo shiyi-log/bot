@@ -25,6 +25,7 @@ export interface TelegramDirectoryEntry {
 }
 
 export interface TelegramUser extends TelegramDirectoryEntry {
+  balance_version?: null | string;
   first_name: string;
   first_seen_at: null | string;
   id: number;
@@ -34,6 +35,7 @@ export interface TelegramUser extends TelegramDirectoryEntry {
   last_name: string;
   last_seen_at: null | string;
   message_count: number;
+  telegram_bot_id?: null | string;
   telegram_id: number | string;
   trx_balance?: null | string;
   username: string;

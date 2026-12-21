@@ -13,6 +13,8 @@ export function hasRouteAccess(
   const key = meta?.moduleKey;
   if (typeof key === 'string' && disabled.includes(key)) return false;
   if (!meta?.authority) return true;
+  if (meta.requireAllAuthorities === true)
+    return meta.authority.every((code) => capabilities.includes(code));
   return meta.authority.some((code) => {
     if (!capabilities.includes(code)) return false;
     // 订单中心至少要有一种已开启且当前用户可读的订单来源。

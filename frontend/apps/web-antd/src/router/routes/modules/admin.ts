@@ -242,6 +242,19 @@ const routes: RouteRecordRaw[] = [
         },
       },
       {
+        name: 'CommerceUsers',
+        path: 'users',
+        component: () => import('#/views/telegram/commerce/users.vue'),
+        meta: {
+          moduleKey: 'directory',
+          authority: ['commerce.orders', 'directory.read', 'bots.read'],
+          requireAllAuthorities: true,
+          fullPathKey: false,
+          icon: Users,
+          title: '用户列表',
+        },
+      },
+      {
         name: 'CommerceProducts',
         path: 'products',
         component: () => import('#/views/telegram/commerce/products.vue'),

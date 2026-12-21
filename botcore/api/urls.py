@@ -3,6 +3,7 @@ from rest_framework.routers import APIRootView, DefaultRouter
 
 from botcore.api.accounts.views import TelegramLoginAccountViewSet
 from botcore.api.backoffice_session import backoffice_session
+from botcore.api.balance_adjustments import BalanceAdjustmentList
 from botcore.api.bot.broadcasts import BroadcastViewSet
 from botcore.api.bot.views import (
     TelegramBotButtonPresetViewSet,
@@ -13,6 +14,7 @@ from botcore.api.bot.views import (
     TelegramUserViewSet,
 )
 from botcore.api.commerce import ShopOrderViewSet
+from botcore.api.cdks import CdkSettingsView, ShopCdkViewSet
 from botcore.api.lightsail import views as lightsail
 from botcore.api.modules import ModuleDetail, ModuleList
 from botcore.api.order_center import OrderCenterView
@@ -49,6 +51,7 @@ router.register("groups", TelegramGroupViewSet, basename="telegram-group")
 router.register("members", TelegramGroupMemberViewSet, basename="telegram-group-member")
 router.register("telegram-accounts", TelegramLoginAccountViewSet, basename="telegram-login-account")
 router.register("commerce/recharges", RechargeViewSet, basename="shop-recharge")
+router.register("commerce/cdks", ShopCdkViewSet, basename="shop-cdk")
 router.register("commerce/orders", ShopOrderViewSet, basename="shop-order")
 router.register("commerce/products", ProductViewSet, basename="shop-product")
 router.register("tron/addresses", TronAddressViewSet, basename="tron-address")
@@ -70,6 +73,8 @@ urlpatterns = [
         name="tron-freeze-broadcast-detail",
     ),
     path("commerce/order-center/", OrderCenterView.as_view(), name="order-center"),
+    path("commerce/balance-adjustments/", BalanceAdjustmentList.as_view(), name="shop-balance-adjustment-list"),
+    path("commerce/cdk-bots/<int:bot_id>/settings/", CdkSettingsView.as_view(), name="shop-cdk-settings"),
     path("commerce/subscriptions/", SubscriptionList.as_view(), name="shop-subscription-list"),
     re_path(
         r"^commerce/recharges/(?P<order_number>[A-Z0-9]{1,32})/review/$",

@@ -15,7 +15,7 @@ import {
 } from '#/api/commerce-orders';
 import { useAuthStore } from '#/store';
 
-import { formatCommerceTime } from './commerce-display';
+import { formatCommerceTime, paymentLabel } from './commerce-display';
 import CommerceLedger from './commerce-ledger.vue';
 import OrderHandling from './order-handling.vue';
 
@@ -35,6 +35,7 @@ const canRead = computed(
     (auth.can('commerce.orders.read') || canDeliver.value),
 );
 const detail = shallowRef<CommerceOrder>();
+const isCdk = computed(() => detail.value?.payment_channel === 'cdk');
 const loading = shallowRef(false);
 const confirming = shallowRef(false);
 const saving = shallowRef(false);
@@ -170,6 +171,10 @@ onBeforeUnmount(() => lifetime.abort());
               <Tag v-else color="success">已交付</Tag>
             </td>
           </tr>
+          <tr>
+            <th scope="row">支付方式</th>
+            <td>{{ paymentLabel(detail.payment_channel) }}</td>
+          </tr>
           <tr v-if="detail.handling_status">
             <th scope="row">人工处理</th>
             <td>
@@ -235,7 +240,7 @@ onBeforeUnmount(() => lifetime.abort());
             <th scope="col">商品</th>
             <th scope="col">单价</th>
             <th scope="col">数量</th>
-            <th scope="col">实付金额</th>
+            <th scope="col">{{ isCdk ? '商品价值' : '实付金额' }}</th>
           </tr>
         </thead>
         <tbody>
@@ -248,7 +253,7 @@ onBeforeUnmount(() => lifetime.abort());
             </td>
           </tr>
         </tbody>
-        <tfoot v-if="detail.ledger !== undefined">
+        <tfoot v-if="!isCdk && detail.ledger !== undefined">
           <tr>
             <th scope="row">余额流水</th>
             <td colspan="3">

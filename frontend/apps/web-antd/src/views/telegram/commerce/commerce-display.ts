@@ -1,4 +1,5 @@
 import type { OrderHandlingStatus } from '#/api/commerce';
+import type { CommerceOrder } from '#/api/commerce-orders';
 
 import dayjs from 'dayjs';
 import timezone from 'dayjs/plugin/timezone.js';
@@ -15,6 +16,10 @@ export const handlingOptions = [
 
 export function handlingLabel(status?: OrderHandlingStatus) {
   return handlingOptions.find((item) => item.value === status)?.label ?? '—';
+}
+
+export function paymentLabel(channel: CommerceOrder['payment_channel']) {
+  return channel === 'cdk' ? '商品码兑换 · 未扣余额' : '余额支付';
 }
 
 export function formatCommerceTime(

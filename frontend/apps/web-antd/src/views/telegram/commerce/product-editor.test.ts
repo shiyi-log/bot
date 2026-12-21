@@ -22,6 +22,8 @@ const slotPath = `${path}next-slot/`;
 const product: CommerceProduct = {
   bot: 42,
   bot_name: '演示商城',
+  cdk_enabled: false,
+  telegram_bot_id: '9007199254740993',
   currency: 'USDT',
   description: '按天计时',
   enabled: true,
@@ -350,7 +352,13 @@ it('普通商品校验库存与金额，明确区分零库存、空库存和下�
 it('编辑时绑定最新机器人和版本，冲突保留草稿，刷新后用新库存继续', async () => {
   mountPage();
   await vi.waitFor(() => expect(button('编辑')).toBeDefined());
-  const newer = { ...product, version: 'latest', stock: 2, row: 8 };
+  const newer = {
+    ...product,
+    cdk_enabled: true,
+    version: 'latest',
+    stock: 2,
+    row: 8,
+  };
   request.mockResolvedValueOnce({ data: newer });
   await click('编辑');
   await vi.waitFor(() => expect(field('库存')?.value).toBe('2'));
@@ -373,6 +381,7 @@ it('编辑时绑定最新机器人和版本，冲突保留草稿，刷新后用�
     url: detail,
     data: {
       bot: product.bot,
+      cdk_enabled: true,
       version: 'latest',
       subscription_days: 45,
       row: 10,
@@ -397,6 +406,7 @@ it('编辑时绑定最新机器人和版本，冲突保留草稿，刷新后用�
   await click('保存');
   await vi.waitFor(() => expect(modal()).toBeNull());
   expect(writes()[1].data).toMatchObject({
+    cdk_enabled: false,
     version: 'sold',
     stock: null,
     row: 4,

@@ -40,6 +40,7 @@ const resourceLabels = new Map([
   ['bots', '机器人管理'],
   ['broadcasts', '消息群发'],
   ['settings', '运行设置'],
+  ['shop-balances', '余额调整'],
   ['shop-products', '商城商品'],
   ['telegram-accounts', 'Telegram 账号'],
   ['tron-addresses', 'TRON 地址监控'],

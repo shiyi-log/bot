@@ -7,7 +7,9 @@ from django.db import models
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct, ShopRechargeDraft, ShopSubscription
+from botcore.commerce.models import (
+    ShopAccount, ShopBalanceAdjustment, ShopLedgerEntry, ShopOrder, ShopProduct, ShopRechargeDraft, ShopSubscription,
+)
 from botcore.commerce.quotes import ShopQuote
 from botcore.commerce.recharge_notifications import ShopRechargeNotification
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
@@ -492,6 +494,7 @@ class OperationLog(models.Model):
         TELEGRAM_ACCOUNTS = "telegram-accounts", "Telegram 账号"
         TRON_ADDRESSES = "tron-addresses", "TRON 地址"
         SHOP_PRODUCTS = "shop-products", "商城商品"
+        SHOP_BALANCES = "shop-balances", "余额调整"
         SETTINGS = "settings", "运行设置"
         MODULES = "modules", "模块管理"
         AWS_ACCOUNTS = "aws-accounts", "AWS 账号"

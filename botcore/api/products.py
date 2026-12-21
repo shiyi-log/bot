@@ -42,14 +42,15 @@ class ProductFilters(CommerceSearchFilters):
 
 class ProductSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name")
+    telegram_bot_id = serializers.CharField(source="bot.telegram_id", read_only=True, allow_null=True)
     price = AmountField(source="price_sun")
     version = serializers.SerializerMethodField()
 
     class Meta:
         model = ShopProduct
         fields = (
-            "id", "bot", "bot_name", "name", "description", "currency", "price", "stock",
-            "sort_order", "row", "position", "subscription_days", "enabled", "version",
+            "id", "bot", "bot_name", "telegram_bot_id", "name", "description", "currency", "price", "stock",
+            "sort_order", "row", "position", "subscription_days", "cdk_enabled", "enabled", "version",
         )
 
     def get_version(self, product):
@@ -70,6 +71,7 @@ class ProductInput(serializers.Serializer):
     position = serializers.IntegerField(min_value=1, max_value=MAX_PRODUCT_POSITION, required=False)
     sort_order = serializers.IntegerField(min_value=0, max_value=2**31 - 1, required=False)
     subscription_days = serializers.IntegerField(min_value=0, max_value=MAX_SUBSCRIPTION_DAYS, default=0)
+    cdk_enabled = serializers.BooleanField(default=False)
     enabled = serializers.BooleanField(default=True)
 
     def to_internal_value(self, data):
@@ -78,7 +80,7 @@ class ProductInput(serializers.Serializer):
         # 价格不能经由客户端浮点数传递，库存与订阅天数也不能接受布尔值或小数字符串。
         types = {
             "bot": int, "stock": int, "sort_order": int, "row": int, "position": int,
-            "subscription_days": int, "enabled": bool,
+            "subscription_days": int, "cdk_enabled": bool, "enabled": bool,
         }
         for key, value in data.items():
             if key == "stock" and value is None:
@@ -124,8 +126,8 @@ class ProductViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         filters = ProductFilters.parse(self.request.query_params)
         products = ShopProduct.objects.select_related("bot").only(
-            "bot__name", "name", "description", "currency", "price_sun", "stock",
-            "sort_order", "row", "position", "subscription_days", "enabled",
+            "bot__name", "bot__telegram_id", "name", "description", "currency", "price_sun", "stock",
+            "sort_order", "row", "position", "subscription_days", "cdk_enabled", "enabled",
         )
         if "bot" in filters:
             products = products.filter(bot_id=filters["bot"])

@@ -171,7 +171,7 @@ it('统一查单只请求一页，卡片按下单时间穿插标注两类订单�
   const totals = panel()?.querySelector('header')?.textContent;
   expect(totals).toContain('共 3 笔');
   expect(totals).toMatch(/交易待处理\s*2/);
-  expect(totals).toContain('商城实付');
+  expect(totals).toContain('商城订单金额');
   expect(totals).toContain(shop.total);
   expect(totals).toContain('充值入账');
   expect(totals).toContain(creditedRow.amount);
@@ -182,6 +182,7 @@ it('统一查单只请求一页，卡片按下单时间穿插标注两类订单�
   expect(first?.textContent).toContain('人工 · 已处理');
   expect(first?.textContent).toContain('应到账 10.000001 USDT');
   expect(second?.textContent).toContain('商城订单');
+  expect(second?.textContent).toContain('余额支付');
   expect(second?.textContent).toContain(shop.public_id);
   expect(second?.textContent).toContain(shop.product_name);
   expect(second?.textContent).toContain(shop.telegram_user_id);
@@ -198,6 +199,33 @@ it('统一查单只请求一页，卡片按下单时间穿插标注两类订单�
     '2026-12-15 13:00:00',
     '2026-12-15 12:55:00',
   ]);
+});
+
+it('订单中心区分商品码与充值，不把商品价值误标为实付', async () => {
+  const redeemed = { ...shop, payment_channel: 'cdk' } as const;
+  request
+    .mockResolvedValueOnce({
+      data: {
+        ...mixedPage,
+        results: [rechargeRow, { ...redeemed, kind: 'shop' }, creditedRow],
+      },
+    })
+    .mockResolvedValueOnce({ data: { ...redeemed, ledger: null } });
+  mountPage();
+  await vi.waitFor(() => expect(rows()).toHaveLength(3));
+  expect(panel()?.querySelector('header')?.textContent).toContain(
+    '商城订单金额（含商品码）',
+  );
+  expect(rows()[1]?.textContent).toContain('商品码兑换');
+  expect(rows()[1]?.textContent).toContain('未扣余额');
+  expect(rows()[1]?.textContent).toContain(redeemed.total);
+  expect(rows()[0]?.textContent).not.toContain('支付');
+  expect(rows()[2]?.textContent).not.toContain('商品码');
+  rows()[1]!.click();
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent;
+  await vi.waitFor(() => expect(dialog()).toContain('商品价值'));
+  expect(dialog()).not.toContain('实付');
+  expect(dialog()).not.toContain('未找到匹配的流水');
 });
 
 it('本机只读按所点订单查询对应详情，保留机器人和完整标识', async () => {
@@ -335,7 +363,7 @@ it('商城审核员只看充值，撤销读取权限后清空列表和已打开�
   mountPage();
   await vi.waitFor(() => expect(rows()).toHaveLength(2));
   expect(panel()?.textContent).toContain('充值入账');
-  expect(panel()?.textContent).not.toContain('商城实付');
+  expect(panel()?.textContent).not.toContain('商城订单金额');
   expect(panel()?.textContent).not.toContain('商城订单');
   rows()[0]!.click();
   await vi.waitFor(() =>
@@ -375,7 +403,7 @@ it('停用订单来源后关闭旧详情，保留其他订单与共享的机器�
   request.mockResolvedValueOnce({ data: rechargePage });
   disabledModules.value = ['orders'];
   await vi.waitFor(() => expect(rows()).toHaveLength(2));
-  expect(panel()?.textContent).not.toContain('商城实付');
+  expect(panel()?.textContent).not.toContain('商城订单金额');
   expect(panel()?.textContent).toContain('充值入账');
 
   disabledModules.value = ['orders', 'recharge'];
@@ -398,7 +426,7 @@ it('切换成仅看充值的角色后，包含商城汇总的旧权限响应不�
   request.mockResolvedValueOnce({ data: rechargePage });
   await click('重试');
   await vi.waitFor(() => expect(rows()).toHaveLength(2));
-  expect(panel()?.textContent).not.toContain('商城实付');
+  expect(panel()?.textContent).not.toContain('商城订单金额');
 });
 
 const missingCenter = { isAxiosError: true, response: { status: 404 } };
@@ -438,7 +466,7 @@ it('本地旧服务缺少统一接口时，按微秒合并两类完整结果，�
   permissions.value = ['commerce.recharges'];
   await vi.waitFor(() => expect(rows()).toHaveLength(1));
   expect(rows()[0]?.textContent).toContain(recharge.order_number);
-  expect(panel()?.textContent).not.toContain('商城实付');
+  expect(panel()?.textContent).not.toContain('商城订单金额');
   expect(request.mock.calls.slice(3).map(([cfg]) => cfg.url)).toEqual([
     centerUrl,
     rechargeUrl,

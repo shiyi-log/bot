@@ -626,3 +626,59 @@ it('初次配置保留空地址与原停用状态，字段校验失败后可更�
     },
   });
 });
+
+it('充值码入口仅在选定机器人后显示，切换机器人后丢弃旧渠道响应', async () => {
+  can.mockReturnValue(true);
+  const old = Promise.withResolvers<{ data: object }>();
+  request.mockImplementation(({ url, params }) => {
+    if (url === botsPath)
+      return page(params.id === 102 ? [secondBot] : [bot, secondBot]);
+    if (url === addressPath) return { data: address };
+    if (url === botsPath + '102/address/') {
+      return {
+        data: {
+          ...address,
+          bot: 102,
+          telegram_bot_id: secondBot.telegram_bot_id,
+        },
+      };
+    }
+    if (url === '/commerce/cdk-bots/101/settings/') return old.promise;
+    if (url === '/commerce/cdk-bots/102/settings/') {
+      return {
+        data: {
+          bot: 102,
+          recharge_enabled: false,
+          telegram_bot_id: secondBot.telegram_bot_id,
+        },
+      };
+    }
+    return page([]);
+  });
+  const router = await mountPage();
+  expect(button('充值码管理')).toBeUndefined();
+  await router.replace(path + '?bot=101');
+  await click('充值码管理');
+  await vi.waitFor(() => expect(body()).toContain('充值码渠道'));
+  await router.replace(path + '?bot=102');
+  await vi.waitFor(() => expect(body()).not.toContain('充值码渠道'));
+  await click('充值码管理');
+  await vi.waitFor(() =>
+    expect(body()).toContain('充值码管理 · 机器人测试 #102'),
+  );
+  old.resolve({
+    data: {
+      bot: 101,
+      recharge_enabled: true,
+      telegram_bot_id: bot.telegram_bot_id,
+    },
+  });
+  await nextTick();
+  await nextTick();
+  expect(button('生成充值码')).toBeUndefined();
+  expect(
+    request.mock.calls
+      .filter(([request]) => request.url === '/commerce/cdks/')
+      .map(([request]) => request.params.bot),
+  ).toEqual([101, 102]);
+});

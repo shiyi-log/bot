@@ -338,6 +338,55 @@ it('按起止日期单独查询，允许同日，禁止选择早于起日的截�
   });
 });
 
+it('商品码订单展示商品价值和兑换渠道，交付后仍不提示缺少扣款流水', async () => {
+  const item: CommerceOrder = {
+    ...order,
+    payment_channel: 'cdk',
+    quantity: 1,
+    unit_price: order.total,
+  };
+  const finished = {
+    ...item,
+    delivered_at: delivered.delivered_at,
+    status: 'delivered',
+  } as const;
+  request
+    .mockResolvedValueOnce({
+      data: {
+        ...page(item).data,
+        summary: {
+          amounts: { TRX: '0', USDT: item.total },
+          status_counts: { paid: 1 },
+        },
+      },
+    })
+    .mockResolvedValueOnce({ data: { ...item, ledger: null } })
+    .mockResolvedValueOnce({ data: { ...finished, ledger: null } })
+    .mockResolvedValueOnce(page(finished));
+  mountPage();
+  await vi.waitFor(() =>
+    expect(document.querySelector('tbody')?.textContent).toContain('商品码兑换'),
+  );
+  expect(document.querySelector('tbody')?.textContent).toContain('未扣余额');
+  const summary = document.querySelector('[aria-label="筛选结果汇总"]');
+  expect(summary?.textContent).toContain('订单金额（含商品码）');
+  expect(summary?.textContent).toContain(item.total);
+  expect(document.body.textContent).not.toContain('实付');
+  await click('详情');
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent;
+  await vi.waitFor(() => expect(dialog()).toContain('商品价值'));
+  expect(dialog()).toContain('商品码兑换');
+  expect(dialog()).toContain('未扣余额');
+  expect(dialog()).toContain(`${item.total} USDT`);
+  expect(dialog()).not.toContain('实付');
+  expect(dialog()).not.toContain('未找到匹配的流水');
+  await click('标记交付');
+  await click('确认已交付');
+  await vi.waitFor(() => expect(dialog()).toContain('交付时间'));
+  expect(dialog()).toContain('未扣余额');
+  expect(dialog()).not.toContain('未找到匹配的流水');
+});
+
 it('订单详情表格显示完整订单、商品和扣款信息，流水缺失与旧接口区分', async () => {
   capabilities.value = ['commerce.orders.read'];
   const ledger = {
@@ -352,7 +401,9 @@ it('订单详情表格显示完整订单、商品和扣款信息，流水缺失�
   } as const;
   request
     .mockResolvedValueOnce(page(item))
-    .mockResolvedValueOnce({ data: { ...item, ledger } })
+    .mockResolvedValueOnce({
+      data: { ...item, payment_channel: 'balance', ledger },
+    })
     .mockResolvedValueOnce({ data: { ...item, ledger: null } })
     .mockResolvedValueOnce({ data: item });
   mountPage();
@@ -370,6 +421,7 @@ it('订单详情表格显示完整订单、商品和扣款信息，流水缺失�
   );
   expect(details).toMatchObject({
     交易状态: '已交付',
+    支付方式: '余额支付',
     人工处理: '处理中',
     订单号: order.public_id,
     机器人: `${order.bot_name} · #${order.bot}`,
@@ -408,6 +460,7 @@ it('订单详情表格显示完整订单、商品和扣款信息，流水缺失�
   await vi.waitFor(() => expect(dialog()).toContain('未找到匹配的流水'));
   await click('刷新订单');
   await vi.waitFor(() => expect(dialog()).toContain('实付金额'));
+  expect(dialog()).toContain('余额支付');
   expect(dialog()).not.toContain('余额流水');
   expect(dialog()).not.toContain('未找到匹配的流水');
 });

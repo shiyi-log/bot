@@ -164,7 +164,11 @@ def _recharge_numbers(owner: ShopOwner, entries: list[ShopLedgerEntry]) -> dict[
 
 
 def _ledger(owner: ShopOwner, button: TelegramBotButton, page: int) -> Reply:
-    entries, has_next = read_page(list_ledger_entries(owner).select_related("order"), page)
+    entries, has_next = read_page(
+        list_ledger_entries(owner).select_related("order", "adjustment").defer(
+            "adjustment__reason", "adjustment__operator_name", "adjustment__operator", "adjustment__balance_version",
+        ), page,
+    )
     lines = [f"余额明细 · 第 {page} 页", _balances(owner)]
     identifiers = []
     numbers = _recharge_numbers(owner, entries)
@@ -174,6 +178,10 @@ def _ledger(owner: ShopOwner, button: TelegramBotButton, page: int) -> Reply:
         if entry.kind == ShopLedgerEntry.Kind.RECHARGE and entry.reference in numbers:
             number = numbers[entry.reference]
             item += f"\n充值订单号：{number}"
+            identifiers.append(number)
+        elif entry.kind == ShopLedgerEntry.Kind.ADJUST and hasattr(entry, "adjustment"):
+            number = entry.adjustment.public_id.hex
+            item += f"\n调整单号：{number}"
             identifiers.append(number)
         elif entry.order and entry.order.account_id == entry.account_id:
             order = entry.order

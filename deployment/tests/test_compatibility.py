@@ -1,13 +1,11 @@
 """验证旧版只保留历史、结构和已存数据均可兼容的扩展。"""
 
 from unittest import skipUnless
-from unittest.mock import patch
 from uuid import uuid4
 
 from bot_deploy.compatibility import can_keep_expansion
 from bot_deploy.migrations import _check
 from django.db import connection
-from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -16,6 +14,8 @@ from botcore.models import BarkBinding, BarkPersonalNotice, TelegramBot, Telegra
 from botcore.private_notices.models import NoticePreference
 from botcore.services.bark_content import apply_content_change, content_owner
 
+from .migration_fixtures import bot_graph_before, use_0057_history
+
 RELAY_INDEX = ("botcore", "0055_add_support_relay_index")
 PREVIEW = ("botcore", "0056_bark_personal_preview")
 SINGLE = ("botcore", "0057_single_recipient")
@@ -23,18 +23,14 @@ EXTENSIONS = (RELAY_INDEX, PREVIEW, SINGLE)
 
 
 def old_graph(missing):
-    load = MigrationLoader.load_disk
-
-    def without_extensions(loader):
-        load(loader)
-        for key in missing:
-            loader.disk_migrations.pop(key)
-
-    return patch.object(MigrationLoader, "load_disk", without_extensions)
+    return bot_graph_before(missing[0][1])
 
 
 @skipUnless(connection.vendor == "sqlite", "托管部署只支持 SQLite。")
 class RetainedExpansionTests(TestCase):
+    def setUp(self):
+        use_0057_history(self)
+
     @override_settings(CONFIG_ENCRYPTION_KEY="synthetic-test-key")
     def test_unconfirmed_device_blocks_legacy_menu_without_key_review(self):
         binding = BarkBinding.objects.create(

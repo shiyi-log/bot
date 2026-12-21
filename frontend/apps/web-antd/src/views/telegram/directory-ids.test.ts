@@ -7,8 +7,9 @@ import type {
 import { createApp, h, nextTick, shallowRef } from 'vue';
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
 
+import CommerceUsers from './commerce/users.vue';
 import GroupMembers from './group-members/index.vue';
 import Groups from './groups/index.vue';
 import Users from './users/index.vue';
@@ -26,7 +27,7 @@ const moduleEnabled = vi.hoisted(() => vi.fn((_key: string) => true));
 
 vi.mock('#/api/telegram-directory', () => api);
 vi.mock('#/store', () => ({
-  useAuthStore: () => ({ can, moduleEnabled }),
+  useAuthStore: () => ({ can, moduleEnabled, session: { user: { id: '8' } } }),
 }));
 
 const largeUserId = '9007199254740993';
@@ -65,6 +66,8 @@ const group: TelegramGroup = {
 };
 
 beforeEach(() => {
+  can.mockReturnValue(true);
+  moduleEnabled.mockReturnValue(true);
   api.getDirectoryBotsApi.mockResolvedValue(page([bot, otherBot]));
   api.getDirectoryBotApi.mockImplementation(async (id: number) =>
     [bot, otherBot].find((item) => item.id === id),
@@ -89,6 +92,11 @@ async function mountDirectory(path: string) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
+      {
+        component: CommerceUsers,
+        name: 'CommerceUsers',
+        path: '/admin/commerce/users',
+      },
       {
         component: Users,
         name: 'TelegramUsers',
@@ -163,22 +171,16 @@ it(
   },
 );
 
-it('超级管理员的用户列表也没有通知参数入口，停用商城后隐藏余额', async () => {
-  can.mockReturnValue(true);
-  const commerce = shallowRef(true);
-  moduleEnabled.mockImplementation(
-    (key) => key !== 'commerce' || commerce.value,
-  );
+it('超级管理员的普通用户列表不显示通知参数或商城余额', async () => {
   api.getTelegramUsersApi.mockResolvedValue(
     page([{ ...user, trx_balance: '0.000001', usdt_balance: '1234.5678' }]),
   );
   const { host, unmount } = await mountDirectory('/admin/telegram-users');
   try {
-    await vi.waitFor(() => expect(tableCells(host)).toContain('1234.5678'));
+    await vi.waitFor(() => expect(tableCells(host)).toContain(bot.name));
     expect(host.textContent).not.toContain('通知参数');
     expect(host.textContent).not.toContain('推送内容');
-    commerce.value = false;
-    await vi.waitFor(() => expect(host.textContent).not.toContain('余额'));
+    expect(host.textContent).not.toContain('余额');
     expect(host.textContent).not.toContain('1234.5678');
     expect(tableCells(host)).toContain(bot.name);
   } finally {
@@ -186,10 +188,14 @@ it('超级管理员的用户列表也没有通知参数入口，停用商城后�
   }
 });
 
-it('用户余额保留完整精度，区分零和未知，权限撤销后隐藏两列', async () => {
+it('订单用户余额保留完整精度，区分零和未知，权限撤销后隐藏两列', async () => {
   const allowed = shallowRef(true);
+  const commerce = shallowRef(true);
+  moduleEnabled.mockImplementation(
+    (key) => key !== 'commerce' || commerce.value,
+  );
   can.mockImplementation(
-    (capability: string) => capability === 'commerce.orders' && allowed.value,
+    (capability: string) => capability !== 'commerce.orders' || allowed.value,
   );
   api.getTelegramUsersApi.mockResolvedValue(
     page<TelegramUser>([
@@ -198,7 +204,7 @@ it('用户余额保留完整精度，区分零和未知，权限撤销后隐藏�
     ]),
   );
   const { host, router, unmount } = await mountDirectory(
-    '/admin/telegram-users',
+    '/admin/commerce/users',
   );
   try {
     await vi.waitFor(() =>
@@ -224,13 +230,18 @@ it('用户余额保留完整精度，区分零和未知，权限撤销后隐藏�
         },
       ]),
     );
-    await router.replace('/admin/telegram-users?bot=202');
-    await vi.waitFor(() => expect(tableCells(host)).toContain(otherBot.name));
+    await router.replace('/admin/commerce/users?bot=202');
     allowed.value = true;
+    await vi.waitFor(() => expect(tableCells(host)).toContain(otherBot.name));
     await vi.waitFor(() =>
       expect(tableCells(host).filter((text) => text === '—')).toHaveLength(2),
     );
     expect(tableCells(host)).not.toContain('0');
+    expect(host.querySelector<HTMLButtonElement>('td button')?.disabled).toBe(
+      true,
+    );
+    commerce.value = false;
+    await vi.waitFor(() => expect(tableCells(host)).toEqual([]));
   } finally {
     unmount();
   }
@@ -291,6 +302,7 @@ it(
 
 it.each([
   ['/admin/telegram-users', api.getTelegramUsersApi],
+  ['/admin/commerce/users', api.getTelegramUsersApi],
   ['/admin/telegram-groups', api.getTelegramGroupsApi],
   [membersPath, api.getTelegramGroupMembersApi],
 ] as const)(
@@ -317,17 +329,18 @@ it.each([
       );
       const input = host.querySelector<HTMLInputElement>(
         'input[aria-label^="搜索"]',
-      )!;
+      );
+      assert(input);
       input.value = '示例';
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      await vi.waitFor(() =>
-        expect(
-          host.querySelector<HTMLButtonElement>('button[aria-label="搜索"]'),
-        ).toBeTruthy(),
-      );
-      host
-        .querySelector<HTMLButtonElement>('button[aria-label="搜索"]')!
-        .click();
+      const search = await vi.waitFor(() => {
+        const button = host.querySelector<HTMLButtonElement>(
+          'button[aria-label="搜索"]',
+        );
+        assert(button);
+        return button;
+      });
+      search.click();
       await vi.waitFor(() =>
         expect(query).toHaveBeenLastCalledWith(
           expect.objectContaining({ bot: otherBot.id, search: '示例' }),
@@ -372,7 +385,8 @@ it('切换机器人后忽略原群组和过期列表，成员链接只保留新�
     const open = [...host.querySelectorAll('button')].find(
       (button) => button.textContent?.trim() === '查看成员',
     );
-    open!.click();
+    assert(open);
+    open.click();
     await vi.waitFor(() =>
       expect(api.getTelegramGroupMembersApi).toHaveBeenCalledWith(
         expect.objectContaining({ bot: 202, group: 302 }),
@@ -391,7 +405,7 @@ it('在群组成员页面选择另一机器人时移除旧群组条件', async (
   api.getTelegramGroupApi.mockResolvedValue(group);
   api.getTelegramGroupMembersApi.mockResolvedValue(page([]));
   const { host, router, unmount } = await mountDirectory(
-    membersPath + '?bot=101&group=301',
+    `${membersPath}?bot=101&group=301`,
   );
   try {
     await vi.waitFor(() =>
@@ -454,7 +468,7 @@ it('群组选择器按机器人请求，校验群组归属失败时不显示成�
     .mockReturnValueOnce(late.promise)
     .mockResolvedValue(page([{ ...group, title: '当前群组' }]));
   const { host, router, unmount } = await mountDirectory(
-    membersPath + '?bot=202&group=301',
+    `${membersPath}?bot=202&group=301`,
   );
   try {
     await vi.waitFor(() => expect(host.textContent).toContain('群组不存在'));
@@ -466,7 +480,7 @@ it('群组选择器按机器人请求，校验群组归属失败时不显示成�
         expect.objectContaining({ bot: 202 }),
       ),
     );
-    await router.replace(membersPath + '?bot=101');
+    await router.replace(`${membersPath}?bot=101`);
     await vi.waitFor(() =>
       expect(api.getTelegramGroupMembersApi).toHaveBeenCalledWith(
         expect.objectContaining({ bot: 101 }),

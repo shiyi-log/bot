@@ -101,7 +101,7 @@ export const buttonModules: Record<
     label: '余额明细',
   },
   orders: {
-    hint: '在私聊查看本人的订单、商品、实付金额和交付状态。',
+    hint: '在私聊查看本人的订单、商品、订单金额和交付状态。',
     label: '我的订单',
   },
   shop: {
