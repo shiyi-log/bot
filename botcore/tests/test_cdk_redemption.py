@@ -274,6 +274,26 @@ class CdkRedemptionTests(TestCase):
         self.assertEqual(ShopLedgerEntry.objects.get().amount_sun, 2_500_001)
         self.assertEqual(shop_summary(self.owner).trx_balance_sun, 2_500_001)
 
+    def test_disabled_bot_only_allows_reconciliation_of_existing_owner_redemptions(self):
+        product, _ = self.product_code()
+        recharge, _ = self.recharge_code()
+        unused, _ = self.recharge_code()
+        original = [redeem_code(self.owner, code) for code in (product, recharge)]
+        TelegramBot.objects.filter(pk=self.bot.pk).update(enabled=False)
+        for code, expected in zip((product, recharge), original, strict=True):
+            self.assertEqual(redeem_code(self.owner, code, return_created=True), (expected, False))
+            with self.assertRaises(CdkError):
+                redeem_code(ShopOwner(self.bot.pk, TELEGRAM_BOT_ID, SECOND_USER_ID), code)
+        with self.assertRaisesMessage(CdkError, "停用"):
+            redeem_code(self.owner, unused)
+        TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=TELEGRAM_BOT_ID + 1)
+        with self.assertRaisesMessage(CdkError, "身份已变化"):
+            redeem_code(self.owner, recharge)
+        self.assertEqual(ShopCdkRedemption.objects.count(), 2)
+        self.assertEqual(ShopOrder.objects.count(), 1)
+        self.assertEqual(ShopLedgerEntry.objects.count(), 1)
+        self.assertEqual(shop_summary(self.owner).trx_balance_sun, 2_500_001)
+
     def test_receipt_delivery_retry_and_later_expiry_only_report_original_redemption(self):
         expires_at = timezone.now() + timedelta(hours=1)
         code, _ = self.recharge_code(expires_at=expires_at)

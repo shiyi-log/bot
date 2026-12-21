@@ -61,6 +61,7 @@ class BalanceAdjustmentTests(TestCase):
     def test_change_both_currencies_replay_after_debit_and_page_order_history(self):
         self.assertEqual(self.url, "/api/commerce/balance-adjustments/")
         self.assertEqual(self.directory()["telegram_bot_id"], str(self.bot.telegram_id))
+        self.assertEqual(self.directory()["balance_version"], wallet_version(self.owner, 0, 0, None))
         self.assert_unchanged()
         first = self.post()
         self.assertEqual(first.status_code, 201, first.content)
@@ -147,6 +148,12 @@ class BalanceAdjustmentTests(TestCase):
         self.assertEqual(ShopBalanceAdjustment.objects.get().operator_id, self.admin.pk)
         self.assertEqual(ShopLedgerEntry.objects.get().amount_sun, 20_000_001)
         self.assertEqual(ShopAccount.objects.get().trx_balance_sun, 20_000_001)
+
+    def test_order_capability_alone_is_insufficient_for_history_or_adjustment(self):
+        with patch("botcore.api.operator_access.backoffice_user_capabilities", return_value=frozenset({"commerce.orders"})):
+            self.assertEqual(self.client.get(self.url, self.scope).status_code, 403)
+            self.assertEqual(self.post().status_code, 403)
+        self.assert_unchanged()
 
     def test_only_staff_superusers_can_inspect_or_change_balances_and_modules_are_enforced(self):
         self.client.logout()

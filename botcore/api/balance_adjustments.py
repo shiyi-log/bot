@@ -16,6 +16,7 @@ from rest_framework.response import Response
 
 from botcore.api.commerce_reports import AmountField
 from botcore.api.module_middleware import request_disabled_modules
+from botcore.api.operator_access import backoffice_request_capabilities
 from botcore.api.pagination import StandardPagination
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER
 from botcore.commerce.adjustments import AdjustmentConflict, adjust_balance
@@ -95,6 +96,8 @@ class BalanceAdjustmentList(generics.GenericAPIView):
 
     def check_permissions(self, request):
         super().check_permissions(request)
+        if "directory.read" not in backoffice_request_capabilities(request._request):
+            self.permission_denied(request, message="需要用户目录读取权限。")
         if "directory" in request_disabled_modules(request._request):
             self.permission_denied(request, message="用户目录模块已关闭。")
 

@@ -218,8 +218,8 @@ def redeem_code(owner: ShopOwner, raw_code: str, *, return_created: bool = False
     bots = TelegramBot.objects.filter(pk=owner.bot_id)
     reserve_sqlite_write(bots, "enabled")
     bot = bots.select_for_update().only("telegram_id", "enabled").first()
-    if bot is None or not bot.enabled or bot.telegram_id != owner.telegram_bot_id:
-        raise CdkError("identity", "机器人已停用或身份已变化，请重新核对。")
+    if bot is None or bot.telegram_id != owner.telegram_bot_id:
+        raise CdkError("identity", "机器人身份已变化，请重新核对。")
     codes = ShopCdkCode.objects.filter(code_digest=digest)
     item = codes.select_for_update().first()
     if item is None:
@@ -227,12 +227,14 @@ def redeem_code(owner: ShopOwner, raw_code: str, *, return_created: bool = False
     batch = item.batch
     if batch.bot_id != owner.bot_id or batch.telegram_bot_id != owner.telegram_bot_id:
         raise CdkError("foreign_bot", "该兑换码不属于当前机器人。")
-    # 先核对旧结果的归属，再判断能否新兑。下架、关渠道或到期都不抹去原单。
+    # 在途重放可核对本人的旧结果。停用、下架、关渠道或到期都不能产生新的核销。
     previous = ShopCdkRedemption.objects.filter(code=item).first()
     if previous:
         if not ShopAccount.objects.filter(pk=previous.account_id, **owner.account_scope).exists():
             raise CdkError("redeemed", "该兑换码已被其他用户使用。")
         return (previous, False) if return_created else previous
+    if not bot.enabled:
+        raise CdkError("disabled", "机器人已停用，请重新核对。")
     if item.revoked_at is not None:
         raise CdkError("revoked", "兑换码已作废。")
     if batch.expires_at is not None and batch.expires_at <= timezone.now():
