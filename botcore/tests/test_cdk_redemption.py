@@ -243,6 +243,36 @@ class CdkRedemptionTests(TestCase):
         self.assertEqual(ShopCdkRedemption.objects.count(), 1)
         self.assertEqual(ShopProduct.objects.get(pk=self.product.pk).stock, 2)
 
+    def test_used_codes_still_report_original_results_after_delisting_and_channel_shutdown(self):
+        product, _ = self.product_code()
+        recharge, _ = self.recharge_code()
+        transport = Mock(spec=TelegramTransport, telegram_bot_id=TELEGRAM_BOT_ID)
+
+        def received(code, update_id, sender=FIRST_USER_ID):
+            update = self.message(f"/cdk {code}", update_id=update_id, user_id=sender)
+            self.assertEqual(handle_update(update, transport, self.bot).replies_sent, 1)
+            return transport.send_message.call_args.kwargs["text"]
+
+        self.assertIn("商品码兑换成功", received(product, 1))
+        self.assertIn("充值码兑换成功", received(recharge, 2))
+        order_number = ShopOrder.objects.get().public_id.hex
+        ShopProduct.objects.filter(pk=self.product.pk).update(enabled=False, cdk_enabled=False)
+        set_recharge_cdk_enabled(bot_id=self.bot.pk, enabled=False, operator_id=None, local_access=True)
+        self.assertIn(order_number, received(product, 3))
+        self.assertIn("未重复入账", received(recharge, 4))
+
+        for key in ("products", "recharge"):
+            ModuleSwitch.objects.create(key=key, enabled=False)
+        self.assertIn(order_number, received(product, 5))
+        self.assertIn("未重复入账", received(recharge, 6))
+        self.assertIn("其他用户", received(product, 7, SECOND_USER_ID))
+        self.assertIn("其他用户", received(recharge, 8, SECOND_USER_ID))
+        self.assertEqual(ShopCdkRedemption.objects.count(), 2)
+        self.assertEqual(ShopOrder.objects.count(), 1)
+        self.assertEqual(ShopProduct.objects.get(pk=self.product.pk).stock, 2)
+        self.assertEqual(ShopLedgerEntry.objects.get().amount_sun, 2_500_001)
+        self.assertEqual(shop_summary(self.owner).trx_balance_sun, 2_500_001)
+
     def test_receipt_delivery_retry_and_later_expiry_only_report_original_redemption(self):
         expires_at = timezone.now() + timedelta(hours=1)
         code, _ = self.recharge_code(expires_at=expires_at)

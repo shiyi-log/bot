@@ -14,6 +14,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
 
+from botcore.api.balance_adjustments import AdjustmentInput
 from botcore.api.operator_access import COMMERCE_REVIEWER_GROUP
 from botcore.bot.transport import TelegramTransport
 from botcore.bot.updates import handle_update
@@ -127,6 +128,25 @@ class BalanceAdjustmentTests(TestCase):
         ).status_code, 409)
         self.assertEqual(ShopAccount.objects.get().trx_balance_sun, 20_000_001)
         self.assertEqual(ShopBalanceAdjustment.objects.count(), 1)
+
+    def test_revoked_operator_cannot_replay_but_another_admin_can_reconcile_the_order(self):
+        original = self.post()
+        self.assertEqual(original.status_code, 201)
+        self.admin.is_staff = False
+        self.admin.save(update_fields=["is_staff"])
+        self.assertEqual(self.post().status_code, 403)
+        self.assertEqual(self.client.get(self.url, self.scope).status_code, 403)
+        # 模拟请求已过 HTTP 鉴权、随后在进入事务前被撤权，重放同样要复核操作人。
+        update = AdjustmentInput(data=self.payload)
+        update.is_valid(raise_exception=True)
+        with self.assertRaises(PermissionDenied):
+            adjust_balance(operator_id=self.admin.pk, **update.validated_data)
+        self.client.force_login(get_user_model().objects.create_superuser("reconciliation-admin"))
+        self.assertEqual(self.client.get(self.url, self.scope).json()["results"], [original.json()])
+        self.assertEqual(self.post().status_code, 409)
+        self.assertEqual(ShopBalanceAdjustment.objects.get().operator_id, self.admin.pk)
+        self.assertEqual(ShopLedgerEntry.objects.get().amount_sun, 20_000_001)
+        self.assertEqual(ShopAccount.objects.get().trx_balance_sun, 20_000_001)
 
     def test_only_staff_superusers_can_inspect_or_change_balances_and_modules_are_enforced(self):
         self.client.logout()
@@ -287,3 +307,77 @@ class BalanceAdjustmentConcurrencyTests(TransactionTestCase):
         other = get_user_model().objects.create_superuser("second-worker")
         second = {**self.command, "operator_id": other.pk, "target_balance": 2, "request_id": uuid4()}
         self.assertCountEqual(self.parallel(second), [True, "conflict"])
+
+    def independent_requests(self):
+        other = get_user_model().objects.create_superuser("other-worker")
+        bot = TelegramBot.objects.create(name="另一商城", telegram_id=300)
+        user = TelegramUser.objects.create(telegram_id=301)
+        TelegramBotUser.objects.create(bot=bot, user=user)
+        requests = []
+        for operator, shop, target in ((self.admin, self.bot, self.user), (other, bot, user)):
+            client = APIClient()
+            client.force_login(operator)
+            owner = ShopOwner(shop.pk, shop.telegram_id, target.telegram_id)
+            account = ShopAccount.objects.create(
+                bot=shop, telegram_bot_id=shop.telegram_id, user=target, usdt_balance_sun=7,
+            )
+            requests.append((client, account, {
+                "bot": shop.pk, "user": target.pk, "telegram_bot_id": str(shop.telegram_id),
+                "telegram_user_id": str(target.telegram_id), "request_id": str(self.command["request_id"]),
+                "currency": "USDT", "expected_balance": "0.000007", "target_balance": "0.00001",
+                "balance_version": wallet_version(owner, 0, 7, None), "reason": "跨商城并发核对",
+            }))
+        return requests
+
+    def assert_one_commit(self, requests, responses):
+        self.assertCountEqual([response.status_code for response in responses], [201, 409])
+        entry = ShopLedgerEntry.objects.get()
+        order = ShopBalanceAdjustment.objects.get()
+        self.assertEqual((order.request_id, order.ledger_id, entry.amount_sun), (self.command["request_id"], entry.pk, 3))
+        for (_, account, _), response in zip(requests, responses, strict=True):
+            account.refresh_from_db()
+            if response.status_code == 201:
+                self.assertEqual(response.json()["public_id"], str(order.public_id))
+                self.assertEqual((account.usdt_balance_sun, entry.account_id), (10, account.pk))
+            else:
+                self.assertIn("请求编号", response.json()["detail"])
+                self.assertEqual(account.usdt_balance_sun, 7)
+                self.assertFalse(account.ledger_entries.exists())
+
+    def test_different_bots_and_operators_compete_for_one_request_id(self):
+        requests = self.independent_requests()
+        ready = Barrier(2, timeout=15)
+        url = reverse("shop-balance-adjustment-list")
+
+        def submit(item):
+            client, _, payload = item
+            try:
+                ready.wait()
+                for attempt in range(10):
+                    response = client.post(url, payload, format="json")
+                    # SQLite 写锁竞争只允许原样重试，最终须拿到请求号冲突，不能把锁冲突当作通过。
+                    if response.status_code != 409 or "账户正在更新" not in response.json()["detail"] or attempt == 9:
+                        return response
+                    time.sleep(0.02)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assert_one_commit(requests, list(pool.map(submit, requests)))
+
+    def test_unique_collision_rolls_back_savepoint_before_rechecking_request(self):
+        requests = self.independent_requests()
+        (first, _, original), (second, _, competing) = requests
+        url = reverse("shop-balance-adjustment-list")
+        created = first.post(url, original, format="json")
+        orders = ShopBalanceAdjustment.objects
+        # 只模拟初查时尚无原单。插入仍触发真实唯一约束，回查必须在保存点回滚后成功。
+        with (
+            patch.object(orders, "select_related", return_value=orders.none()),
+            patch.object(orders, "create", wraps=orders.create) as insert,
+            patch.object(orders, "filter", wraps=orders.filter) as recheck,
+        ):
+            refused = second.post(url, competing, format="json")
+        insert.assert_called_once()
+        recheck.assert_called_once_with(request_id=self.command["request_id"])
+        self.assert_one_commit(requests, [created, refused])

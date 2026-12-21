@@ -225,6 +225,7 @@ def redeem_code(owner: ShopOwner, raw_code: str, *, return_created: bool = False
     # 轮询可能仍在处理换绑前的一批更新，不能只信传输对象持有的旧身份。
     if not TelegramBot.objects.filter(pk=owner.bot_id, telegram_id=owner.telegram_bot_id, enabled=True).exists():
         raise CdkError("identity", "机器人已停用或身份已变化，请重新核对。")
+    # 先核对旧结果的归属，再判断能否新兑。下架、关渠道或到期都不抹去原单。
     previous = ShopCdkRedemption.objects.filter(code=item).first()
     if previous:
         if not ShopAccount.objects.filter(pk=previous.account_id, **owner.account_scope).exists():
