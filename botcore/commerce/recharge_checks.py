@@ -26,6 +26,7 @@ _BATCH_SECONDS = 8
 
 def process_recharge_checks(
     provider: ConfirmedReceiptProvider, store: TronRedisStore, *, should_stop: Callable[[], bool] | None = None,
+    on_lookup_error: Callable[[Exception], None] | None = None,
 ) -> dict[str, int]:
     """不占用数据库锁等待节点。先完成 SQL 提交，再从 Redis 确认，交界处中断可重放。"""
     counts = {"credited": 0, "deferred": 0, "failed": 0, "skipped": 0}
@@ -36,7 +37,7 @@ def process_recharge_checks(
             break
         identifier = event["id"]
         try:
-            # Fail closed across process crashes while a provider lookup is in flight.
+            # 先持久标记，核验中途退出时须等下一次成功查询才能恢复。
             set_recharge_check_error(store, identifier, True)
             try:
                 receipt = verify_confirmed_receipt(provider, event, deadline=deadline)
@@ -44,6 +45,9 @@ def process_recharge_checks(
                 clear_recharge_check_error(store, identifier)
                 raise
             except (HTTPException, OSError, ValueError) as error:
+                # 先撤销上一轮的可用状态，避免退避落库和同批后续查询期间继续开单。
+                if on_lookup_error is not None:
+                    on_lookup_error(error)
                 retry_recharge_check(store, identifier, now=timezone.now(), check_path_error=True)
                 counts["failed"] += 1
                 if isinstance(error, TronRateLimited):
@@ -63,9 +67,8 @@ def process_recharge_checks(
         except UnmatchedReceipt:
             # 节点已明确证实失败或不符，保留原始观测，不再核对该事件。
             order = None
-        except (DatabaseError, ShopError, HTTPException, OSError, ValueError) as error:
-            # Provider lookup already returned normally. A local credit/database failure
-            # should retry the event but must not mislabel the receipt path as unavailable.
+        except (DatabaseError, ShopError, HTTPException, OSError, ValueError):
+            # 本地入账失败需要重试，不能把已成功的回执查询标记为故障。
             retry_recharge_check(store, identifier, now=timezone.now())
             counts["failed"] += 1
             continue

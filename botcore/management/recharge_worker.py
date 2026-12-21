@@ -123,6 +123,7 @@ class RechargeWorker:
                 pulse("recharge", state="waiting", reason="module_disabled", generation=self.revision)
             return False
         failure = None
+        report_failure = self._failed if not once and self.revision is not None else None
         progress = 0
         if hasattr(provider, "get_solid_block"):
             try:
@@ -130,6 +131,8 @@ class RechargeWorker:
             except Exception as error:
                 # 补扫失败时仍要消费普通扫块已提交的候选，且不能让单个节点故障阻塞普通订阅。
                 failure = error
+                if report_failure is not None:
+                    report_failure(error)
                 if not once and self.warnings.permits("sweep"):
                     self.event(
                         "WARNING", "tron.recharge_sweep_retry", "固化区块补扫失败，将从原位置继续。",
@@ -138,7 +141,9 @@ class RechargeWorker:
         if self._paused():
             return False
         try:
-            checks = process_recharge_checks(provider, store, should_stop=self._paused)
+            checks = process_recharge_checks(
+                provider, store, should_stop=self._paused, on_lookup_error=report_failure,
+            )
             if checks["credited"] or checks["skipped"]:
                 self.event("INFO", "tron.recharge_checked", "充值核对完成。", **checks)
             if checks["failed"] and self.warnings.permits("check"):
