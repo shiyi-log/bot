@@ -128,6 +128,14 @@ class RechargeCheckTests(TestCase):
         }))
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
+        set_recharge_check_error(self.store, 1, False)
+        self.assertFalse(has_unresolved_recharge_check_errors(self.store))
+
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 2, {
+            "id": 2, "attempts": 0, "check_path_error": "false", "next_attempt_at": now.isoformat(),
+        }))
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
     def test_lookup_marker_survives_process_interrupt_before_provider_returns(self):
         load_scan_cursor(self.store, 100)
         scan_blocks(self.block, store=self.store)
@@ -137,14 +145,6 @@ class RechargeCheckTests(TestCase):
         ), self.assertRaises(KeyboardInterrupt):
             process_recharge_checks(self.block, self.store)
         self.assertTrue(self.store.get("recharge_checks", event["id"])["check_path_error"])
-
-        set_recharge_check_error(self.store, 1, False)
-        self.assertFalse(has_unresolved_recharge_check_errors(self.store))
-
-        self.store.atomic(lambda txn: txn.put("recharge_checks", 2, {
-            "id": 2, "attempts": 0, "check_path_error": "false", "next_attempt_at": now.isoformat(),
-        }))
-        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
     def test_payment_window_asset_amount_and_explicit_success_all_required(self):
         load_scan_cursor(self.store, 100)

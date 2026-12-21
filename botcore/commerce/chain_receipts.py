@@ -200,7 +200,8 @@ def retry_recharge_check(
     """无法核验时无限重试，未固化和异常路径保留各自的退避计数。
 
     计数器按路径独立且只增不减，旧记录缺少新字段时从零开始。store.atomic
-    负责在并发修改时重放整个读取和写入事务，保证计数单调递增。
+    负责在并发修改时重放整个读取和写入事务，保证计数单调递增。check_path_error
+    只在调用方已确认查询路径失败或成功时更新。
     """
     def defer(txn: TronRedisTransaction) -> None:
         check = txn.get("recharge_checks", check_id)
