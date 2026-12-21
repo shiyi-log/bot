@@ -37,6 +37,17 @@ def _explicitly_disabled(key: str) -> bool:
     return NetworkSwitch.objects.filter(pk=key, version__gt=0, enabled=False).exists()
 
 
+def _release_after_network_pause(owned: QuerySet[PrivateDelivery], task: PrivateDelivery) -> bool:
+    """外部调用前后关网时释放本次预扣，保留正文和任务编号等待恢复。"""
+    if not _explicitly_disabled("private_notice") and not (
+        task.route.channel == NoticeChannel.Channel.BARK and _explicitly_disabled("bark")
+    ):
+        return False
+    return bool(owned.filter(attempts=task.attempts + 1).update(
+        attempts=F("attempts") - 1, lease_id=None, lease_until=None,
+    ))
+
+
 def prune_deliveries() -> dict[str, int]:
     """允许禁网时单独清理。正在发送的通知等租约结束后再处理。"""
     now = timezone.now()
@@ -108,6 +119,8 @@ def _deliver(pk: int) -> str | None:
             title="私聊通知测试" if task.is_test else "Telegram 私聊提醒", body=body,
         )
     except providers.DeliveryError as error:
+        if error.code == "disabled" and _release_after_network_pause(owned, task):
+            return None
         if error.retryable and task.attempts < len(RETRY_DELAYS):
             delay = RETRY_DELAYS[task.attempts]
             updated = owned.update(

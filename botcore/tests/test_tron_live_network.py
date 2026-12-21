@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from django.core.management import call_command
+from django.db import OperationalError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
@@ -121,6 +122,31 @@ class NetworkSwitchTests(TestCase):
         self.assertEqual(seen, ["https://first.example.test", "https://other.example.test", "https://other.example.test"])
         self.assertEqual(NetworkHeartbeat.objects.get(pk="scan_tron_blocks").state, "stopped")
         self.open_url.assert_not_called()
+
+    def test_database_error_while_loading_generation_retries_without_unbound_revision(self):
+        from botcore.management.commands.scan_tron_blocks import Command
+        from threading import Event
+
+        command = Command(stdout=StringIO(), stderr=StringIO())
+        stop = Event()
+        waits = []
+
+        def wait(seconds):
+            waits.append(seconds)
+            stop.set()
+
+        with (
+            patch(f"{SCANNER}.generation", side_effect=OperationalError("数据库暂不可用")),
+            patch(f"{SCANNER}.pulse") as heartbeat,
+            patch.object(stop, "wait", side_effect=wait),
+        ):
+            command._run(
+                {"once": False, "confirmations": 0, "fetch_workers": 1, "batch_size": 1, "verbosity": 0},
+                stop_event=stop,
+            )
+        self.assertEqual(waits, [15])
+        heartbeat.assert_any_call("recharge", state="waiting", reason="database_error", generation=None)
+        heartbeat.assert_any_call("scan_tron_blocks", state="waiting", reason="database_error")
 
     @override_settings(TRON_REDIS_URL="redis://example.test/0")
     def test_recharge_heartbeat_requires_solid_node_and_live_scanner_of_same_revision(self):

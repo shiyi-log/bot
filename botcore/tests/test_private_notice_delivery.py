@@ -152,6 +152,21 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertNotEqual(task.body, "")
         self.send.assert_not_called()
 
+    def test_bark_pause_after_reservation_keeps_body_and_restores_attempt(self):
+        NetworkSwitch.objects.create(pk="bark", enabled=True, version=1)
+        NoticeChannel.objects.filter(pk=self.route.pk).update(channel="bark")
+        task = self.enqueue()
+
+        def pause_then_fail(**kwargs):
+            NetworkSwitch.objects.filter(pk="bark").update(enabled=False, version=2)
+            raise DeliveryError("disabled", retryable=False)
+
+        self.send.side_effect = pause_then_fail
+        self.assertFalse(any(deliver_due().values()))
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.body, task.lease_id), ("pending", 0, task.body, None))
+        self.send.assert_called_once()
+
     def test_permanent_error_and_unreadable_body_do_not_block_other_notices(self):
         self.enqueue(body="不是密文")
         first = self.enqueue()

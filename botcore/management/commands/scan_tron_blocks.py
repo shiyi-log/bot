@@ -155,6 +155,7 @@ class Command(BaseCommand):
                 # 常驻命令没有 HTTP 请求边界，重试前也要回收失效连接，保留调用方事务。
                 if not once and not connection.in_atomic_block:
                     close_old_connections()
+                current = None
                 try:
                     current = generation(SCANNER) if not once else None
                     if not network_enabled("tron"):
