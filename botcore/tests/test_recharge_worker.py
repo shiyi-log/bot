@@ -1,7 +1,7 @@
 """验证固化补扫的调度、故障隔离和常驻进程退出。"""
 
-from io import StringIO
 from datetime import timedelta
+from io import StringIO
 from threading import Event, current_thread
 from unittest.mock import Mock, call, patch
 
@@ -18,7 +18,6 @@ from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.models import NetworkHeartbeat, NetworkSwitch, ShopLedgerEntry, ShopRechargeNotification, TelegramBot
 from botcore.commerce.recharges import ShopReceivingAddress
 from botcore.tron.addresses import hex_to_address
-from botcore.tron.providers import DEFAULT_USDT_CONTRACT
 from botcore.tron.scan_cursor import load_scan_cursor
 
 WORKER = "botcore.management.recharge_worker"
