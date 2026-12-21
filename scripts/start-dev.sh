@@ -135,7 +135,7 @@ cleanup() {
     done <<< "${descendants}"
   fi
   wait 2>/dev/null || true
-  # 监督进程若被外部强制终止，已被系统接管的子任务不再出现在上面的进程树里。
+  # 兜底清理仍留在监督器原进程组内的进程，包括已脱离父子关系的启动辅助进程。
   if [[ -n "${network_pid}" ]]; then
     kill -KILL -- "-${network_pid}" 2>/dev/null || true
   fi
@@ -189,7 +189,7 @@ if ((LOOPBACK_WEB)); then worker_options+=(--loopback-web); fi
 if ((WITH_BOT)); then worker_options+=(--with-bot); fi
 if ((WITH_TRON_NOTIFICATIONS)); then worker_options+=(--with-tron-notifications); fi
 runtime_log INFO launcher.supervisor_starting '正在启动网络任务监督进程，网络许可跟随运行设置。'
-# 仅为监督器分配独立进程组。业务子任务共享组，退出时即使父子关系丢失也能一起清理。
+# 监督器独占启动组。各业务命令由监督器另建进程组，监督器意外退出时由组长负责清理。
 set -m
 "${PYTHON[@]}" -u manage.py supervise_network_workers "${worker_options[@]}" &
 network_pid=$!
