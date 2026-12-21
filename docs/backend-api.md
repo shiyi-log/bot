@@ -173,6 +173,20 @@ Only active human users with a positive ID and confirmed private interaction wit
 
 The broadcast lane in `process_private_messages` checks up to 30 pending rows per pass. It verifies the token and getMe identity and rechecks eligibility, cancellation, bot state and module switches before sending. A conditional update reserves each recipient once. Disabling the bot or module pauses delivery. A replacement identity or ineligible user cancels the affected pending delivery. In-flight calls may finish. Telegram 429 defers the bot for retry_after (default 30 seconds). Credential errors and failed identity probes defer the batch for five minutes. A definitive 400 or 403 fails that recipient. Timeouts, ambiguous send failures and sending reservations older than 90 seconds become unknown and are never automatically resent. Successful delivery means Telegram accepted the message.
 
+### Sending a private message
+
+These routes require the same staff superuser and session checks as broadcasts, plus enabled directory and private notice modules. They use local IDs. The `private_notices` module also gates this sending path independently of Secretary Mode's external channel network flag.
+
+| Endpoint | Contract |
+| --- | --- |
+| `GET /api/broadcasts/private-recipients/?bot=1` | Paginated active human contacts of the current bot identity with confirmed private history. Returns local `id`, string `telegram_id`, `username`, `first_name` and `last_name`. Optional `search` accepts numeric Telegram ID, username or name. |
+| `POST /api/broadcasts/private-preview/` | Positive local integer `bot` and `user`, and nonblank plain `text` up to 4096 characters. Returns the preview with `user` and `total=1`. No network call. |
+| `POST /api/broadcasts/private-send/` | Same fields plus the signed private `confirmation`. Returns the summary with `user`, 201 on enqueue and 200 on exact replay. A missing user cannot trigger a broadcast. Stale, changed or wrong-purpose confirmations return 409. |
+| `GET /api/broadcasts/private-history/?bot=1&user=2` | Paginated single-recipient summaries scoped to both IDs and current Telegram bot identity. The regular broadcast list excludes these records. |
+| `POST /api/broadcasts/{request_id}/cancel/` | Supply both `bot` and `user` for a private batch. Only pending deliveries can be cancelled. |
+
+Private and broadcast previews are purpose-specific. The delivery queue verifies the target and current permissions before dispatch. A managed version switch can temporarily reject new private submissions with 409. The log stores operation metadata only. The sender history stores the submitted text and target, never incoming Telegram private conversations.
+
 ## Telegram Bots and Buttons
 
 - `GET /api/bots/`
@@ -431,7 +445,11 @@ Migration `0034` assigns deterministic `RCL<id>` numbers to existing requests. A
 
 ## Personal Bark notifications
 
-The optional `tron_monitor.bark` preset opens the private device menu. Its default position is row 4, column 1. If existing overrides occupy this slot, the server picks the next free row in column 1. The private `/bark` command remains available independently of the menu. There is no device key field in the HTTP API. Cloning a bot does not copy bindings.
+`GET /api/users/{id}/bark-device/?bot={bot}` requires `settings.manage`, the directory and Bark modules, an enabled bot with verified identity, and a current private-chat association. The response has local `bot` and `user`, `bound`, `enabled`, `private_enabled`, `can_edit`, opaque `revision` and `masked_key`. The server returns eight mask characters and the last four key characters, or null when unavailable. Only the selected owner and bot identity are considered. Device and notification preference requests are independent.
+
+`PATCH` uses the same URL with precisely `revision` and write-only `device_key` (raw key or official link). It requires an authenticated active staff superuser, CSRF and the Bark network. An invalid key returns 400 without echoing it. Missing private relationships return 404, conflicting revisions return 409, and a disabled network returns 503. The same key at the current revision preserves authorization. A changed key invalidates the previous version, cancels queued personal tasks, clears previews, resets private consent and leaves the new device paused. The owner reviews the masked key and confirms resume in `/bark`. This does not enable personal listening. Requests already in flight may finish.
+
+The optional `tron_monitor.bark` preset opens the private device menu. Its default position is row 4, column 1. If existing overrides occupy this slot, the server picks the next free row in column 1. The private `/bark` command remains available independently of the menu. Only the dedicated device update accepts a write-only key. No HTTP response returns the full key. Cloning a bot does not copy bindings.
 
 - `/bark` displays status. For an unbound user, opening the menu replaces the signed `设置设备密钥` button and leaves ordinary messages alone. Clicking the latest valid button activates a ten-minute draft. Repeated clicks during that window keep its original deadline. A direct private text from the owner consumes the input. Success clears the draft. Invalid input requires another click. Disabling the Bark module prevents a pending input from binding a device.
 - While the draft is active, forwarded keys and keys in media captions prompt the owner to send text directly. They cannot bind a device or enter the support queue. When clearing an expired, previously activated draft, the bot intercepts a valid key or official link and asks the owner to reopen the menu. Other messages continue through normal routing. Neither case consumes an administrator's support reply draft. The reply and draft change share the update receipt transaction.

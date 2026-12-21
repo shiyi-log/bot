@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 # 按已注册的路由名和方法记录后台操作，避免读取请求内容和原始路径。
 _OPERATIONS = {
     ("broadcast-list", "POST"): ("broadcasts", "create"),
+    ("broadcast-private-send", "POST"): ("broadcasts", "create"),
     ("broadcast-cancel", "POST"): ("broadcasts", "cancel"),
     ("module-detail", "PATCH"): ("modules", "update"),
     ("lightsail-accounts", "POST"): ("aws-accounts", "create"),
@@ -50,6 +51,7 @@ _OPERATIONS = {
     ("tron-freeze-broadcast-list", "POST"): ("settings", "update_settings"),
     ("tron-freeze-broadcast-detail", "DELETE"): ("settings", "update_settings"),
     ("telegram-user-notification-settings", "PATCH"): ("settings", "update_settings"),
+    ("telegram-user-bark-device", "PATCH"): ("settings", "update_settings"),
 }
 _LOGGED_METHODS = frozenset(method for _, method in _OPERATIONS)
 

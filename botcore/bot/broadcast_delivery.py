@@ -8,7 +8,7 @@ from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
-from botcore.bot.broadcasts import audience
+from botcore.bot.broadcasts import PRIVATE_MODULES, audience
 from botcore.bot.private_support_delivery import (
     BATCH_SIZE, CREDENTIAL_RECHECK_SECONDS, LEASE_DURATION, NETWORK_ERRORS,
 )
@@ -21,6 +21,7 @@ from botcore.bot.transport import (
     telegram_bot_id_from_token,
 )
 from botcore.models import BroadcastDelivery, TelegramBot, TelegramBroadcast
+from botcore.modules import module_enabled
 from botcore.tron.persistence import reserve_sqlite_write
 
 Status = BroadcastDelivery.Status
@@ -35,8 +36,12 @@ def _ready(now: datetime) -> QuerySet[TelegramBroadcast]:
 
 
 def _pending(now: datetime) -> QuerySet[BroadcastDelivery]:
+    ready = _ready(now)
+    # 私聊模块暂停时先过滤再取一批，避免队首的单发占满名额而阻塞群发。
+    if not module_enabled(*PRIVATE_MODULES):
+        ready = ready.filter(private_user_id__isnull=True)
     return BroadcastDelivery.objects.filter(
-        Exists(_ready(now).filter(pk=OuterRef("broadcast_id"))), status=Status.PENDING,
+        Exists(ready.filter(pk=OuterRef("broadcast_id"))), status=Status.PENDING,
     )
 
 
@@ -77,6 +82,8 @@ def _deliver(
 ) -> str:
     job = row.broadcast
     bot = job.bot
+    if job.private_user_id is not None and not module_enabled(*PRIVATE_MODULES):
+        return "skipped"
     if bot.telegram_id is None:
         # 令牌切换期间身份可能暂时为空，等待轮询重新确认，不能把旧批次永久取消。
         return _defer(job, None)
@@ -101,7 +108,7 @@ def _deliver(
         return "skipped"
     now = timezone.now()
     current = _ready(now).filter(
-        pk=job.pk, bot_id=bot.pk, bot__telegram_id=job.telegram_bot_id,
+        pk=job.pk, bot_id=bot.pk, bot__telegram_id=job.telegram_bot_id, private_user_id=job.private_user_id,
         bot__token_ciphertext=bot.token_ciphertext, bot__token_env_var=bot.token_env_var,
     )
     # 所有跨表条件放在 EXISTS 内，确保 MySQL 也用一条条件更新完成领取。
@@ -109,6 +116,11 @@ def _deliver(
         Exists(current), pk=row.pk, status=Status.PENDING, broadcast=job, chat_id=row.chat_id,
     )
     eligible = audience(bot.pk, job.telegram_bot_id).filter(user__telegram_id=row.chat_id)
+    if job.private_user_id is not None:
+        if not module_enabled(*PRIVATE_MODULES):
+            return "skipped"
+        # 同时验证本地目录记录与已确认的 Telegram 收件地址，禁止把单发改投其他人。
+        eligible = eligible.filter(user_id=job.private_user_id)
     until = now + LEASE_DURATION
     if not pending.filter(Exists(eligible)).update(status=Status.SENDING, sending_until=until):
         return "cancelled" if pending.filter(~Exists(eligible)).update(status=Status.CANCELLED) else "skipped"

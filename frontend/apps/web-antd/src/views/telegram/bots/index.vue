@@ -3,8 +3,7 @@ import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
 import type { TelegramBot } from '#/api/telegram-bots';
 
-import { computed, onMounted, shallowRef, useTemplateRef } from 'vue';
-import { useRouter } from 'vue-router';
+import { onMounted, shallowRef, useTemplateRef } from 'vue';
 
 import { MessageSquareCode, Plus, RotateCw } from '@vben/icons';
 
@@ -34,23 +33,11 @@ import ManagementPage from '../components/management-page.vue';
 import { useLatestList } from '../use-latest-list';
 import BotEditorModal from './bot-editor-modal.vue';
 import { tokenStatus } from './credential-status';
-import PrivateSupportModal from './private-support-modal.vue';
 import { useBotEnabled } from './use-bot-enabled';
 import { useBotListAutoRefresh } from './use-bot-list-auto-refresh';
 
-const router = useRouter();
 const auth = useAuthStore();
-const canOpenButtons = computed(
-  () => auth.can('buttons.read') && auth.moduleEnabled('buttons'),
-);
-const canOpenSupport = computed(
-  () => auth.can('support.manage') && auth.moduleEnabled('support'),
-);
-const canOpenRechargeSettings = computed(
-  () => auth.can('commerce.orders') && auth.moduleEnabled('recharge'),
-);
 const editorModal = useTemplateRef('editorModal');
-const privateSupportModal = useTemplateRef('privateSupportModal');
 const keyword = shallowRef('');
 const appliedKeyword = shallowRef('');
 const enabledFilter = shallowRef<'disabled' | 'enabled'>();
@@ -121,7 +108,7 @@ const columns: TableColumnsType<TelegramBot> = [
     width: 76,
   },
   { title: '更新时间', dataIndex: 'updated_at', key: 'updated_at', width: 164 },
-  { title: '操作', key: 'actions', fixed: 'right', width: 370 },
+  { title: '操作', key: 'actions', fixed: 'right', width: 228 },
 ];
 
 function asTelegramBot(record: unknown) {
@@ -172,20 +159,6 @@ async function cloneBot(id: number) {
   } catch {
     // 请求拦截器已显示克隆失败。
   }
-}
-
-function openButtons(id: number) {
-  router.push({
-    path: '/admin/telegram-buttons',
-    query: { bot: String(id) },
-  });
-}
-
-function openRechargeSettings(id: number) {
-  router.push({
-    path: '/admin/commerce/recharges',
-    query: { bot: String(id) },
-  });
 }
 
 function search() {
@@ -292,7 +265,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
           showTotal: (total: number) => `共 ${total} 条`,
         }"
         row-key="id"
-        :scroll="{ x: 1354 }"
+        :scroll="{ x: 1262 }"
         sticky
         @change="handleTableChange"
       >
@@ -357,15 +330,7 @@ useBotListAutoRefresh(refresh, cancelRefresh);
             </Tag>
           </template>
           <template v-else-if="column.key === 'button_count'">
-            <Button
-              v-if="canOpenButtons"
-              size="small"
-              type="link"
-              @click="openButtons(record.id)"
-            >
-              {{ record.button_count }}
-            </Button>
-            <span v-else>{{ record.button_count }}</span>
+            {{ record.button_count }}
           </template>
           <template v-else-if="column.key === 'updated_at'">
             <time class="bot-id" :datetime="record.updated_at">
@@ -403,46 +368,6 @@ useBotListAutoRefresh(refresh, cancelRefresh);
               >
                 <Button size="small" type="link">克隆</Button>
               </Popconfirm>
-              <Button
-                v-if="canOpenButtons"
-                size="small"
-                type="link"
-                @click="openButtons(record.id)"
-              >
-                按钮
-              </Button>
-              <Button
-                v-if="
-                  auth.can('broadcasts.manage') &&
-                  auth.moduleEnabled('broadcasts')
-                "
-                size="small"
-                type="link"
-                @click="
-                  router.push({
-                    name: 'TelegramBroadcasts',
-                    query: { bot: String(record.id) },
-                  })
-                "
-              >
-                群发
-              </Button>
-              <Button
-                v-if="canOpenSupport"
-                size="small"
-                type="link"
-                @click="privateSupportModal?.open(asTelegramBot(record))"
-              >
-                客服设置
-              </Button>
-              <Button
-                v-if="canOpenRechargeSettings"
-                size="small"
-                type="link"
-                @click="openRechargeSettings(record.id)"
-              >
-                充值设置
-              </Button>
               <Popconfirm
                 v-if="auth.can('bots.manage')"
                 title="删除机器人会同时删除按钮配置和群发记录，确认继续？"
@@ -470,7 +395,6 @@ useBotListAutoRefresh(refresh, cancelRefresh);
       :can-manage="auth.can('bots.manage')"
       :on-saved="loadData"
     />
-    <PrivateSupportModal v-if="canOpenSupport" ref="privateSupportModal" />
   </ManagementPage>
 </template>
 

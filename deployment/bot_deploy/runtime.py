@@ -186,6 +186,8 @@ class Runtime:
             return MigrationMode.COMPATIBLE
         if status == 4 and operation == "upgrade":
             return MigrationMode.ONLINE
+        if status == 5 and operation == "rollback":
+            raise RuntimeFailure("已有单人通知记录，旧版无法区分群发和单发，请保留记录并向前修复。")
         if status == 3 and operation == "upgrade":
             if self.env.get("BOT_ALLOW_MAINTENANCE_MIGRATIONS") == "1":
                 return MigrationMode.MAINTENANCE

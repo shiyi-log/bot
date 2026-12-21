@@ -30,7 +30,7 @@ BARK_HELP = "点击「设置设备密钥」，然后直接发送 Bark 设备密�
 BARK_SETUP_PROMPT = "请直接发送 Bark 设备密钥或官方推送链接。\n发送 /cancel 取消设置。"
 BARK_PRIVATE = "请在机器人私聊中设置 Bark，勿在群里发送设备密钥。"
 _BARK_CALLBACK = re.compile(
-    r"bark:(status|setup|test|pause|resume|private_on|private_off|ask|unbind|"
+    r"bark:(status|setup|test|pause|resume_ask|resume|private_on|private_off|ask|unbind|"
     + "|".join(sorted(CONTENT_ACTIONS)) + r"):([a-f0-9]{32}):([a-f0-9]{14})",
 )
 _BARK_INPUT = re.compile(r"api\.day\.app|(?:^|\s)/bark", re.IGNORECASE)
@@ -155,7 +155,7 @@ def bark_reply(
         return reply
     state = perform_bark_action(
         bot=bot, telegram_bot_id=telegram_bot_id, telegram_user_id=user_id,
-        action="status" if action == "ask" else action, value=value, expected_version=version,
+        action="status" if action in ("ask", "resume_ask") else action, value=value, expected_version=version,
     )
     if action in CONTENT_ACTIONS and not state.bound:
         reply["text"] = state.message or "此按钮已失效，请发送 /bark 重新打开。"
@@ -184,6 +184,7 @@ def bark_reply(
         lines.extend(["设备状态：未绑定", BARK_HELP])
     else:
         lines.append("设备状态：已开启" if state.enabled else "设备状态：已暂停全部 Bark 通知")
+        lines.append(f"设备密钥：{state.masked_key or '无法识别，请重新绑定'}")
         if not state.private_enabled:
             private_status = "已关闭"
         elif not state.enabled:
@@ -218,14 +219,21 @@ def bark_reply(
 
     reply["text"] = "\n\n".join(lines)
 
-    if action == "ask" and state.version == version:
+    if action == "resume_ask" and state.version == version and not state.enabled and state.masked_key:
+        reply["text"] = (
+            f"请核对 Bark 设备密钥：{state.masked_key}\n\n"
+            "后台设置或更换的设备需要本人确认。恢复后，已订阅的监控提醒会发往此设备。"
+            "如果你不认识该设备，请取消并重新绑定自己的密钥。"
+        )
+        rows = [[key("确认恢复", "resume"), key("取消", "status")]]
+    elif action == "ask" and state.version == version:
         reply["text"] = "确认解绑当前 Bark 设备？解绑后将停止 Bark 通知，Telegram 地址监控不受影响。"
         rows = [[key("确认解绑", "unbind"), key("取消", "status")]]
     else:
         if state.enabled:
             rows = [[key("测试推送", "test"), key("暂停通知", "pause")]]
         else:
-            rows = [[key("恢复通知", "resume")]]
+            rows = [[key("恢复通知", "resume_ask")]] if state.masked_key else []
         if state.private_enabled:
             rows.append([key("关闭私聊提醒", "private_off")])
         elif state.enabled and module_enabled("accounts"):

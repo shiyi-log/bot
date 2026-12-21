@@ -475,6 +475,11 @@ class MigrationModeTests(unittest.TestCase):
             with self.assertRaises(RuntimeFailure):
                 self.runtime.migrate_online(self.release)
 
+    def test_rollback_preserves_single_message_history(self):
+        self.run_command.return_value = 5
+        with self.assertRaisesRegex(RuntimeFailure, "单人通知"):
+            self.runtime.migration_mode(self.release, "rollback")
+
 
 class RuntimeWorkerTests(unittest.TestCase):
     def test_external_database_configuration_is_rejected_without_logging_the_url(self):

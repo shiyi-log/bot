@@ -1,29 +1,29 @@
 <script lang="ts" setup>
-import type { TelegramBot } from '#/api/telegram-bots';
 import type {
   PrivateNoticeChannel,
   PrivateNoticeOverview,
 } from '#/api/private-notices';
+import type { TelegramBot } from '#/api/telegram-bots';
 
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue';
 
 import { Copy, ExternalLink } from '@vben/icons';
 
-import { Alert, Button, Card, Empty, Tag, message } from 'ant-design-vue';
+import { Alert, Button, Card, Empty, message, Tag } from 'ant-design-vue';
 
-import { getTelegramBotsApi } from '#/api/telegram-bots';
 import { getPrivateNoticeOverviewApi } from '#/api/private-notices';
+import { getTelegramBotsApi } from '#/api/telegram-bots';
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
+import DevicePanel from './device-panel.vue';
 
 const auth = useAuthStore();
-const canManageContent = computed(
+const canManageUsers = computed(
   () =>
     auth.can('directory.read') &&
     auth.can('settings.manage') &&
     auth.moduleEnabled('directory') &&
-    auth.moduleEnabled('accounts') &&
     auth.moduleEnabled('bark'),
 );
 
@@ -78,7 +78,7 @@ async function loadActiveBots(): Promise<TelegramBot[]> {
         if (expectedCount !== result.count) {
           throw new Error('Bot 列表在分页读取期间发生变化。');
         }
-        if (expectedCount > 0 && !result.results.length) {
+        if (expectedCount > 0 && result.results.length === 0) {
           throw new Error('Bot 列表分页响应不完整。');
         }
         results.push(...result.results);
@@ -117,13 +117,17 @@ onUnmounted(() => {
 
 <template>
   <ManagementPage
-    description="Bark 设备由本人在 Telegram Bot 私聊中管理。个人私聊提醒和秘书模式分别设置。"
+    description="按机器人和用户管理通知参数与 Bark 设备。设备密钥仅显示末四位。"
     title="Bark 通知"
   >
+    <DevicePanel
+      v-if="canManageUsers"
+      :key="`${auth.session?.authenticated}:${auth.session?.user?.id}`"
+    />
     <Card :aria-busy="bots === undefined" class="bark-entry-card">
       <template #title>
         <div class="management-toolbar">
-          <h2 class="text-base font-semibold">设备设置入口</h2>
+          <h2 class="text-base font-semibold">私聊设备设置入口</h2>
           <Tag
             v-if="overview"
             :color="overview.bark_worker_enabled ? 'blue' : 'default'"
@@ -139,7 +143,7 @@ onUnmounted(() => {
       </template>
 
       <Alert
-        message="设备密钥不会在后台展示或保存为可读文本。请勿将密钥发给客服或发送到群聊。"
+        message="完整密钥不会在后台展示或保存为可读文本。请勿将密钥发给客服或发送到群聊。"
         show-icon
         type="info"
       />
@@ -167,18 +171,14 @@ onUnmounted(() => {
         </Button>
       </div>
 
-      <p v-if="canManageContent" class="bark-status-note">
-        在用户列表打开对应用户的「通知参数」，即可设置「Bark 私聊推送内容」。
-        若要显示更多信息，须由本人在 <code>/bark</code> 中确认。
-        <RouterLink
-          v-if="bots !== undefined && !activeBots.length"
-          class="text-primary underline"
-          :to="{ name: 'TelegramUsers' }"
-        >
-          前往用户列表
-        </RouterLink>
+      <p
+        v-if="canManageUsers && auth.moduleEnabled('accounts')"
+        class="bark-status-note"
+      >
+        在「通知参数」中调整 Bark 私聊推送内容后，若要显示更多信息，须由本人在
+        <code>/bark</code> 中确认。
       </p>
-      <div v-if="activeBots.length" class="bark-bot-list">
+      <div v-if="activeBots.length > 0" class="bark-bot-list">
         <div v-for="bot in activeBots" :key="bot.id" class="bark-bot-row">
           <div class="bark-bot-name">
             <strong>{{ bot.name }}</strong>
@@ -187,18 +187,11 @@ onUnmounted(() => {
             </span>
           </div>
           <div class="management-toolbar-actions">
-            <RouterLink
-              v-if="canManageContent"
-              :to="{ name: 'TelegramUsers', query: { bot: String(bot.id) } }"
-              :aria-label="'设置 ' + bot.name + ' 的私聊推送内容'"
-            >
-              设置推送内容
-            </RouterLink>
             <a
               :href="botUrl(bot)"
               rel="noreferrer"
               target="_blank"
-              :aria-label="'打开 ' + bot.name + ' 的 Telegram 私聊'"
+              :aria-label="`打开 ${ bot.name } 的 Telegram 私聊`"
             >
               <ExternalLink :size="14" aria-hidden="true" />
               打开 Bot 私聊

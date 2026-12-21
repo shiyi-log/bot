@@ -7,6 +7,7 @@ import { computed, useId, useTemplateRef } from 'vue';
 
 import {
   Alert,
+  Button,
   Checkbox,
   Form,
   FormItem,
@@ -18,7 +19,9 @@ import {
 
 import { useAuthStore } from '#/store';
 
+import RechargeAddressSettings from '../commerce/recharge-address-settings.vue';
 import { tokenStatus } from './credential-status';
+import PrivateSupportModal from './private-support-modal.vue';
 import { useBotEditor } from './use-bot-editor';
 
 const welcomeVariables = [
@@ -66,6 +69,23 @@ const {
   tokenInput,
 } = useBotEditor(onSaved, () => canManage, auth.moduleEnabled);
 const formRef = useTemplateRef<FormInstance>('formRef');
+const supportModal = useTemplateRef('supportModal');
+const canOpenSupport = computed(
+  () => auth.can('support.manage') && auth.moduleEnabled('support'),
+);
+const canOpenRecharge = computed(
+  () => auth.can('commerce.orders') && auth.moduleEnabled('recharge'),
+);
+// 子设置始终针对已保存的身份，父表单的未保存改动不参与提交。
+const rechargeTarget = computed(() => {
+  const bot = editingBot.value;
+  if (!bot) return;
+  return {
+    id: bot.id,
+    name: bot.name,
+    telegram_bot_id: bot.telegram_id == null ? null : String(bot.telegram_id),
+  };
+});
 const fieldId = useId();
 const modalTitle = computed(() =>
   editingBot.value ? '编辑机器人' : '新增机器人',
@@ -105,6 +125,28 @@ defineExpose({ open });
       show-icon
       type="error"
     />
+    <div
+      v-if="modalOpen && editingBot && (canOpenSupport || canOpenRecharge)"
+      class="editor-settings"
+    >
+      <strong class="break-all">{{ editingBot.name }}</strong>
+      <div class="management-toolbar-actions">
+        <Button
+          v-if="canOpenSupport"
+          :disabled="saving"
+          @click="supportModal?.open(editingBot)"
+        >
+          客服设置
+        </Button>
+        <RechargeAddressSettings
+          v-if="canOpenRecharge && rechargeTarget"
+          :key="editingBot.id"
+          :bot="rechargeTarget"
+          :disabled="saving"
+          in-editor
+        />
+      </div>
+    </div>
     <Form ref="formRef" :disabled="saving" :model="form" layout="vertical">
       <fieldset class="editor-section">
         <legend class="editor-section-title">基本信息</legend>
@@ -256,9 +298,26 @@ defineExpose({ open });
       </fieldset>
     </Form>
   </Modal>
+  <PrivateSupportModal
+    v-if="modalOpen && editingBot && canOpenSupport"
+    :key="editingBot.id"
+    ref="supportModal"
+  />
 </template>
 
 <style scoped>
+.editor-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1rem;
+  margin-block-end: 1rem;
+  background: var(--bot-canvas, transparent);
+  border-radius: 0.5rem;
+}
+
 .editor-section {
   min-inline-size: 0;
   padding: 0;

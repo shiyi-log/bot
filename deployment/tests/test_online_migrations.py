@@ -9,6 +9,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 from unittest import skipUnless
 from unittest.mock import patch
+from uuid import uuid4
 
 from bot_deploy import online_migrations
 from bot_deploy.migrations import main as check
@@ -17,11 +18,21 @@ from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
+from botcore.models import TelegramBot, TelegramBroadcast
+
 MIGRATION = ("botcore", "0055_add_support_relay_index")
 PREVIEW = ("botcore", "0056_bark_personal_preview")
+SINGLE = ("botcore", "0057_single_recipient")
+EXTENSIONS = (MIGRATION, PREVIEW, SINGLE)
 Expansion = import_module("botcore.migrations." + MIGRATION[1]).Migration
 INDEX = "support_relay_due_idx"
 TABLE = "botcore_privatesupporttask"
+
+
+def drop_extensions(cursor):
+    cursor.execute("ALTER TABLE botcore_telegrambroadcast DROP COLUMN private_user_id")
+    cursor.execute("ALTER TABLE botcore_barkpersonalnotice DROP COLUMN private_preview")
+    cursor.execute(f'DROP INDEX "{INDEX}"')
 
 
 class OnlinePolicyTests(SimpleTestCase):
@@ -84,18 +95,21 @@ class OnlineMigrationTests(TestCase):
             os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"]), BOT_DEPLOY_ROOT=str(self.root),
         ))
         self.recorder = MigrationRecorder(connection)
-        self.recorder.record_unapplied(*PREVIEW)
-        self.recorder.record_unapplied(*MIGRATION)
+        for key in reversed(EXTENSIONS):
+            self.recorder.record_unapplied(*key)
         with connection.cursor() as cursor:
-            cursor.execute("ALTER TABLE botcore_barkpersonalnotice DROP COLUMN private_preview")
-            cursor.execute(f'DROP INDEX "{INDEX}"')
+            drop_extensions(cursor)
 
     def assert_pending(self):
-        self.assertNotIn(MIGRATION, self.recorder.applied_migrations())
-        self.assertNotIn(PREVIEW, self.recorder.applied_migrations())
+        self.assertTrue(set(EXTENSIONS).isdisjoint(self.recorder.applied_migrations()))
         with connection.cursor() as cursor:
             cursor.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = %s", [INDEX])
             self.assertIsNone(cursor.fetchone())
+            for table, column in (
+                ("botcore_telegrambroadcast", "private_user_id"), ("botcore_barkpersonalnotice", "private_preview"),
+            ):
+                cursor.execute("SELECT 1 FROM pragma_table_xinfo(%s) WHERE name = %s", [table, column])
+                self.assertIsNone(cursor.fetchone())
 
     def test_plan_is_read_only_and_online_is_idempotent(self):
         changes = connection.connection.total_changes
@@ -107,11 +121,28 @@ class OnlineMigrationTests(TestCase):
         self.assertEqual(check("online"), 0)
         self.assertEqual(check("plan"), 0)
         self.assertEqual(check("online"), 0)
-        self.assertEqual(self.recorder.migration_qs.filter(app=MIGRATION[0], name=MIGRATION[1]).count(), 1)
-        self.assertEqual(self.recorder.migration_qs.filter(app=PREVIEW[0], name=PREVIEW[1]).count(), 1)
+        for app, name in EXTENSIONS:
+            self.assertEqual(self.recorder.migration_qs.filter(app=app, name=name).count(), 1)
         with connection.cursor() as cursor:
             cursor.execute("SELECT name FROM pragma_index_info(%s) ORDER BY seqno", [INDEX])
             self.assertEqual(cursor.fetchall(), [("status",), ("next_attempt_at",)])
+            cursor.execute(
+                'SELECT lower(type), "notnull", dflt_value, pk, hidden '
+                'FROM pragma_table_xinfo(%s) WHERE name = %s', ["botcore_telegrambroadcast", "private_user_id"],
+            )
+            self.assertEqual(cursor.fetchone(), ("bigint", 0, None, 0, 0))
+
+    def test_conflicting_single_column_prevents_partial_installation(self):
+        with connection.cursor() as cursor:
+            cursor.execute("ALTER TABLE botcore_telegrambroadcast ADD COLUMN private_user_id TEXT")
+            self.assertEqual(check("plan"), 2)
+            self.assertEqual(check("online"), 2)
+            cursor.execute("ALTER TABLE botcore_telegrambroadcast DROP COLUMN private_user_id")
+        self.assert_pending()
+        self.assertEqual(check("online"), 0)
+        self.recorder.record_unapplied(*SINGLE)
+        self.assertEqual(check("plan"), 2)
+        self.assertEqual(check("online"), 2)
 
     def test_unmarked_and_mixed_operations_never_run(self):
         with patch.object(Expansion, "bot_online", False):
@@ -204,7 +235,8 @@ class OnlineCommandTests(TransactionTestCase):
             database = Path(directory) / "shared file.sqlite3"
             env = {
                 **os.environ, "SQLITE_NAME": str(database), "BOT_DEPLOY_ROOT": directory,
-                "PYTHONPATH": str(root / "deployment"), "DATABASE_URL": "", "PYTHON_DOTENV_DISABLED": "1",
+                "PYTHONPATH": os.pathsep.join((str(root / "deployment"), os.getenv("PYTHONPATH", ""))),
+                "DATABASE_URL": "", "PYTHON_DOTENV_DISABLED": "1",
                 "ENABLE_TELEGRAM_NETWORK": "0", "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0", "ENABLE_TRON_NETWORK": "0",
                 "ENABLE_AWS_LIGHTSAIL_NETWORK": "0", "ENABLE_PRIVATE_NOTICE_NETWORK": "0", "ENABLE_BARK_NETWORK": "0",
                 "ENABLE_PRICE_888_NETWORK": "0",
@@ -213,13 +245,14 @@ class OnlineCommandTests(TransactionTestCase):
             self.assertEqual(run(command, cwd=root, env=env, timeout=30).returncode, 1)
             self.assertFalse(database.exists())
             with closing(sqlite3.connect(database)) as writer:
-                connection.ensure_connection()
+                bot = TelegramBot.objects.create(name="测试", telegram_id=9001)
+                old_batch = TelegramBroadcast.objects.create(
+                    request_id=uuid4(), bot=bot, telegram_bot_id=bot.telegram_id, text="旧版群发",
+                )
                 connection.connection.backup(writer)
                 writer.execute("PRAGMA journal_mode=DELETE")
-                writer.execute("DELETE FROM django_migrations WHERE app=? AND name=?", PREVIEW)
-                writer.execute("ALTER TABLE botcore_barkpersonalnotice DROP COLUMN private_preview")
-                writer.execute("DELETE FROM django_migrations WHERE app=? AND name=?", MIGRATION)
-                writer.execute(f'DROP INDEX "{INDEX}"')
+                writer.executemany("DELETE FROM django_migrations WHERE app=? AND name=?", EXTENSIONS)
+                drop_extensions(writer)
                 writer.execute("CREATE TABLE old_writes(value TEXT)")
                 writer.execute("INSERT INTO old_writes VALUES ('before')")
                 writer.commit()
@@ -242,6 +275,11 @@ class OnlineCommandTests(TransactionTestCase):
                 writer.execute("INSERT INTO old_writes VALUES ('after')")
                 self.assertEqual(writer.execute("SELECT value FROM old_writes ORDER BY rowid").fetchall(),
                                  [("before",), ("during",), ("after",)])
-                self.assertEqual(writer.execute("SELECT COUNT(*) FROM django_migrations WHERE app=? AND name=?",
-                                                MIGRATION).fetchone(), (1,))
+                for key in EXTENSIONS:
+                    self.assertEqual(writer.execute(
+                        "SELECT COUNT(*) FROM django_migrations WHERE app=? AND name=?", key,
+                    ).fetchone(), (1,))
+                self.assertEqual(writer.execute(
+                    "SELECT text, private_user_id FROM botcore_telegrambroadcast WHERE id=?", (old_batch.pk,),
+                ).fetchone(), ("旧版群发", None))
                 self.assertIsNotNone(writer.execute("SELECT 1 FROM sqlite_master WHERE name=?", [INDEX]).fetchone())

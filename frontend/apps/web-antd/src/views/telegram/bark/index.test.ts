@@ -1,5 +1,5 @@
-import type { TelegramBot } from '#/api/telegram-bots';
 import type { PrivateNoticeOverview } from '#/api/private-notices';
+import type { TelegramBot } from '#/api/telegram-bots';
 
 import { createApp } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
@@ -61,14 +61,7 @@ function mountPage() {
   document.body.append(host);
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [
-      { path: '/', component: BarkPage },
-      {
-        name: 'TelegramUsers',
-        path: '/admin/telegram-users',
-        component: { render: () => null },
-      },
-    ],
+    routes: [{ path: '/', component: BarkPage }],
   });
   const app = createApp(BarkPage).use(router);
   app.mount(host);
@@ -106,22 +99,20 @@ it('显示 Bark 私聊入口、Bot 链接和脱敏投递状态', async () => {
   expect(host.querySelector('a[href="https://t.me/test_bot"]')).not.toBeNull();
   expect(host.textContent).toContain('Bark 私聊推送内容');
   expect(host.textContent).toContain('须由本人在 /bark 中确认');
-  expect(
-    host.querySelector('a[href="/admin/telegram-users?bot=1"]')?.textContent,
-  ).toContain('设置推送内容');
+  expect(host.querySelector('a[href^="/admin/telegram-users"]')).toBeNull();
+  expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
   expect(host.textContent).toContain('个人 Bark 推送开关已开启');
   expect(host.textContent).toContain('秘书模式 Bark 投递状态');
   expect(host.textContent).toContain('秘书模式 Bark 网络已关闭');
   expect(host.textContent).toContain('已启用绑定2');
   expect(host.textContent).toContain('不会在后台展示或保存为可读文本');
-  expect(host.querySelector('input')).toBeNull();
+  expect(host.querySelector('input[type="password"]')).toBeNull();
 });
 
 it.each([
   ['can', 'directory.read'],
   ['can', 'settings.manage'],
   ['moduleEnabled', 'directory'],
-  ['moduleEnabled', 'accounts'],
   ['moduleEnabled', 'bark'],
 ] as const)('缺少 %s 的 %s 时隐藏后台推送设置入口', async (check, key) => {
   auth[check].mockImplementation((value) => value !== key);
@@ -134,7 +125,7 @@ it.each([
   const host = mountPage();
   await vi.waitFor(() => expect(host.textContent).toContain('测试机器人'));
   expect(host.querySelector('a[href^="/admin/telegram-users"]')).toBeNull();
-  expect(host.textContent).not.toContain('通知参数');
+  expect(host.querySelector('[aria-label="选择机器人"]')).toBeNull();
   expect(host.querySelector('a[href="https://t.me/test_bot"]')).not.toBeNull();
 });
 
@@ -159,9 +150,7 @@ it('秘书模式返回 403 时仍可打开 Bot 私聊，不显示虚假统计', 
   expect(host.textContent).not.toContain('近 24 小时成功');
   expect(host.textContent).not.toContain('没有已同步用户名');
   expect(host.textContent).not.toContain('个人 Bark 推送开关已关闭');
-  expect(
-    host.querySelector('a[href="/admin/telegram-users?bot=1"]'),
-  ).not.toBeNull();
+  expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
 });
 
 it('Bot 列表重试失败时保留投递统计并区分加载失败和空列表', async () => {
@@ -180,7 +169,7 @@ it('Bot 列表重试失败时保留投递统计并区分加载失败和空列表
   expect(host.textContent).not.toContain('没有已同步用户名');
   expect(host.textContent).not.toContain('private failure');
   expect(host.textContent).not.toContain('无法读取 Bark 状态');
-  expect(host.querySelector('a[href="/admin/telegram-users"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
 });
 
 it('Bot 列表为空时提示检查身份，秘书模式网络沿用独立开关', async () => {
@@ -255,7 +244,7 @@ it('读取多页启用 Bot，避免超过一页后静默截断', async () => {
   await vi.waitFor(() => expect(host.textContent).toContain('第二测试机器人'));
   expect(
     host
-      .querySelector('a[href="/admin/telegram-users?bot=101"]')
+      .querySelector('a[href="https://t.me/second_bot"]')
       ?.getAttribute('aria-label'),
   ).toContain('第二测试机器人');
   expect(

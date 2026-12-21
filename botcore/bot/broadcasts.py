@@ -1,13 +1,17 @@
-"""后台群发预览与提交。网络投递由私聊进程负责。"""
+"""后台群发和单人私聊的预览、确认与收件人快照。网络投递由私聊进程负责。"""
 
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from hashlib import sha256
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import F, QuerySet
 from django.utils import timezone
 
 from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
@@ -17,6 +21,8 @@ from botcore.tron.persistence import reserve_sqlite_write
 
 PREVIEW_TTL = 600
 PREVIEW_SALT = "botcore.telegram.broadcast"
+PRIVATE_PREVIEW_SALT = "botcore.telegram.private-message"
+PRIVATE_MODULES = ("broadcasts", "private_notices", "directory")
 SNAPSHOT_BATCH_SIZE = 500
 
 
@@ -38,9 +44,24 @@ def _require_ready(bot: TelegramBot) -> None:
         raise BroadcastConflict("请检查机器人令牌，等待轮询同步 Telegram 身份后再试。")
 
 
-def _snapshot(bot: TelegramBot, job: TelegramBroadcast | None = None) -> tuple[int, str]:
+def require_private_modules() -> None:
+    if not module_enabled(*PRIVATE_MODULES):
+        raise PermissionDenied("发送私聊消息需要同时开启消息群发、私聊通知和用户目录。")
+
+
+def eligible_private_recipients(bot: int) -> QuerySet[TelegramBotUser]:
+    require_private_modules()
+    owner = TelegramBot.objects.get(pk=bot)
+    _require_ready(owner)
+    return audience(bot, owner.telegram_id).filter(bot__telegram_id=owner.telegram_id, bot__enabled=True)
+
+
+def _snapshot(bot: TelegramBot, *, user: int | None, job: TelegramBroadcast | None = None) -> tuple[int, str]:
     """预览和提交按相同顺序计算摘要。提交只遍历一次，摘要不符时整笔回滚。"""
-    rows = audience(bot.pk, bot.telegram_id).order_by("pk").values_list("user__telegram_id", flat=True)
+    recipients = audience(bot.pk, bot.telegram_id)
+    if user is not None:
+        recipients = recipients.filter(user_id=user)
+    rows = recipients.order_by("pk").values_list("user__telegram_id", flat=True)
     digest = sha256()
     batch = []
     count = 0
@@ -58,16 +79,30 @@ def _snapshot(bot: TelegramBot, job: TelegramBroadcast | None = None) -> tuple[i
 
 
 def preview_broadcast(*, bot: int, text: str, operator_id: int) -> dict:
+    return _preview(bot=bot, text=text, operator_id=operator_id, user=None)
+
+
+def preview_private_message(*, bot: int, user: int, text: str, operator_id: int) -> dict:
+    require_private_modules()
+    if not is_valid_update_id(user):
+        raise BroadcastConflict("请先选择一位收件人。")
+    return _preview(bot=bot, text=text, operator_id=operator_id, user=user)
+
+
+def _preview(*, bot: int, text: str, operator_id: int, user: int | None) -> dict:
     owner = TelegramBot.objects.get(pk=bot)
     _require_ready(owner)
-    total, digest = _snapshot(owner)
+    total, digest = _snapshot(owner, user=user)
+    if user is not None and total != 1:
+        raise BroadcastConflict("该用户未与当前机器人私聊或已停用，请重新选择。")
+    target = {"user": user} if user is not None else {}
     confirmation = signing.dumps({
         "request": uuid4().hex, "operator": operator_id, "bot": bot, "identity": owner.telegram_id,
-        "audience": digest, "text": sha256(text.encode()).hexdigest(),
-    }, salt=PREVIEW_SALT)
+        "audience": digest, "text": sha256(text.encode()).hexdigest(), **target,
+    }, salt=PRIVATE_PREVIEW_SALT if user is not None else PREVIEW_SALT)
     return {
         "bot": bot, "bot_name": owner.name, "telegram_bot_id": str(owner.telegram_id),
-        "total": total, "text": text, "confirmation": confirmation if total else None,
+        "total": total, "text": text, "confirmation": confirmation if total else None, **target,
     }
 
 
@@ -81,42 +116,97 @@ def _lock_operator(operator_id: int) -> None:
 
 @transaction.atomic
 def enqueue_broadcast(*, bot: int, text: str, confirmation: str, operator_id: int) -> tuple[TelegramBroadcast, bool]:
-    _lock_operator(operator_id)
+    return _enqueue(bot=bot, text=text, confirmation=confirmation, operator_id=operator_id, user=None)
+
+
+@contextmanager
+def _private_submission_lock(root: str) -> Iterator[None]:
+    """托管回退核验后不得再写入旧版本无法识别的单发。入队时不等待维护锁。"""
+    if not root:
+        yield
+        return
     try:
-        preview = signing.loads(confirmation, salt=PREVIEW_SALT)
+        import fcntl
+
+        descriptor = os.open(Path(root) / ".maintenance.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except (ImportError, OSError):
+        raise BroadcastConflict("无法核验托管版本状态，请稍后重试。") from None
+    with os.fdopen(descriptor, "a+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BroadcastConflict("版本切换中，请稍后重试。") from None
+        except OSError:
+            raise BroadcastConflict("无法核验托管版本状态，请稍后重试。") from None
+        yield
+
+
+def enqueue_private_message(
+    *, bot: int, user: int, text: str, confirmation: str, operator_id: int,
+) -> tuple[TelegramBroadcast, bool]:
+    if not is_valid_update_id(user):
+        raise BroadcastConflict("请先选择一位收件人。")
+    root = os.environ.get("BOT_DEPLOY_ROOT", "")
+    with _private_submission_lock(root), transaction.atomic(durable=bool(root)):
+        return _enqueue(bot=bot, text=text, confirmation=confirmation, operator_id=operator_id, user=user)
+
+
+def _enqueue(
+    *, bot: int, text: str, confirmation: str, operator_id: int, user: int | None,
+) -> tuple[TelegramBroadcast, bool]:
+    _lock_operator(operator_id)
+    if user is not None:
+        require_private_modules()
+    # 即便群发名单恰好只有一人，两种用途的确认凭证也不可互换。
+    salt = PRIVATE_PREVIEW_SALT if user is not None else PREVIEW_SALT
+    try:
+        preview = signing.loads(confirmation, salt=salt)
     except signing.BadSignature:
-        raise BroadcastConflict("无效的群发确认，请重新预览。") from None
+        raise BroadcastConflict("无效的发送确认，请重新预览。") from None
     if (
-        preview["operator"] != operator_id or preview["bot"] != bot
+        preview["operator"] != operator_id or preview["bot"] != bot or preview.get("user") != user
         or preview["text"] != sha256(text.encode()).hexdigest()
     ):
-        raise BroadcastConflict("账号、机器人或消息内容已变更，请重新预览。")
+        raise BroadcastConflict("账号、机器人、收件人或消息内容已变更，请重新预览。")
     owner = TelegramBot.objects.select_for_update().get(pk=bot)
+    if user is not None and preview["identity"] != owner.telegram_id:
+        raise BroadcastConflict("机器人身份已变更，请重新选择收件人。")
     request_id = UUID(preview["request"])
     # 首次提交可能已成功但浏览器没收到响应。过期后也允许用原凭证读取同一批次。
     existing = TelegramBroadcast.objects.filter(request_id=request_id).first()
     if existing:
+        if (
+            existing.bot_id != bot or existing.private_user_id != user
+            or existing.telegram_bot_id != preview["identity"] or existing.text != text
+        ):
+            raise BroadcastConflict("原发送记录与确认信息不一致，请核对记录。")
         return existing, False
     try:
-        signing.loads(confirmation, salt=PREVIEW_SALT, max_age=PREVIEW_TTL)
+        signing.loads(confirmation, salt=salt, max_age=PREVIEW_TTL)
     except signing.SignatureExpired:
         raise BroadcastConflict("预览已超过 10 分钟，请重新预览。") from None
     _require_ready(owner)
     if preview["identity"] != owner.telegram_id:
         raise BroadcastConflict("机器人身份已变更，请重新预览。")
     job = TelegramBroadcast.objects.create(
-        request_id=request_id, bot=owner, telegram_bot_id=owner.telegram_id, text=text,
+        request_id=request_id, bot=owner, telegram_bot_id=owner.telegram_id, text=text, private_user_id=user,
     )
-    total, digest = _snapshot(owner, job)
+    total, digest = _snapshot(owner, user=user, job=job)
+    if user is not None and (total != 1 or digest != preview["audience"]):
+        raise BroadcastConflict("收件人已变化，请重新选择并预览。")
     if not total or digest != preview["audience"]:
         raise BroadcastConflict("接收名单已变化，请重新预览并确认人数。")
     return job, True
 
 
 @transaction.atomic
-def cancel_broadcast(*, request_id: UUID, bot: int, operator_id: int) -> TelegramBroadcast:
+def cancel_broadcast(*, request_id: UUID, bot: int, operator_id: int, user: int | None = None) -> TelegramBroadcast:
     _lock_operator(operator_id)
-    job = TelegramBroadcast.objects.select_for_update().get(request_id=request_id, bot_id=bot)
+    jobs = TelegramBroadcast.objects.select_for_update()
+    if user is not None:
+        require_private_modules()
+        jobs = jobs.filter(telegram_bot_id=F("bot__telegram_id"))
+    job = jobs.get(request_id=request_id, bot_id=bot, private_user_id=user)
     if not job.cancelled_at and job.deliveries.filter(
         status__in=[BroadcastDelivery.Status.PENDING, BroadcastDelivery.Status.SENDING],
     ).exists():

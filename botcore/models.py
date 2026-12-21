@@ -219,6 +219,8 @@ class TelegramBroadcast(models.Model):
     request_id = models.UUIDField(unique=True, editable=False)
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="broadcasts")
     telegram_bot_id = models.PositiveBigIntegerField()
+    # 为空表示原有群发。单人通知固定本地用户编号，实际 Telegram 目标仍由投递快照保存。
+    private_user_id = models.BigIntegerField(null=True, editable=False)
     text = models.TextField(max_length=4096)
     created_at = models.DateTimeField(auto_now_add=True)
     cancelled_at = models.DateTimeField(null=True)

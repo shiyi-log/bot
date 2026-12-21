@@ -20,6 +20,7 @@ from botcore.services.bark_content import (
     CONTENT_ACTIONS, ContentState, activate_preselection, apply_content_change, clear_previews,
     content_owner, content_state,
 )
+from botcore.services.bark_device import masked_device_key
 
 
 PRIVATE_TOGGLES = frozenset({"private_on", "private_off"})
@@ -36,6 +37,7 @@ class BarkState:
     content_mode: str = "private"
     content_pending: str = ""
     content_revision: str = ""
+    masked_key: str | None = None
 
 
 def _state(binding: BarkBinding | None, message: str = "", *, content: ContentState | None = None) -> BarkState:
@@ -57,7 +59,7 @@ def _state(binding: BarkBinding | None, message: str = "", *, content: ContentSt
         message = "\n\n".join(filter(None, (message, "私聊提醒已在 /notifications 中关闭。")))
     content = content or content_state(binding)
     return BarkState(
-        bound=True, enabled=binding.enabled, version=binding.version.hex,
+        bound=True, enabled=binding.enabled, version=binding.version.hex, masked_key=masked_device_key(binding),
         private_enabled=opted_in, private_available=available, message=message,
         content_mode=content.mode, content_pending=content.pending, content_revision=content.revision,
     )
@@ -152,6 +154,11 @@ def perform_bark_action(
         if not binding or not constant_time_compare(version, expected_version):
             return _state(binding, "此按钮已失效，请使用最新的 Bark 菜单。")
     if action == "unbind" and binding:
+        # 解绑后仍用偏好版本区分两次未绑定状态，防止后台旧表单撤销本人的选择。
+        preference, _ = NoticePreference.objects.select_for_update().get_or_create(**content_owner(binding))
+        preference.rules.pop("bark_content", None)
+        preference.revision = uuid4()
+        preference.save(update_fields=["rules", "revision"])
         binding.delete()
         return BarkState(message="已解除 Bark 绑定，Telegram 监控提醒不受影响。")
     if action == "private_off" and binding:
@@ -172,6 +179,8 @@ def perform_bark_action(
         except ValueError:
             return _state(binding, "设备密钥或官方 Bark 链接格式无效，原设置未变。")
         if binding and decrypt_text(binding.device_key) == key:
+            if not binding.enabled:
+                return _state(binding, "该设备已绑定且暂停，请删除含密钥的消息，点击「恢复通知」并核对后确认。")
             return _state(binding, "该设备已绑定。")
         if binding:
             clear_previews(binding)

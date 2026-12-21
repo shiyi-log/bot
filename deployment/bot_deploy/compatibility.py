@@ -1,72 +1,76 @@
-"""旧应用允许保留的数据库扩展。每个回退例外都要核对历史与实际结构。"""
+"""旧版只能保留结构、登记历史以及现有数据均兼容的连续扩展。"""
 
 from django.db.backends.base.base import BaseDatabaseWrapper
 
-from .online_migrations import index_matches
+from .online_migrations import Change
 
+_BASE = ("botcore", "0054_bark_setup_draft_activation")
 _RELAY_INDEX = ("botcore", "0055_add_support_relay_index")
 _BARK_PREVIEW = ("botcore", "0056_bark_personal_preview")
-_RELAY_SQL = (
-    'CREATE INDEX "support_relay_due_idx" ON "botcore_privatesupporttask" '
-    '("status", "next_attempt_at")'
-)
+_SINGLE = ("botcore", "0057_single_recipient")
+_EXPANSIONS = {
+    _RELAY_INDEX: Change(
+        'CREATE INDEX "support_relay_due_idx" ON "botcore_privatesupporttask" ("status", "next_attempt_at")',
+        "botcore_privatesupporttask", "support_relay_due_idx", index_columns=("status", "next_attempt_at"),
+    ),
+    _BARK_PREVIEW: Change("", "botcore_barkpersonalnotice", "private_preview", "text"),
+    _SINGLE: Change("", "botcore_telegrambroadcast", "private_user_id", "bigint"),
+}
+_HISTORY = (_BASE, *_EXPANSIONS)
 
 
-def has_orphaned_preview(connection: BaseDatabaseWrapper, applied) -> bool:
-    """旧图可能完全不认识扩展，迁移记录缺失也必须检查真实列。"""
-    if _BARK_PREVIEW in applied:
+def has_orphaned_expansion(connection: BaseDatabaseWrapper, applied) -> bool:
+    """旧图可能完全不认识扩展，迁移记录缺失时仍要检查实际结构。"""
+    with connection.cursor() as cursor:
+        return any(key not in applied and change.exists(cursor) for key, change in _EXPANSIONS.items())
+
+
+def _preview_can_be_retained(cursor) -> bool:
+    # 旧版不会清理临时预览。出现未清理的密文时应先在当前版本完成投递或撤销。
+    cursor.execute("SELECT 1 FROM botcore_barkpersonalnotice WHERE private_preview IS NOT NULL LIMIT 1")
+    if cursor.fetchone():
         return False
+    # 老程序会无痕完成“关闭 → 开启 → 关闭”。不能让未开启时的详细预选跨越该周期。
+    cursor.execute("""
+        SELECT 1 FROM botcore_barkbinding b
+        JOIN botcore_telegramuser u ON u.id = b.user_id
+        JOIN private_notices_noticepreference p ON p.owner_id = u.telegram_id
+            AND p.bot_id = b.bot_id AND p.telegram_bot_id = b.telegram_bot_id
+        WHERE b.private_since IS NULL
+            AND json_extract(p.rules, '$.bark_content.binding') = b.version
+            AND json_extract(p.rules, '$.bark_content.private_since') IS NULL
+            AND json_extract(p.rules, '$.bark_content.mode') IN ('summary', 'full')
+        LIMIT 1
+    """)
+    return cursor.fetchone() is None
+
+
+def expansion_status(connection: BaseDatabaseWrapper, unknown: set[tuple[str, str]]) -> int:
+    """只认可从 0054 连续登记且无重复的历史，旧版缺失的迁移必须是其连续尾段。"""
+    if connection.vendor != "sqlite" or not unknown or not unknown <= _EXPANSIONS.keys():
+        return 2
     with connection.cursor() as cursor:
         cursor.execute(
-            "SELECT 1 FROM pragma_table_xinfo(%s) WHERE name = %s COLLATE NOCASE",
-            ["botcore_barkpersonalnotice", "private_preview"],
+            "SELECT app, name FROM django_migrations WHERE app = %s AND name >= %s ORDER BY name", _BASE,
         )
-        return cursor.fetchone() is not None
+        history = tuple(cursor.fetchall())
+        if history != _HISTORY[:len(history)] or unknown != set(history[-len(unknown):]):
+            return 2
+        for key, change in _EXPANSIONS.items():
+            if key in history:
+                if not change.matches(cursor):
+                    return 2
+            elif change.exists(cursor):
+                return 2
+        if _SINGLE in unknown:
+            # 包括已取消或已完成的批次。旧版可能按群发展示或重投，不能改写或清空记录。
+            cursor.execute("SELECT 1 FROM botcore_telegrambroadcast WHERE private_user_id IS NOT NULL LIMIT 1")
+            if cursor.fetchone():
+                return 5
+        if _BARK_PREVIEW in unknown and not _preview_can_be_retained(cursor):
+            return 2
+    return 0
 
 
 def can_keep_expansion(connection: BaseDatabaseWrapper, unknown: set[tuple[str, str]]) -> bool:
-    if connection.vendor != "sqlite" or unknown not in (
-        {_RELAY_INDEX}, {_BARK_PREVIEW}, {_RELAY_INDEX, _BARK_PREVIEW},
-    ):
-        return False
-    if has_orphaned_preview(connection, unknown):
-        return False
-    with connection.cursor() as cursor:
-        names = ["0054_bark_setup_draft_activation", _RELAY_INDEX[1]]
-        if _BARK_PREVIEW in unknown:
-            names.append(_BARK_PREVIEW[1])
-        for name in names:
-            cursor.execute(
-                "SELECT COUNT(*) FROM django_migrations WHERE app = %s AND name = %s", ["botcore", name],
-            )
-            if cursor.fetchone() != (1,):
-                return False
-        if _BARK_PREVIEW in unknown:
-            cursor.execute(
-                'SELECT lower(type), "notnull", dflt_value, pk, hidden '
-                'FROM pragma_table_xinfo(%s) WHERE name = %s',
-                ["botcore_barkpersonalnotice", "private_preview"],
-            )
-            if cursor.fetchone() != ("text", 0, None, 0, 0):
-                return False
-            # 旧版不会清理临时预览。出现未清理的密文时应先在当前版本完成投递或撤销。
-            cursor.execute("SELECT 1 FROM botcore_barkpersonalnotice WHERE private_preview IS NOT NULL LIMIT 1")
-            if cursor.fetchone():
-                return False
-            # 老程序会无痕完成“关闭 → 开启 → 关闭”。不能让未开启时的详细预选跨越该周期。
-            cursor.execute("""
-                SELECT 1 FROM botcore_barkbinding b
-                JOIN botcore_telegramuser u ON u.id = b.user_id
-                JOIN private_notices_noticepreference p ON p.owner_id = u.telegram_id
-                    AND p.bot_id = b.bot_id AND p.telegram_bot_id = b.telegram_bot_id
-                WHERE b.private_since IS NULL
-                    AND json_extract(p.rules, '$.bark_content.binding') = b.version
-                    AND json_extract(p.rules, '$.bark_content.private_since') IS NULL
-                    AND json_extract(p.rules, '$.bark_content.mode') IN ('summary', 'full')
-                LIMIT 1
-            """)
-            if cursor.fetchone():
-                return False
-        return index_matches(
-            cursor, "botcore_privatesupporttask", "support_relay_due_idx", _RELAY_SQL, ("status", "next_attempt_at"),
-        )
+    return expansion_status(connection, unknown) == 0

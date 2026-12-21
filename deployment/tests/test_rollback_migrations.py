@@ -60,7 +60,8 @@ class RollbackMigrationTests(TestCase):
             database = Path(directory) / "plan with spaces.sqlite3"
             root = Path(__file__).resolve().parents[2]
             env = {
-                **os.environ, "SQLITE_NAME": str(database), "PYTHONPATH": str(root / "deployment"),
+                **os.environ, "SQLITE_NAME": str(database),
+                "PYTHONPATH": os.pathsep.join((str(root / "deployment"), os.getenv("PYTHONPATH", ""))),
                 "DATABASE_URL": "", "PYTHON_DOTENV_DISABLED": "1", "ENABLE_TELEGRAM_NETWORK": "0",
                 "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0", "ENABLE_BARK_NETWORK": "0", "ENABLE_TRON_NETWORK": "0",
             }
@@ -86,12 +87,12 @@ class RollbackMigrationTests(TestCase):
             for missing_from in ("0026", "0028", "0029", "0030", "0031", "0032", "0033",
                                  "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043",
                                  "0044", "0045", "0046", "0047", "0048", "0049", "0050", "0051", "0052",
-                                 "0053", "0054", "0055", "0056"):
+                                 "0053", "0054", "0055", "0056", "0057"):
                 with self.subTest(missing_from=missing_from), patch.object(MigrationLoader, "load_disk", load_baseline):
                     self.assertEqual(migration_check("rollback"), 2)
                     self.assertEqual(migration_check("plan"), 2)
                     self.assertEqual(migration_check("online"), 2)
-                    self.assertEqual(migration_check("rollback-plan"), 0 if missing_from in {"0055", "0056"} else 2)
+                    self.assertEqual(migration_check("rollback-plan"), 0 if missing_from >= "0055" else 2)
             self.assertEqual(migration_check("rollback"), 0)
 
 

@@ -262,6 +262,9 @@ class BarkContentMenuTests(TestCase):
                 old = self.buttons["确认使用正文"]
                 self.send(self.click(stop_button))
                 resumed = self.select(start)
+                if start == "恢复通知":
+                    self.assertIn("请核对", resumed)
+                    resumed = self.select("确认恢复")
                 self.assertIn("推送内容：隐私", resumed)
                 self.assertNotIn("待本人确认", resumed)
                 self.assertIn("失效", self.send(self.click(old)))

@@ -19,12 +19,15 @@ def _check(connection: BaseDatabaseWrapper, operation: str) -> int:
     executor.loader.check_consistent_history(connection)
     unknown = executor.loader.applied_migrations.keys() - executor.loader.disk_migrations.keys()
     if operation == "rollback-plan":
-        from .compatibility import can_keep_expansion, has_orphaned_preview
+        from .compatibility import expansion_status, has_orphaned_expansion
 
-        if not unknown and has_orphaned_preview(connection, executor.loader.applied_migrations):
-            return 2
-        if unknown and can_keep_expansion(connection, unknown):
+        if unknown:
+            status = expansion_status(connection, unknown)
+            if status:
+                return status
             unknown.clear()
+        elif has_orphaned_expansion(connection, executor.loader.applied_migrations):
+            return 2
     if unknown or executor.loader.detect_conflicts():
         return 2
     plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
@@ -47,7 +50,7 @@ def _check(connection: BaseDatabaseWrapper, operation: str) -> int:
 
 
 def main(operation: str) -> int:
-    """预检返回 0 无待迁移、2 不兼容、3 需维护、4 可在线扩展，执行失败返回 1。"""
+    """预检返回 0 无待迁移、2 不兼容、3 需维护、4 可在线扩展、5 单人批次阻止回退，执行失败返回 1。"""
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
     django.setup()
     connection = connections["default"]
@@ -77,4 +80,7 @@ def main(operation: str) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1]))
+    status = main(sys.argv[1])
+    if status == 5:
+        print("已有单人通知批次，不能回退到旧版。请保留记录并向前修复。", file=sys.stderr)
+    raise SystemExit(status)
