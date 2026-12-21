@@ -4,7 +4,7 @@
 
 ## 重装前
 
-1. 确认 `git status --short --branch` 没有未提交改动，`git fetch origin` 后检查 `git log --oneline origin/main..main`；有待推送提交时先正常推送。其他本地分支、标签或未跟踪文件要逐项核对，GitHub 上的 `main` 不一定包含它们。
+1. 确认 `git status --short --branch` 没有未提交改动，`git fetch shiyi-work main` 后检查 `git log --oneline shiyi-work/main..main`。待推送提交通过个人功能分支提交组织 PR。其他本地分支、标签或未跟踪文件要逐项核对，GitHub 上的 `main` 不一定包含它们。
 2. 在仓库外执行 `git bundle create /安全的备份位置/bot.bundle --all`，再运行 `git bundle verify /安全的备份位置/bot.bundle`、`shasum -a 256 /安全的备份位置/bot.bundle`。把 bundle 和校验值复制到独立介质，并在该介质上重新计算散列；不要只验证源文件。bundle 只包含 Git 历史，不包含被忽略的文件。
 3. 在受控的加密备份中单独处理 `.env`、实际使用的数据库、部署平台配置和凭据。若使用 SQLite，停止写入服务后备份数据库，或使用 SQLite 的一致性备份功能；不要把数据库、Telegram 会话、Bot Token、API Key、加密密钥或 SSH 私钥提交 Git/放入公开网盘。恢复旧数据库中的 Telegram 加密字段时，必须保留原 `CONFIG_ENCRYPTION_KEY`；未显式设置时还必须保留用于派生密钥的原 `SECRET_KEY`。
 4. 检查其他工作目录、个人文件及工具配置是否已有独立备份。GitHub 仓库和本项目 bundle 不能代替整机备份。抹盘前从独立设备或介质确认文件可读取、散列一致，并确认 GitHub 登录和必要的双因素恢复方式可用。
@@ -14,8 +14,9 @@
 安装 Git、Python 3.11+、`uv`、Node.js 22.22.0 和 pnpm 10.33.0。需要仓库操作时重新登录 GitHub；SSH 凭据只能从受控备份恢复或重新生成，不要从公开文档获取。
 
 ```bash
-git clone https://github.com/shiyi-log/bot.git
+git clone --origin shiyi-work https://github.com/shiyi-work/bot.git
 cd bot
+git remote add origin https://github.com/shiyi-log/bot.git
 uv sync --locked
 cd frontend
 pnpm install --frozen-lockfile

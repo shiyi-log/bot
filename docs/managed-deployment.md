@@ -4,6 +4,12 @@ Docker 托管进程从 Fuwu 安装 Bot 的 Python 发行包及随包的 Vben 静
 
 MySQL 部署使用 Django 标准进程并单独管理数据库备份。使用 Docker 托管在线升级和回退时，应用数据库使用 SQLite，Compose 环境中的 `DATABASE_URL` 需留空。若独立启动用的 `.env` 配置了 MySQL，可通过 `docker compose --env-file` 为托管实例指定单独的环境文件。 [独立部署 MySQL 配置](../README.md#mysql-配置)
 
+## 发行源切换
+
+从 `v2.6.7` 起，Fuwu 的 `bot` 项目使用组织仓库 `shiyi-work/bot`。托管更新器位于 Docker 镜像内，应用归档不包含它。首次切换要先核对没有正在执行的切换任务并备份数据，保留原镜像和数据卷。使用组织代码构建托管镜像，仅重建 `bot` 服务。生产已有 Compose 配置时应保留原有网络、挂载、Redis 和反代设置。
+
+更新器默认访问 `https://fuwu.ylwg.me/api/downloads/bot`。重启后先验证当前应用版本、后台任务和旧版本目录，再检查版本管理页面能识别新的组织版。历史个人仓库清单只按版本和固定 SHA-256 兼容 `2.6.0` 至 `2.6.6`。回退应用请使用实例版本管理中的历史版本，保留新更新器。
+
 ## Bark 个人通知
 
 执行完整迁移至 `0040_merge_button_notifications` 后，设置 `ENABLE_BARK_NETWORK=1` 并重新创建容器以启动独立投递进程。升级已有托管容器还需更新 Compose 和托管镜像。私聊提醒另需 `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1`、本人登录和主动选择接收。地址监控提醒沿用已初始化的持久 Redis。旧发行版缺少该命令时托管进程跳过启动。保留原有 `CONFIG_ENCRYPTION_KEY`。详见 [个人 Bark 通知](../README.md#个人-bark-通知)。

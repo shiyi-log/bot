@@ -20,7 +20,18 @@ from typing import BinaryIO
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
-DEFAULT_RELEASE_URL = "https://fuwu.1213.cc/api/downloads/bot"
+DEFAULT_RELEASE_URL = "https://fuwu.ylwg.me/api/downloads/bot"
+RELEASE_REPOSITORY = "shiyi-work/bot"
+# 仅兼容切换前已存入 Fuwu 的历史清单。摘要覆盖原仓库、提交、版本及制品信息。
+LEGACY_MANIFEST_SHA256 = {
+    "2.6.0": "97b94b7f75bfc3a8694abb9247cc8f166c567a9b1a73965e6d2c104b1ed66f94",
+    "2.6.1": "6a204044382603e8598c43711a69ff1ce7eb1b00d1d74c9446f0e2e39477825d",
+    "2.6.2": "a75a55328889901aff85e8ea4c54bf199f2eb813378a720832f96eef50bd57bb",
+    "2.6.3": "91166a810f712c7f1a53daace2d3ef27bc93cf795873535fe596b6fd71959a07",
+    "2.6.4": "f0eda4c79be3d38ec47df6200e0ecf287600b7d0d484827e5c7a3bcd4cfc956c",
+    "2.6.5": "dd6ba20dfb3912ef89c95f0a803e31cca7066640e745dbee77e39bdb485fc8a7",
+    "2.6.6": "5613002566bea59fb571092f144768f2373b0fb4bc19dd5b92c8724a06491815",
+}
 VERSION = re.compile(r"[0-9]\.[0-9]\.[0-9]")
 REVISION = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -198,13 +209,16 @@ class ReleaseSource:
         if hashlib.sha256(body).hexdigest() != release.manifest_sha256:
             raise ReleaseError("发行清单的 SHA256 与发行目录不一致。")
         manifest = self._json(body)
+        repository = RELEASE_REPOSITORY
+        if LEGACY_MANIFEST_SHA256.get(version) == release.manifest_sha256:
+            repository = "shiyi-log/bot"
         if (
             not _stable_schema(manifest)
             or manifest.get("version") != version
             or manifest.get("tag") != f"v{version}"
             or manifest.get("revision") != release.revision
             or manifest.get("releaseId") != f"bot-v{version}"
-            or manifest.get("repository") != "shiyi-log/bot"
+            or manifest.get("repository") != repository
             or manifest.get("draft") is not False
             or manifest.get("prerelease") is not False
             or manifest.get("verificationSource") != VERIFICATION_SOURCE

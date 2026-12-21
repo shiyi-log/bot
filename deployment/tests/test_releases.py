@@ -57,7 +57,7 @@ def create_archive(*, project_version=VERSION, extra_entries=(), extra_files=Non
     return result.getvalue()
 
 
-def fuwu_documents(archive):
+def fuwu_documents(archive, *, repository="shiyi-work/bot"):
     base = {"project": "bot", "channel": "stable", "schemaVersion": 1}
     prefix = f"releases/bot/v{VERSION}"
     release = {
@@ -74,7 +74,7 @@ def fuwu_documents(archive):
         {
             **base,
             **release,
-            "repository": "shiyi-log/bot",
+            "repository": repository,
             "assets": {
                 "python": {"name": NAME, "key": f"{prefix}/{NAME}", "size": len(archive), "sha256": archive_sha}
             },
@@ -148,6 +148,32 @@ class ReleaseSourceTests(unittest.TestCase):
                 f"{VERSION}/{NAME}",
             ],
         )
+
+    def test_unrecognized_and_unpinned_personal_manifests_are_rejected_before_download(self):
+        for repository in ("shiyi-log/bot", "another/bot", "shiyi-work/other"):
+            with self.subTest(repository=repository):
+                self.install_fixture(fuwu_documents(create_archive(), repository=repository))
+                with self.assertRaisesRegex(ReleaseError, "清单身份"):
+                    self.source.materialize(self.source.latest(), self.target)
+                self.assertEqual(self.opener.paths, ["stable/latest.json", f"{VERSION}/manifest.json"])
+                self.assertFalse(self.target.exists())
+
+    def test_old_repository_requires_exact_version_and_manifest_digest(self):
+        original = fuwu_documents(create_archive(), repository="shiyi-log/bot")
+        original_hash = digest(original[f"{VERSION}/manifest.json"])
+        with patch.dict("bot_deploy.releases.LEGACY_MANIFEST_SHA256", {VERSION: original_hash}, clear=True):
+            # 即使新目录和校验文件与替换的制品自洽，个人仓库也不能重发旧版本。
+            changed = create_archive(extra_files={"botcore/changed.py": b"# changed"})
+            self.install_fixture(fuwu_documents(changed, repository="shiyi-log/bot"))
+            with self.assertRaisesRegex(ReleaseError, "清单身份"):
+                self.source.materialize(self.source.latest(), self.target)
+            self.install_fixture(original)
+            self.source.materialize(self.source.versions()[0], self.target)
+            self.assertTrue((self.target / "frontend-dist/index.html").is_file())
+        with patch.dict("bot_deploy.releases.LEGACY_MANIFEST_SHA256", {"0.8.0": original_hash}, clear=True):
+            self.install_fixture(original)
+            with self.assertRaisesRegex(ReleaseError, "清单身份"):
+                self.source.materialize(self.source.latest(), self.workspace / "other")
 
     def test_failure_leaves_no_artifact_or_partial_target(self):
         for filename, change in (

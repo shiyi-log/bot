@@ -580,7 +580,7 @@ pnpm --filter @vben/web-antd build
 
 `.github/workflows/self-hosted-acceptance.yml` 仅允许在仓库 `main` 分支手动触发，要求标签为 `self-hosted`、`macOS`、`ARM64`、`repo-bot-acceptance` 的 Runner。该作业覆盖 macOS 上的 SQLite 后端检查、Vben 定向测试、类型检查和构建。公开仓库验收使用一次性 ephemeral Runner，作业完成后自动注销。该工作流仅手动触发，业务网络开关保持关闭。
 
-Bot 正式版通过 GitHub Actions 打包，随后由 Fuwu 导入和托管。版本准备、制品校验和同步步骤见 [Fuwu 发行说明](docs/fuwu-release.md)。
+从 `v2.6.7` 起，Bot 正式版只从 [shiyi-work/bot](https://github.com/shiyi-work/bot) 的 `main` 通过 GitHub Actions 发布，再由 Fuwu 导入和托管。个人仓库仅用于开发分支和提交组织 PR。版本准备、制品校验和同步步骤见 [Fuwu 发行说明](docs/fuwu-release.md)。
 
 正式后台用 Django 会话登录，按超管、运营、只读和商城审核权限处理。首次部署时先运行迁移初始化角色组，再用 `createsuperuser` 建立首个管理员并分配角色。升级旧库前，检查并重命名同名的旧组 `Bot 只读`、`Bot 运营` 和 `Bot 商城审核`，保留原组的成员和权限。HTTPS 入口的完整 origin 配置到 `CSRF_TRUSTED_ORIGINS`。 [权限矩阵](docs/access-control-matrix.md) · [后端 API 契约](docs/backend-api.md)
 
