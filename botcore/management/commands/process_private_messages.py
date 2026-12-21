@@ -11,7 +11,7 @@ from time import monotonic
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connection, connections
 
-from botcore import local_process_lock
+from botcore import local_process_lock, network_health
 from botcore.bot.broadcast_delivery import deliver_broadcast_batch
 from botcore.bot.price_888_delivery import deliver_price_888_batch
 from botcore.bot.private_support_delivery import (
@@ -21,6 +21,7 @@ from botcore.bot.private_support_delivery import (
 )
 from botcore.bot.recharge_delivery import deliver_recharge_batch
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
 from botcore.runtime_logging import (
     RuntimeLogValue,
     RuntimeWarningLimiter,
@@ -30,10 +31,14 @@ from botcore.runtime_logging import (
 )
 
 LOG_COMPONENT = "botcore.telegram"
+WORKER = "process_private_messages"
 POLL_INTERVAL = 2
 CLEANUP_INTERVAL = 60
 LANES = {
-    "relay": "support", "lookup": "tron", "recharge": "recharge", "price_888": "price_888", "broadcast": "broadcasts",
+    "relay": ("support",), "lookup": ("tron",),
+    # 到账通知只对应链上充值，站内充值码不在这个队列里。
+    "recharge": ("recharge", "tron"),
+    "price_888": ("price_888",), "broadcast": ("broadcasts",),
 }
 
 
@@ -63,10 +68,10 @@ class Command(BaseCommand):
             write_runtime_event(output, LOG_COMPONENT, level, event, message, **fields)
 
     def handle(self, *args, once: bool, verbosity: int, **options) -> None:
-        if os.getenv("ENABLE_TELEGRAM_NETWORK") != "1":
+        if not network_enabled("telegram"):
             raise CommandError(format_runtime_event(
                 LOG_COMPONENT, "ERROR", "support.network_disabled",
-                "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
+                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
             ))
         stop = threading.Event()
         previous_handlers = {}
@@ -122,12 +127,15 @@ class Command(BaseCommand):
             stop.wait()
         finally:
             stop.set()
+            # 停止接单后可能仍需等待其它队列中的在途请求结束。
+            network_health.pulse(WORKER, state="stopped")
             for worker in workers:
                 worker.join()
         try:
             failure = errors.get_nowait()
         except Empty:
             return
+        network_health.pulse(WORKER, state="error", reason="worker_error")
         raise CommandError(format_runtime_event(
             LOG_COMPONENT, "ERROR", "support.worker_failed", "Telegram 私聊任务工作循环异常。",
             error_type=failure,
@@ -147,6 +155,8 @@ class Command(BaseCommand):
                     if cleanup:
                         next_cleanup_at = monotonic() + CLEANUP_INTERVAL
                 except DatabaseError as error:
+                    if lane == "broadcast":
+                        network_health.pulse(WORKER, state="error", reason="database_error")
                     error_type = type(error).__name__
                     if warnings.permits(lane, error_type):
                         self._event(
@@ -169,10 +179,28 @@ class Command(BaseCommand):
         if not connection.in_atomic_block:
             close_old_connections()
 
+        # 只有群发循环能证明实际有人消费单发和群发。其它队列或一次性命令不能代报。
+        revision = network_health.generation(WORKER) if lane == "broadcast" and not once else None
+        last_progress = started
+
         def stopping() -> bool:
-            return stop.is_set() or not module_enabled("telegram", LANES[lane])
+            nonlocal last_progress
+            if stop.is_set() or not network_enabled("telegram") or not module_enabled("telegram", *LANES[lane]):
+                return True
+            # 多个接收方顺序投递可能超过心跳有效期。仅在实际任务取得进展时续报。
+            if revision is not None and monotonic() - last_progress >= 20:
+                network_health.pulse(WORKER, generation=revision)
+                last_progress = monotonic()
+            return False
 
         counts = {} if stopping() else delivery(stopping=stopping)
+        if revision is not None and not stop.is_set():
+            if not network_enabled("telegram"):
+                network_health.pulse(WORKER, state="waiting", reason="network_disabled", generation=revision)
+            elif not module_enabled("telegram", *LANES[lane]):
+                network_health.pulse(WORKER, state="waiting", reason="module_disabled", generation=revision)
+            else:
+                network_health.pulse(WORKER, generation=revision)
         # 关闭客服或机器人只暂停投递，回复映射及终态任务仍沿用原保留期限。
         if cleanup and not stop.is_set():
             counts["expired_links"] = cleanup_expired_reply_links()

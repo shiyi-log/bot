@@ -3,7 +3,8 @@ import type { FormItemProps } from 'ant-design-vue';
 
 import type { BotSettings, BotSettingsUpdate } from '#/api/bot-settings';
 
-import { computed, onMounted, reactive, ref, shallowRef } from 'vue';
+import { computed, reactive, ref, shallowRef, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
 import { KeyRound, Settings2 } from '@vben/icons';
 
@@ -15,6 +16,7 @@ import {
   FormItem,
   Input,
   InputNumber,
+  Segmented,
   Switch,
 } from 'ant-design-vue';
 
@@ -23,6 +25,7 @@ import { useAuthStore } from '#/store';
 
 import { changedFields } from '../changed-fields';
 import ManagementPage from '../components/management-page.vue';
+import NetworkControl from './network-control.vue';
 import RuntimeConnections from './runtime-connections.vue';
 import SettingsSave from './settings-save.vue';
 
@@ -32,6 +35,24 @@ interface BotSettingsForm extends BotSettings {
 }
 
 const auth = useAuthStore();
+const route = useRoute();
+const router = useRouter();
+const tab = computed(() =>
+  route.query.tab === 'network' ? 'network' : 'general',
+);
+const visitedGeneral = ref(false);
+
+function changeTab(value: number | string) {
+  if (value !== tab.value) {
+    void router.replace({
+      query: {
+        ...route.query,
+        tab: value === 'network' ? 'network' : undefined,
+      },
+    });
+  }
+}
+
 const defaultThresholds = {
   tron_default_bandwidth_threshold: '1',
   tron_default_energy_threshold: '1',
@@ -194,16 +215,41 @@ async function saveSettings(section: Section) {
   }
 }
 
-onMounted(loadSettings);
+// 网络页独立加载。返回基础设置时保留未提交的凭据和表单草稿。
+watch(
+  tab,
+  (value) => {
+    if (value === 'general' && !visitedGeneral.value) {
+      visitedGeneral.value = true;
+      void loadSettings();
+    }
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
   <ManagementPage
-    description="配置 Telegram 账号、TRON 只读监控与数据库连接"
+    description="管理外部网络调用、后台任务、Telegram 凭据、TRON 只读监控与数据库连接"
     title="运行设置"
   >
+    <Segmented
+      :value="tab"
+      :options="[
+        { label: '基础设置', value: 'general' },
+        { label: '网络调用', value: 'network' },
+      ]"
+      aria-label="运行设置分类"
+      role="radiogroup"
+      class="mb-5"
+      @change="changeTab"
+    />
+    <NetworkControl
+      v-if="tab === 'network'"
+      :key="`${auth.session?.authenticated}:${auth.session?.user?.id}`"
+    />
     <Alert
-      v-if="loadError"
+      v-if="tab === 'general' && loadError"
       class="mb-4"
       message="无法加载运行设置，请重试。"
       show-icon
@@ -213,7 +259,11 @@ onMounted(loadSettings);
         <Button :disabled="loading" @click="loadSettings">重试</Button>
       </template>
     </Alert>
-    <div class="settings-sections">
+    <div
+      v-if="visitedGeneral"
+      v-show="tab === 'general'"
+      class="settings-sections"
+    >
       <Card :loading="loading" class="settings-section">
         <template #title>
           <div class="settings-section-heading">
@@ -259,17 +309,16 @@ onMounted(loadSettings);
               placeholder="仅写入；留空且未修改时保留现有配置"
             />
           </FormItem>
-          <p
-            v-if="auth.can('accounts.manage') && auth.moduleEnabled('accounts')"
-            class="settings-note"
-          >
-            保存后，前往
-            <RouterLink to="/admin/telegram-accounts">Telegram 账号</RouterLink>
-            开启「账号登录与会话检查」。
-          </p>
-          <p v-else class="settings-note">
-            登录前请联系管理员在「模块管理」开启 Telegram
-            账号及其登录与会话检查功能。
+          <p class="settings-note">
+            在
+            <Button
+              type="link"
+              class="settings-link"
+              @click="changeTab('network')"
+            >
+              网络调用
+            </Button>
+            中分别管理手动登录和个人账号后台网络。
           </p>
           <SettingsSave
             v-if="loaded"
@@ -288,7 +337,7 @@ onMounted(loadSettings);
             </span>
             <div>
               <h2>TRON 监控</h2>
-              <p>轮询、资源阈值与数据来源</p>
+              <p>定时资源采样、阈值与数据来源</p>
             </div>
           </div>
         </template>
@@ -303,6 +352,7 @@ onMounted(loadSettings);
               class="settings-monitor-toggle"
               label="启用 TRON 地址监控"
               name="tron_monitor_enabled"
+              extra="只控制定时资源采样。网络与扫块状态请到「网络调用」查看。"
             >
               <Switch
                 v-model:checked="form.tron_monitor_enabled"
@@ -410,7 +460,7 @@ onMounted(loadSettings);
         </Form>
       </Card>
     </div>
-    <RuntimeConnections />
+    <RuntimeConnections v-if="visitedGeneral" v-show="tab === 'general'" />
   </ManagementPage>
 </template>
 
@@ -495,6 +545,11 @@ onMounted(loadSettings);
   background: var(--bot-canvas, var(--management-canvas));
   border: 1px solid var(--bot-border, var(--management-divider));
   border-radius: 0.45rem;
+}
+
+.settings-note .settings-link {
+  height: auto;
+  padding: 0;
 }
 
 .settings-monitor-controls {

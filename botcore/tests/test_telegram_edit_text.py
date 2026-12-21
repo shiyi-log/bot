@@ -13,6 +13,7 @@ from botcore.bot.transport import TelegramBotAPITransport, TelegramRateLimited, 
 
 class TelegramEditTextTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("botcore.network.network_enabled", return_value=True))
         self.transport = TelegramBotAPITransport("synthetic-edit-token", send_timeout=9)
         self.open = self.enterContext(patch("botcore.bot.transport.urllib.request.urlopen"))
 

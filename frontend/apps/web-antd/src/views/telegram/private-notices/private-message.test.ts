@@ -8,6 +8,10 @@ import PrivateNotices from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const session = shallowRef('7');
+const network = vi.hoisted(() =>
+  vi.fn().mockResolvedValue({ broadcast_ready: true }),
+);
+vi.mock('#/api/network-control', () => ({ getNetworkControlsApi: network }));
 const allowed = shallowRef(true);
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
@@ -82,6 +86,8 @@ async function mount(id = '101') {
     history: createMemoryHistory(),
     routes: [
       { path, name: 'TelegramPrivateNotices', component: PrivateNotices },
+      { path: '/admin/settings', component: { template: '<div />' } },
+      { path: '/admin/bark', component: { template: '<div />' } },
     ],
   });
   await router.push({ path, query: { bot: id } });
@@ -142,6 +148,12 @@ it('精确选择机器人和同名用户，预览后仅发送单人请求，凭�
   });
   await edit(' ');
   expect(button('预览消息')?.disabled).toBe(true);
+  await edit('😀'.repeat(2048));
+  expect(document.body.textContent).toContain('4096 / 4096');
+  expect(button('预览消息')?.disabled).toBe(false);
+  await edit('😀'.repeat(4096));
+  expect(document.body.textContent).toContain('8192 / 4096');
+  expect(button('预览消息')?.disabled).toBe(true);
   await edit('🌿'.repeat(4097));
   expect(button('预览消息')?.disabled).toBe(true);
   await edit(draft.text);
@@ -177,6 +189,20 @@ it('精确选择机器人和同名用户，预览后仅发送单人请求，凭�
   );
   expect(field()?.disabled).toBe(true);
   expect(button('预览消息')).toBeUndefined();
+  // 投递进程可能在原单已写入后暂停。原凭证仍可用于核对结果。
+  network.mockResolvedValueOnce({ broadcast_ready: false });
+  const visibility = vi.spyOn(document, 'visibilityState', 'get');
+  try {
+    visibility.mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('消息投递未就绪'),
+    );
+  } finally {
+    visibility.mockRestore();
+  }
   await click('重试原请求');
   await vi.waitFor(() => expect(field()?.value).toBe(''));
   for (const index of [4, 6])
@@ -229,6 +255,21 @@ it('拒绝人数、身份或内容不一致的预览，明确的 409 保留草�
   expect(field()?.value).toBe(draft.text);
   expect(button('预览消息')?.disabled).toBe(false);
   expect(button('重试原请求')).toBeUndefined();
+});
+
+it('投递任务未就绪时禁止新单发，保留正文与历史记录', async () => {
+  network.mockResolvedValueOnce({ broadcast_ready: false });
+  await selectFirst();
+  await edit(draft.text);
+  await vi.waitFor(() => expect(button('预览消息')?.disabled).toBe(true));
+  expect(field()?.value).toBe(draft.text);
+  expect(document.body.textContent).toContain('消息投递未就绪');
+  expect(
+    request.mock.calls.some(([payload]) => payload.url === historyPath),
+  ).toBe(true);
+  expect(
+    request.mock.calls.some(([payload]) => payload.url === previewPath),
+  ).toBe(false);
 });
 
 it('编辑正文或切换收件人时撤销未完成的预览，拒绝跨用户的历史', async () => {

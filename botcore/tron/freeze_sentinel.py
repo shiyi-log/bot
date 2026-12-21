@@ -1,7 +1,6 @@
 """通过已登录的个人账号只读采集 TRONSentinel 公开群的第三方提示。"""
 
 import asyncio
-import os
 import re
 from contextlib import suppress
 from datetime import datetime, timedelta
@@ -12,6 +11,7 @@ from telethon import errors, types
 
 from botcore.models import TelegramLoginAccount, TronAlert
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
 from botcore.services import telegram_accounts
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.freeze_config import sentinel_accounts
@@ -43,7 +43,7 @@ class SentinelUnavailable(RuntimeError):
 def _eligible(account: TelegramLoginAccount) -> bool:
     # 私聊监听可能运行在其他进程，依据同库的有效绑定避开正在监听的账号。
     return (
-        os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1"
+        network_enabled("telegram_account")
         and module_enabled("tron", "accounts")
         and sentinel_accounts().filter(
             pk=account.pk, telegram_id=account.telegram_id, updated_at=account.updated_at,
@@ -78,7 +78,7 @@ async def _read(client, account: TelegramLoginAccount, after_id: int | None, sin
         async with asyncio.timeout(telegram_accounts.OPERATION_TIMEOUT_SECONDS):
             await client.connect()
             me = await client.get_me()
-            if not me or me.id != account.telegram_id or me.bot:
+            if not me or me.id != account.telegram_id or me.bot or not await sync_to_async(_eligible)(account):
                 raise SentinelUnavailable()
             group = await client.get_entity(GROUP_USERNAME)
             if (

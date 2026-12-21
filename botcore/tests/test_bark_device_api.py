@@ -20,7 +20,7 @@ from rest_framework.test import APIClient
 from botcore.api.bot.bark_device import BarkDeviceUpdate
 from botcore.crypto import decrypt_text, encrypt_text
 from botcore.models import (
-    BarkBinding, BarkPersonalNotice, BarkSetupDraft, ModuleSwitch, OperationLog, TelegramBot, TelegramBotUser,
+    BarkBinding, BarkPersonalNotice, BarkSetupDraft, ModuleSwitch, NetworkSwitch, OperationLog, TelegramBot, TelegramBotUser,
     TelegramLoginAccount, TelegramUser,
 )
 from botcore.private_notices.models import NoticePreference
@@ -214,7 +214,7 @@ class BarkDeviceAPITests(TestCase):
     def test_admin_is_rechecked_and_disabled_modules_or_network_do_not_allow_writes(self):
         state = self.get()
         with patch.dict(os.environ, ENABLE_BARK_NETWORK="0"):
-            self.assertEqual(self.get(), state)
+            self.assertEqual(self.get(), {**state, "can_edit": False})
             self.change(state, FIRST, 503)
         for module in ("directory", "bark"):
             switch = ModuleSwitch.objects.create(key=module, enabled=False)
@@ -237,6 +237,21 @@ class BarkDeviceAPITests(TestCase):
         self.client.force_login(self.admin)
         self.change(state, FIRST, 403)
         self.assertFalse(BarkBinding.objects.exists())
+
+    def test_live_network_switch_controls_get_and_patch_without_granting_owner_consent(self):
+        self.change(self.get(), FIRST)
+        before = self.get()
+        switch = NetworkSwitch.objects.create(key="bark", enabled=False)
+        self.assertEqual(self.get(), {**before, "can_edit": False})
+        self.change(before, SECOND, 503)
+        switch.enabled = True
+        switch.save()
+        with patch.dict(os.environ, ENABLE_BARK_NETWORK="0"):
+            self.assertEqual(self.get(), before)
+            after = self.change(before, SECOND)
+        self.assertTrue(after["can_edit"])
+        self.assertFalse(after["enabled"])
+        self.assertFalse(after["private_enabled"])
 
     def test_staff_role_revoked_between_request_and_transaction(self):
         def revoked(*args, **kwargs):

@@ -165,6 +165,7 @@ class ConfirmedReceiptTests(SimpleTestCase):
                 self.verify(event, {**info, **changes}, tx)
 
 
+@patch("botcore.tron.providers.network_enabled", new=lambda key: key == "tron")
 class ConfirmedProviderTests(SimpleTestCase):
     def setUp(self):
         self.provider = TronGridProvider("https://api.trongrid.io", "synthetic-key")

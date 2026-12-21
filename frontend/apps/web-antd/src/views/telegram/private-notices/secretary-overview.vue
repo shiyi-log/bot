@@ -1,17 +1,18 @@
 <script lang="ts" setup>
 import type { TableColumnsType } from 'ant-design-vue';
 
-import type {
-  PrivateNoticeChannel,
-  PrivateNoticeOverview,
-} from '#/api/private-notices';
+import type { PrivateNoticeChannel } from '#/api/private-notices';
 
-import { onMounted, shallowRef } from 'vue';
+import { computed, shallowRef } from 'vue';
 
 import { Alert, Button, Card, Empty, Table, Tag } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getPrivateNoticeOverviewApi } from '#/api/private-notices';
+import { useAuthStore } from '#/store';
+
+import NetworkSettingsLink from '../components/network-settings-link.vue';
+import { useLiveStatus } from '../use-live-status';
 
 const channelNames: Record<PrivateNoticeChannel['channel'], string> = {
   bark: 'Bark',
@@ -31,25 +32,15 @@ const columns: TableColumnsType<PrivateNoticeChannel> = [
   { align: 'right', dataIndex: 'failed_24h', title: '近 24 小时失败' },
 ];
 
-const overview = shallowRef<PrivateNoticeOverview>();
-const loading = shallowRef(false);
-const failed = shallowRef(false);
-
-async function load() {
-  if (loading.value) return;
-  loading.value = true;
-  failed.value = false;
-  try {
-    overview.value = await getPrivateNoticeOverviewApi();
-  } catch {
-    overview.value = undefined;
-    failed.value = true;
-  } finally {
-    loading.value = false;
-  }
-}
-
-onMounted(load);
+const auth = useAuthStore();
+const refresh = shallowRef(0);
+const overview = useLiveStatus(
+  () => auth.can('settings.manage') && auth.moduleEnabled('private_notices'),
+  getPrivateNoticeOverviewApi,
+  () => refresh.value,
+);
+const loading = computed(() => overview.value === undefined);
+const failed = computed(() => overview.value === null);
 </script>
 
 <template>
@@ -58,7 +49,7 @@ onMounted(load);
       <template #title>
         <div class="management-toolbar">
           <h2 class="text-base font-semibold">第三方投递概览</h2>
-          <Button :loading="loading" @click="load">
+          <Button :loading="loading" :disabled="loading" @click="refresh++">
             {{ failed ? '重新加载' : '刷新数据' }}
           </Button>
         </div>
@@ -133,14 +124,13 @@ onMounted(load);
     <Card class="mt-5" title="如何启用秘书模式通知">
       <ol class="list-decimal space-y-3 pl-5 leading-relaxed">
         <li>
-          管理员在 @BotFather 中为机器人开启 Secretary Mode，启动机器人轮询。
-          第三方通知需设置 <code>ENABLE_PRIVATE_NOTICE_NETWORK=1</code> 并启动
-          <code>deliver_private_notices</code>
-          投递进程。上方开关仅反映网络配置。
+          管理员在 @BotFather 中为机器人开启 Secretary Mode，再到
+          <NetworkSettingsLink /> 开启 Telegram 机器人和秘书模式第三方通知，
+          确认轮询及投递任务正在运行。上方开关仅反映第三方网络设置。
         </li>
         <li>
-          Bark 还需开启 <code>ENABLE_BARK_NETWORK=1</code>。邮件和 Webhook
-          需由管理员预先配置接收目标，并向用户单独提供绑定码。
+          通过 Bark 接收时，还需开启 Bark 网络。邮件和 Webhook
+          需由管理员在运行设置中配置接收目标，并向用户单独提供绑定码。
         </li>
         <li>
           用户在 Telegram 设置的 Chat Automation

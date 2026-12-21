@@ -196,6 +196,7 @@ const routes: RouteRecordRaw[] = [
     path: '/admin/settings',
     component: () => import('#/views/telegram/settings/index.vue'),
     meta: {
+      fullPathKey: false,
       moduleKey: 'settings',
       authority: ['settings.manage'],
       icon: Settings2,

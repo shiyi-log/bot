@@ -5,11 +5,11 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import TYPE_CHECKING
 
-from django.conf import settings
 from django.utils import timezone
 
 from botcore.bot.button_copy import render_callback_text
 from botcore.models import TelegramBotButton
+from botcore.network import network_enabled
 from botcore.services.fragment_prices import Listing, Market, MarketUnavailable, get_market, get_rate
 from botcore.tron.telegram_message import TronMessage
 
@@ -62,7 +62,7 @@ def resolve_price_888_reply(reply: Reply) -> Reply:
     """先固定报价再发送，同一回执重试时无需重新取价。"""
     rendered = reply.copy()
     request = rendered.pop("price_888_request")
-    if not settings.ENABLE_PRICE_888_NETWORK:
+    if not network_enabled("price_888"):
         rendered["text"] = "888 价格查询和到价提醒已停用，请联系机器人管理员。"
         return rendered
     message = TronMessage()

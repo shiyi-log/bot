@@ -20,6 +20,7 @@ RESOURCES = {
 }
 
 
+@patch("botcore.tron.providers.network_enabled", new=lambda key: key == "tron")
 class TransactionAssetProviderTests(SimpleTestCase):
     def setUp(self):
         self.provider = TronGridProvider("https://example.test", "synthetic-key")

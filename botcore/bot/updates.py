@@ -109,7 +109,11 @@ class Reply(TypedDict):
 
 
 def _persist_user(
-    data: dict[str, Any], bot: TelegramBot, *, private: bool = False,
+    data: dict[str, Any],
+    bot: TelegramBot,
+    *,
+    private: bool = False,
+    count_message: bool = True,
 ) -> tuple[TelegramUser, bool]:
     telegram_id = int(data["id"])
     defaults = {
@@ -121,14 +125,21 @@ def _persist_user(
         "is_active": True,
     }
     user, _ = TelegramUser.objects.update_or_create(telegram_id=telegram_id, defaults=defaults)
-    TelegramUser.objects.filter(pk=user.pk).update(message_count=F("message_count") + 1)
+    if count_message:
+        TelegramUser.objects.filter(pk=user.pk).update(message_count=F("message_count") + 1)
     user.refresh_from_db()
     bot_user, _ = TelegramBotUser.objects.get_or_create(bot=bot, user=user)
     relation = TelegramBotUser.objects.filter(pk=bot_user.pk)
-    relation.update(
-        username=user.username, first_name=user.first_name, last_name=user.last_name,
-        language_code=user.language_code, message_count=F("message_count") + 1, last_seen_at=timezone.now(),
-    )
+    relation_updates = {
+        "username": user.username,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "language_code": user.language_code,
+        "last_seen_at": timezone.now(),
+    }
+    if count_message:
+        relation_updates["message_count"] = F("message_count") + 1
+    relation.update(**relation_updates)
     # 首次私聊与计数、待发回复同事务。并发更新中只有成功翻转标记的那条可自动欢迎。
     first_private = (
         private and not bot_user.private_seen
@@ -238,7 +249,7 @@ def _capture_message(
                 welcomed_ids.add(member_id)
                 # 自己入群时，发送者已经计数，仍需生成入群欢迎。
                 if directory and member_id != message.sender["id"]:
-                    _persist_user(member, bot)
+                    _persist_user(member, bot, count_message=False)
                 if welcome:
                     welcome_users.append(member)
         elif welcome and first_private and not message.text.startswith("/"):

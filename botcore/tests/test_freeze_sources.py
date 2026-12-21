@@ -6,6 +6,7 @@ from datetime import timedelta
 from io import StringIO
 from unittest.mock import Mock, patch
 
+from django.contrib.auth import get_user_model
 from django.core.management import call_command, CommandError
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
@@ -15,10 +16,12 @@ from botcore.bot.freeze_groups import FreezeGroupDelivery
 from botcore.bot.transport import TelegramBotIdentity
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
+from botcore.management.commands.monitor_freeze_sources import Command
 from botcore.models import (
-    BarkBinding, ModuleSwitch, TelegramBot, TelegramBotGroup, TelegramGroup, TelegramLoginAccount, TelegramUser,
-    TronAddress, TronFreezeBroadcast, TronFreezeSettings, TronSubscription,
+    BarkBinding, ModuleSwitch, NetworkSwitch, TelegramBot, TelegramBotGroup, TelegramGroup, TelegramLoginAccount,
+    TelegramUser, TronAddress, TronFreezeBroadcast, TronFreezeSettings, TronSubscription,
 )
+from botcore.network_options import save_option
 from botcore.tests.test_freeze_pending import GENESIS, MEMBER, pending
 from botcore.tests.test_tron_notification_events import FakeTransferBlockProvider
 from botcore.tests.test_tron_usdt_freeze import (
@@ -27,7 +30,7 @@ from botcore.tests.test_tron_usdt_freeze import (
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.contracts import DEFAULT_USDT_CONTRACT
-from botcore.tron.freeze_config import PENDING, SENTINEL_RESULT, SENTINEL_WARNING, pending_url
+from botcore.tron.freeze_config import PENDING, SENTINEL_RESULT, SENTINEL_WARNING, availability, pending_url
 from botcore.tron.freeze_sentinel import SentinelUnavailable
 from botcore.tron.freeze_sources import FreezeSource
 from botcore.tron.providers import TronGridProvider
@@ -281,6 +284,128 @@ class SourceTests(TestCase):
         for url in ("http://localhost", "http://127.0.0.1", "http://10.0.0.1"):
             with patch.dict(os.environ, TRON_PENDING_API_URL=url, TRON_PENDING_API_ALLOWED_HOSTS=""):
                 self.assertEqual(pending_url(), url)
+
+    def test_switch_while_polling_discards_old_result_before_balance_lookup_and_commit(self):
+        def stop_reading(*args):
+            NetworkSwitch.objects.create(pk="telegram_account", enabled=False)
+            return 10, [self.signal(10)]
+
+        self.sentinel.side_effect = stop_reading
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+        self.balance.get_freeze_balances.assert_not_called()
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.sentinel.assert_called_once()
+        self.assertFalse(availability()["sentinel_available"])
+        NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+        self.sentinel.side_effect = None
+        self.sentinel.return_value = (12, [])
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 12)
+
+    @patch.dict(os.environ, ENABLE_TRON_NETWORK="0")
+    def test_pending_reloads_url_and_key_without_restarting_or_resetting_unchanged_client(self):
+        operator = get_user_model().objects.create_superuser("freeze-admin")
+        self.assertFalse(availability()["pending_available"])
+        NetworkSwitch.objects.create(pk="tron", enabled=True)
+        self.assertTrue(availability()["pending_available"])
+        with patch("botcore.tron.freeze_sources.poll_pending", return_value=[]) as poll:
+            self.pool.poll()
+            initial = self.pool.pending
+            self.pool.poll()
+            self.assertIs(self.pool.pending, initial)
+            save_option("pending", 0, {"api_key": "synthetic"}, operator_id=operator.pk)
+            self.pool.poll()
+            self.assertIsNot(self.pool.pending, initial)
+            self.assertEqual(self.pool.pending.api_keys, ["synthetic"])
+            save_option("pending", 1, {
+                "url": "https://new.example.test", "allowed_hosts": "new.example.test", "api_key": "",
+            }, operator_id=operator.pk)
+            self.pool.poll()
+            self.assertEqual(self.pool.pending.api_url, "https://new.example.test")
+            self.assertEqual(self.pool.pending.api_keys, [])
+            save_option("pending", 2, {"clear": True}, operator_id=operator.pk)
+            self.assertEqual(self.pool.poll(), (0, 0))
+            self.assertFalse(availability()["pending_available"])
+            self.assertEqual(poll.call_count, 4)
+            self.assertIsNone(self.pool.pending)
+
+    def test_continuous_sources_can_be_activated_after_start(self):
+        # 启动时只有交易池可用。常驻命令也必须准备好未启用来源的本地检查循环。
+        with (
+            patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="0"),
+            patch("botcore.local_process_lock.fcntl", None),
+            patch.object(Command, "_loop") as loop,
+            patch("botcore.management.commands.monitor_freeze_sources.pulse"),
+        ):
+            call_command("monitor_freeze_sources")
+            self.assertCountEqual([call.args[0].kind for call in loop.call_args_list], [PENDING, SENTINEL_WARNING])
+            loop.reset_mock()
+            call_command("monitor_freeze_sources", "--once")
+            self.assertEqual([call.args[0].kind for call in loop.call_args_list], [PENDING])
+
+    def test_idle_error_success_and_shutdown_heartbeats_follow_actual_collection(self):
+        # 同一线程依次遇到后台关闭、读节点失败、成功恢复。停用时不能发出网络请求。
+        command = Command(stderr=StringIO())
+        command.output_lock = threading.Lock()
+        command.source_states = {}
+        stop = threading.Event()
+        switch = NetworkSwitch.objects.create(pk="tron", enabled=False)
+        self.pending.side_effect = [TimeoutError(), GENESIS, {"txId": []}]
+        waits = []
+
+        def advance(delay):
+            waits.append(delay)
+            if len(waits) == 1:
+                self.pending.assert_not_called()
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
+            if self.pending.call_count >= 3 or len(waits) > 10:
+                stop.set()
+
+        with (
+            patch.object(stop, "wait", advance),
+            patch("botcore.management.commands.monitor_freeze_sources.pulse") as pulse,
+        ):
+            command._loop(self.pool, stop)
+        reports = [
+            (call.kwargs.get("state", "running"), call.kwargs.get("reason", ""))
+            for call in pulse.call_args_list if call.args[0] == "freeze_pending"
+        ]
+        self.assertEqual(reports, [
+            ("waiting", "network_disabled"), ("error", "upstream_error"), ("running", ""), ("stopped", ""),
+        ])
+        self.assertEqual(sum(waits), 2 + 15 + 1)
+
+    def test_pending_retry_wakes_for_new_connection_but_preserves_old_node_delay(self):
+        stop = Mock()
+        stop.wait.return_value = False
+        with patch("botcore.management.commands.monitor_freeze_sources.generation", side_effect=["first", "second"]):
+            Command()._retry_wait(stop, "freeze_pending", ("all", "first"), 3600, "rate_limited")
+        self.assertEqual([call.args[0] for call in stop.wait.call_args_list], [2, 2])
+
+    def test_sentinel_long_flood_wait_reports_error_without_shortening_delay(self):
+        stop = Mock()
+        stop.wait.return_value = False
+        command = Command()
+        with patch.object(command, "_report") as report:
+            command._retry_wait(stop, "freeze_sentinel", ("all", "account"), 180, "rate_limited")
+        self.assertEqual(sum(call.args[0] for call in stop.wait.call_args_list), 180)
+        report.assert_called_with("freeze_sentinel", ("all", "account"), "error", "rate_limited")
+
+    def test_pending_changed_during_request_discards_old_signals(self):
+        tx = pending()
+        operator = get_user_model().objects.create_superuser("freeze-replace")
+
+        def changed(*args, **kwargs):
+            save_option("pending", 0, {"clear": True}, operator_id=operator.pk)
+            return True
+
+        self.pending.side_effect = [GENESIS, {"txId": [tx["txID"]]}, tx]
+        with patch("botcore.tron.freeze_pending.PendingProvider._is_wallet_owner", side_effect=changed):
+            self.assertEqual(self.pool.poll(), (0, 0))
+        self.assertFalse(pending_url())
+        self.assertFalse(self.store.records("alerts"))
+        self.balance.get_freeze_balances.assert_not_called()
 
     def test_once_runs_other_lane_on_failure_and_redacts(self):
         self.pending.side_effect = TimeoutError("secret-key")

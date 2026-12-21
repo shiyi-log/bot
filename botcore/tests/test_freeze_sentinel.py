@@ -9,7 +9,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from telethon import errors, types
 
-from botcore.models import BarkBinding, BotSettings, TelegramBot, TelegramLoginAccount, TelegramUser
+from botcore.models import BarkBinding, BotSettings, NetworkSwitch, TelegramBot, TelegramLoginAccount, TelegramUser
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.freeze_sentinel import BOT_ID, GROUP_ID, SentinelUnavailable, poll_sentinel
 
@@ -147,6 +147,18 @@ class SentinelTests(TestCase):
         self.client.get_messages.side_effect = changed
         with self.assertRaises(SentinelUnavailable):
             poll_sentinel(self.account, 10, self.since)
+        self.client.disconnect.assert_awaited_once()
+
+    def test_switch_off_during_account_check_prevents_further_telegram_reads(self):
+        async def close_account_network():
+            await NetworkSwitch.objects.acreate(pk="telegram_account", enabled=False)
+            return types.User(id=500, bot=False)
+
+        self.client.get_me.side_effect = close_account_network
+        with self.assertRaises(SentinelUnavailable):
+            poll_sentinel(self.account, 10, self.since)
+        self.client.get_entity.assert_not_awaited()
+        self.client.get_messages.assert_not_awaited()
         self.client.disconnect.assert_awaited_once()
 
     def test_invalid_cursor_or_naive_time_is_rejected_without_network(self):

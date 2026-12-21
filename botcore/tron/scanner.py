@@ -322,6 +322,48 @@ def _prior_events(txn: TronRedisTransaction, tx_id: str) -> tuple[list[int], set
     return ids, offsets
 
 
+def _same_tx_id(left: object, right: object) -> bool:
+    left_normalized = normalized_tx_id(left)
+    right_normalized = normalized_tx_id(right)
+    if left_normalized is not None and right_normalized is not None:
+        return left_normalized == right_normalized
+    return left == right
+
+
+def _indexed_record_id(
+    txn: TronRedisTransaction,
+    collection: str,
+    keys: tuple[str, ...],
+    *,
+    tx_id: object,
+    event_index: object,
+    address: int | None = None,
+    alert_type: object = None,
+) -> int | None:
+    """Validate an existing idempotency pointer before treating it as a replay."""
+    found: int | None = None
+    for key in keys:
+        pointer = txn.get(collection, key)
+        if pointer is None:
+            continue
+        identifier = pointer.get("id") if isinstance(pointer, dict) else None
+        if type(identifier) is not int or identifier <= 0:
+            raise TronRedisUnavailable(f"TRON {collection} 指针格式无效，请核对历史索引。")
+        if found is not None and found != identifier:
+            raise TronRedisUnavailable(f"TRON {collection} 指针冲突，请核对历史索引。")
+        source = txn.get("events" if collection == "event_index" else "alerts", identifier)
+        if not isinstance(source, dict) or source.get("id") not in (None, identifier):
+            raise TronRedisUnavailable(f"TRON {collection} 指针与源记录不符，请核对历史索引。")
+        if not _same_tx_id(source.get("tx_id"), tx_id) or source.get("event_index") != event_index:
+            raise TronRedisUnavailable(f"TRON {collection} 指针与源记录不符，请核对历史索引。")
+        if collection == "alert_index" and (
+            source.get("address") != address or source.get("alert_type") != alert_type
+        ):
+            raise TronRedisUnavailable(f"TRON {collection} 指针与源记录不符，请核对历史索引。")
+        found = identifier
+    return found
+
+
 def _write_scanned_block(
     txn: TronRedisTransaction, events: list[dict[str, Any]], alerts: list[dict[str, Any]], created_at: str, *,
     monitored: dict[str, TronAddress], subscriptions: dict[str, list[TronSubscription]],
@@ -339,7 +381,13 @@ def _write_scanned_block(
             continue
         matched += 1
         keys = event_index_keys(event["tx_id"], event["event_index"])
-        if any(txn.get("event_index", key) is not None for key in keys):
+        if _indexed_record_id(
+            txn,
+            "event_index",
+            keys,
+            tx_id=event["tx_id"],
+            event_index=event["event_index"],
+        ) is not None:
             continue
         tx_id = normalized_tx_id(event["tx_id"])
         if tx_id:
@@ -371,7 +419,15 @@ def _write_scanned_block(
         if address is None:
             continue
         keys = alert_index_keys(address.pk, alert)
-        if any(txn.get("alert_index", key) is not None for key in keys):
+        if _indexed_record_id(
+            txn,
+            "alert_index",
+            keys,
+            tx_id=alert["tx_id"],
+            event_index=alert["event_index"],
+            address=address.pk,
+            alert_type=alert["alert_type"],
+        ) is not None:
             continue
         permission_changed = alert["alert_type"] == TronAlert.Type.PERMISSION_CHANGED
         previous = alert.get("previous_value", {})

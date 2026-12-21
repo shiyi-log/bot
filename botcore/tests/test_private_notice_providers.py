@@ -7,7 +7,8 @@ import ssl
 import traceback
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase
+from django.db import DatabaseError
+from django.test import TestCase
 
 from botcore.private_notices import providers
 from botcore.private_notices.providers import DeliveryError, normalize_target, send_notice
@@ -20,7 +21,7 @@ EMAIL = "reader@example.org"
 NOTICE = {"title": "私聊提醒", "body": "收到一条消息\n<示例>", "event_id": "notice-1"}
 
 
-class PrivateNoticeProviderTests(SimpleTestCase):
+class PrivateNoticeProviderTests(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {
             "ENABLE_PRIVATE_NOTICE_NETWORK": "1", "ENABLE_BARK_NETWORK": "1",
@@ -166,6 +167,16 @@ class PrivateNoticeProviderTests(SimpleTestCase):
         self.assert_error("email", bound, "rejected")
         self.smtp.login.side_effect = TimeoutError(TOKEN)
         self.assert_error("email", bound, "network_error", retry=True)
+
+    def test_database_failure_cannot_restore_an_environment_destination(self):
+        webhook = normalize_target("webhook", ALIAS)
+        email = normalize_target("email", ALIAS)
+        with patch("botcore.network_options.notice_targets", side_effect=DatabaseError("synthetic")):
+            self.assert_error("webhook", webhook, "unavailable", retry=True)
+        with patch("botcore.network_options.smtp_settings", side_effect=DatabaseError("synthetic")):
+            self.assert_error("email", email, "unavailable", retry=True)
+        self.https.assert_not_called()
+        self.ssl_smtp.assert_not_called()
 
     def test_bark_delegates_to_available_adapter_only(self):
         with patch.object(providers, "bark", None):

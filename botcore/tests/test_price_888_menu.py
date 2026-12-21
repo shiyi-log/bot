@@ -15,6 +15,7 @@ from botcore.bot.price_888_menu import parse_price_888_callback
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, TelegramTransport
 from botcore.bot.updates import handle_update
 from botcore.models import (
+    NetworkSwitch,
     Price888Watch,
     PrivateSupportTask,
     TelegramBot,
@@ -108,6 +109,19 @@ class Price888MenuTests(TransactionTestCase):
         self.rate.return_value = self.market.usd, False
         self.assertNotIn("缓存数据", self.click(rate, "🔄 刷新")["text"])
         self.assertFalse(Price888Watch.objects.exists())
+
+    def test_saved_off_disables_quotes_and_preserves_watch_details(self):
+        self.begin()
+        self.send("4000")
+        NetworkSwitch.objects.create(key="price_888", enabled=False)
+        self.assertIn("已停用", self.send("💱 汇率")["text"])
+        self.rate.assert_not_called()
+        overview = self.send("📋 我的监控")
+        detail = self.click(overview, "📋 普通号码")
+        for item in (overview, detail):
+            self.assertIn("等待行情服务开启", item["text"])
+            self.assertNotIn("监控中", item["text"])
+        self.assertTrue(Price888Watch.objects.get().enabled)
 
     def test_floor_failed_delivery_freezes_quote_and_replays_without_refetch(self):
         choices = self.send("📊 地板价")

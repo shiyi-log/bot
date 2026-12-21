@@ -1,6 +1,5 @@
 """Bark 投递共用的设备检查、失败分类与重试预算。"""
 
-import os
 from collections.abc import Callable
 from datetime import timedelta
 
@@ -8,6 +7,7 @@ from django.db.models import F
 
 from botcore.crypto import decrypt_text
 from botcore.models import BarkBinding
+from botcore.network import network_enabled
 from botcore.services.bark import BarkError, send_bark
 
 
@@ -29,7 +29,7 @@ def deliver(
     attempts: int, send: Callable = send_bark,
 ) -> str:
     key = decrypt_text(binding.device_key)
-    if not key or os.getenv("ENABLE_BARK_NETWORK") != "1":
+    if not key or not network_enabled("bark"):
         return "cancelled"
     try:
         send(device_key=key, title=title, body=body, group=group)

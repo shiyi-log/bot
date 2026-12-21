@@ -12,6 +12,7 @@ import { getRechargeBotsApi } from '#/api/commerce-recharges';
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
+import NetworkReadiness from '../components/network-readiness.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import CdkRechargeManager from './cdk-recharge-manager.vue';
@@ -88,7 +89,7 @@ watch(
 <template>
   <ManagementPage
     title="充值管理"
-    description="系统按收款地址、币种和精确金额匹配充值订单。链上确认后自动入账，并向用户发送 Telegram 私聊通知。"
+    description="链上充值按收款地址、币种和精确金额匹配，核验通过后入账。站内充值码可独立管理。"
   >
     <Alert
       v-if="!canRead"
@@ -98,6 +99,7 @@ watch(
     />
     <template v-else>
       <Card class="mb-5">
+        <NetworkReadiness class="mb-3" service="recharge" />
         <div class="management-toolbar">
           <div class="management-toolbar-actions">
             <h2 class="mr-2 text-base font-semibold">机器人</h2>

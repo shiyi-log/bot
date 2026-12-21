@@ -1,6 +1,7 @@
 """隔离各账号的 Lightsail 会话，只暴露管理页需要的字段。"""
 
 import os
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import UTC
 from functools import cache
@@ -98,12 +99,15 @@ def _operation(response: dict, name: str) -> dict:
 
 class LightsailClient:
     @_aws_errors()
-    def __init__(self, access_key_id: str, secret_access_key: str, region: str):
+    def __init__(
+        self, access_key_id: str, secret_access_key: str, region: str, *, before_read: Callable[[], object],
+    ):
         if not access_key_id or not secret_access_key:
             raise LightsailError("请重新配置 AWS 密钥。", 400)
         if region not in available_regions():
             raise LightsailError("请选择有效的 Lightsail 区域。", 400)
         self.region = region
+        self._before_read = before_read
         self._client = _session().client(
             "lightsail",
             region_name=region,
@@ -119,8 +123,12 @@ class LightsailClient:
         )
 
     def _items(self, method: str, key: str, **params):
+        # 目录与列表可能发起多次请求。每次翻页前重新核对许可，不返回不完整的列表。
+        self._before_read()
         for page in self._client.get_paginator(method).paginate(**params):
             yield from page[key]
+            if page.get("nextPageToken"):
+                self._before_read()
 
     @_aws_errors()
     def instances(self) -> list[dict]:
@@ -128,6 +136,7 @@ class LightsailClient:
 
     @_aws_errors()
     def instance(self, name: str) -> dict:
+        self._before_read()
         row = _instance(self._client.get_instance(instanceName=name)["instance"])
         if row["name"] != name:
             raise LightsailError("AWS 返回的实例名称不匹配，请刷新。")
@@ -135,6 +144,7 @@ class LightsailClient:
 
     @_aws_errors()
     def catalog(self) -> dict:
+        self._before_read()
         regions = self._client.get_regions(includeAvailabilityZones=True)["regions"]
         zones = [
             zone["zoneName"]

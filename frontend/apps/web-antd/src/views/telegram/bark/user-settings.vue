@@ -1,8 +1,8 @@
 <script lang="ts" setup>
-import type { BarkDevice } from '#/api/bark-device';
+import type { BarkDevice, BarkRuntimeStatus } from '#/api/bark-device';
 import type { TelegramUser } from '#/api/telegram-directory';
 
-import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 
 import { Alert, Button, Input, message, Spin, Tag } from 'ant-design-vue';
 
@@ -12,7 +12,10 @@ import { useAuthStore } from '#/store';
 
 import NotificationSettings from './notification-settings.vue';
 
-const props = defineProps<{ user: TelegramUser }>();
+const props = defineProps<{
+  runtime: BarkRuntimeStatus | null | undefined;
+  user: TelegramUser;
+}>();
 const auth = useAuthStore();
 const lifetime = new AbortController();
 const device = shallowRef<BarkDevice>();
@@ -24,6 +27,7 @@ const saving = shallowRef(false);
 const showSettings = shallowRef(false);
 const canEdit = computed(
   () =>
+    props.runtime?.network_enabled &&
     device.value?.can_edit &&
     auth.session?.authenticated &&
     auth.session.user?.id &&
@@ -57,7 +61,7 @@ function errorMessage(reason: unknown, writing: boolean) {
         : '请确认机器人已启用并完成身份同步。';
     }
     case 503: {
-      return 'Bark 服务不可用，请确认服务端已开启 Bark 推送。';
+      return 'Bark 服务不可用，请在运行设置中核对 Bark 网络调用。';
     }
     default: {
       return writing
@@ -131,6 +135,15 @@ function closeSettings() {
   load();
 }
 
+watch(
+  () => props.runtime?.network_enabled,
+  (enabled) => {
+    if (enabled === false) cancelEdit();
+    // 关闭网络时旧访问结果不可用于恢复编辑，重新读取该用户设备的实际权限。
+    if (enabled && device.value?.can_edit === false) void load();
+  },
+);
+
 onMounted(load);
 onBeforeUnmount(() => {
   lifetime.abort();
@@ -169,10 +182,10 @@ onBeforeUnmount(() => {
           <code v-if="device.bound">{{ device.masked_key ?? '无法读取' }}</code>
           <Tag v-if="!device.bound">未绑定设备</Tag>
           <template v-else>
-            <Tag :color="device.enabled ? 'success' : 'gold'">
-              {{ device.enabled ? '设备推送已开启' : '设备推送已暂停' }}
+            <Tag :color="device.enabled ? 'blue' : 'gold'">
+              {{ device.enabled ? '设备推送已授权' : '设备推送已暂停' }}
             </Tag>
-            <Tag v-if="device.private_enabled">私聊提醒已开启</Tag>
+            <Tag v-if="device.private_enabled">私聊提醒已授权</Tag>
             <Tag v-else>私聊提醒未开启</Tag>
           </template>
         </div>
@@ -214,14 +227,23 @@ onBeforeUnmount(() => {
         v-else-if="!device.enabled || !canEdit"
         class="text-sm text-muted-foreground"
       >
-        <p v-if="!device.enabled">
+        <p v-if="!device.enabled && runtime?.network_enabled">
           {{
             device.bound
               ? '请本人在 /bark 中核对并恢复推送。'
               : '请本人在 /bark 中绑定设备，或由管理员设置后本人确认。'
           }}
         </p>
-        <p v-if="!canEdit">仅登录的员工超级管理员可修改设备密钥。</p>
+        <p v-if="runtime?.network_enabled === false">
+          Bark 网络已关闭。当前仅显示设备授权，暂时无法修改密钥。
+        </p>
+        <p v-else-if="runtime === null">
+          暂时无法确认 Bark 网络状态，请刷新状态后再编辑。
+        </p>
+        <p v-else-if="runtime && !canEdit">
+          仅登录的员工超级管理员可修改设备密钥。
+          <Button type="link" size="small" @click="load">重新核对权限</Button>
+        </p>
       </div>
     </template>
   </section>

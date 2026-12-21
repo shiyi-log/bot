@@ -12,7 +12,8 @@ from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
 
 from botcore.models import BotSettings, TelegramLoginAccount
-from botcore.modules import ACCOUNT_LOGIN_MODULE, account_network_from_environment, module_enabled, module_states
+from botcore.modules import ACCOUNT_LOGIN_MODULE, module_enabled, module_states
+from botcore.network import network_enabled
 
 
 OPERATION_TIMEOUT_SECONDS = 20.0
@@ -124,6 +125,11 @@ def check_session(session_string: str) -> SessionCheckResult:
     return _run(_check_session(client))
 
 
+def background_network_enabled() -> bool:
+    """监听与显式后台命令共用许可，手工登录仍由独立开关控制。"""
+    return network_enabled("telegram_account") and module_enabled("accounts")
+
+
 def prepare_listener_client(account: TelegramLoginAccount) -> TelegramClient:
     return prepare_logged_in_client(account)
 
@@ -132,11 +138,11 @@ def prepare_logged_in_client(account: TelegramLoginAccount, *, request_retries: 
     """沿用账号网络开关和登录状态，调用方连接后仍须核对账号身份。"""
     if account.status != TelegramLoginAccount.Status.LOGGED_IN or not account.telegram_id:
         raise TelegramAccountError("账号尚未登录。", code="session_invalid")
+    if not background_network_enabled():
+        raise TelegramAccountError("Telegram 账号后台网络访问未启用。", code="network_disabled")
     session = account.session_string_plain
     if not session:
         raise TelegramAccountError("Telegram 会话无效，请重新登录。", code="session_invalid")
-    if not account_network_from_environment():
-        raise TelegramAccountError("Telegram 账号后台网络访问未启用。", code="network_disabled")
     return _build_client(session, _load_credentials(), request_retries=request_retries)
 
 
@@ -170,7 +176,7 @@ def validate_runtime_configuration() -> None:
 def _load_runtime_configuration() -> tuple[int, str]:
     if not module_enabled(ACCOUNT_LOGIN_MODULE):
         raise TelegramAccountError(
-            "账号登录与会话检查已关闭，请在 Telegram 账号页开启。",
+            "账号登录与会话检查已关闭，请在运行设置中开启。",
             code="network_disabled",
         )
     return _load_credentials()

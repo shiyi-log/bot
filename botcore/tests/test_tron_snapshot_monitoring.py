@@ -34,6 +34,7 @@ TRANSACTIONS = {"data": [{"txID": "ab" * 32}]}
 RESOURCES = {"EnergyLimit": "200", "EnergyUsed": 40, "freeNetLimit": 600}
 
 
+@patch("botcore.tron.providers.network_enabled", new=lambda key: key == "tron")
 class SnapshotValidationTests(TestCase):
     def setUp(self):
         self.address = TronAddress.objects.create(address=ADDRESS)
@@ -399,11 +400,11 @@ class MonitorCommandTests(TestCase):
             if len(waits) == 1:
                 BotSettings.objects.update(tron_monitor_enabled=False, tron_poll_interval=120)
             elif len(waits) == 2:
-                BotSettings.objects.update(tron_monitor_enabled=True, tron_poll_interval=10)
+                BotSettings.objects.update(tron_monitor_enabled=True, tron_poll_interval=10, updated_at=timezone.now())
             elif len(waits) == 3:
-                BotSettings.objects.update(tron_api_url="https://custom.test/")
+                BotSettings.objects.update(tron_api_url="https://custom.test/", updated_at=timezone.now())
             elif len(waits) == 4:
-                BotSettings.objects.update(tron_api_key="", tron_api_key_env_var="ALT_TRON_KEY")
+                BotSettings.objects.update(tron_api_key="", tron_api_key_env_var="ALT_TRON_KEY", updated_at=timezone.now())
             else:
                 raise KeyboardInterrupt
 
@@ -415,7 +416,7 @@ class MonitorCommandTests(TestCase):
             patch.object(threading.Event, "wait", side_effect=sleep),
         ):
             call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
-        self.assertEqual(waits, [5, 120, 10, 10, 10])
+        self.assertEqual(waits, [5, 5, 5, 5, 5])
         first, resumed, moved, rekeyed = [item.args[0] for item in poll.call_args_list]
         self.assertIs(first, resumed)
         self.assertIsNot(first, moved)
@@ -447,10 +448,10 @@ class MonitorCommandTests(TestCase):
         with (
             patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "0"}),
             patch.object(local_process_lock, "local_database_process_lock") as lock,
-            self.assertNumQueries(0),
+            self.assertNumQueries(2),  # 两次启动各读取一次网络许可，不读取密钥或地址。
         ):
             call_command("monitor_tron", "--local-launcher", stdout=stdout)
-            self.assertIn("ENABLE_TRON_NETWORK=1", stdout.getvalue())
+            self.assertIn("运行设置", stdout.getvalue())
             with self.assertRaises(CommandError):
                 call_command("monitor_tron", stdout=StringIO())
             with self.assertRaises(CommandError):
@@ -485,12 +486,12 @@ class MonitorCommandTests(TestCase):
             patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", side_effect=[
                 OperationalError("private"), {"checked": 1, "updated": 1, "errors": 0},
             ]) as poll,
-            patch.object(threading.Event, "wait", side_effect=[None, None, KeyboardInterrupt]) as wait,
+            patch.object(threading.Event, "wait", side_effect=[None] * 6 + [KeyboardInterrupt]) as wait,
         ):
             db.in_atomic_block = False
             call_command("monitor_tron", "--local-launcher", stdout=StringIO(), stderr=stderr)
         self.assertEqual(poll.call_count, 2)
-        self.assertEqual([item.args[0] for item in wait.call_args_list], [15, 15, 5])
+        self.assertEqual([item.args[0] for item in wait.call_args_list], [5] * 7)
         self.assertEqual(recycle.call_count, 3)
         self.assertEqual(db.close.call_count, 2)
         self.assertEqual(stderr.getvalue().count("暂时无法读写数据库"), 1)

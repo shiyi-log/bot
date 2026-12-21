@@ -8,6 +8,7 @@ import { Alert, Button, Card, Modal, Select, Table, Tag } from 'ant-design-vue';
 
 import { getTronAddressesApi } from '#/api/tron';
 
+import NetworkSettingsLink from '../components/network-settings-link.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 
@@ -97,7 +98,9 @@ onBeforeUnmount(addresses.reset);
   <Card title="冻结提醒群播">
     <template #extra>
       <Tag :color="settings.broadcast_available ? 'success' : 'warning'">
-        {{ settings.broadcast_available ? '部署已配置' : '待开启机器人网络' }}
+        {{
+          settings.broadcast_available ? '机器人网络已开启' : '待开启机器人网络'
+        }}
       </Tag>
     </template>
     <p class="hint">
@@ -105,7 +108,8 @@ onBeforeUnmount(addresses.reset);
       余额，私聊备注不会公开。绑定前请确认机器人令牌可用且与当前机器人身份一致。
     </p>
     <p v-if="!settings.broadcast_available" class="hint">
-      需开启 ENABLE_TELEGRAM_NETWORK，并运行 deliver_tron_notifications。
+      请在 <NetworkSettingsLink /> 开启 Telegram Bot API 并确认 TRON
+      通知投递进程已运行。
     </p>
     <p v-if="groupOptions.length === 0" class="hint">
       暂无可选群组，请确认机器人已启用且收到过目标群的消息。

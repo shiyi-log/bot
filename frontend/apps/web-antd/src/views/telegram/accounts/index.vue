@@ -29,6 +29,7 @@ import {
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
+import NetworkSettingsLink from '../components/network-settings-link.vue';
 import { useLatestList } from '../use-latest-list';
 import AccountLoginModal from './account-login-modal.vue';
 import { useAccountNetwork } from './use-account-network';
@@ -253,10 +254,15 @@ onMounted(loadAccounts);
       </section>
       <Alert
         class="account-setup-note mb-4"
-        message="Telegram API ID 和 API Hash 在运行设置中配置。手动登录网络开关在本页调整。"
+        message="Telegram API ID 和 API Hash 在运行设置中配置。"
         show-icon
         :type="network && !network.credentials_configured ? 'warning' : 'info'"
       >
+        <template #description>
+          如需接收个人 Bark 私聊提醒或采集 TRONSentinel 消息，请在
+          <NetworkSettingsLink />
+          开启个人账号后台网络，再分别完成授权或选择采集账号。
+        </template>
         <template
           v-if="auth.can('settings.manage') && auth.moduleEnabled('settings')"
           #action

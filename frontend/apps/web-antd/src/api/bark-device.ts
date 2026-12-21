@@ -1,5 +1,33 @@
 import { BotApiError, requestBotApi } from './bot-api-error';
 
+export interface BarkRuntimeStatus {
+  account_network_enabled: boolean;
+  listener_running: boolean;
+  network_enabled: boolean;
+  worker_running: boolean;
+}
+
+export async function getBarkRuntimeStatusApi(signal: AbortSignal) {
+  const {
+    account_network_enabled,
+    listener_running,
+    network_enabled,
+    worker_running,
+  } = await requestBotApi<BarkRuntimeStatus>('/bark/runtime-status/', {
+    signal,
+  });
+  const status = {
+    account_network_enabled,
+    listener_running,
+    network_enabled,
+    worker_running,
+  };
+  if (Object.values(status).some((value) => typeof value !== 'boolean')) {
+    throw new Error('个人 Bark 运行状态不完整。');
+  }
+  return status;
+}
+
 export interface BarkDevice {
   bot: number;
   bound: boolean;

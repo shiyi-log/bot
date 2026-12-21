@@ -1,4 +1,5 @@
 import { createApp, nextTick, reactive } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { message } from 'ant-design-vue';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -15,6 +16,7 @@ import BarkPage from './index.vue';
 
 const api = vi.hoisted(() => ({
   getBarkDeviceApi: vi.fn(),
+  getBarkRuntimeStatusApi: vi.fn(),
   getDirectoryBotsApi: vi.fn(),
   getTelegramUsersApi: vi.fn(),
   getUserNotificationSettingsApi: vi.fn(),
@@ -69,6 +71,12 @@ const nextState = {
   private_enabled: false,
   revision: 'v2',
 };
+const runtime = {
+  account_network_enabled: true,
+  listener_running: true,
+  network_enabled: true,
+  worker_running: true,
+};
 const draftKey = 'TestKey4321';
 const page = (results: unknown[], next: null | string = null) => ({
   count: results.length,
@@ -101,6 +109,7 @@ beforeEach(() => {
     ]),
   );
   api.getBarkDeviceApi.mockResolvedValue(state);
+  api.getBarkRuntimeStatusApi.mockResolvedValue(runtime);
   api.getUserNotificationSettingsApi.mockResolvedValue({
     bark_content: { mode: 'private', pending: 'summary' },
     revision: 'initial',
@@ -118,7 +127,12 @@ afterEach(() => {
 function mount() {
   host = document.createElement('div');
   document.body.append(host);
-  const app = createApp(BarkPage);
+  const app = createApp(BarkPage).use(
+    createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: BarkPage }],
+    }),
+  );
   app.mount(host);
   unmount = () => app.unmount();
 }
@@ -149,7 +163,7 @@ it('选人后只显示掩码，取消和保存后清空新密钥，写入绑定�
   expect(document.body.textContent).not.toContain('机器人账号');
   expect(document.body.textContent).not.toContain('其他目录');
   expect(host.textContent).toContain(state.masked_key);
-  expect(host.textContent).toContain('私聊提醒已开启');
+  expect(host.textContent).toContain('私聊提醒已授权');
   await click('修改设备密钥');
   expect(editor()?.value).toBe('');
   await input('新设备密钥', '   ');
@@ -162,7 +176,8 @@ it('选人后只显示掩码，取消和保存后清空新密钥，写入绑定�
   await click('修改设备密钥');
   expect(editor()?.value).toBe('');
   await input('新设备密钥', draftKey);
-  const save = button('保存密钥')!;
+  const save = button('保存密钥');
+  if (!save) throw new Error('找不到保存密钥按钮');
   save.click();
   save.click();
   await vi.waitFor(() =>
@@ -266,15 +281,17 @@ it('用户搜索按机器人分页，只能选择当前机器人的真人记录'
   mount();
   await choose('选择机器人', '主机器人 · #101');
   const select = host
-    .querySelector('[aria-label="选择用户"]')!
-    .closest('.ant-select')!;
+    .querySelector('[aria-label="选择用户"]')
+    ?.closest('.ant-select');
+  if (!select) throw new Error('找不到选择用户控件');
   select
-    .querySelector('.ant-select-selector')!
-    .dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    .querySelector('.ant-select-selector')
+    ?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
   await vi.waitFor(() => expect(document.body.textContent).toContain('用户甲'));
   expect(document.body.textContent).not.toContain('机器人账号');
   expect(document.body.textContent).not.toContain('其他目录');
-  const search = select.querySelector('input')!;
+  const search = select.querySelector('input');
+  if (!search) throw new Error('找不到用户搜索输入框');
   search.value = '用户';
   search.dispatchEvent(new Event('input', { bubbles: true }));
   await vi.waitFor(() =>
@@ -290,7 +307,8 @@ it('用户搜索按机器人分页，只能选择当前机器人的真人记录'
   const secondOption = [
     ...document.querySelectorAll<HTMLElement>('.ant-select-item-option'),
   ].find((item) => item.textContent?.includes('用户乙'));
-  secondOption!.click();
+  if (!secondOption) throw new Error('找不到用户乙');
+  secondOption.click();
   await vi.waitFor(() =>
     expect(api.getBarkDeviceApi).toHaveBeenCalledWith(
       19,
@@ -343,6 +361,48 @@ it('未绑定时可设置，权限撤销后不保留密钥输入或旧选择', a
   await nextTick();
   expect(button('设置设备密钥')).toBeUndefined();
   expect(api.updateBarkDeviceApi).not.toHaveBeenCalled();
+});
+
+it('网络关闭后保留绑定和授权，清除编辑草稿，重新开启后复核能否编辑', async () => {
+  await selectUser();
+  await click('修改设备密钥');
+  await input('新设备密钥', draftKey);
+  api.getBarkRuntimeStatusApi.mockResolvedValueOnce({
+    ...runtime,
+    network_enabled: false,
+  });
+  await click('刷新状态');
+  await vi.waitFor(() =>
+    expect(host.textContent).toContain('个人 Bark 推送开关已关闭'),
+  );
+  expect(editor()).toBeNull();
+  expect(button('修改设备密钥')).toBeUndefined();
+  expect(host.textContent).toContain(state.masked_key);
+  expect(host.textContent).toContain('私聊提醒已授权');
+  expect(host.textContent).not.toContain('个人投递运行中');
+  expect(host.textContent).not.toContain('私聊监听运行中');
+  expect(host.textContent).not.toContain('仅登录的员工超级管理员');
+  expect(button('通知参数')).toBeTruthy();
+  await click('刷新状态');
+  await vi.waitFor(() => expect(button('修改设备密钥')).toBeTruthy());
+  await click('修改设备密钥');
+  expect(editor()?.value).toBe('');
+  expect(api.updateBarkDeviceApi).not.toHaveBeenCalled();
+});
+
+it('停网时设备只读，网络恢复后重新读取服务端权限', async () => {
+  api.getBarkRuntimeStatusApi.mockResolvedValueOnce({
+    ...runtime,
+    network_enabled: false,
+  });
+  api.getBarkDeviceApi.mockResolvedValueOnce({ ...state, can_edit: false });
+  await selectUser();
+  expect(button('修改设备密钥')).toBeUndefined();
+  expect(host.textContent).toContain('Bark 网络已关闭');
+  expect(host.textContent).not.toContain('仅登录的员工超级管理员');
+  await click('刷新状态');
+  await vi.waitFor(() => expect(button('修改设备密钥')).toBeTruthy());
+  expect(api.getBarkDeviceApi).toHaveBeenCalledTimes(2);
 });
 
 it.each(['local', 'read-only'])(

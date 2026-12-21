@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import type { EntityOption } from '../use-entity-options';
 
+import type { BarkRuntimeStatus } from '#/api/bark-device';
 import type { DrfPaginatedResponse, PaginatedQuery } from '#/api/pagination';
 import type { TelegramUser } from '#/api/telegram-directory';
 
@@ -16,6 +17,8 @@ import {
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import UserSettings from './user-settings.vue';
+
+defineProps<{ runtime: BarkRuntimeStatus | null | undefined }>();
 
 // 保留当前选项对应的目录行，通知参数和密钥编辑始终使用同一对本地 ID。
 function useChoices<T extends { id: number }>(
@@ -143,6 +146,7 @@ onDeactivated(() => {
     <UserSettings
       v-if="users.current && bots.current?.id === users.current.bot"
       :key="`${users.current.bot}:${users.current.id}`"
+      :runtime="runtime"
       :user="users.current"
     />
     <p v-else class="mt-4 text-sm text-muted-foreground" aria-live="polite">

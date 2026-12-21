@@ -215,7 +215,7 @@ class CdkRedemptionTests(TestCase):
 
     def test_recharge_pause_does_not_consume_the_code(self):
         code, _ = self.recharge_code()
-        for module in ("commerce", "recharge", "tron"):
+        for module in ("commerce", "recharge"):
             switch = ModuleSwitch.objects.create(key=module, enabled=False)
             with self.subTest(module=module), self.assertRaises(CdkError):
                 redeem_code(self.owner, code)
@@ -226,6 +226,15 @@ class CdkRedemptionTests(TestCase):
         self.assertFalse(ShopAccount.objects.exists())
         self.assertFalse(ShopCdkRedemption.objects.exists())
         self.assertFalse(ShopLedgerEntry.objects.exists())
+
+    def test_stored_value_code_remains_independent_of_chain_verification(self):
+        ModuleSwitch.objects.create(key="tron", enabled=False)
+        with patch("botcore.network_health.recharge_ready", return_value=False) as chain:
+            code, _ = self.recharge_code()
+            redemption = redeem_code(self.owner, code)
+            self.assertEqual(redeem_code(self.owner, code), redemption)
+            chain.assert_not_called()
+        self.assertEqual(ShopLedgerEntry.objects.get().amount_sun, 2_500_001)
 
     def test_subscription_limit_does_not_block_following_updates_or_use_the_code(self):
         self.product.subscription_days = 7
@@ -589,7 +598,10 @@ class CdkAdminApiTests(TestCase):
         self.assertEqual(ShopProduct.objects.get(pk=self.product.pk).stock, 5)
         self.assertFalse(ShopLedgerEntry.objects.exists())
 
-        self.client.put(self.settings_url, {"recharge_enabled": True}, format="json")
+        # 停用链上监控时，充值码的管理入口和私聊核销仍归商城、充值及独立渠道开关控制。
+        ModuleSwitch.objects.create(key="tron", enabled=False)
+        enabled = self.client.put(self.settings_url, {"recharge_enabled": True}, format="json")
+        self.assertEqual(enabled.status_code, 200)
         recharge_result = self.client.post(self.recharge_url, {
             "bot": self.bot.pk, "currency": "USDT", "amount": "7.125001", "count": 1,
             "request_id": str(uuid4()),

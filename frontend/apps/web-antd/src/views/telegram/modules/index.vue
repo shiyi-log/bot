@@ -31,6 +31,7 @@ import { updateMenus } from '#/router/guard';
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
+import NetworkSettingsLink from '../components/network-settings-link.vue';
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -141,13 +142,16 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <ManagementPage
-    title="模块管理"
-    description="开关对当前系统的所有账号和机器人生效。关闭后保留配置和历史记录，重新开启仍需满足原有权限和网络设置。"
-  >
+  <ManagementPage title="模块管理">
+    <template #description>
+      <p>
+        业务模块控制所有账号和机器人的功能入口。关闭后保留配置和历史记录。
+        网络许可和后台进程状态请查看 <NetworkSettingsLink />。
+      </p>
+    </template>
     <div class="management-toolbar mb-4">
       <span aria-live="polite">
-        共 {{ items.length }} 个模块，{{ effectiveCount }} 个已生效
+        共 {{ items.length }} 个模块，{{ effectiveCount }} 个已开启且依赖满足
       </span>
       <div class="management-toolbar-actions">
         <Input

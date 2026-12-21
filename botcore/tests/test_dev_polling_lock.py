@@ -37,7 +37,10 @@ def fake_supervise(self, bot_ids, timeout, stop_event, *, local_launcher):
         while not release.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
 
-with patch("botcore.bot.polling.BotPolling.supervise", new=fake_supervise):
+# 这里只验证空库的启动器进程锁，不需要实际开关表。
+with patch("botcore.bot.polling.BotPolling.supervise", new=fake_supervise), patch(
+    "botcore.management.commands.run_bot.network_enabled", return_value=True,
+):
     call_command("run_bot", *sys.argv[3:])
 """
 

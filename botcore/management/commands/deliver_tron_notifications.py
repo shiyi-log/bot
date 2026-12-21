@@ -1,8 +1,8 @@
-import os
 import signal
 import threading
 from argparse import ArgumentParser
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass
 from time import monotonic
 
 from django.core.management.base import BaseCommand, CommandError
@@ -11,6 +11,8 @@ from django.db import DatabaseError, close_old_connections, connection, connecti
 from botcore.bot.freeze_groups import FreezeGroupDelivery
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
+from botcore.network_health import TTL, generation, pulse
 from botcore.runtime_logging import (
     RuntimeLogValue, RuntimeWarningLimiter, elapsed_ms, format_runtime_event, write_runtime_event,
 )
@@ -18,6 +20,49 @@ from botcore.tron.redis_store import TronRedisUnavailable
 
 LOG_COMPONENT = "botcore.telegram"
 POLL_INTERVAL = 2
+WORKER = "deliver_tron_notifications"
+
+
+def _pause_reason() -> str:
+    if not network_enabled("telegram"):
+        return "network_disabled"
+    return "" if module_enabled("telegram", "tron") else "module_disabled"
+
+
+@dataclass(frozen=True)
+class _QueueState:
+    revision: str
+    reported_at: float
+    state: str
+    reason: str
+
+
+class _DeliveryHealth:
+    """私聊和群播独立消费，空闲队列的心跳不能掩盖另一条队列的故障。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._queues: dict[bool, _QueueState] = {}
+
+    def report(self, groups: bool, revision: str, state: str, reason: str = "") -> None:
+        with self._lock:
+            now = monotonic()
+            self._queues[groups] = _QueueState(revision, now, state, reason)
+            other = self._queues.get(not groups)
+            if state == "running":
+                if other is None or other.revision != revision:
+                    state, reason = "waiting", "starting"
+                elif now - other.reported_at >= TTL.total_seconds():
+                    state, reason = "error", "worker_error"
+                else:
+                    state, reason = other.state, other.reason
+            pulse(WORKER, state=state, reason=reason, generation=revision)
+
+    def batch(self, groups: bool, revision: str, counts: dict[str, int]) -> None:
+        if counts.get("failed") or counts.get("retried"):
+            self.report(groups, revision, "error", "delivery_failed")
+        else:
+            self.report(groups, revision, "running")
 
 
 class Command(BaseCommand):
@@ -32,13 +77,14 @@ class Command(BaseCommand):
             write_runtime_event(stream, LOG_COMPONENT, level, event, message, **fields)
 
     def handle(self, *args, once: bool, verbosity: int, **options) -> None:
-        if os.getenv("ENABLE_TELEGRAM_NETWORK") != "1":
+        if not network_enabled("telegram"):
             raise CommandError(format_runtime_event(
                 LOG_COMPONENT, "ERROR", "tron.delivery_network_disabled",
-                "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
+                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
             ))
 
         self.output_lock = threading.Lock()
+        self.health = _DeliveryHealth()
         deliveries = (TronNotificationDelivery(emit=self._event), FreezeGroupDelivery(emit=self._event))
         stop = threading.Event()
         previous_handlers = {}
@@ -68,30 +114,48 @@ class Command(BaseCommand):
         finally:
             for signum, handler in previous_handlers.items():
                 signal.signal(signum, handler)
+            if not once:
+                pulse(WORKER, state="stopped")
             write_runtime_event(
                 self.stdout, LOG_COMPONENT, "INFO", "tron.delivery_stopped", "TRON 通知投递已停止。",
             )
 
     def _loop(self, delivery, stop: threading.Event, once: bool, verbosity: int, *, groups: bool) -> None:
         def stopping() -> bool:
-            return stop.is_set() or not module_enabled("telegram", "tron")
+            return stop.is_set() or bool(_pause_reason())
+
+        def progress(counts: dict[str, int]) -> None:
+            nonlocal last_update
+            now = monotonic()
+            if now - last_update >= 15:
+                self.health.batch(groups, revision, counts)
+                last_update = now
 
         warnings = RuntimeWarningLimiter()
         try:
             while not stop.is_set():
-                started = monotonic()
+                started = last_update = monotonic()
+                revision = ""
                 try:
                     if not connection.in_atomic_block:
                         close_old_connections()
-                    if stopping():
+                    if not once:
+                        revision = generation(WORKER)
+                    if reason := _pause_reason():
                         if once:
                             return
+                        self.health.report(groups, revision, "waiting", reason)
                         stop.wait(POLL_INTERVAL)
                         continue
-                    counts = delivery.deliver_batch(stopping=stopping)
+                    counts = delivery.deliver_batch(stopping=stopping, progress=None if once else progress)
                 except (DatabaseError, TronRedisUnavailable) as error:
                     self._handle_storage_error(error, once, warnings)
+                    if revision:
+                        reason = "redis_unavailable" if isinstance(error, TronRedisUnavailable) else "database_error"
+                        self.health.report(groups, revision, "error", reason)
                 else:
+                    if not once:
+                        self.health.batch(groups, revision, counts)
                     has_results = any(counts.values())
                     if (once and not groups) or verbosity >= 2 or has_results:
                         self._event(

@@ -6,7 +6,14 @@ from unittest.mock import patch
 from django.test import TestCase
 from django.utils import timezone
 
-from botcore.commerce.chain_receipts import due_recharge_checks, finish_recharge_check, retry_recharge_check
+from botcore.commerce.chain_receipts import (
+    due_recharge_checks,
+    finish_recharge_check,
+    has_unresolved_recharge_check_errors,
+    retry_recharge_check,
+    set_recharge_check_error,
+)
+from botcore.commerce.recharge_checks import process_recharge_checks
 from botcore.commerce.models import ShopAccount
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.models import TelegramBot, TelegramUser
@@ -113,6 +120,31 @@ class RechargeCheckTests(TestCase):
         self.assertEqual(record["attempts"], 3)
         self.assertEqual(record["pending_attempts"], 1)
         self.assertEqual(record["next_attempt_at"], (now + timedelta(seconds=3)).isoformat())
+
+    def test_legacy_retry_record_blocks_until_a_successful_lookup_is_persisted(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 1, "next_attempt_at": now.isoformat(),
+        }))
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_lookup_marker_survives_process_interrupt_before_provider_returns(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        with patch(
+            "botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=KeyboardInterrupt,
+        ), self.assertRaises(KeyboardInterrupt):
+            process_recharge_checks(self.block, self.store)
+        self.assertTrue(self.store.get("recharge_checks", event["id"])["check_path_error"])
+
+        set_recharge_check_error(self.store, 1, False)
+        self.assertFalse(has_unresolved_recharge_check_errors(self.store))
+
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 2, {
+            "id": 2, "attempts": 0, "check_path_error": "false", "next_attempt_at": now.isoformat(),
+        }))
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
     def test_payment_window_asset_amount_and_explicit_success_all_required(self):
         load_scan_cursor(self.store, 100)

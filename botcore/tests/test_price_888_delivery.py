@@ -13,9 +13,11 @@ from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 
 from botcore.bot import price_888_delivery as delivery
-from botcore.bot.transport import TelegramBotIdentity, TelegramRateLimited, TelegramReplyRejected
+from botcore.bot.transport import (
+    TelegramBotIdentity, TelegramNetworkDisabled, TelegramRateLimited, TelegramReplyRejected,
+)
 from botcore.crypto import encrypt_text
-from botcore.models import Price888Watch, TelegramBot, TelegramUser
+from botcore.models import NetworkSwitch, Price888Watch, TelegramBot, TelegramUser
 from botcore.services.fragment_prices import Listing, Market, MarketUnavailable
 
 
@@ -93,6 +95,57 @@ class Price888DeliveryTests(TransactionTestCase):
         self.assertEqual(self.batch()["sent"], 1)
         dollars.refresh_from_db()
         self.assertTrue(dollars.triggered)
+
+    def test_switch_off_during_quote_or_identity_check_preserves_due_alert(self):
+        watch = self.watch()
+
+        def pause(value):
+            NetworkSwitch.objects.create(key="price_888", enabled=False)
+            return value
+
+        self.fetch.side_effect = lambda: pause(self.market())
+        self.assertFalse(any(self.batch().values()))
+        self.factory.assert_not_called()
+        NetworkSwitch.objects.filter(key="price_888").delete()
+        self.fetch.side_effect = self.market
+        self.transport.get_me.side_effect = lambda: pause(TelegramBotIdentity(101, self.bot.name, None))
+        self.assertEqual(self.batch()["skipped"], 1)
+        self.transport.send_message.assert_not_called()
+        watch.refresh_from_db()
+        self.assertFalse(watch.triggered)
+        self.assertIsNone(watch.lease_id)
+        NetworkSwitch.objects.filter(key="price_888").update(enabled=True)
+        self.transport.get_me.side_effect = None
+        self.assertEqual(self.batch()["sent"], 1)
+
+    def test_transport_network_pause_releases_lease_without_triggering_watch(self):
+        watch = self.watch()
+        self.transport.send_message.side_effect = TelegramNetworkDisabled
+        self.assertEqual(self.batch()["skipped"], 1)
+        watch.refresh_from_db()
+        self.assertFalse(watch.triggered)
+        self.assertIsNone(watch.lease_id)
+        self.assertEqual(watch.next_check_at, self.now)
+        self.transport.send_message.side_effect = None
+        self.assertEqual(self.batch()["sent"], 1)
+
+    def test_toggle_off_and_on_during_read_discards_the_old_sample(self):
+        watch = self.watch()
+        switch = NetworkSwitch.objects.create(key="price_888", enabled=True)
+
+        def read():
+            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+            return self.market()
+
+        self.fetch.side_effect = read
+        self.assertFalse(any(self.batch().values()))
+        self.factory.assert_not_called()
+        watch.refresh_from_db()
+        self.assertFalse(watch.triggered)
+        self.assertEqual(watch.next_check_at, self.now)
+        self.fetch.side_effect = self.market
+        self.assertEqual(self.batch()["sent"], 1)
 
     def test_rearms_only_after_a_confirmed_higher_price(self):
         watch = self.watch()

@@ -1,6 +1,5 @@
 """独立处理已启用的个人 Bark 通知。"""
 
-import os
 import signal
 import threading
 from argparse import SUPPRESS
@@ -15,6 +14,8 @@ from django.db import DatabaseError, close_old_connections, connection, connecti
 from botcore import local_process_lock
 from botcore.bot.bark_monitoring import deliver_monitor_batch
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
+from botcore.network_health import generation, pulse
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
 from botcore.services.bark_incoming import run_bark_incoming
 from botcore.services.bark_personal import deliver_personal_batch, prune_personal_notices
@@ -34,10 +35,10 @@ class Command(BaseCommand):
             write_runtime_event(stream, "botcore.bark", level, event, message, **fields)
 
     def handle(self, *args, once, local_launcher, **options):
-        if os.getenv("ENABLE_BARK_NETWORK") != "1":
+        if not network_enabled("bark"):
             if local_launcher:
                 return
-            raise CommandError("Bark 推送未启用。请设置 ENABLE_BARK_NETWORK=1。")
+            raise CommandError("Bark 推送未启用。请在后台运行设置中开启 Bark 网络。")
         self.output_lock = threading.Lock()
         stop = threading.Event()
         handlers = {}
@@ -74,8 +75,8 @@ class Command(BaseCommand):
         with ThreadPoolExecutor(max_workers=3, thread_name_prefix="bark") as pool:
             try:
                 workers = [pool.submit(self._loop, lane, deliver, stop) for lane, deliver in lanes.items()]
-                if os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1":
-                    workers.append(pool.submit(run_bark_incoming, stop, self._event))
+                # 监听线程根据最新账号网络和用户授权增减连接，关闭时不连接 Telegram。
+                workers.append(pool.submit(run_bark_incoming, stop, self._event))
                 # 任一循环意外结束时停止同组线程，交由进程管理器恢复。
                 done, _ = wait(workers, return_when=FIRST_COMPLETED)
                 for worker in done:
@@ -90,15 +91,21 @@ class Command(BaseCommand):
         warnings = RuntimeWarningLimiter()
         cleanup = 0.0
         required = ("bark", "tron") if deliver is deliver_monitor_batch else ("bark",)
+        task = "bark_monitor" if deliver is deliver_monitor_batch else "deliver_bark_notifications"
 
         def paused():
-            return stop.is_set() or not module_enabled(*required)
+            return stop.is_set() or not network_enabled("bark") or not module_enabled(*required)
 
         try:
             while not stop.is_set():
                 try:
                     if not connection.in_atomic_block:
                         close_old_connections()
+                    revision = generation(task) if not once else None
+                    if not once and task == "deliver_bark_notifications" and not (
+                        settings.TRON_REDIS_URL or getattr(settings, "REDIS_URL", "")
+                    ):
+                        pulse("bark_monitor", state="waiting", reason="storage_error")
                     # 暂停投递时仍按隐私保留期限清理本地记录。
                     if deliver is deliver_personal_batch and monotonic() >= cleanup:
                         prune_personal_notices()
@@ -106,10 +113,17 @@ class Command(BaseCommand):
                     if paused():
                         if once:
                             return
+                        reason = "module_disabled" if network_enabled("bark") else "network_disabled"
+                        pulse(task, state="waiting", reason=reason, generation=revision)
                         stop.wait(2)
                         continue
                     # 个人队列逐条区分账号提醒和设备测试，监控队列统一复核所需开关。
                     counts = deliver(stopping=stop.is_set if deliver is deliver_personal_batch else paused)
+                    if not once:
+                        if counts["failed"] or counts.get("retried"):
+                            pulse(task, state="error", reason="delivery_failed", generation=revision)
+                        else:
+                            pulse(task, generation=revision)
                     if once or any(counts.values()):
                         self._event(
                             "WARNING" if counts["failed"] else "INFO",
@@ -118,6 +132,7 @@ class Command(BaseCommand):
                 except (DatabaseError, TronRedisUnavailable) as error:
                     if once:
                         raise
+                    pulse(task, state="error", reason="storage_error")
                     if warnings.permits(lane, type(error).__name__):
                         self._event(
                             "WARNING", "bark.storage_failed", "Bark 通知存储暂不可用，将重试。",
@@ -127,5 +142,7 @@ class Command(BaseCommand):
                     return
                 stop.wait(2)
         finally:
+            if not once and stop.is_set():
+                pulse(task, state="stopped")
             if not once:
                 connections.close_all()

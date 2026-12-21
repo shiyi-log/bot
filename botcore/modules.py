@@ -47,7 +47,7 @@ MODULES = {
     "products": Module("商品管理", "商城", "暂停商品维护、商品展示和购买。", ("commerce",)),
     "subscriptions": Module("商品订阅", "商城", "暂停订阅购买和查询，已购期限仍按原时间计算。", ("commerce",)),
     "orders": Module("商城订单", "商城", "暂停商城订单查询及处理。", ("commerce",)),
-    "recharge": Module("充值管理", "商城", "暂停充值申请、核验、入账和到账通知。暂停期间可能漏单，恢复后请人工核对。", ("commerce", "tron")),
+    "recharge": Module("充值管理", "商城", "控制站内充值码和充值业务。链上充值另需 TRON 扫块及到账核验。暂停期间可能漏单，恢复后请人工核对。", ("commerce",)),
     "order_center": Module("订单中心", "商城", "关闭跨订单类型的汇总页面和接口。", ("commerce",)),
     "lightsail": Module("AWS 光帆", "云服务", "关闭后保留加密凭据，云端实例继续运行和计费。仅登录的员工超级管理员可管理。", default=False),
     "dashboard": Module("运行总览", "系统", "关闭后台首页统计。"),

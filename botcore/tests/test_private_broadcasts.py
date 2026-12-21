@@ -17,12 +17,13 @@ from botcore.bot.broadcast_delivery import deliver_broadcast_batch
 from botcore.bot.broadcasts import BroadcastConflict, enqueue_private_message, preview_private_message
 from botcore.bot.transport import TelegramBotIdentity, TelegramRateLimited
 from botcore.models import BroadcastDelivery, ModuleSwitch, TelegramBot, TelegramBroadcast, TelegramUser
-from botcore.tests.test_broadcasts import contact, create_bot
+from botcore.tests.test_broadcasts import contact, create_bot, simulate_delivery_worker
 
 
 @override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True)
 class PrivateBroadcastTests(TestCase):
     def setUp(self):
+        self.ready = simulate_delivery_worker(self)
         self.client = APIClient()
         self.admin = get_user_model().objects.create_superuser("单发管理员")
         self.client.force_login(self.admin)
@@ -127,6 +128,29 @@ class PrivateBroadcastTests(TestCase):
         self.assertFalse(TelegramBroadcast.objects.exists())
         self.transport.assert_not_called()
 
+    def test_message_limit_uses_utf16_units_for_group_and_private_previews(self):
+        accepted = "😀" * 2048
+        rejected = "😀" * 4096
+        accepted_cases = (
+            (self.batch_preview, {"bot": self.bot.pk, "text": accepted}),
+            (self.preview, {**self.query, "text": accepted}),
+        )
+        for url, body in accepted_cases:
+            response = self.client.post(url, body, format="json")
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json()["text"], accepted)
+
+        rejected_cases = (
+            (self.batch_preview, {"bot": self.bot.pk, "text": rejected}),
+            (self.preview, {**self.query, "text": rejected}),
+        )
+        for url, body in rejected_cases:
+            response = self.client.post(url, body, format="json")
+            self.assertEqual(response.status_code, 400, response.content)
+            self.assertIn("UTF-16", response.content.decode())
+
+        self.assertFalse(TelegramBroadcast.objects.exists())
+
     def test_single_and_broadcast_tokens_are_distinct_even_for_the_same_recipient(self):
         payload = self.confirmation()
         shared = {"bot": self.bot.pk, "text": self.body["text"]}
@@ -230,12 +254,24 @@ class PrivateBroadcastTests(TestCase):
         self.assertEqual(BroadcastDelivery.objects.get().status, "pending")
         self.transport.assert_not_called()
 
-    def test_offline_send_and_replay_deliver_once_to_the_confirmed_chat(self):
+    def test_offline_submission_rejected_but_replay_and_history_remain_available(self):
         contact(self.bot, 111)
         payload = self.confirmation()
         with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0"):
-            job = self.post(self.send, payload, 201)
+            self.post(self.send, payload, 409)
+            self.assertFalse(TelegramBroadcast.objects.exists())
             self.transport.assert_not_called()
+        self.ready.return_value = False
+        self.post(self.send, payload, 409)
+        self.assertFalse(BroadcastDelivery.objects.exists())
+        self.ready.return_value = True
+        job = self.post(self.send, payload, 201)
+        self.ready.return_value = False
+        with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0"):
+            self.assertEqual(self.post(self.send, payload), job)
+            self.assertEqual(self.get(self.history, self.query)["results"], [job])
+            self.assertEqual(self.get(self.contacts, {"bot": self.bot.pk})["count"], 2)
+        self.ready.return_value = True
         self.assertEqual(self.deliver()["sent"], 1)
         self.assertEqual(self.post(self.send, payload)["request_id"], job["request_id"])
         self.assertFalse(any(self.deliver().values()))
@@ -290,6 +326,7 @@ class PrivateBroadcastTests(TestCase):
 @skipUnless(os.name == "posix", "托管更新器使用 Unix 文件锁。")
 class PrivateSubmissionLockTests(TransactionTestCase):
     def test_shared_lock_spans_the_database_commit_and_rollback(self):
+        simulate_delivery_worker(self)
         import fcntl
 
         bot = create_bot()

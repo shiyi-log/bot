@@ -114,6 +114,7 @@ class ShopRechargeTests(TestCase):
                 self.assertFalse(ShopRechargeRequest.objects.exists())
 
     @override_settings(TRON_REDIS_URL="redis://example.test/0")
+    @patch.dict("os.environ", ENABLE_TRON_NETWORK="1")
     def test_scan_command_keeps_typed_incoming_receipts_without_address_subscription(self):
         trx = {**native_transfer(), "txID": self.txid.upper()}
         usdt = {**usdt_transfer(), "txID": "b1" * 32}

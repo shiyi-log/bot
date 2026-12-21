@@ -8,12 +8,19 @@ import { Alert, Button, Input, message, Modal } from 'ant-design-vue';
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import { createBroadcastApi, previewBroadcastApi } from '#/api/broadcasts';
 
+import NetworkReadiness from '../components/network-readiness.vue';
+import {
+  TELEGRAM_TEXT_LIMIT,
+  telegramTextLength,
+} from '../telegram-text';
+
 const props = defineProps<{ bot: number }>();
 const emit = defineEmits<{ created: [] }>();
 const text = shallowRef('');
-const count = computed(() => Array.from(text.value).length);
+const count = computed(() => telegramTextLength(text.value));
 const preview = shallowRef<BroadcastPreview>();
 const loading = shallowRef(false);
+const blocked = shallowRef(false);
 const submitting = shallowRef(false);
 const warning = shallowRef('');
 const uncertain = shallowRef(false);
@@ -28,10 +35,19 @@ function invalidate() {
 }
 
 watch(text, invalidate, { flush: 'sync' });
+watch(blocked, (unavailable) => {
+  if (unavailable && !uncertain.value && !submitting.value) invalidate();
+});
 onBeforeUnmount(invalidate);
 
 async function prepare() {
-  if (loading.value || !text.value.trim() || count.value > 4096) return;
+  if (
+    blocked.value ||
+    loading.value ||
+    !text.value.trim() ||
+    count.value > TELEGRAM_TEXT_LIMIT
+  )
+    return;
   const request = ++revision;
   loading.value = true;
   warning.value = '';
@@ -57,7 +73,12 @@ async function prepare() {
 
 async function submit() {
   const data = preview.value;
-  if (!data?.confirmation || submitting.value) return;
+  if (
+    !data?.confirmation ||
+    submitting.value ||
+    (blocked.value && !uncertain.value)
+  )
+    return;
   submitting.value = true;
   const request = revision;
   try {
@@ -107,17 +128,27 @@ function close() {
 
 <template>
   <div class="mt-5">
+    <NetworkReadiness
+      class="mb-3"
+      service="broadcast"
+      @blocked="blocked = $event"
+    />
     <div class="management-toolbar mb-2">
       <label for="broadcast-text" class="font-medium">消息正文</label>
       <span
         class="text-sm tabular-nums"
-        :class="count > 4096 ? 'text-destructive' : 'text-muted-foreground'"
-        >{{ count }} / 4096</span
+        :class="
+          count > TELEGRAM_TEXT_LIMIT
+            ? 'text-destructive'
+            : 'text-muted-foreground'
+        "
+        >{{ count }} / {{ TELEGRAM_TEXT_LIMIT }}</span
       >
     </div>
     <Input.TextArea
       id="broadcast-text"
       v-model:value="text"
+      :disabled="submitting || uncertain"
       placeholder="输入要发送的纯文本，可换行。"
       :auto-size="{ minRows: 5, maxRows: 14 }"
     />
@@ -135,7 +166,12 @@ function close() {
       <Button
         type="primary"
         :loading="loading"
-        :disabled="!text.trim() || count > 4096 || !!preview"
+        :disabled="
+          blocked ||
+          !text.trim() ||
+          count > TELEGRAM_TEXT_LIMIT ||
+          !!preview
+        "
         @click="prepare"
       >
         预览群发

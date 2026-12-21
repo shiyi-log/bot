@@ -1,18 +1,19 @@
 """独立采集交易池及公开群线索，不修改链上提案状态、扫块游标或商城凭证。"""
 
-import os
 from datetime import datetime
 
 from django.utils import timezone
 
 from botcore.models import TronAlert, TronFreezeSettings
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
+from botcore.network_options import pending_connection
 from botcore.tron.contracts import DEFAULT_USDT_CONTRACT
-from botcore.tron.freeze_config import PENDING, SENTINEL_WARNING, availability, pending_url, source_since
+from botcore.tron.freeze_config import PENDING, SENTINEL_WARNING, source_since
 from botcore.tron.freeze_events import prepare_freeze_delivery, queue_freeze_delivery, track_evidence
 from botcore.tron.freeze_pending import PendingProvider, poll_pending
 from botcore.tron.freeze_sentinel import poll_sentinel
-from botcore.tron.providers import TronConfigurationError, configure_tron_provider
+from botcore.tron.providers import TronConfigurationError, configure_tron_provider, parse_tron_api_keys
 from botcore.tron.redis_store import TronRedisTransaction, TronRedisUnavailable, get_tron_store
 from botcore.tron.transaction_indexes import alert_index_keys
 from botcore.tron.usdt_freeze import MULTISIG_ADDRESS
@@ -64,6 +65,7 @@ class FreezeSource:
         self.kind = kind
         self.pending = None
         self.balances = None
+        self.waiting_reason = ""
 
     def _balance_provider(self):
         # 余额始终从项目原有的账户接口查询，专用交易池节点无需支持 v1。
@@ -73,23 +75,51 @@ class FreezeSource:
             self.balances = None
         return self.balances
 
-    def poll(self) -> tuple[int, int]:
+    def _can_read(self) -> bool:
         pending = self.kind == PENDING
-        available = availability()
-        if not available["pending_available" if pending else "sentinel_available"]:
-            return 0, 0
         modules = ("tron",) if pending else ("tron", "accounts")
-        if not module_enabled(*modules):
+        if not network_enabled("tron" if pending else "telegram_account"):
+            self.waiting_reason = "network_disabled"
+        elif not module_enabled(*modules):
+            self.waiting_reason = "module_disabled"
+        else:
+            self.waiting_reason = ""
+        return not self.waiting_reason
+
+    def poll(self) -> tuple[int, int]:
+        if not self._can_read():
             return 0, 0
         config = _config()
         since = source_since(config, self.kind)
         if not since:
+            self.waiting_reason = "no_sources"
             return 0, 0
+        pending = self.kind == PENDING
+        connection = pending_connection() if pending else None
+        if connection is not None:
+            # 地址和密钥来自同一份配置。只换密钥也要换客户端，原样保存则保留限流。
+            url, key = connection
+            if not url:
+                self.pending = None
+                self.waiting_reason = "configuration"
+                return 0, 0
+            if not self.pending or self.pending.api_url != url or self.pending.api_keys != parse_tron_api_keys(key):
+                self.pending = PendingProvider(url, key)
+
+        def still_current() -> bool:
+            if not self._can_read():
+                return False
+            if pending and pending_connection() != connection:
+                self.waiting_reason = "configuration"
+                return False
+            if source_since(_config(), self.kind) != since:
+                self.waiting_reason = "no_sources"
+                return False
+            return True
+
         store = get_tron_store()
         previous = cursor = None
         if pending:
-            if self.pending is None or self.pending.api_url != pending_url():
-                self.pending = PendingProvider(pending_url(), os.getenv("TRON_PENDING_API_KEY", "").strip())
             signals = poll_pending(self.pending)
         else:
             previous = store.get("freeze_source_cursor", "sentinel")
@@ -107,13 +137,13 @@ class FreezeSource:
             if since < row["observed_at"] and now < row["expires_at"]
             and not store.get("freeze_signal_index", _source_key(row))
         }
-        if (not candidates and cursor == previous) or not module_enabled(*modules):
+        if (not candidates and cursor == previous) or not still_current():
             return 0, 0
         monitored, subscriptions, groups = prepare_freeze_delivery(
             list(candidates.values()), self._balance_provider() if candidates else None,
         )
         # 慢请求期间可能停用来源或更换账号。旧轮次不得覆盖新基线。
-        if not module_enabled(*modules) or source_since(_config(), self.kind) != since:
+        if not still_current():
             return 0, 0
 
         def commit(txn: TronRedisTransaction) -> tuple[int, int]:

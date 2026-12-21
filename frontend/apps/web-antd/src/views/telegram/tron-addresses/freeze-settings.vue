@@ -22,6 +22,7 @@ import {
 } from '#/api/tron-freeze';
 import { useAuthStore } from '#/store';
 
+import NetworkSettingsLink from '../components/network-settings-link.vue';
 import FreezeBroadcasts from './freeze-broadcasts.vue';
 
 const auth = useAuthStore();
@@ -138,13 +139,17 @@ onBeforeUnmount(() => lifetime.abort());
             <div class="management-toolbar-actions">
               <strong>待打包交易池</strong>
               <Tag :color="data.pending_available ? 'success' : 'warning'">
-                {{ data.pending_available ? '部署已配置' : '待配置节点' }}
+                {{
+                  data.pending_available
+                    ? '网络和节点已配置'
+                    : '请检查网络或节点'
+                }}
               </Tag>
             </div>
             <p class="hint">监听专用 FullNode 中尚未打包的 USDT 冻结调用。</p>
             <p v-if="!data.pending_available" class="hint">
-              需开启 ENABLE_TRON_NETWORK 并配置 TRON_PENDING_API_URL。 使用
-              HTTPS 时，还需将节点主机名加入 TRON_PENDING_API_ALLOWED_HOSTS。
+              请在 <NetworkSettingsLink /> 开启 TRON 网络，配置交易池节点。
+              HTTPS 节点还需添加到允许访问的主机名单。
             </p>
           </div>
           <Switch
@@ -160,7 +165,9 @@ onBeforeUnmount(() => lifetime.abort());
             <div class="management-toolbar-actions">
               <strong>TRONSentinel 群消息</strong>
               <Tag :color="data.sentinel_available ? 'success' : 'warning'">
-                {{ data.sentinel_available ? '部署已配置' : '待开启账号网络' }}
+                {{
+                  data.sentinel_available ? '账号网络已开启' : '待开启账号网络'
+                }}
               </Tag>
             </div>
             <p class="hint">
@@ -168,7 +175,7 @@ onBeforeUnmount(() => lifetime.abort());
               Bark 私聊提醒的账号不可选。
             </p>
             <p v-if="!data.sentinel_available" class="hint">
-              需开启 ENABLE_TELEGRAM_ACCOUNT_NETWORK。
+              请在 <NetworkSettingsLink /> 开启 Telegram 个人账号后台网络。
             </p>
             <p v-if="missingAccount" role="alert" class="text-destructive">
               当前账号已不可用，请重新选择或关闭采集。
@@ -188,7 +195,8 @@ onBeforeUnmount(() => lifetime.abort());
         </div>
         <div class="management-toolbar">
           <div class="hint">
-            可提前保存配置。采集需运行 monitor_freeze_sources 并连接持久 Redis。
+            可提前保存配置。请在
+            <NetworkSettingsLink /> 核对冻结预警采集进程的运行状态。
           </div>
           <div class="management-toolbar-actions">
             <Button v-if="dirty" :disabled="locked" @click="cancel">

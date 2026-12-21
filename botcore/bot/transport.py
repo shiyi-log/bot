@@ -1,5 +1,4 @@
 import json
-import os
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -36,6 +35,10 @@ class TelegramReplyRejected(RuntimeError):
 
 class TelegramCredentialsRejected(RuntimeError):
     """Telegram 拒绝当前机器人令牌。"""
+
+
+class TelegramNetworkDisabled(RuntimeError):
+    """网络开关已关闭，当前请求尚未发出。"""
 
 
 class TelegramRateLimited(HTTPError):
@@ -113,6 +116,8 @@ class TelegramBotAPITransport:
         return reason.strip() == "message is not modified"
 
     def _request(self, method: str, payload: dict[str, Any]) -> Any:
+        from botcore.network import network_enabled
+
         data = urllib.parse.urlencode(payload).encode()
         # 资料查询和按钮确认共用轮询线程，缩短超时以减少对消息处理的等待。
         timeout = 10 if method in {"getMe", "answerCallbackQuery"} else 60
@@ -120,6 +125,9 @@ class TelegramBotAPITransport:
         if outbound_message:
             timeout = self.send_timeout
         report_rate_limit = outbound_message or method == "getMe"
+        # 已建立的传输对象也须遵守刚保存的开关。关网发生在请求前，可安全保留待发状态。
+        if not network_enabled("telegram"):
+            raise TelegramNetworkDisabled("Telegram 网络访问未启用。")
         try:
             with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=timeout) as response:
                 body = json.load(response)
@@ -222,10 +230,11 @@ class TelegramBotAPITransport:
 
     def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]:
         from botcore.modules import module_enabled
+        from botcore.network import network_enabled
 
         # 停用推送时仍须处理解除授权事件，避免再次开启后沿用已撤销的连接。
         allowed = ["message", "callback_query", "business_connection"]
-        if os.getenv("ENABLE_PRIVATE_NOTICE_NETWORK") == "1" and module_enabled("private_notices"):
+        if network_enabled("private_notice") and module_enabled("private_notices"):
             allowed.append("business_message")
         payload: dict[str, Any] = {
             "timeout": timeout,

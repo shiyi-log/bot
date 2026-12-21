@@ -24,7 +24,7 @@ from botcore.commerce.recharges import (
 )
 from botcore.commerce.services import ShopOwner, format_sun, shop_summary
 from botcore.crypto import encrypt_text
-from botcore.models import TelegramBot, TelegramUser, TronTransferEvent
+from botcore.models import NetworkSwitch, TelegramBot, TelegramUser, TronTransferEvent
 from botcore.tests.test_confirmed_receipts import TRANSFER
 from botcore.tests.test_tron_notification_events import (
     MAINNET_USDT_HEX, RECIPIENT_HEX, SENDER_HEX, FakeTransferBlockProvider, native_transfer, usdt_transfer,
@@ -41,6 +41,7 @@ TX_ID = "a4" * 32
 
 class RechargeFixture:
     def setUp(self):
+        self.ready = self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
         self.bot = TelegramBot.objects.create(
             name="独立商城", enabled=True, telegram_id=101, token_ciphertext=encrypt_text("101:synthetic"),
         )
@@ -64,6 +65,21 @@ class RechargeFixture:
 
 
 class AutomaticOrderTests(RechargeFixture, TestCase):
+    def test_unavailable_verification_stops_order_before_creating_wallet_or_reserving_amount(self):
+        self.ready.return_value = False
+        with self.assertRaisesMessage(RechargeError, "请勿转账"):
+            self.create()
+        self.ready.assert_called_once_with(lock=True)
+        self.assertFalse(ShopAccount.objects.exists())
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+        self.ready.return_value = True
+        order = self.create()
+        self.ready.return_value = False
+        # 暂停新单不妨碍已经核验完的旧订单提交并去重。
+        self.assertEqual(credit_confirmed_recharge(self.receipt(order)).pk, order.pk)
+        self.assertIsNone(credit_confirmed_recharge(self.receipt(order)))
+        self.assertEqual(ShopLedgerEntry.objects.count(), 1)
+
     def test_unique_exact_amount_never_recycled_for_later_users(self):
         now = timezone.now()
         with patch("botcore.commerce.auto_recharge.secrets.choice", side_effect=lambda amounts: amounts[0]):
@@ -162,6 +178,8 @@ class AutomaticOrderTests(RechargeFixture, TestCase):
 class AutomaticScanTests(RechargeFixture, TestCase):
     def setUp(self):
         super().setUp()
+        # 仅允许本测试的假区块、内存 Redis 和合成凭证进入真实扫块流程。
+        NetworkSwitch.objects.create(key="tron", enabled=True)
         self.now = timezone.now().replace(microsecond=0)
         self.enterContext(patch("django.utils.timezone.now", side_effect=lambda: self.now))
         self.store = MemoryTronStore()

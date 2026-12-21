@@ -1,18 +1,24 @@
 """让充值核对独立于普通订阅的扫块进度，共用已验证的节点配置和限流状态。"""
 
+from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
 from time import monotonic
 
 from django.core.management.base import CommandError
-from django.db import close_old_connections, connections
+from django.db import DatabaseError, close_old_connections, connections
+from django.db.models import F
 
 from botcore.commerce.auto_recharge import expire_recharge_orders
+from botcore.commerce.chain_receipts import has_unresolved_recharge_check_errors
 from botcore.commerce.recharge_checks import process_recharge_checks
+from botcore.commerce.recharges import ShopReceivingAddress
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
+from botcore.network_health import generation, pulse
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, runtime_error_fields
-from botcore.tron.providers import TronGridProvider
+from botcore.tron.providers import TronGridProvider, TronRateLimited, solid_block_number
 from botcore.tron.recharge_sweep import sweep_recharge_blocks
-from botcore.tron.redis_store import TronRedisStore
+from botcore.tron.redis_store import TronRedisStore, TronRedisUnavailable
 
 
 class RechargeWorker:
@@ -24,10 +30,14 @@ class RechargeWorker:
         self.stop = Event()
         self.thread = None
         self.next_expiry = 0.0
+        self.revision = None
+        self.probe_at = 0.0
 
-    def start(self, provider: TronGridProvider, store: TronRedisStore) -> None:
+    def start(self, provider: TronGridProvider, store: TronRedisStore, *, revision: str) -> None:
         self.close()
         self.stop.clear()
+        self.revision = revision
+        self.probe_at = 0.0
         self.thread = Thread(target=self._run, name="recharge-checks", args=(provider, store))
         self.thread.start()
 
@@ -44,6 +54,7 @@ class RechargeWorker:
                     close_old_connections()
                     progress = self.tick(provider, store)
                 except Exception as error:
+                    self._failed(error)
                     if self.warnings.permits("recharge"):
                         self.event(
                             "WARNING", "tron.recharge_retry", "充值核对中断，将自动重试。",
@@ -52,14 +63,64 @@ class RechargeWorker:
                     progress = False
                 self.stop.wait(1 if progress else 3)
         finally:
+            pulse("recharge", state="stopped", generation=self.revision)
             connections.close_all()
 
     def _paused(self) -> bool:
         # 核对线程独立于主扫块，节点限流期间也应及时响应模块开关。
-        return self.stop.is_set() or not module_enabled("recharge")
+        return (
+            self.stop.is_set() or not network_enabled("tron") or not module_enabled("tron", "recharge")
+            or (self.revision is not None and generation("recharge") != self.revision)
+        )
+
+    def _failed(self, error: Exception | None) -> None:
+        # 失效后不沿用本轮启动时的健康证明，恢复必须再次看到可验证的固化区块。
+        self.probe_at = 0.0
+        if isinstance(error, TronRateLimited):
+            reason = "rate_limited"
+        elif isinstance(error, TronRedisUnavailable):
+            reason = "redis_unavailable"
+        elif isinstance(error, DatabaseError):
+            reason = "database_error"
+        else:
+            reason = "upstream_error"
+        pulse("recharge", state="error", reason=reason, generation=self.revision)
+
+    def _ready(self, provider: TronGridProvider, store: TronRedisStore, progress: int) -> None:
+        # 没有待到账订单时补扫会跳过取块。此时用低频只读探测确认固化接口及主网，
+        # 不能让一个只响应普通区块请求的节点通过首次开单检查。
+        # 任何未完成的交易核验都表示交易回执路径尚未完全恢复。仅有区块头可读
+        # 不足以重新开放新充值，且这一判断读取持久 Redis 以覆盖进程重启。
+        if has_unresolved_recharge_check_errors(store):
+            pulse("recharge", state="error", reason="upstream_error", generation=self.revision)
+            return
+        if not ShopReceivingAddress.objects.filter(
+            enabled=True, bot__enabled=True, telegram_bot_id=F("bot__telegram_id"),
+        ).exists():
+            self.probe_at = 0.0
+            pulse("recharge", state="waiting", reason="no_addresses", generation=self.revision)
+            return
+        # 补扫历史区块时也要验证当前固化链头，不能让旧链头把新充值误报为可用。
+        now = monotonic()
+        if now >= self.probe_at:
+            head = provider.get_solid_block(None, deadline=now + 5)
+            solid_block_number(head)
+            timestamp = head["block_header"]["raw_data"]["timestamp"]
+            head_time = datetime.fromtimestamp(timestamp / 1000, tz=UTC)
+            wall_now = datetime.now(tz=UTC)
+            if head_time < wall_now - timedelta(minutes=10):
+                pulse("recharge", state="error", reason="upstream_error", generation=self.revision)
+                return
+            if head_time > wall_now + timedelta(minutes=2):
+                pulse("recharge", state="error", reason="upstream_error", generation=self.revision)
+                return
+            self.probe_at = now + 30
+        pulse("recharge", generation=self.revision)
 
     def tick(self, provider: TronGridProvider, store: TronRedisStore, *, once: bool = False) -> bool:
         if self._paused():
+            if not once and self.revision is not None:
+                pulse("recharge", state="waiting", reason="module_disabled", generation=self.revision)
             return False
         failure = None
         progress = 0
@@ -94,4 +155,9 @@ class RechargeWorker:
             raise CommandError("充值核对暂时不可用，任务保留待重试。") from None
         if once and failure is not None:
             raise CommandError("充值固化区块补扫失败，已保留扫块进度。") from None
+        if not once and self.revision is not None and not self._paused():
+            if failure is not None or checks["failed"]:
+                self._failed(failure)
+            else:
+                self._ready(provider, store, progress)
         return bool(progress)

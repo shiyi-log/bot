@@ -10,9 +10,11 @@ from django.db import transaction
 from django.db.models import F, QuerySet
 from django.utils import timezone
 
+from botcore import network_health
 from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
 from botcore.models import BroadcastDelivery, TelegramBot, TelegramBotUser, TelegramBroadcast
 from botcore.modules import module_enabled
+from botcore.network import lock_network
 from botcore.services.managed_writes import managed_write
 from botcore.tron.persistence import reserve_sqlite_write
 
@@ -25,6 +27,12 @@ SNAPSHOT_BATCH_SIZE = 500
 
 class BroadcastConflict(ValueError):
     """原预览已失效，不能沿用旧确认发送。"""
+
+
+def _require_delivery(*, submitting: bool = False) -> None:
+    # 提交与网络开关共用行锁，管理员关闭后不会再漏进未经确认的新批次。
+    if (submitting and not lock_network("telegram")) or not network_health.broadcast_ready():
+        raise BroadcastConflict("Telegram 网络或消息投递服务未就绪，请在运行设置中核对后重新预览。")
 
 
 def audience(bot_id: int, identity: int) -> QuerySet[TelegramBotUser]:
@@ -89,6 +97,7 @@ def preview_private_message(*, bot: int, user: int, text: str, operator_id: int)
 def _preview(*, bot: int, text: str, operator_id: int, user: int | None) -> dict:
     owner = TelegramBot.objects.get(pk=bot)
     _require_ready(owner)
+    _require_delivery()
     total, digest = _snapshot(owner, user=user)
     if user is not None and total != 1:
         raise BroadcastConflict("该用户未与当前机器人私聊或已停用，请重新选择。")
@@ -162,6 +171,8 @@ def _enqueue(
     _require_ready(owner)
     if preview["identity"] != owner.telegram_id:
         raise BroadcastConflict("机器人身份已变更，请重新预览。")
+    # 已提交的确认始终可以核对原结果，只有首次入队需要投递进程健康。
+    _require_delivery(submitting=True)
     job = TelegramBroadcast.objects.create(
         request_id=request_id, bot=owner, telegram_bot_id=owner.telegram_id, text=text, private_user_id=user,
     )

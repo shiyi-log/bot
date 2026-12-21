@@ -1,24 +1,31 @@
 """验证固化补扫的调度、故障隔离和常驻进程退出。"""
 
 from io import StringIO
+from datetime import timedelta
 from threading import Event, current_thread
 from unittest.mock import Mock, call, patch
 
 from django.core.management import CommandError, call_command
 from django.test import TestCase, TransactionTestCase
+from django.utils import timezone
 
 from botcore.management.commands.scan_tron_blocks import Command
 from botcore.management.recharge_worker import RechargeWorker
+from botcore.network_health import generation
 from botcore.tests.test_auto_recharge import RechargeFixture, TX_ID
 from botcore.tests.test_tron_notification_events import native_transfer
 from botcore.tests.tron_store_fake import MemoryTronStore
-from botcore.models import ShopLedgerEntry, ShopRechargeNotification
+from botcore.models import NetworkHeartbeat, NetworkSwitch, ShopLedgerEntry, ShopRechargeNotification, TelegramBot
+from botcore.commerce.recharges import ShopReceivingAddress
+from botcore.tron.addresses import hex_to_address
+from botcore.tron.providers import DEFAULT_USDT_CONTRACT
 from botcore.tron.scan_cursor import load_scan_cursor
 
 WORKER = "botcore.management.recharge_worker"
 COMMAND = "botcore.management.commands.scan_tron_blocks"
 
 
+@patch.dict("os.environ", ENABLE_TRON_NETWORK="1")
 class WorkerLifecycleTests(TestCase):
     def test_standalone_scanner_keeps_worker_on_retry_and_replaces_it_on_config_change(self):
         first, second = Mock(), Mock()
@@ -35,8 +42,9 @@ class WorkerLifecycleTests(TestCase):
         ):
             call_command("scan_tron_blocks", stdout=StringIO(), stderr=StringIO())
         self.assertEqual(sleep.call_args_list, [call(15), call(15)])
+        revision = generation("scan_tron_blocks")
         self.assertEqual(worker.return_value.method_calls, [
-            call.start(first, store), call.start(second, store), call.close(),
+            call.start(first, store, revision=revision), call.start(second, store, revision=revision), call.close(),
         ])
 
     def test_sweep_error_does_not_prevent_ready_payment_or_expose_node_error(self):
@@ -64,7 +72,7 @@ class WorkerLifecycleTests(TestCase):
             patch(f"{WORKER}.connections") as database,
             patch.object(worker, "tick", side_effect=lambda *_: active.set()),
         ):
-            worker.start(Mock(), Mock())
+            worker.start(Mock(), Mock(), revision=generation("recharge"))
             thread = worker.thread
             try:
                 self.assertTrue(active.wait(timeout=3))
@@ -73,7 +81,106 @@ class WorkerLifecycleTests(TestCase):
             self.assertFalse(thread.is_alive())
             database.close_all.assert_called_once()
 
+    def _recharge_worker_case(self, *, check_path_error=False, attempts=0, next_attempt_at=None):
+        NetworkSwitch.objects.create(pk="tron", enabled=True)
+        bot = TelegramBot.objects.create(name="充值测试", telegram_id=87654321, enabled=True)
+        ShopReceivingAddress.objects.create(
+            bot=bot,
+            telegram_bot_id=bot.telegram_id,
+            address=hex_to_address("41" + "11" * 20),
+        )
+        worker = RechargeWorker(Mock())
+        worker.revision = generation("recharge")
+        store = MemoryTronStore()
+        event = {
+            "id": 9,
+            "tx_id": "ab" * 32,
+            "event_index": 0,
+            "block_number": 100,
+            "block_timestamp": timezone.now().isoformat(),
+            "currency": "TRX",
+            "contract_address": "",
+            "from_address": hex_to_address("41" + "22" * 20),
+            "to_address": hex_to_address("41" + "11" * 20),
+            "amount_sun": 1_000_000,
+        }
+        if next_attempt_at is None:
+            next_attempt_at = timezone.now().isoformat()
+        store.atomic(lambda txn: txn.put(
+            "events", 9, event,
+        ))
+        store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1,
+            "event_id": 9,
+            "attempts": attempts,
+            "check_path_error": check_path_error,
+            "next_attempt_at": next_attempt_at,
+        }))
+        provider = Mock()
+        provider.get_solid_block.return_value = {
+            "block_header": {"raw_data": {
+                "number": 100,
+                "timestamp": int(timezone.now().timestamp() * 1000),
+            }},
+        }
+        return worker, store, provider
 
+    def test_ordinary_unconfirmed_check_does_not_block_recharge_readiness(self):
+        worker, store, provider = self._recharge_worker_case()
+        with (
+            patch(f"{WORKER}.sweep_recharge_blocks", return_value=0),
+            patch(f"botcore.commerce.recharge_checks.verify_confirmed_receipt", return_value=None),
+            patch(f"{WORKER}.expire_recharge_orders"),
+        ):
+            worker.tick(provider, store)
+        record = store.get("recharge_checks", 1)
+        self.assertFalse(record["check_path_error"])
+        self.assertEqual(record["pending_attempts"], 1)
+        self.assertEqual(NetworkHeartbeat.objects.get(pk="recharge").state, "running")
+
+    def test_failed_receipt_check_stays_unready_during_backoff(self):
+        worker, store, provider = self._recharge_worker_case()
+        with (
+            patch(f"{WORKER}.sweep_recharge_blocks", return_value=0),
+            patch(f"{WORKER}.expire_recharge_orders"),
+        ):
+            # A hard process stop after lookup begins leaves a durable error marker.
+            with (
+                patch("botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=KeyboardInterrupt),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                worker.tick(provider, store)
+            failed = store.get("recharge_checks", 1)
+            self.assertTrue(failed["check_path_error"])
+            # A new worker instance must retain the failure while the task backs off.
+            restarted_worker = RechargeWorker(Mock())
+            restarted_worker.revision = generation("recharge")
+            with patch(
+                "botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=OSError("receipt offline"),
+            ) as verify:
+                restarted_worker.tick(provider, store)
+                self.assertEqual(NetworkHeartbeat.objects.get(pk="recharge").state, "error")
+                restarted_worker.tick(provider, store)
+        self.assertEqual(verify.call_count, 1)
+        self.assertEqual(NetworkHeartbeat.objects.get(pk="recharge").state, "error")
+        provider.get_solid_block.assert_not_called()
+
+    def test_successful_unconfirmed_lookup_clears_prior_check_error(self):
+        worker, store, provider = self._recharge_worker_case(check_path_error=True, attempts=1)
+        with (
+            patch(f"{WORKER}.sweep_recharge_blocks", return_value=0),
+            patch(f"botcore.commerce.recharge_checks.verify_confirmed_receipt", return_value=None),
+            patch(f"{WORKER}.expire_recharge_orders"),
+        ):
+            worker.tick(provider, store)
+        record = store.get("recharge_checks", 1)
+        self.assertFalse(record["check_path_error"])
+        self.assertEqual(record["pending_attempts"], 1)
+        self.assertEqual(NetworkHeartbeat.objects.get(pk="recharge").state, "running")
+        provider.get_solid_block.assert_called_once()
+
+
+@patch.dict("os.environ", ENABLE_TRON_NETWORK="1")
 class BackloggedScannerTests(RechargeFixture, TransactionTestCase):
     def test_automatic_credit_while_regular_scanner_is_still_behind(self):
         self._check_credit_with_blocked_scan()

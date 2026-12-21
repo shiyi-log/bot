@@ -63,6 +63,8 @@ def _submit(message: MessageUpdate, owner: ShopOwner, draft: ShopRechargeDraft) 
         if isinstance(exc, RechargeError) and not exc.code:
             return menu_reply(chat_id, f"{exc}\n发送 /cancel 取消输入。", [[wallet_key(button, "充值记录", "history", 1)]])
         draft.delete()
+        if isinstance(exc, RechargeError) and exc.code == "verification_unavailable":
+            return menu_reply(chat_id, RECHARGE_PAUSED, [[wallet_key(button, "充值记录", "history", 1)]])
         return menu_reply(chat_id, str(exc), [[
             wallet_key(button, "重新充值", "deposit"), wallet_key(button, "充值记录", "history", 1),
         ]])

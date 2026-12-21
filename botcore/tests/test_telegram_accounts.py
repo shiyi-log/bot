@@ -15,7 +15,7 @@ from telethon import errors
 from rest_framework.test import APIClient
 
 from botcore.crypto import decrypt_text, encrypt_text
-from botcore.models import BotSettings, ModuleSwitch, TelegramBot, TelegramLoginAccount
+from botcore.models import BotSettings, ModuleSwitch, NetworkSwitch, TelegramBot, TelegramLoginAccount
 from botcore.services import telegram_accounts as telegram_account_service_module
 from botcore.services.telegram_accounts import (
     CodeSentResult,
@@ -679,6 +679,28 @@ class TelegramAccountNetworkTests(TestCase):
         self.set_network(True, 2)
         resumed = self.client.post("/api/telegram-accounts/login/code/", data, format="json")
         self.assertEqual(resumed.json()["next_step"], "complete")
+
+    def test_background_network_changes_take_effect_without_changing_manual_login(self):
+        BotSettings.objects.create(telegram_api_id="123456", telegram_api_hash="fake-api-hash")
+        account = TelegramLoginAccount.objects.create(
+            phone="+12025550100", telegram_id=10001, status=TelegramLoginAccount.Status.LOGGED_IN,
+            session_string="fake-session-string",
+        )
+        self.set_network(False, 0)
+        setting = NetworkSwitch.objects.create(key="telegram_account", enabled=True, version=1)
+        self.assert_runtime(enabled=False, configured=True, version=1)
+        self.assertIs(telegram_account_service_module.prepare_listener_client(account), self.factory.return_value)
+        self.factory.reset_mock()
+        ModuleSwitch.objects.create(key="accounts", enabled=False)
+        with self.assertRaises(TelegramAccountError) as blocked:
+            telegram_account_service_module.prepare_listener_client(account)
+        self.assertEqual(blocked.exception.code, "network_disabled")
+        ModuleSwitch.objects.filter(key="accounts").update(enabled=True)
+        NetworkSwitch.objects.filter(pk=setting.pk).update(enabled=False, version=2)
+        with patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="1"), self.assertRaises(TelegramAccountError) as off:
+            telegram_account_service_module.prepare_listener_client(account)
+        self.assertEqual(off.exception.code, "network_disabled")
+        self.factory.assert_not_called()
 
     @patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="1")
     def test_saved_off_overrides_legacy_login_and_preserves_sessions_and_listener(self):

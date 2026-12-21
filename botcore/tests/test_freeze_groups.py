@@ -9,20 +9,22 @@ from django.core.management import call_command
 from django.test import TestCase, TransactionTestCase
 
 from botcore.bot.freeze_groups import FreezeGroupDelivery, load_freeze_groups, queue_freeze_groups
-from botcore.bot.transport import TelegramBotIdentity, TelegramRateLimited, TelegramReplyRejected
+from botcore.bot.transport import TelegramBotIdentity, TelegramNetworkDisabled, TelegramRateLimited, TelegramReplyRejected
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.management.commands import deliver_tron_notifications
 from botcore.models import (
-    TelegramBot, TelegramBotGroup, TelegramGroup, TelegramUser, TronAddress, TronFreezeBroadcast,
+    NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramBotGroup, TelegramGroup, TelegramUser, TronAddress, TronFreezeBroadcast,
     TronFreezeSettings, TronSubscription,
 )
+from botcore.network_health import TTL, generation
 from botcore.tests.test_tron_notification_events import FakeTransferBlockProvider, native_transfer
 from botcore.tests.test_tron_usdt_freeze import (
     SUBMITTED, TARGET, TIME, TX_ID, alerts, receipt, submit, transaction, value,
 )
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
+from botcore.tron.redis_store import TronRedisUnavailable
 from botcore.tron.scanner import scan_blocks
 from botcore.tron.subscriptions import update_managed_address
 
@@ -176,6 +178,17 @@ class FreezeBroadcastTests(TestCase):
         self.assertEqual(self.transport.send_message.call_count, 2)
         self.assertFalse(self.store.records("freeze_group_notices"))
 
+    def test_telegram_switch_closed_before_send_keeps_group_message_due(self):
+        self.queue()
+        original = self.store.get("freeze_group_notices", 1)
+        self.transport.send_message.side_effect = TelegramNetworkDisabled()
+        self.assertEqual(self.deliver()["skipped"], 1)
+        self.assertEqual(self.store.get("freeze_group_notices", 1), original)
+        self.emit.assert_not_called()
+        self.transport.send_message.side_effect = None
+        self.assertEqual(self.deliver()["sent"], 1)
+        self.assertEqual(self.queue(), 0)
+
     def test_bot_backoff_and_permanent_group_rejection(self):
         self.queue()
         self.transport.get_me.side_effect = TelegramRateLimited(15)
@@ -233,13 +246,52 @@ class FreezeBroadcastTests(TestCase):
 
 
 class FreezeGroupCommandTests(TransactionTestCase):
+    def test_queue_health_requires_both_current_lanes_and_refreshes_after_recovery(self):
+        switch = NetworkSwitch.objects.create(key="telegram", enabled=True)
+        command = deliver_tron_notifications.Command(stdout=StringIO(), stderr=StringIO())
+        command.health = deliver_tron_notifications._DeliveryHealth()
+        command.output_lock = threading.Lock()
+        delivery = Mock()
+        delivery.deliver_batch.return_value = {"sent": 0}
+        now = 0.0
+
+        def tick(groups):
+            stop = threading.Event()
+            with (
+                patch.object(stop, "wait", side_effect=lambda _: stop.set()),
+                patch.object(deliver_tron_notifications, "monotonic", return_value=now),
+            ):
+                command._loop(delivery, stop, False, 1, groups=groups)
+            row = NetworkHeartbeat.objects.get(pk=deliver_tron_notifications.WORKER)
+            self.assertEqual(row.generation, generation(row.pk))
+            return row.state, row.reason
+
+        self.assertEqual(tick(False), ("waiting", "starting"))
+        self.assertEqual(tick(True), ("running", ""))
+        delivery.deliver_batch.side_effect = TronRedisUnavailable("synthetic")
+        self.assertEqual(tick(False), ("error", "redis_unavailable"))
+        delivery.deliver_batch.side_effect = None
+        self.assertEqual(tick(True), ("error", "redis_unavailable"))
+        self.assertEqual(tick(False), ("running", ""))
+        now += TTL.total_seconds()
+        self.assertEqual(tick(True), ("error", "worker_error"))
+        self.assertEqual(tick(False), ("running", ""))
+
+        delivery.reset_mock()
+        NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+        self.assertEqual(tick(True), ("waiting", "network_disabled"))
+        delivery.deliver_batch.assert_not_called()
+        NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+        self.assertEqual(tick(False), ("waiting", "starting"))
+        self.assertEqual(tick(True), ("running", ""))
+
     def test_continuous_command_runs_both_workers_independently(self):
         ready = threading.Barrier(2, timeout=5)
         stop = threading.Event()
         command_threads = Mock(wraps=threading)
         command_threads.Event.return_value = stop
 
-        def batch(*, stopping):
+        def batch(*, stopping, progress):
             ready.wait()
             stop.set()
             self.assertTrue(stopping())
@@ -254,6 +306,7 @@ class FreezeGroupCommandTests(TransactionTestCase):
             call_command("deliver_tron_notifications", stdout=StringIO())
         private.assert_called_once()
         group.assert_called_once()
+        self.assertEqual(NetworkHeartbeat.objects.get(pk=deliver_tron_notifications.WORKER).state, "stopped")
 
     def test_worker_failure_stops_other_queue_before_join(self):
         ready = threading.Barrier(2, timeout=5)
@@ -262,11 +315,11 @@ class FreezeGroupCommandTests(TransactionTestCase):
         command_threads.Event.return_value = stop
         stopped = []
 
-        def fail(*, stopping):
+        def fail(*, stopping, progress):
             ready.wait()
             raise RuntimeError("群队列异常")
 
-        def observe_shutdown(*, stopping):
+        def observe_shutdown(*, stopping, progress):
             ready.wait()
             stopped.append(stop.wait(5))
             stop.set()

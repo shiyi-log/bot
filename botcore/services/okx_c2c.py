@@ -2,7 +2,6 @@
 
 import gzip
 import json
-import os
 import re
 import time
 import unicodedata
@@ -14,6 +13,8 @@ from http.client import HTTPException
 from io import BytesIO
 from threading import Lock
 from urllib.request import Request, urlopen
+
+from botcore.network_health import pulse, request_generation
 
 BOOKS_URL = (
     "https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=cny&baseCurrency=usdt"
@@ -115,19 +116,29 @@ class _Market:
         self.lock = Lock()
         self.book: PriceBook | None = None
         self.expires = 0.0
+        self.generation: str | None = None
 
     def read(self) -> PriceBook:
         if not self.lock.acquire(timeout=TIMEOUT):
             raise PriceUnavailable
         try:
+            # 等待并发查询时管理员也可能关停，只有实际拉取才更新最近调用状态。
+            generation = request_generation("usdt_price")
+            if generation is None:
+                raise PriceDisabled
+            if self.generation != generation:
+                self.expires = 0.0
+                self.generation = generation
             if time.monotonic() >= self.expires:
                 try:
                     self.book = _fetch_book(self.side)
                 except PriceUnavailable:
                     self.book = None
                     self.expires = time.monotonic() + RETRY_SECONDS
+                    pulse("usdt_price", state="error", reason="request_failed", generation=generation)
                     raise
                 self.expires = time.monotonic() + CACHE_SECONDS
+                pulse("usdt_price", generation=generation)
             if self.book is None:
                 raise PriceUnavailable
             return self.book
@@ -140,6 +151,4 @@ _markets = {"buy": _Market("sell"), "sell": _Market("buy")}
 
 
 def get_book(direction: str) -> PriceBook:
-    if os.getenv("ENABLE_USDT_PRICE_NETWORK", os.getenv("ENABLE_TELEGRAM_NETWORK", "0")) != "1":
-        raise PriceDisabled
     return _markets[direction].read()

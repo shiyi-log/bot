@@ -1,7 +1,6 @@
 """向本人指定的渠道发送一次私聊提醒。仅返回脱敏结果，由投递任务决定重试。"""
 
 import json
-import os
 import re
 import smtplib
 import ssl
@@ -13,6 +12,9 @@ from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator, validate_email
+from django.db import DatabaseError
+
+from botcore.network import network_enabled as network_permitted
 
 try:
     from botcore.services import bark
@@ -24,7 +26,7 @@ ERROR_CODES = frozenset({
     "disabled", "invalid_target", "unavailable", "network_error", "invalid_response",
     "rate_limited", "rejected", "not_configured", "unknown_error",
 })
-_TARGET_MAP = {"webhook": "PRIVATE_NOTICE_WEBHOOKS", "email": "PRIVATE_NOTICE_EMAILS"}
+_MAPPED_CHANNELS = frozenset({"webhook", "email"})
 _TIMEOUT = 5
 _MAX_RESPONSE = 8192
 
@@ -40,7 +42,7 @@ class DeliveryError(Exception):
 
 def bark_worker_enabled() -> bool:
     """返回 Bark 个人通知 worker 使用的独立网络开关。"""
-    return os.getenv("ENABLE_BARK_NETWORK") == "1"
+    return network_permitted("bark")
 
 
 def network_enabled(channel: str = "") -> bool:
@@ -48,27 +50,35 @@ def network_enabled(channel: str = "") -> bool:
 
     Bark 秘书模式渠道还要求独立的 Bark 网络开关，其它渠道只检查总开关。
     """
-    return os.getenv("ENABLE_PRIVATE_NOTICE_NETWORK") == "1" and (
+    return network_permitted("private_notice") and (
         channel != "bark" or bark_worker_enabled()
     )
 
 
+def validate_notice_target(channel: str, alias: str, address: str) -> None:
+    """后台保存、本人绑定和真实投递都按同一规则核对目标。"""
+    if not isinstance(alias, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", alias):
+        raise ValueError
+    if not isinstance(address, str) or not address.isascii() or re.search(r"[\x00-\x20\x7f\\]", address):
+        raise ValueError
+    if channel == "webhook":
+        URLValidator(schemes=["https"])(address)
+        parsed = urlsplit(address)
+        if parsed.username is not None or parsed.fragment or parsed.port == 0:
+            raise ValueError
+    elif channel == "email":
+        validate_email(address)
+    else:
+        raise ValueError
+
+
 def _mapped_target(channel: str, alias: str) -> tuple[str, str]:
     """用户只能选择预设的目标。将本次授权绑定到确切目标，避免同名配置被替换后误发。"""
+    from botcore.network_options import notice_targets
+
     try:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", alias):
-            raise ValueError
-        mapping = json.loads(os.getenv(_TARGET_MAP[channel], "{}"))
-        address = mapping[alias]
-        if not isinstance(address, str) or not address.isascii() or re.search(r"[\x00-\x20\x7f\\]", address):
-            raise ValueError
-        if channel == "webhook":
-            URLValidator(schemes=["https"])(address)
-            parsed = urlsplit(address)
-            if parsed.username is not None or parsed.fragment or parsed.port == 0:
-                raise ValueError
-        else:
-            validate_email(address)
+        address = notice_targets(channel)[alias]
+        validate_notice_target(channel, alias, address)
     except (ValueError, TypeError, KeyError, RecursionError, ValidationError):
         raise ValueError("通知目标不可用，请核对服务端分配的绑定码。") from None
     digest = sha256(f"{channel}:{address}".encode()).hexdigest()
@@ -78,7 +88,7 @@ def _mapped_target(channel: str, alias: str) -> tuple[str, str]:
 def normalize_target(channel: str, value: str) -> str:
     """绑定时校验输入，返回值需要整体加密保存，不可展示给用户。"""
     value = value.strip() if isinstance(value, str) else ""
-    if channel in _TARGET_MAP:
+    if channel in _MAPPED_CHANNELS:
         return _mapped_target(channel, value)[0]
     if channel == "pushplus" and re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value):
         return value
@@ -131,12 +141,12 @@ def _post(url: str, payload: dict[str, str], *, pushplus: bool = False) -> None:
 
 
 def _send_email(address: str, title: str, body: str) -> None:
+    from botcore.network_options import smtp_settings
+
     try:
-        host = os.environ["PRIVATE_NOTICE_SMTP_HOST"]
-        port = int(os.getenv("PRIVATE_NOTICE_SMTP_PORT", "465"))
-        user = os.environ["PRIVATE_NOTICE_SMTP_USER"]
-        password = os.environ["PRIVATE_NOTICE_SMTP_PASSWORD"]
-        sender = os.environ["PRIVATE_NOTICE_SMTP_FROM"]
+        config = smtp_settings()
+        host, port = config["host"], config["port"]
+        user, password, sender = config["user"], config["password"], config["sender"]
         if not all((host, user, password)) or not 0 < port < 65536 or not sender.isascii():
             raise ValueError
         validate_email(sender)
@@ -169,7 +179,7 @@ def send_notice(*, channel: str, target: str, title: str, body: str, event_id: s
     if not all(isinstance(field, str) and field for field in (target, title, body, event_id)):
         raise DeliveryError("invalid_target", retryable=False)
     try:
-        if channel in _TARGET_MAP:
+        if channel in _MAPPED_CHANNELS:
             expected, address = _mapped_target(channel, target.partition(":")[0])
             if expected != target:
                 raise DeliveryError("invalid_target", retryable=False)
@@ -191,6 +201,9 @@ def send_notice(*, channel: str, target: str, title: str, body: str, event_id: s
             }, pushplus=True)
         else:
             raise DeliveryError("invalid_target", retryable=False)
+    except DatabaseError:
+        # 运行设置暂时不可读时保持原投递编号，稍后再核对目标，不能回落到旧地址。
+        raise DeliveryError("unavailable", retryable=True) from None
     except ValueError:
         raise DeliveryError("invalid_target", retryable=False) from None
     except (HTTPException, OSError):

@@ -129,7 +129,9 @@ def _queue_check(
             raise TronRedisUnavailable("充值核对索引无效。")
         return
     check_id = txn.next_id("recharge_checks")
-    txn.put("recharge_checks", check_id, {"id": check_id, "attempts": 0, "next_attempt_at": created_at, **source})
+    txn.put("recharge_checks", check_id, {
+        "id": check_id, "attempts": 0, "check_path_error": False, "next_attempt_at": created_at, **source,
+    })
     txn.put("recharge_by_transfer", key, {"id": check_id})
 
 
@@ -144,7 +146,7 @@ def due_recharge_checks(store: TronRedisStore, *, now: datetime, limit: int) -> 
         event_id = check.get("event_id")
         event = store.get("events", event_id) if event_id is not None else check.get("snapshot")
         if check.get("id") != check_id or not isinstance(event, dict) or not event or event.get("id") != event_id:
-            retry_recharge_check(store, check_id, now=now)
+            retry_recharge_check(store, check_id, now=now, check_path_error=True)
             raise TronRedisUnavailable("充值核对任务引用的扫块记录异常。")
         # 消费者只按独立任务编号确认。即使普通事件和补扫任务编号相同，也互不覆盖。
         events.append({**event, "id": check_id})
@@ -156,8 +158,44 @@ def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
     store.atomic(lambda txn: txn.delete("recharge_checks", check_id))
 
 
+def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
+    """判断是否有回执查询路径错误尚未被成功的节点查询清除。"""
+    for check in store.records("recharge_checks"):
+        status = check.get("check_path_error")
+        if status is True:
+            return True
+        if status is False:
+            continue
+        if "check_path_error" in check:
+            # Malformed marker data cannot prove the provider path is healthy.
+            return True
+        attempts = check.get("attempts")
+        # 旧记录没有错误标记时，以曾发生重试作为查询失败的保守证据。
+        if type(attempts) is not int or attempts != 0:
+            return True
+    return False
+
+
+def set_recharge_check_error(store: TronRedisStore, check_id: int, failed: bool) -> None:
+    """持久记录回执查询路径状态，避免 worker 重启丢失最近一次核验结果。"""
+    def update(txn: TronRedisTransaction) -> None:
+        check = txn.get("recharge_checks", check_id)
+        if check is None:
+            return
+        check["check_path_error"] = failed
+        txn.put("recharge_checks", check_id, check)
+
+    store.atomic(update)
+
+
+def clear_recharge_check_error(store: TronRedisStore, check_id: int) -> None:
+    """记录查询已正常返回，即使链上回执尚未固化也可恢复查询路径就绪。"""
+    set_recharge_check_error(store, check_id, False)
+
+
 def retry_recharge_check(
     store: TronRedisStore, check_id: int, *, now: datetime, pending: bool = False,
+    check_path_error: bool | None = None,
 ) -> None:
     """无法核验时无限重试，未固化和异常路径保留各自的退避计数。
 
@@ -179,7 +217,11 @@ def retry_recharge_check(
                     raise ValueError
         except (TypeError, ValueError, KeyError):
             raise TronRedisUnavailable("充值核对任务重试记录无效。") from None
+        if check_path_error is not None:
+            check["check_path_error"] = check_path_error
         if ready > now:
+            if check_path_error is not None:
+                txn.put("recharge_checks", check_id, check)
             return
         counter_key = "pending_attempts" if pending else "attempts"
         attempts = check[counter_key]

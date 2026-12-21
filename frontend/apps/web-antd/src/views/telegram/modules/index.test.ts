@@ -189,6 +189,11 @@ it('关闭扫块前提示受影响模块，保存后显示依赖停用，保留�
       ]),
     );
   const { host } = await mountPage();
+  expect(host.textContent).toContain('业务模块');
+  expect(host.textContent).not.toContain('个已生效');
+  expect(
+    host.querySelector('a[href="/admin/settings?tab=network"]'),
+  ).toBeNull();
   switchFor(tron.label).click();
   await vi.waitFor(() =>
     expect(document.querySelector('.ant-modal')?.textContent).toContain(

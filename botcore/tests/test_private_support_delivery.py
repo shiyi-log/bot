@@ -17,7 +17,9 @@ from botcore.bot.private_support_delivery import (
     cleanup_expired_reply_links,
     cleanup_expired_support_tasks,
 )
-from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity, TelegramRateLimited, TelegramReplyRejected
+from botcore.bot.transport import (
+    TelegramBotAPITransport, TelegramBotIdentity, TelegramNetworkDisabled, TelegramRateLimited, TelegramReplyRejected,
+)
 from botcore.crypto import encrypt_text
 from botcore.management.commands.process_private_messages import Command
 from botcore.models import BotSupportSettings, PrivateSupportTask, SupportReplyLink, TelegramBot
@@ -78,6 +80,15 @@ class PrivateSupportDeliveryTests(TestCase):
         self.transport.send_message.assert_called_once_with(self.user, "已转发给管理员。")
         self.assertEqual(self.batch()["sent"], 0)
         self.assertFalse(PrivateSupportTask.objects.exclude(payload={}).exists())
+
+    def test_network_disabled_before_copy_preserves_header_and_returns_attempt(self):
+        task = self.enqueue()
+        self.transport.copy_message.side_effect = [TelegramNetworkDisabled(), 301]
+        self.assertEqual(self.batch()["skipped"], 1)
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.header_message_id, task.lease_id), (Status.PENDING, 0, 300, None))
+        self.assertEqual(self.batch()["sent"], 1)
+        self.transport.send_message_with_id.assert_called_once()
 
     def test_copy_retry_reuses_confirmed_header_and_competing_claim_does_not_send(self):
         task = self.enqueue()
@@ -343,7 +354,7 @@ class PrivateSupportCommandTests(TransactionTestCase):
         with (
             patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}),
             patch("botcore.management.commands.process_private_messages.PrivateSupportDelivery") as delivery,
-            self.assertRaisesMessage(CommandError, "ENABLE_TELEGRAM_NETWORK=1"),
+            self.assertRaisesMessage(CommandError, "运行设置"),
         ):
             call_command("process_private_messages", "--once", stdout=StringIO())
         delivery.assert_not_called()

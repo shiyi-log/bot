@@ -13,7 +13,8 @@ from http.client import HTTPException, HTTPSConnection
 from io import BytesIO
 from threading import Lock
 
-from django.conf import settings
+from botcore.network_health import pulse, request_generation
+
 
 TIMEOUT = 8
 MAX_BYTES = 1_500_000
@@ -166,12 +167,20 @@ class _MarketCache:
     def __init__(self):
         self.lock = Lock()
         self.expires = 0.0
+        self.generation: str | None = None
         self.market: Market | None = None
 
     def read(self) -> tuple[Market, bool]:
         if not self.lock.acquire(timeout=TIMEOUT):
             raise MarketUnavailable
         try:
+            # 等并发查询结束后再查许可，最近一次开关变动前的行情和退避都失效。
+            generation = request_generation("price_888")
+            if generation is None:
+                raise MarketUnavailable
+            if self.generation != generation:
+                self.expires = 0.0
+                self.generation = generation
             cached = time.monotonic() < self.expires
             if not cached:
                 try:
@@ -179,8 +188,10 @@ class _MarketCache:
                 except MarketUnavailable:
                     self.market = None
                     self.expires = time.monotonic() + RETRY_SECONDS
+                    pulse("price_888", state="error", reason="request_failed", generation=generation)
                     raise
                 self.expires = time.monotonic() + CACHE_SECONDS
+                pulse("price_888", generation=generation)
             if self.market is None:
                 raise MarketUnavailable
             return self.market, cached
@@ -192,8 +203,6 @@ _cache = _MarketCache()
 
 
 def get_market() -> tuple[Market, bool]:
-    if not settings.ENABLE_PRICE_888_NETWORK:
-        raise MarketUnavailable
     return _cache.read()
 
 

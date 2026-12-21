@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from botcore.crypto import decrypt_text
 from botcore.modules import disabled_modules
+from botcore.models import NetworkSwitch
 from botcore.private_notices import providers
 from botcore.private_notices.models import NoticeChannel, NoticePreference, PrivateDelivery
 
@@ -30,6 +31,10 @@ def _finish(tasks: QuerySet[PrivateDelivery], status: str, code: str = "") -> in
     return tasks.update(
         status=status, error_code=code, finished_at=timezone.now(), body="", lease_id=None, lease_until=None,
     )
+
+
+def _explicitly_disabled(key: str) -> bool:
+    return NetworkSwitch.objects.filter(pk=key, version__gt=0, enabled=False).exists()
 
 
 def prune_deliveries() -> dict[str, int]:
@@ -80,6 +85,13 @@ def _deliver(pk: int) -> str | None:
     if task.attempts >= MAX_ATTEMPTS:
         return "failed" if _finish(owned, "failed", "attempts_exhausted") else None
     if not providers.network_enabled(task.route.channel):
+        # 热切换只暂停已领取的 Bark 任务，释放租约并保留正文，恢复后继续投递。
+        # 未保存的旧环境开关保留原有终态语义。
+        if task.route.channel == NoticeChannel.Channel.BARK and (
+            _explicitly_disabled("bark") or _explicitly_disabled("private_notice")
+        ):
+            owned.update(lease_id=None, lease_until=None)
+            return None
         return "cancelled" if _finish(owned, "cancelled", "disabled") else None
 
     target = decrypt_text(task.route.target)
@@ -118,7 +130,7 @@ def deliver_due(*, limit: int = 20, stopping: Callable[[], bool] = lambda: False
     now = timezone.now()
     due = _available(now).filter(next_attempt_at__lte=now).order_by("next_attempt_at", "pk")
     # 暂停 Bark 时保留未过期任务，不让排在前面的 Bark 消息阻塞其他渠道。
-    if "bark" in disabled:
+    if "bark" in disabled or _explicitly_disabled("bark"):
         due = due.exclude(route__channel=NoticeChannel.Channel.BARK)
     for pk, channel in list(due.values_list("pk", "route__channel")[:limit]):
         if stopping() or not providers.network_enabled():

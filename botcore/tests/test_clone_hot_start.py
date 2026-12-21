@@ -52,6 +52,7 @@ class CloneIdentityTests(TestCase):
             self.assertEqual(result.status_code, 200)
 
 
+@patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1")
 class CloneSupervisorTests(TransactionTestCase):
     def setUp(self):
         self.client = APIClient()

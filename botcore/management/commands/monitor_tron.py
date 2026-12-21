@@ -10,6 +10,8 @@ from django.db import DatabaseError, close_old_connections, connection
 
 from botcore import local_process_lock
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
+from botcore.network_health import generation, pulse
 from botcore.runtime_logging import (
     RuntimeWarningLimiter,
     elapsed_ms,
@@ -27,11 +29,12 @@ from botcore.tron.redis_store import TronRedisUnavailable
 LOG_COMPONENT = "botcore.tron"
 DATABASE_RETRY_SECONDS = 15
 MODULE_RECHECK_SECONDS = 3
+MONITOR = "monitor_tron"
 
 
 def _require_module() -> None:
     if not module_enabled("tron"):
-        raise TronMonitoringPaused("TRON 模块已关闭。", MODULE_RECHECK_SECONDS)
+        raise TronMonitoringPaused("TRON 模块已关闭。", MODULE_RECHECK_SECONDS, "module_disabled")
 
 
 def _interval(seconds: int) -> int:
@@ -53,17 +56,18 @@ class Command(BaseCommand):
     def handle(self, *args, once: bool, verbosity: int, local_launcher: bool = False, **options) -> None:
         if local_launcher and once:
             raise CommandError("本地启动器只支持常驻资源监控。")
-        network_enabled = os.getenv("ENABLE_TRON_NETWORK") == "1"
-        if local_launcher and not network_enabled:
+        if not network_enabled("tron"):
+            if not local_launcher:
+                raise CommandError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
             write_runtime_event(
                 self.stdout, LOG_COMPONENT, "INFO", "tron.monitor_disabled",
-                "TRON 资源监控未启动，设置 ENABLE_TRON_NETWORK=1 后重启程序。",
+                "TRON 资源监控未启动，请在运行设置中开启 TRON 只读网络。",
             )
             return
 
         stop = threading.Event()
         # 托管进程由容器监督。单次检查和不支持文件锁的平台保留原入口。
-        if once or not network_enabled or os.getenv("BOT_DEPLOY_ROOT") or local_process_lock.fcntl is None:
+        if once or os.getenv("BOT_DEPLOY_ROOT") or local_process_lock.fcntl is None:
             self._run(once, verbosity, stop)
             return
 
@@ -89,14 +93,14 @@ class Command(BaseCommand):
     def _run(self, once: bool, verbosity: int, stop: threading.Event) -> None:
         warnings = RuntimeWarningLimiter()
         provider = None
+        revision = None
         try:
             while not stop.is_set():
                 try:
                     if not once and not connection.in_atomic_block:
                         close_old_connections()
-                    # 网络关闭时沿用原配置错误，避免在检查网络开关前访问数据库。
-                    if os.getenv("ENABLE_TRON_NETWORK") == "1":
-                        _require_module()
+                    revision = generation(MONITOR) if not once else None
+                    _require_module()
                     configured, settings = configure_tron_provider(require_monitoring=True, previous=provider)
                     interval = _interval(settings.tron_poll_interval)
                     if provider is None:
@@ -105,13 +109,17 @@ class Command(BaseCommand):
                             "TRON 地址监控已启动。", interval_s=interval,
                         )
                     provider = configured
-                    self._poll(provider, interval, warnings, once=once, verbosity=verbosity, stop=stop)
+                    problem = self._poll(
+                        provider, interval, warnings, once=once, verbosity=verbosity, stop=stop, revision=revision,
+                    )
                     if once:
                         return
+                    state, reason = ("error", problem) if problem else ("running", "")
                 except TronMonitoringPaused as exc:
                     if once:
                         raise
                     interval = _interval(exc.interval)
+                    state, reason = "waiting", exc.reason
                     if warnings.permits("monitor_configuration", str(exc)):
                         write_runtime_event(
                             self.stderr, LOG_COMPONENT, "WARNING", "tron.monitor_configuration_waiting",
@@ -127,12 +135,24 @@ class Command(BaseCommand):
                         with suppress(DatabaseError):
                             connection.close()
                     interval = DATABASE_RETRY_SECONDS
+                    state, reason = "error", "database_error"
                     if warnings.permits("monitor_database"):
                         write_runtime_event(
                             self.stderr, LOG_COMPONENT, "WARNING", "tron.monitor_database_failed",
                             message, retry_in_s=interval,
                         )
-                stop.wait(interval)
+                # 采样间隔可长达数小时。等待期间保留上一轮结果，配置变化立即重载。
+                while not stop.is_set() and interval > 0:
+                    pulse(MONITOR, state=state, reason=reason, generation=revision)
+                    step = min(interval, 5)
+                    stop.wait(step)
+                    interval -= step
+                    if interval and not stop.is_set():
+                        try:
+                            if generation(MONITOR) != revision:
+                                break
+                        except DatabaseError:
+                            break
         except KeyboardInterrupt:
             return
         except TronConfigurationError as exc:
@@ -141,18 +161,20 @@ class Command(BaseCommand):
             )) from None
         finally:
             if provider is not None:
+                if not once:
+                    pulse(MONITOR, state="stopped", generation=revision)
                 write_runtime_event(self.stdout, LOG_COMPONENT, "INFO", "tron.monitor_stopped", "TRON 地址监控已停止。")
 
     def _poll(
         self, provider: TronGridProvider, interval: int, warnings: RuntimeWarningLimiter, *,
-        once: bool, verbosity: int, stop: threading.Event,
-    ) -> None:
+        once: bool, verbosity: int, stop: threading.Event, revision: str | None,
+    ) -> str:
         def should_stop() -> bool:
             if stop.is_set():
                 return True
             # 允许在途快照完成，下一条地址开始前重新检查，避免整批跑完才暂停。
             _require_module()
-            return False
+            return revision is not None and generation(MONITOR) != revision
 
         started = time.monotonic()
         try:
@@ -170,7 +192,7 @@ class Command(BaseCommand):
                     self.stderr, LOG_COMPONENT, "WARNING", "tron.monitor_redis_failed", message,
                     retry_in_s=interval, duration_ms=elapsed_ms(started),
                 )
-            return
+            return "redis_unavailable"
         except Exception as exc:
             raise CommandError(format_runtime_event(
                 LOG_COMPONENT, "ERROR", "tron.monitor_failed", "TRON 地址监控失败。",
@@ -194,3 +216,6 @@ class Command(BaseCommand):
                     "部分 TRON 地址检查失败，将在下轮检查时重试。",
                     errors=result["errors"], retry_in_s=interval, duration_ms=duration_ms,
                 )
+        if provider.active_rate_limit():
+            return "rate_limited"
+        return "upstream_error" if result["errors"] else ""

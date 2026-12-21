@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from botcore.crypto import encrypt_text
 from botcore.management.commands.deliver_private_notices import Command
-from botcore.models import TelegramBot
+from botcore.models import NetworkHeartbeat, NetworkSwitch, TelegramBot
 from botcore.private_notices.delivery import LEASE_TIME, MAX_ATTEMPTS, deliver_due
 from botcore.private_notices.models import NoticeChannel, NoticePreference, PrivateConnection, PrivateDelivery
 from botcore.private_notices.providers import DeliveryError
@@ -141,6 +141,17 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertEqual(deliver_due()["cancelled"], 1)
         self.send.assert_not_called()
 
+    def test_explicit_bark_network_pause_keeps_pending_notice_for_resume(self):
+        NetworkSwitch.objects.create(pk="bark", enabled=True, version=1)
+        NoticeChannel.objects.filter(pk=self.route.pk).update(channel="bark")
+        task = self.enqueue()
+        NetworkSwitch.objects.filter(pk="bark").update(enabled=False, version=2)
+        self.assertFalse(any(deliver_due().values()))
+        task.refresh_from_db()
+        self.assertEqual(task.status, "pending")
+        self.assertNotEqual(task.body, "")
+        self.send.assert_not_called()
+
     def test_permanent_error_and_unreadable_body_do_not_block_other_notices(self):
         self.enqueue(body="不是密文")
         first = self.enqueue()
@@ -179,7 +190,7 @@ class PrivateNoticeDeliveryTests(TestCase):
         active = self.enqueue(created_at=expired.created_at, lease_id=uuid4(), lease_until=self.now + LEASE_TIME)
         old = self.enqueue(status="sent", finished_at=self.now - timedelta(days=7), body="")
         self.assertFalse(any(deliver_due().values()))
-        with self.assertRaisesRegex(CommandError, "ENABLE_PRIVATE_NOTICE_NETWORK"):
+        with self.assertRaisesRegex(CommandError, "后台运行设置"):
             call_command("deliver_private_notices", "--once")
         call_command("deliver_private_notices", "--prune-only", stdout=StringIO())
         self.assertFalse(PrivateDelivery.objects.filter(pk=old.pk).exists())
@@ -205,6 +216,41 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertIn("数据库暂不可用", output.getvalue())
         for sensitive in ("synthetic-device", "合成通知正文", str(self.account.owner_id)):
             self.assertNotIn(sensitive, output.getvalue())
+
+    def test_runtime_switch_off_inside_batch_preserves_unclaimed_task_until_resume(self):
+        self.enqueue()
+        self.enqueue()
+        self.send.side_effect = lambda **kwargs: NetworkSwitch.objects.create(key="private_notice", enabled=False)
+        self.assertEqual(deliver_due()["sent"], 1)
+        task = PrivateDelivery.objects.get(status="pending")
+        self.assertEqual((task.attempts, task.lease_id), (0, None))
+        self.assertFalse(any(deliver_due().values()))
+        self.send.assert_called_once()
+        self.send.side_effect = None
+        NetworkSwitch.objects.filter(key="private_notice").update(enabled=True)
+        with patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="0"):
+            self.assertEqual(deliver_due()["sent"], 1)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_heartbeat_indicates_runtime_block_and_real_delivery_progress(self):
+        self.enqueue()
+        stop = Event()
+        NetworkSwitch.objects.create(key="private_notice", enabled=False)
+        observed = []
+
+        def next_round(_):
+            row = NetworkHeartbeat.objects.get(key="deliver_private_notices")
+            observed.append((row.state, row.reason))
+            if len(observed) == 1:
+                self.send.assert_not_called()
+                NetworkSwitch.objects.filter(pk="private_notice").update(enabled=True, version=2)
+            else:
+                stop.set()
+
+        stop.wait = next_round
+        Command(stdout=StringIO(), stderr=StringIO())._run(stop, once=False)
+        self.assertEqual(observed, [("waiting", "network_disabled"), ("running", "")])
+        self.send.assert_called_once()
 
     def test_bounded_batch_and_stop_signal(self):
         for _ in range(3):

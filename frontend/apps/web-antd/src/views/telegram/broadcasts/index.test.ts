@@ -11,12 +11,18 @@ import BroadcastPage from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const allowed = shallowRef(true);
+const canViewNetwork = shallowRef(false);
+const network = vi.hoisted(() => vi.fn());
+vi.mock('#/api/network-control', () => ({ getNetworkControlsApi: network }));
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
-    can: (key: string) => allowed.value && key === 'broadcasts.manage',
-    moduleEnabled: (key: string) => key === 'broadcasts',
+    can: (key: string) =>
+      allowed.value &&
+      (key === 'broadcasts.manage' ||
+        (key === 'settings.manage' && canViewNetwork.value)),
+    moduleEnabled: (key: string) => ['broadcasts', 'settings'].includes(key),
     session: { user: { id: '7' } },
   }),
 }));
@@ -60,7 +66,10 @@ async function mount(id = '101') {
   // 页面单独挂载，只让内存路由维护查询参数，避免同时加载整套后台布局。
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path, name: 'TelegramBroadcasts', component: BroadcastPage }],
+    routes: [
+      { path, name: 'TelegramBroadcasts', component: BroadcastPage },
+      { path: '/admin/settings', component: { template: '<div />' } },
+    ],
   });
   await router.push({ path, query: { bot: id } });
   const host = document.createElement('div');
@@ -90,6 +99,8 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   allowed.value = true;
+  canViewNetwork.value = false;
+  network.mockReset();
   request.mockReset();
   document.body.replaceChildren();
 });
@@ -132,6 +143,12 @@ it('精确选择第 101 台机器人，超时重试保留确认凭证，成功�
   await mount();
   await edit(' ');
   expect(button('预览群发')?.disabled).toBe(true);
+  await edit('😀'.repeat(2048));
+  expect(document.body.textContent).toContain('4096 / 4096');
+  expect(button('预览群发')?.disabled).toBe(false);
+  await edit('😀'.repeat(4096));
+  expect(document.body.textContent).toContain('8192 / 4096');
+  expect(button('预览群发')?.disabled).toBe(true);
   await edit(draft.text);
   expect(request.mock.calls[0]?.[0].url).toBe('/bots/101/');
   expect(request.mock.calls[1]?.[0].params.bot).toBe(101);
@@ -167,6 +184,27 @@ it('精确选择第 101 台机器人，超时重试保留确认凭证，成功�
     data: { bot: 101 },
   });
   expect(document.querySelector('tbody')?.textContent).toContain('已取消');
+});
+
+it('投递任务未就绪时保留正文和取消入口，恢复后允许重新预览', async () => {
+  canViewNetwork.value = true;
+  network.mockResolvedValue({ broadcast_ready: false });
+  request
+    .mockResolvedValueOnce({ data: bot })
+    .mockResolvedValueOnce(page([job]));
+  await mount();
+  await edit(draft.text);
+  await vi.waitFor(() => expect(button('预览群发')?.disabled).toBe(true));
+  expect(button('取消剩余')).toBeDefined();
+  expect(document.body.textContent).toContain('消息投递未就绪');
+  expect(
+    document.querySelector('a[href="/admin/settings?tab=network"]'),
+  ).not.toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
+  network.mockResolvedValue({ broadcast_ready: true });
+  await click('刷新运行状态');
+  await vi.waitFor(() => expect(button('预览群发')?.disabled).toBe(false));
+  expect(editor()?.value).toBe(draft.text);
 });
 
 it('修改正文后忽略迟到的预览，零人和名单变化均保留草稿', async () => {

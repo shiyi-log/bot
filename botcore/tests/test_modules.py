@@ -56,10 +56,11 @@ class ModuleManagementTests(TestCase):
         result = self.update("tron", False).json()
         recharge = next(row for row in result["modules"] if row["key"] == "recharge")
         self.assertTrue(recharge["enabled"])
-        self.assertFalse(recharge["effective"])
+        # 站内充值码和历史单据不依赖查链，新建链上充值单另行检查核验状态。
+        self.assertTrue(recharge["effective"])
         self.assertEqual(
             set(self.client.get("/api/backoffice/session/").json()["disabled_modules"]),
-            {"recharge", "orders", "lightsail", "tron", "telegram_account_network"},
+            {"orders", "lightsail", "tron", "telegram_account_network"},
         )
         self.assertEqual(self.update("lightsail", True).status_code, 200)
         self.assertTrue(module_enabled("lightsail"))

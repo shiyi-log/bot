@@ -46,7 +46,7 @@ class ScannerConnectionTests(TransactionTestCase):
                 raise OperationalError("synthetic broken connection")
             return eligible_addresses()
 
-        wait = Mock(side_effect=[False, False, False, KeyboardInterrupt])
+        wait = Mock(side_effect=[False] * 16 + [KeyboardInterrupt])
 
         @contextmanager
         def lock(worker, stop_event, on_wait):
@@ -64,7 +64,7 @@ class ScannerConnectionTests(TransactionTestCase):
         ):
             call_command("scan_tron_blocks", "--local-launcher", stdout=StringIO(), stderr=stderr)
 
-        self.assertEqual(wait.call_args_list, [call(15), call(15), call(42)])
+        self.assertEqual(wait.call_args_list, [call(15), call(15)] + [call(3)] * 14)
         self.assertEqual(attempts, 3)
         self.assertEqual(provider.get_block.call_args_list[0], call(100))
         self.assertEqual(provider.get_block.call_args_list[-1], call(152))

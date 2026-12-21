@@ -20,6 +20,7 @@ from botcore.tron.scanner import scan_blocks
 COMMAND = "botcore.management.commands.scan_tron_blocks"
 
 
+@patch.dict("os.environ", ENABLE_TRON_NETWORK="1")
 class ScannerModuleTests(RechargeFixture, TestCase):
     def setUp(self):
         super().setUp()

@@ -12,6 +12,8 @@ import {
 } from '#/api/commerce-recharges';
 import { useAuthStore } from '#/store';
 
+import NetworkReadiness from '../components/network-readiness.vue';
+
 const props = defineProps<{
   bot: RechargeBot;
   disabled?: boolean;
@@ -154,7 +156,7 @@ onBeforeUnmount(() => lifetime.abort());
       <Tag :color="current.enabled ? 'success' : 'default'">
         {{
           current.enabled
-            ? '收款已启用'
+            ? '收款地址已启用'
             : current.address
               ? '收款已停用'
               : '未配置收款地址'
@@ -179,6 +181,7 @@ onBeforeUnmount(() => lifetime.abort());
         {{ bot.name }} · #{{ bot.id }} · Telegram ID
         {{ current.telegram_bot_id }}
       </p>
+      <NetworkReadiness v-if="inEditor" class="mb-3" service="recharge" />
       <template v-if="confirming">
         <Alert
           show-icon
@@ -199,7 +202,7 @@ onBeforeUnmount(() => lifetime.abort());
           class="mb-4"
           show-icon
           type="info"
-          message="启用收款前，请先初始化持久 Redis，开启 TRON 扫块和 Telegram 私聊任务。"
+          message="可先保存收款地址。仅在扫块与到账核验服务就绪后才接受新的链上充值单。"
         />
         <Alert
           v-if="saveError"

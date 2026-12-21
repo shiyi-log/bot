@@ -8,7 +8,6 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from django.conf import settings
 from django.db.models import QuerySet
 from django.utils import timezone
 
@@ -20,6 +19,7 @@ from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.subscription_drafts import SubscriptionOwner, begin_subscription_input
 from botcore.bot.transport import is_valid_update_id
 from botcore.models import Price888Watch, TelegramBot, TelegramBotButton, TelegramUser, TronSubscriptionDraft
+from botcore.network import network_enabled
 
 if TYPE_CHECKING:
     from botcore.bot.updates import Reply
@@ -133,20 +133,26 @@ def _watches(owner: SubscriptionOwner) -> QuerySet[Price888Watch]:
     return Price888Watch.objects.filter(bot_id=owner.bot_id, telegram_bot_id=owner.telegram_bot_id, user=owner.user)
 
 
-def _state(watch: Price888Watch) -> str:
+def _state(watch: Price888Watch, market_enabled: bool) -> str:
     if not watch.enabled:
         return "已暂停"
+    if not market_enabled:
+        return "等待行情服务开启"
     return "已提醒，等待回升" if watch.triggered else "监控中"
 
 
 def _overview(owner: SubscriptionOwner, button: TelegramBotButton | None) -> Reply:
     lines = ["📋 我的监控"]
+    market_enabled = network_enabled("price_888")
     watches = list(_watches(owner).order_by("currency"))
     for no_four in (False, True):
         lines.append(f"\n{category(no_four)}")
-        items = [f"≤ {w.threshold:,.2f} {w.currency} · {_state(w)}" for w in watches if w.no_four == no_four]
+        items = [
+            f"≤ {w.threshold:,.2f} {w.currency} · {_state(w, market_enabled)}"
+            for w in watches if w.no_four == no_four
+        ]
         lines.extend(items or ["未订阅"])
-    if not settings.ENABLE_PRICE_888_NETWORK:
+    if not market_enabled:
         lines.append("\n行情服务已停用，当前不会发送提醒。")
     lines.append("\n请选择要管理的号码类型。")
     return menu_reply(owner.chat_id, "\n".join(lines), [
@@ -155,6 +161,7 @@ def _overview(owner: SubscriptionOwner, button: TelegramBotButton | None) -> Rep
 
 
 def _detail(owner: SubscriptionOwner, button: TelegramBotButton | None, no_four: bool, notice: str = "") -> Reply:
+    market_enabled = network_enabled("price_888")
     watches = list(_watches(owner).filter(no_four=no_four).order_by("currency"))
     lines = [f"{category(no_four)}监控"]
     if notice:
@@ -163,13 +170,13 @@ def _detail(owner: SubscriptionOwner, button: TelegramBotButton | None, no_four:
         lines.append("\n状态：未订阅\n尚未设置该类型的价格监控。")
     rows = []
     for watch in watches:
-        lines.append(f"\n{watch.currency} ≤ {watch.threshold:,.2f} · {_state(watch)}")
+        lines.append(f"\n{watch.currency} ≤ {watch.threshold:,.2f} · {_state(watch, market_enabled)}")
         verb, action = ("暂停", "pause") if watch.enabled else ("恢复", "resume")
         rows.append([
             _key(button, f"{verb} {watch.currency}", f"{action}:{watch.revision.hex}"),
             _key(button, f"删除 {watch.currency}", f"drop:{watch.revision.hex}"),
         ])
-    if not settings.ENABLE_PRICE_888_NETWORK:
+    if not market_enabled:
         lines.append("\n行情服务已停用，当前不会发送提醒。")
     rows.append([_key(button, "⚙️ 调整阈值" if watches else "➕ 设置阈值", f"set{int(no_four)}")])
     rows.append([_key(button, "🔙 返回", "mine")])

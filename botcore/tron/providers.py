@@ -20,7 +20,10 @@ from threading import Lock
 from time import monotonic, time
 from typing import Any, Protocol, TypedDict
 
+from django.db import connection
+
 from botcore.models import BotSettings
+from botcore.network import network_enabled
 from botcore.tron.addresses import hex_to_address, is_valid_tron_address
 from botcore.tron.block_transfers import (
     APPROVE_METHOD_ID,
@@ -117,8 +120,9 @@ class TronConfigurationError(Exception):
 class TronMonitoringPaused(TronConfigurationError):
     """可在运行设置中恢复的地址监控暂停状态。"""
 
-    def __init__(self, message: str, interval: int):
+    def __init__(self, message: str, interval: int, reason: str = "monitor_paused"):
         self.interval = interval
+        self.reason = reason
         super().__init__(message)
 
 
@@ -161,8 +165,8 @@ def configure_tron_provider(
     *, require_monitoring: bool = False, previous: TronGridProvider | None = None,
 ) -> tuple[TronGridProvider, BotSettings]:
     """校验网络开关和 TRON API Key，再构造只读客户端。密钥直接读取已存配置或环境变量。"""
-    if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
-        raise TronConfigurationError("TRON network is disabled; set ENABLE_TRON_NETWORK=1 explicitly.")
+    if not network_enabled("tron"):
+        raise TronConfigurationError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
     settings = BotSettings.objects.filter(singleton_key=1).first() or BotSettings()
     if require_monitoring and not settings.tron_monitor_enabled:
         raise TronMonitoringPaused("TRON monitoring is disabled in settings.", settings.tron_poll_interval)
@@ -171,7 +175,7 @@ def configure_tron_provider(
     if not keys:
         message = f"{settings.tron_api_key_env_var} is required."
         if require_monitoring:
-            raise TronMonitoringPaused(message, settings.tron_poll_interval)
+            raise TronMonitoringPaused(message, settings.tron_poll_interval, "configuration")
         raise TronConfigurationError(message)
     contract = os.getenv("TRON_USDT_CONTRACT", "").strip() or DEFAULT_USDT_CONTRACT
     if (
@@ -384,6 +388,18 @@ def _read_response_json(response: Any) -> dict[str, Any]:
     return json.loads(data)
 
 
+def _require_request_network() -> None:
+    # 按请求复核已缓存的客户端，包括轮换密钥后的重试。预取线程原本不接触 ORM，
+    # 复核新建的连接应在发起 HTTP 前释放，不影响其他任务自己的连接和事务。
+    owns_connection = connection.connection is None
+    try:
+        if not network_enabled("tron"):
+            raise OSError("TRON 只读网络已关闭。")
+    finally:
+        if owns_connection and connection.connection is not None:
+            connection.close()
+
+
 class TronGridProvider:
     """Read-only provider for public TRON account and transaction endpoints."""
 
@@ -474,6 +490,7 @@ class TronGridProvider:
             if key:
                 # 密钥只随初始请求发送，避免标准库复制到重定向请求。
                 request.add_unredirected_header("TRON-PRO-API-KEY", key)
+            _require_request_network()
             try:
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     result = _read_response_json(response)
