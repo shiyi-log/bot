@@ -15,6 +15,7 @@ from botcore.bot.private_support_delivery import cleanup_expired_reply_links, cl
 from botcore.local_process_lock import local_database_process_lock
 from botcore.network import network_snapshot
 from botcore.network_health import prepare_worker_start, pulse
+from botcore.network_worker_group import NetworkWorkerGroup
 from botcore.private_notices.delivery import prune_deliveries
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
 from botcore.services.bark_personal import prune_personal_notices
@@ -81,7 +82,7 @@ class WorkerPool:
         self.local_launcher = local_launcher
         self.verbosity = verbosity
         self.stop = stop or threading.Event()
-        self.children: dict[str, subprocess.Popen] = {}
+        self.children: dict[str, NetworkWorkerGroup] = {}
         self.stopping: dict[str, float] = {}
         self.retry_at: dict[str, float] = {}
         self.warnings = RuntimeWarningLimiter()
@@ -93,8 +94,7 @@ class WorkerPool:
         if self.local_launcher and name in LOCAL_LAUNCHER_COMMANDS:
             argv.append("--local-launcher")
         argv.extend(("--verbosity", str(self.verbosity)))
-        # 和监督器共享进程组，意外退出时启动器也能回收整组。禁止子任务继承交互输入。
-        return subprocess.Popen(argv, cwd=settings.BASE_DIR, stdin=subprocess.DEVNULL)
+        return NetworkWorkerGroup(argv, cwd=settings.BASE_DIR)
 
     def _retry(self, name, now, **fields):
         self.retry_at[name] = now + RETRY_SECONDS

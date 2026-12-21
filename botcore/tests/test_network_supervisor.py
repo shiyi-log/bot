@@ -1,5 +1,6 @@
 """动态网络任务调度。子命令一律用替身，进程接管测试也只读写临时目录。"""
 
+import fcntl
 import os
 import signal
 import sqlite3
@@ -106,7 +107,7 @@ class WorkerPoolTests(SimpleTestCase):
         self.pulse = self.enterContext(patch.object(supervisor, "pulse"))
         self.prepare = self.enterContext(patch.object(supervisor, "prepare_worker_start"))
         self.clock = self.enterContext(patch.object(supervisor, "monotonic", return_value=100))
-        self.spawn = self.enterContext(patch.object(supervisor.subprocess, "Popen"))
+        self.spawn = self.enterContext(patch.object(supervisor, "NetworkWorkerGroup"))
         self.pool = supervisor.WorkerPool(Mock(), local_launcher=True, verbosity=2)
 
     def test_only_changed_workers_stop_and_reenable_waits_for_exit(self):
@@ -299,6 +300,26 @@ stop.wait(45)
 marker.with_suffix('.stopped').touch()
 """
 
+# 派生进程故意忽略 SIGTERM，主命令退出并不能令它消失。用文件锁判断存活，避免误判僵尸进程。
+TREE_FIXTURE = """
+import fcntl, os, signal, subprocess, sys, time
+from pathlib import Path
+child = sys.argv[1] == 'child'
+name = sys.argv[2] if child else sys.argv[1]
+if child or Path('ignore-term').exists():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+marker = Path(name + ('.child' if child else '.worker')).open('w')
+fcntl.flock(marker, fcntl.LOCK_EX)
+marker.write(str(os.getpgrp()))
+marker.flush()
+if not child:
+    subprocess.Popen([sys.executable, 'manage.py', 'child', name])
+for _ in range(900):
+    if not child and Path(name + '.exit').exists():
+        raise SystemExit(78)
+    time.sleep(0.05)
+"""
+
 
 class NetworkProcessTests(SimpleTestCase):
     def setUp(self):
@@ -354,6 +375,87 @@ class NetworkProcessTests(SimpleTestCase):
             # 首个进程可能刚刚建库，还没有创建心跳表。
             return False
 
+    def permit(self, value):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE botcore_networkswitch SET version=version+1, enabled=?", (value,))
+
+    def live(self, name, kind):
+        marker = self.directory / f"{name}.{kind}"
+        if not marker.exists() or not marker.stat().st_size:
+            return False
+        with marker.open() as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+        return False
+
+    def launch_trees(self):
+        (self.directory / "manage.py").write_text(TREE_FIXTURE)
+        first = self.launch("first")
+        self.wait_for(self.supervisor_active)
+        self.permit(True)
+        self.wait_for(lambda: all(self.live(name, "child") for name in TELEGRAM))
+        groups = {int((self.directory / f"{name}.worker").read_text()) for name in TELEGRAM}
+        self.assertEqual(len(groups), len(TELEGRAM))
+        self.assertNotIn(first.pid, groups)
+        return first
+
+    def wait_for_exit(self, names):
+        self.wait_for(lambda: not any(self.live(name, kind) for name in names for kind in ("worker", "child")))
+
+    def test_launch_failure_reaps_guard_before_retry(self):
+        guards = []
+        popen = subprocess.Popen
+
+        def launch(*args, **kwargs):
+            if guards:
+                raise OSError("模拟命令启动失败")
+            guards.append(popen(*args, **kwargs))
+            return guards[0]
+
+        with patch.object(subprocess, "Popen", side_effect=launch), self.assertRaises(OSError):
+            supervisor.NetworkWorkerGroup([sys.executable], cwd=self.directory)
+        self.assertIsNotNone(guards[0].returncode)
+        self.assertTrue(guards[0].stdin.closed)
+        self.assertTrue(guards[0].stdout.closed)
+
+    def test_lost_guard_stops_worker_and_reaping_twice_never_signals_a_reused_pid(self):
+        group = supervisor.NetworkWorkerGroup([sys.executable, "manage.py", "run_bot"], cwd=self.directory)
+        self.addCleanup(group.wait, timeout=5)
+        self.addCleanup(group.kill)
+        self.wait_for(lambda: list(self.directory.glob("*.started")))
+        group.guard.kill()
+        self.wait_for(lambda: group.poll() is not None)
+        self.assertEqual(group.worker.returncode, -signal.SIGKILL)
+        with patch.object(os, "killpg") as send:
+            group.wait()
+            group.kill()
+            send.assert_not_called()
+
+    def test_command_exit_and_live_disable_reap_only_the_affected_trees(self):
+        first = self.launch_trees()
+        (self.directory / "run_bot.exit").touch()
+        self.wait_for_exit({"run_bot"})
+        for name in TELEGRAM - {"run_bot"}:
+            self.assertTrue(self.live(name, "child"))
+        self.permit(False)
+        self.wait_for_exit(TELEGRAM)
+        self.assertIsNone(first.poll())
+
+    def test_shutdown_reaps_workers_and_descendants_ignoring_termination(self):
+        (self.directory / "ignore-term").touch()
+        first = self.launch_trees()
+        self.shutdown(first)
+        self.assertEqual(first.returncode, 0)
+        self.wait_for_exit(TELEGRAM)
+
+    def test_supervisor_killed_without_finally_leaves_no_live_workers_or_descendants(self):
+        first = self.launch_trees()
+        first.kill()
+        first.wait(timeout=5)
+        self.wait_for_exit(TELEGRAM)
+
     def test_live_toggle_single_owner_hand_off_and_final_signal_reap(self):
         first = self.launch("first")
         self.wait_for(self.supervisor_active)
@@ -361,24 +463,20 @@ class NetworkProcessTests(SimpleTestCase):
         self.wait_for(lambda: "正在等待接管" in (self.directory / "second").read_text())
         self.assertFalse(list(self.directory.glob("*.started")))
 
-        def permit(value):
-            with closing(sqlite3.connect(self.db)) as db, db:
-                db.execute("UPDATE botcore_networkswitch SET version=version+1, enabled=?", (value,))
-
         def count(suffix):
             return len(list(self.directory.glob(f"*.{suffix}")))
 
-        permit(True)
+        self.permit(True)
         self.wait_for(lambda: count("started") == 3)
         self.assertEqual({p.read_text() for p in self.directory.glob("*.started")}, {
             "run_bot --local-launcher --verbosity 2",
             "deliver_tron_notifications --verbosity 2",
             "process_private_messages --verbosity 2",
         })
-        permit(False)
+        self.permit(False)
         self.wait_for(lambda: count("stopped") == 3)
         self.assertIsNone(first.poll())
-        permit(True)
+        self.permit(True)
         self.wait_for(lambda: count("started") == 6)
         self.shutdown(first)
         self.assertEqual(first.returncode, 0)
