@@ -139,7 +139,7 @@ def _push(notice: BarkPersonalNotice, send: Callable) -> str:
 
 
 def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = send_bark) -> dict[str, int]:
-    results = dict.fromkeys(("sent", "retried", "cancelled", "failed"), 0)
+    results = dict.fromkeys(("sent", "retried", "cancelled", "failed", "skipped"), 0)
     disabled = disabled_modules()
     if "bark" in disabled or not network_enabled("bark"):
         return results
@@ -171,6 +171,16 @@ def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = sen
             retry_at = timezone.now() + timedelta(seconds=RETRY_DELAYS[notice.attempts - 1])
             if notice.private_preview and retry_at >= notice.received_at + NOTICE_LIFETIME:
                 outcome, retry_at = "cancelled", None
+        elif outcome == "skipped":
+            # 关闭发生在领取后、真实请求前时归还本次预扣次数和租约，保留正文等待恢复。
+            changes = {
+                "attempts": max(notice.attempts - 1, 0),
+                "next_attempt_at": timezone.now(),
+                "lease_id": None,
+            }
+            if owned.update(**changes):
+                results["skipped"] += 1
+            continue
         # 只有仍需重试的任务保留短期密文，成功、撤销与永久失败都只留去重信息。
         changes = {"next_attempt_at": retry_at, "lease_id": None}
         if retry_at is None:

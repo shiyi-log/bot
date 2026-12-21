@@ -17,7 +17,7 @@ from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import (
     BarkBinding, BarkPersonalNotice, TelegramBot, TelegramBotUser, TelegramLoginAccount,
-    TelegramUser, TronAddress, TronSubscription,
+    TelegramUser, TronAddress, TronSubscription, NetworkSwitch,
 )
 from botcore.private_notices.models import NoticePreference
 from botcore.services.bark import BarkError
@@ -142,6 +142,37 @@ class BarkDeliveryTests(TestCase):
         self.now += timedelta(seconds=40)
         self.assertEqual(self.monitor()["cancelled"], 1)
         self.send.assert_called_once()
+
+    def test_bark_network_close_after_claim_preserves_monitoring_notice_until_resume(self):
+        self.bind()
+        self.subscribe()
+        self.now += timedelta(seconds=2)
+        self.scan()
+        switch = NetworkSwitch.objects.create(key="bark", enabled=False)
+
+        self.assertEqual(self.monitor()["skipped"], 1)
+        task = self.store.get("bark_notifications", 1)
+        self.assertEqual((task["status"], task["attempts"], task["lease_id"]), ("pending", 0, None))
+        self.send.assert_not_called()
+
+        switch.enabled = True
+        switch.save(update_fields=["enabled", "updated_at"])
+        self.assertEqual(self.monitor()["sent"], 1)
+        self.send.assert_called_once()
+
+    def test_bark_network_close_on_last_attempt_does_not_exhaust_monitoring_notice(self):
+        self.bind()
+        self.subscribe()
+        self.now += timedelta(seconds=2)
+        self.scan()
+        self.store.atomic(lambda txn: txn.put("bark_notifications", 1, {
+            **self.store.get("bark_notifications", 1), "attempts": 3,
+        }))
+        NetworkSwitch.objects.create(key="bark", enabled=False)
+
+        self.assertEqual(self.monitor()["skipped"], 1)
+        task = self.store.get("bark_notifications", 1)
+        self.assertEqual((task["status"], task["attempts"], task["lease_id"]), ("pending", 3, None))
 
     def enable_inbox(self):
         self.bind()

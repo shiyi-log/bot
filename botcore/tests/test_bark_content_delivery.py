@@ -201,6 +201,21 @@ class BarkContentDeliveryTests(TestCase):
         self.assertIsNone(BarkPersonalNotice.objects.get().next_attempt_at)
         self.send.assert_called_once()
 
+    def test_bark_network_close_after_claim_preserves_personal_notice_until_resume(self):
+        self.change("full")
+        self.assertTrue(self.queue())
+
+        # 模拟领取租约后、Bark 发送前刚刚关闭网络许可。
+        with patch("botcore.services.bark_delivery.network_enabled", return_value=False):
+            self.assertEqual(self.deliver()["skipped"], 1)
+        notice = BarkPersonalNotice.objects.get()
+        self.assertEqual((notice.attempts, notice.lease_id), (0, None))
+        self.assertIsNotNone(notice.private_preview)
+        self.send.assert_not_called()
+
+        self.assertEqual(self.deliver()["sent"], 1)
+        self.send.assert_called_once()
+
     def test_no_retry_past_preview_expiry(self):
         self.change("full")
         self.queue()

@@ -29,8 +29,11 @@ def deliver(
     attempts: int, send: Callable = send_bark,
 ) -> str:
     key = decrypt_text(binding.device_key)
-    if not key or not network_enabled("bark"):
+    if not key:
         return "cancelled"
+    # 领取租约后再次核对许可。关闭发生在真实请求前时保留任务，恢复后继续投递。
+    if not network_enabled("bark"):
+        return "skipped"
     try:
         send(device_key=key, title=title, body=body, group=group)
     except BarkError as error:
