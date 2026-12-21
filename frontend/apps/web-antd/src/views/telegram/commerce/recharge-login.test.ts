@@ -20,6 +20,12 @@ import '#/views/_core/authentication/login.vue';
 import './recharges.vue';
 
 const request = vi.hoisted(() => vi.fn());
+// 保留真实路由守卫，避免 NProgress 的动画定时器在测试 DOM 销毁后访问 document。
+vi.mock(import('@vben/utils'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  startProgress: vi.fn().mockResolvedValue(undefined),
+  stopProgress: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('#/api/request', () => ({
   requestClient: { instance: { request }, addResponseInterceptor: vi.fn() },
 }));
@@ -70,7 +76,7 @@ const legacy: CommerceRecharge = {
   is_automatic: false,
   notification: null,
   order_number: 'RCL123',
-  receiving_address: 'T' + 'a'.repeat(33),
+  receiving_address: `T${'a'.repeat(33)}`,
   requested_amount: null,
   reviewed_at: null,
   status: 'pending',
