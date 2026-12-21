@@ -62,6 +62,7 @@ function matchesTarget(item: CommerceCdkCode) {
   return (
     item.bot === props.bot &&
     item.kind === kind.value &&
+    (!props.requestId || item.telegram_bot_id === props.telegramBotId) &&
     item.product === (props.productId ?? null)
   );
 }

@@ -13,7 +13,7 @@ import {
 import { useAuthStore } from '#/store';
 
 import CdkCodeList from './cdk-code-list.vue';
-import CdkGenerateDialog from './cdk-generate-dialog.vue';
+import CdkIssueAction from './cdk-issue-action.vue';
 
 const props = defineProps<{ bot: number; telegramBotId: null | string }>();
 const emit = defineEmits<{ reload: [] }>();
@@ -26,7 +26,6 @@ const canManage = computed(() => canRead.value && auth.can('commerce.orders'));
 const settings = shallowRef<CommerceCdkSettings>();
 const saving = shallowRef(false);
 const loading = shallowRef(false);
-const dialogOpen = shallowRef(false);
 const version = shallowRef(0);
 const identityChanged = shallowRef(false);
 const settingsError = shallowRef('');
@@ -36,7 +35,6 @@ let controller: AbortController | undefined;
 
 function invalidateIdentity() {
   settings.value = undefined;
-  dialogOpen.value = false;
   identityChanged.value = true;
   settingsError.value =
     '机器人身份已变化，请重新选择机器人后再管理充值码渠道。';
@@ -46,7 +44,6 @@ function verifyIdentity(result: CommerceCdkSettings) {
   if (result.telegram_bot_id === undefined) {
     // 旧版后端只能核对本地编号。保留掩码历史，不展示或修改渠道状态。
     settings.value = undefined;
-    dialogOpen.value = false;
     settingsError.value = '后台未返回机器人身份，请升级后台后重试。';
     return false;
   }
@@ -94,7 +91,6 @@ function reset() {
   settingsError.value = '';
   identityChanged.value = false;
   saveError.value = '';
-  dialogOpen.value = false;
   saving.value = false;
   loading.value = false;
 }
@@ -150,11 +146,6 @@ async function changeEnabled(enabled: boolean) {
     if (owner === session) saving.value = false;
   }
 }
-
-function closeDialog() {
-  dialogOpen.value = false;
-  version.value++;
-}
 </script>
 
 <template>
@@ -171,13 +162,14 @@ function closeDialog() {
           :loading="saving"
           @change="(checked) => changeEnabled(checked === true)"
         />
-        <Button
-          v-if="settings?.recharge_enabled && telegramBotId"
-          type="primary"
+        <CdkIssueAction
+          v-if="settings && telegramBotId"
+          :bot="bot"
+          :telegram-bot-id="telegramBotId"
+          :enabled="settings.recharge_enabled"
           :disabled="saving"
-          @click="dialogOpen = true"
-          >生成充值码</Button
-        >
+          @closed="version++"
+        />
         <span v-if="!telegramBotId">请先绑定机器人身份。</span>
       </template>
       <span v-else class="text-muted-foreground text-sm">只读</span>
@@ -204,14 +196,5 @@ function closeDialog() {
       </template>
     </Alert>
     <CdkCodeList :key="version" :bot="bot" :telegram-bot-id="telegramBotId" />
-    <CdkGenerateDialog
-      v-if="
-        dialogOpen && canManage && settings?.recharge_enabled && telegramBotId
-      "
-      :bot="bot"
-      :telegram-bot-id="telegramBotId"
-      kind="recharge"
-      @close="closeDialog"
-    />
   </template>
 </template>

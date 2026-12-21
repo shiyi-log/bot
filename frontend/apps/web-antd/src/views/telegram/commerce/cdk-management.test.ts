@@ -94,6 +94,8 @@ afterEach(() => {
   unmount?.();
   unmount = undefined;
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
+  sessionStorage.clear();
   request.mockReset();
 });
 
@@ -674,3 +676,67 @@ it.each(['换绑后的响应', '409 冲突'])(
     ).toHaveLength(1);
   },
 );
+
+it('会话存储写入失败时不发码，也不退回仅在内存中记录', async () => {
+  vi.stubGlobal('sessionStorage', {
+    getItem: () => null,
+    setItem: () => {
+      throw new Error('quota');
+    },
+  });
+  mount({
+    components: { CdkGenerateDialog },
+    template:
+      '<CdkGenerateDialog :bot="42" telegram-bot-id="9007199254740993" kind="recharge" />',
+  });
+  await input('单个充值金额', '2.000001');
+  await click('生成并显示一次');
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('请检查当前标签页的会话存储'),
+  );
+  expect(request).not.toHaveBeenCalled();
+  expect(button('生成并显示一次')).toBeUndefined();
+});
+
+it('首次明确拒绝与收到有效明文后都清理本批编号，提交前已写入且不留明文', async () => {
+  const stored: (null | string)[] = [];
+  const secret = 'BOT-' + 'E'.repeat(48);
+  request.mockImplementation(() => {
+    stored.push(sessionStorage.getItem(sessionStorage.key(0)!));
+    if (stored.length === 1)
+      throw {
+        isAxiosError: true,
+        response: { status: 400, data: { detail: '请修改输入' } },
+      };
+    return {
+      data: {
+        batch: 13,
+        codes: [secret],
+        count: 1,
+        expires_at: null,
+        kind: 'recharge',
+      },
+    };
+  });
+  mount({
+    components: { CdkGenerateDialog },
+    template:
+      '<CdkGenerateDialog :bot="42" telegram-bot-id="9007199254740993" kind="recharge" />',
+  });
+  await input('单个充值金额', '5');
+  await click('生成并显示一次');
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('请修改输入'),
+  );
+  expect(sessionStorage.length).toBe(0);
+  await input('单个充值金额', '6');
+  await click('生成并显示一次');
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('只显示这一次'),
+  );
+  expect(stored).toEqual(
+    request.mock.calls.map(([req]) => req.data.request_id),
+  );
+  expect(stored[0]).not.toBe(stored[1]);
+  expect(sessionStorage.length).toBe(0);
+});

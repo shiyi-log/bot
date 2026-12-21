@@ -40,7 +40,7 @@ import ListSearchToolbar from '../components/list-search-toolbar.vue';
 import ManagementPage from '../components/management-page.vue';
 import { useLatestList } from '../use-latest-list';
 import CdkCodeList from './cdk-code-list.vue';
-import CdkGenerateDialog from './cdk-generate-dialog.vue';
+import CdkIssueAction from './cdk-issue-action.vue';
 import ProductBotSelect from './product-bot-select.vue';
 import ProductEditor from './product-editor.vue';
 
@@ -55,7 +55,6 @@ const filtered = computed(
   () => bot.value || kind.value || status.value || appliedKeyword.value,
 );
 const editor = shallowRef<{ target?: CommerceProduct }>();
-const cdkTarget = shallowRef<CommerceProduct>();
 const cdkHistory = shallowRef<CommerceProduct>();
 const pending = shallowReactive(new Set<number>());
 const changeError = shallowRef('');
@@ -172,7 +171,6 @@ function leave() {
   session++;
   pending.clear();
   editor.value = undefined;
-  cdkTarget.value = undefined;
   cdkHistory.value = undefined;
   clear();
 }
@@ -189,7 +187,6 @@ watch(
   () => bot.value?.value,
   () => {
     cdkHistory.value = undefined;
-    cdkTarget.value = undefined;
   },
 );
 
@@ -350,19 +347,13 @@ onActivated(() => {
                   :loading="pending.has(item.id)"
                   @change="toggle(item, 'cdk_enabled')"
                 />
-                <Button
-                  type="link"
-                  size="small"
-                  :disabled="
-                    !item.telegram_bot_id ||
-                    !item.cdk_enabled ||
-                    loading ||
-                    pending.has(item.id)
-                  "
-                  @click="cdkTarget = item"
-                >
-                  生成
-                </Button>
+                <CdkIssueAction
+                  :bot="item.bot"
+                  :telegram-bot-id="item.telegram_bot_id"
+                  :product="item"
+                  :enabled="item.cdk_enabled"
+                  :disabled="loading || pending.has(item.id)"
+                />
                 <Button
                   v-if="auth.can('commerce.orders.read')"
                   type="link"
@@ -436,15 +427,6 @@ onActivated(() => {
         :product-id="cdkHistory.id"
       />
     </Modal>
-    <CdkGenerateDialog
-      v-if="allowed && cdkTarget"
-      :key="`${cdkTarget.id}:${cdkTarget.version}`"
-      :bot="cdkTarget.bot"
-      :product="cdkTarget"
-      :telegram-bot-id="cdkTarget.telegram_bot_id"
-      kind="product"
-      @close="cdkTarget = undefined"
-    />
   </ManagementPage>
 </template>
 

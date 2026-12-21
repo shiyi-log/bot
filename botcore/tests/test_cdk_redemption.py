@@ -8,8 +8,9 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
-from django.db import IntegrityError, close_old_connections
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.db import IntegrityError, OperationalError, close_old_connections, connection, connections, transaction
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -22,7 +23,7 @@ from botcore.commerce.cdk import (
 from botcore.commerce.models import (
     ShopAccount, ShopCdkBatch, ShopCdkCode, ShopCdkRedemption, ShopLedgerEntry, ShopOrder, ShopProduct,
 )
-from botcore.commerce.services import ShopError, ShopOwner, place_order, shop_summary
+from botcore.commerce.services import ShopError, ShopOwner, get_shop_account, place_order, shop_summary
 from botcore.models import ModuleSwitch, PrivateSupportTask, TelegramBot, TelegramUpdateReceipt, TelegramUser
 
 
@@ -643,6 +644,78 @@ class CdkAdminApiTests(TestCase):
 
 class CdkConcurrencyTests(TransactionTestCase):
     reset_sequences = True
+
+    def _recharge(self):
+        bot = TelegramBot.objects.create(name="身份变更", telegram_id=TELEGRAM_BOT_ID, enabled=True)
+        TelegramUser.objects.create(telegram_id=FIRST_USER_ID)
+        access = dict(bot_id=bot.pk, operator_id=None, local_access=True)
+        set_recharge_cdk_enabled(**access, enabled=True)
+        issued = issue_recharge_codes(**access, count=1, request_id=uuid4(), amount_sun=10, currency="TRX")
+        return bot, issued.codes[0]
+
+    def _send_code(self, bot, code):
+        transport = Mock(spec=TelegramTransport, telegram_bot_id=TELEGRAM_BOT_ID)
+        handle_update({"update_id": 100, "message": {
+            "from": {"id": FIRST_USER_ID}, "chat": {"type": "private", "id": FIRST_USER_ID},
+            "text": f"/cdk {code}",
+        }}, transport, bot)
+        return transport.send_message.call_args.kwargs["text"]
+
+    def test_rebind_committed_before_stale_private_update_prevents_credit(self):
+        bot, code = self._recharge()
+        TelegramBot.objects.filter(pk=bot.pk).update(telegram_id=TELEGRAM_BOT_ID + 1)
+        self.assertIn("身份已变化", self._send_code(bot, code))
+        self.assertFalse(ShopAccount.objects.exists())
+        self.assertFalse(ShopCdkRedemption.objects.exists())
+        self.assertFalse(ShopLedgerEntry.objects.exists())
+
+    @skipUnlessDBFeature("has_select_for_update")
+    def test_private_cdk_locks_bot_before_receipt_and_user(self):
+        bot, code = self._recharge()
+        with CaptureQueriesContext(connection) as queries:
+            self.assertIn("充值码兑换成功", self._send_code(bot, code))
+        bot_table = connection.ops.quote_name(TelegramBot._meta.db_table)
+        receipt_table = connection.ops.quote_name(TelegramUpdateReceipt._meta.db_table)
+        user_table = connection.ops.quote_name(TelegramUser._meta.db_table)
+        statements = [query["sql"] for query in queries]
+        locked = next(i for i, sql in enumerate(statements) if bot_table in sql and "FOR UPDATE" in sql)
+        self.assertLess(locked, next(i for i, sql in enumerate(statements) if receipt_table in sql or user_table in sql))
+
+    @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_redeem_holds_bot_identity_from_before_wallet_lock_until_commit(self):
+        bot, code = self._recharge()
+        owner = ShopOwner(bot.pk, TELEGRAM_BOT_ID, FIRST_USER_ID)
+
+        def rebind():
+            try:
+                with transaction.atomic():
+                    current = TelegramBot.objects.select_for_update(nowait=True).only("pk").get(pk=bot.pk)
+                    current.telegram_id = TELEGRAM_BOT_ID + 1
+                    current.save(update_fields=["telegram_id"])
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            def assert_locked():
+                # 另一连接非阻塞地尝试换绑，避免靠线程调度或睡眠判断行锁是否生效。
+                with self.assertRaises(OperationalError) as caught:
+                    pool.submit(rebind).result(timeout=10)
+                if connection.vendor == "mysql":
+                    self.assertIn(caught.exception.args[0], (3572, 1205))
+
+            def wallet(*args, **kwargs):
+                assert_locked()
+                return get_shop_account(*args, **kwargs)
+
+            with transaction.atomic():
+                with patch("botcore.commerce.cdk.get_shop_account", side_effect=wallet) as get_account:
+                    redeem_code(owner, code)
+                    get_account.assert_called_once()
+                assert_locked()
+            pool.submit(rebind).result(timeout=10)
+        self.assertEqual(TelegramBot.objects.get(pk=bot.pk).telegram_id, TELEGRAM_BOT_ID + 1)
+        self.assertEqual(ShopAccount.objects.get().telegram_bot_id, TELEGRAM_BOT_ID)
+        self.assertEqual(ShopCdkRedemption.objects.get().credit_entry_id, ShopLedgerEntry.objects.get().pk)
 
     def test_concurrent_generation_then_revocation_and_credit_are_each_atomic(self):
         bot = TelegramBot.objects.create(name="充值码并发", telegram_id=111222333, enabled=True)

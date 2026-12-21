@@ -288,6 +288,10 @@ def _get_update_receipt(
 def _record_update(
     message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int, update_id: int,
 ) -> tuple[TelegramUpdateReceipt, UpdateResult]:
+    if message.command == "/cdk" and message.private_user_id is not None and connection.features.has_select_for_update:
+        # 与调账一致先锁机器人再锁用户。MySQL 插入回执会先持有机器人外键共享锁，
+        # 若两次兑换都等到核销阶段才升为排他锁，可能互相等待。
+        TelegramBot.objects.select_for_update().only("pk").get(pk=bot.pk)
     receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
     if not created:
         if not receipt.pending_replies or not module_enabled("directory"):

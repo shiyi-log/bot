@@ -9,7 +9,16 @@ import type { CommerceProduct } from '#/api/commerce-products';
 
 import { computed, onBeforeUnmount, reactive, shallowRef, watch } from 'vue';
 
-import { Alert, Button, Input, message, Modal, Select } from 'ant-design-vue';
+import {
+  Alert,
+  Button,
+  Input,
+  message,
+  Modal,
+  Popconfirm,
+  Select,
+  Spin,
+} from 'ant-design-vue';
 
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import {
@@ -19,6 +28,7 @@ import {
 import { useAuthStore } from '#/store';
 
 import CdkCodeList from './cdk-code-list.vue';
+import { pendingCdk } from './cdk-pending';
 import { isCommerceAmount } from './commerce-amount';
 import { createRequestId } from './commerce-request-id';
 
@@ -27,6 +37,7 @@ const props = defineProps<{
   telegramBotId: null | string;
   kind: CommerceCdkKind;
   product?: Pick<CommerceProduct, 'bot' | 'id' | 'name'>;
+  verifyOnly?: boolean;
 }>();
 const emit = defineEmits<{
   close: [];
@@ -40,6 +51,22 @@ const target = {
   kind: props.kind,
   product: props.product?.id,
 };
+const slot = pendingCdk(
+  viewer,
+  target.bot,
+  target.telegramBotId,
+  target.product,
+);
+const restored = slot.read();
+const cannotSave =
+  '无法保存或核实发码请求编号。请检查当前标签页的会话存储后重新打开。';
+const storageError = shallowRef(
+  restored === undefined
+    ? cannotSave
+    : props.verifyOnly && !restored
+      ? '待核查编号已变化，请关闭并重新打开。'
+      : '',
+);
 let active = true;
 const allowed = computed(
   () =>
@@ -65,7 +92,7 @@ const draft = reactive({
 });
 const loading = shallowRef(false);
 const error = shallowRef('');
-const uncertain = shallowRef(false);
+const uncertain = shallowRef(Boolean(restored));
 const conflict = shallowRef(false);
 const checked = shallowRef<number>();
 const canRetry = computed(
@@ -76,8 +103,24 @@ const canRetry = computed(
     checked.value === 0,
 );
 const submitted = shallowRef<ProductCdkGeneration | RechargeCdkGeneration>();
+const requestToCheck = computed(() => restored || submitted.value?.request_id);
+const canAcknowledge = computed(
+  () =>
+    uncertain.value &&
+    current.value &&
+    auth.can('commerce.orders.read') &&
+    checked.value !== undefined &&
+    !slot.busy() &&
+    !loading.value,
+);
 const batch = shallowRef<number>();
-const locked = computed(() => loading.value || uncertain.value);
+const locked = computed(
+  () =>
+    loading.value ||
+    uncertain.value ||
+    !!storageError.value ||
+    props.verifyOnly,
+);
 const codes = shallowRef<string[]>([]);
 const validation = computed(() => {
   if (!current.value) return '当前账号无权生成兑换码。';
@@ -99,11 +142,26 @@ const validation = computed(() => {
   return '';
 });
 const title = computed(() =>
-  props.kind === 'product' ? '生成商品码' : '生成充值码',
+  restored
+    ? '核对上次请求'
+    : props.kind === 'product'
+      ? '生成商品码'
+      : '生成充值码',
 );
 
 function close() {
   if (!loading.value) emit('close');
+}
+
+function clearPending(id: string) {
+  if (slot.clear(id)) return true;
+  storageError.value = '未能清除待核查编号，请保留原编号，关闭并重新核对。';
+  return false;
+}
+
+function acknowledge() {
+  if (!active || !canAcknowledge.value || !requestToCheck.value) return;
+  if (clearPending(requestToCheck.value)) close();
 }
 
 async function generate() {
@@ -140,6 +198,10 @@ async function submit() {
     return;
   // 超时后只能在原请求的掩码列表为空时重放。不改变请求号、期限、金额或目标。
   if (uncertain.value && !canRetry.value) return;
+  if (!slot.reserve(payload.request_id, uncertain.value)) {
+    storageError.value = cannotSave;
+    return;
+  }
   error.value = '';
   loading.value = true;
   checked.value = undefined;
@@ -160,10 +222,12 @@ async function submit() {
     codes.value = issued.codes;
     batch.value = issued.batch;
     uncertain.value = false;
+    clearPending(payload.request_id);
   } catch (cause) {
     if (!active || !current.value) return;
     const status = cause instanceof BotApiError ? cause.status : undefined;
     if (!uncertain.value && [400, 403, 404].includes(status ?? 0)) {
+      clearPending(payload.request_id);
       error.value = botApiErrorMessage(cause, '生成被拒绝，请核对参数及权限。');
       submitted.value = undefined;
       return;
@@ -175,6 +239,7 @@ async function submit() {
       '生成结果暂时无法确认。请先核对当前请求，避免重复生成。',
     );
   } finally {
+    slot.finish();
     loading.value = false;
   }
 }
@@ -219,6 +284,13 @@ onBeforeUnmount(() => {
         · {{ product?.name }} #{{ product?.id }}</template
       >
     </p>
+    <Alert
+      v-if="storageError"
+      class="mb-3"
+      show-icon
+      type="error"
+      :message="storageError"
+    />
     <div v-if="codes.length" class="cdk-result">
       <Alert
         show-icon
@@ -240,11 +312,20 @@ onBeforeUnmount(() => {
       />
       <Button @click="copyCodes">复制全部</Button>
     </div>
-    <div v-else-if="uncertain && submitted" class="cdk-form">
-      <Alert show-icon type="warning" :message="error || '正在重试原请求…'" />
+    <div v-else-if="uncertain && requestToCheck" class="cdk-form">
+      <Alert
+        show-icon
+        type="warning"
+        :message="
+          error ||
+          (restored
+            ? '上次发码结果待核查。此处只查询原批次，不会重新发码。'
+            : '正在重试原请求…')
+        "
+      />
       <div>
-        本次申请 {{ submitted.count }} 个
-        <template v-if="'amount' in submitted">
+        <template v-if="submitted">本次申请 {{ submitted.count }} 个</template>
+        <template v-if="submitted && 'amount' in submitted">
           · 每个 {{ submitted.amount }} {{ submitted.currency }}</template
         >
         <span v-if="checked">
@@ -252,15 +333,16 @@ onBeforeUnmount(() => {
           {{ checked }} 个。明文无法找回，重新生成前请先作废未发出的码。</span
         >
       </div>
+      <Spin v-if="slot.busy()" tip="正在等待上次请求结束" />
       <CdkCodeList
-        v-if="!loading && auth.can('commerce.orders.read')"
+        v-else-if="auth.can('commerce.orders.read')"
         :bot="bot"
         :telegram-bot-id="telegramBotId"
         :product-id="product?.id"
-        :request-id="submitted.request_id"
+        :request-id="requestToCheck"
         @checked="checked = $event"
       />
-      <p v-else class="break-all">请求编号 {{ submitted.request_id }}</p>
+      <p v-else class="break-all">请求编号 {{ requestToCheck }}</p>
     </div>
     <div v-else class="cdk-form">
       <div class="cdk-field">
@@ -323,16 +405,31 @@ onBeforeUnmount(() => {
     </div>
     <template #footer>
       <Button :disabled="loading" @click="close">{{
-        codes.length ? '完成' : '取消'
+        codes.length ? '完成' : uncertain ? '稍后核对' : '取消'
       }}</Button>
+      <Popconfirm
+        v-if="canAcknowledge"
+        :title="
+          checked
+            ? '清除本页标记不会作废兑换码。已核对原批次并处理未发出的码？'
+            : '未查到记录时，原请求仍可能在处理中。已确认无需继续核查？'
+        "
+        ok-text="确认清除"
+        cancel-text="取消"
+        @confirm="acknowledge"
+      >
+        <Button>已核对</Button>
+      </Popconfirm>
       <Button
-        v-if="canRetry || (uncertain && loading)"
+        v-if="
+          submitted && !storageError && (canRetry || (uncertain && loading))
+        "
         :loading="loading"
         @click="submit"
         >重试原请求</Button
       >
       <Button
-        v-else-if="!codes.length && !uncertain"
+        v-else-if="!codes.length && !uncertain && !storageError && !verifyOnly"
         type="primary"
         :disabled="!allowed || !telegramBotId"
         :loading="loading"
