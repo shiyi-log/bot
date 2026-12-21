@@ -14,7 +14,7 @@ from django.db import DatabaseError, close_old_connections, connections
 from botcore.bot.private_support_delivery import cleanup_expired_reply_links, cleanup_expired_support_tasks
 from botcore.local_process_lock import local_database_process_lock
 from botcore.network import network_snapshot
-from botcore.network_health import pulse
+from botcore.network_health import prepare_worker_start, pulse
 from botcore.private_notices.delivery import prune_deliveries
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
 from botcore.services.bark_personal import prune_personal_notices
@@ -133,7 +133,11 @@ class WorkerPool:
             if self.retry_at.get(name, now) > now:
                 continue
             self.retry_at.pop(name, None)
-            _worker_state(name, "waiting", "starting")
+            try:
+                prepare_worker_start(name, *CHILD_LANES.get(name, ()))
+            except DatabaseError as exc:
+                self._retry(name, now, error_type=type(exc).__name__)
+                continue
             if self.stop.is_set():
                 _worker_state(name, "stopped")
                 break

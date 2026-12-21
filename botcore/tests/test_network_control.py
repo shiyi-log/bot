@@ -4,7 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.contrib.admin.models import LogEntry
@@ -14,6 +14,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from botcore.management.commands import supervise_network_workers as supervisor
 from botcore.models import (
     BroadcastDelivery, ModuleSwitch, NetworkHeartbeat, NetworkSwitch, OperationLog, TelegramBot, TelegramBroadcast,
 )
@@ -179,6 +180,59 @@ class NetworkControlTests(TestCase):
         self.assertTrue(broadcast_ready())
         self.write("telegram", False, 1)
         self.write("telegram", True, 2, confirm_pending=0)
+        self.assertFalse(broadcast_ready())
+
+    def test_relaunch_invalidates_broadcast_until_the_new_worker_reports_progress(self):
+        self.write("telegram", True, confirm_pending=0)
+        name = "process_private_messages"
+        pulse(name)
+        self.assertTrue(broadcast_ready())
+        pool = supervisor.WorkerPool(Mock(), local_launcher=False, verbosity=1)
+        child = Mock()
+        child.poll.return_value = None
+
+        def assert_waiting(worker):
+            self.assertFalse(broadcast_ready())
+            report = self.client.get(ROOT).json()
+            self.assertFalse(report["broadcast_ready"])
+            row = item(report, worker, "workers")
+            self.assertEqual(row["state"], "waiting")
+            self.assertIn("首次心跳", row["detail"])
+            self.assertIsNone(row["heartbeat_at"])
+            self.assertIsNone(item(report, "telegram")["last_success_at"])
+            return child
+
+        with patch.object(pool, "_spawn", side_effect=assert_waiting) as spawn:
+            pool.reconcile({name})
+            pool.reconcile({name})
+            assert_waiting(name)
+            NetworkHeartbeat.objects.filter(pk=name).update(heartbeat_at=timezone.now() - TTL)
+            self.assertEqual(item(self.client.get(ROOT).json(), name, "workers")["state"], "stale")
+            self.assertFalse(broadcast_ready())
+            pulse(name)
+            self.assertTrue(self.client.get(ROOT).json()["broadcast_ready"])
+            child.poll.return_value = 2
+            pool.reconcile({name})
+            self.assertFalse(broadcast_ready())
+            self.assertEqual(item(self.client.get(ROOT).json(), name, "workers")["state"], "error")
+            pool.retry_at[name] = 0
+            pool.reconcile({name})
+            pool.reconcile({name})
+            self.assertEqual(spawn.call_count, 2)
+            self.assertFalse(broadcast_ready())
+
+    def test_failed_start_marker_prevents_launch_and_revokes_previous_readiness(self):
+        self.write("telegram", True, confirm_pending=0)
+        name = "process_private_messages"
+        pulse(name)
+        pool = supervisor.WorkerPool(Mock(), local_launcher=False, verbosity=1)
+        with (
+            patch.object(NetworkHeartbeat.objects, "update_or_create", side_effect=DatabaseError),
+            patch.object(pool, "_spawn") as spawn,
+        ):
+            pool.reconcile({name})
+            spawn.assert_not_called()
+        self.assertIn(name, pool.retry_at)
         self.assertFalse(broadcast_ready())
 
     def test_personal_bark_status_independent_of_secretary_module(self):

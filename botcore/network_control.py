@@ -119,7 +119,8 @@ def _worker(key, row, revision, now, flags):
         }[state]
     return {
         "key": key, "label": label, "state": state, "detail": detail,
-        "heartbeat_at": row.heartbeat_at if row else None,
+        # 监督器的启动时间只用于判断是否超时，不能显示为工作循环的心跳。
+        "heartbeat_at": row.heartbeat_at if row and row.reason != "awaiting_heartbeat" else None,
     }
 
 

@@ -104,6 +104,7 @@ class WorkerPlanTests(TestCase):
 class WorkerPoolTests(SimpleTestCase):
     def setUp(self):
         self.pulse = self.enterContext(patch.object(supervisor, "pulse"))
+        self.prepare = self.enterContext(patch.object(supervisor, "prepare_worker_start"))
         self.clock = self.enterContext(patch.object(supervisor, "monotonic", return_value=100))
         self.spawn = self.enterContext(patch.object(supervisor.subprocess, "Popen"))
         self.pool = supervisor.WorkerPool(Mock(), local_launcher=True, verbosity=2)
@@ -160,7 +161,7 @@ class WorkerPoolTests(SimpleTestCase):
         self.assertFalse(self.pool.children)
 
     def test_stop_signal_while_starting_prevents_other_children(self):
-        self.pulse.side_effect = lambda *args, **kwargs: self.pool.stop.set()
+        self.prepare.side_effect = lambda *args: self.pool.stop.set()
         self.pool.reconcile(TELEGRAM)
         self.spawn.assert_not_called()
 
@@ -275,13 +276,14 @@ from django.conf import settings
 from django.core.management import call_command
 from django.db import connection
 from botcore import local_process_lock
-from botcore.models import NetworkHeartbeat, NetworkSwitch
+from botcore.models import ModuleSwitch, NetworkHeartbeat, NetworkSwitch
 
 settings.BASE_DIR = local_process_lock._LOCK_DIRECTORY = Path(sys.argv[1])
 if sys.argv[2] == 'first':
     with connection.schema_editor() as schema:
         schema.create_model(NetworkSwitch)
         schema.create_model(NetworkHeartbeat)
+        schema.create_model(ModuleSwitch)
     NetworkSwitch.objects.create(key='telegram', enabled=False)
 call_command('supervise_network_workers', '--local-launcher', '--verbosity', '2')
 """

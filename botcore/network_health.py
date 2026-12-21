@@ -93,6 +93,17 @@ def revisions(flags) -> dict[str, str]:
     return {key: _revision(key, flags, stamp, options, modules) for key in (*WORKERS, *NETWORKS)}
 
 
+@transaction.atomic
+def prepare_worker_start(*names: str) -> None:
+    """启动前一起撤销旧进程及其子任务的就绪状态。写入失败时由监督器退避。"""
+    now = timezone.now()
+    for name in names:
+        NetworkHeartbeat.objects.update_or_create(pk=name, defaults={
+            "generation": generation(name), "state": "waiting", "reason": "awaiting_heartbeat",
+            "heartbeat_at": now, "last_success_at": None, "last_error_at": None,
+        })
+
+
 def _record(name: str, state: str, reason: str, revision: str | None) -> None:
     now = timezone.now()
     current = generation(name)
@@ -172,6 +183,7 @@ def recharge_ready(*, lock: bool = False) -> bool:
 
 
 REASONS = {
+    "awaiting_heartbeat": "等待工作循环首次心跳",
     "": "", "network_disabled": "网络已关闭", "module_disabled": "业务模块已关闭",
     "disabled": "服务已暂停", "configuration": "请检查连接配置或凭据", "redis_unavailable": "持久 Redis 不可用",
     "rate_limited": "上游限流，等待重试", "upstream_error": "上游请求失败", "monitor_paused": "未开启资源采样",
