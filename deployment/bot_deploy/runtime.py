@@ -3,6 +3,7 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 from contextlib import suppress
@@ -11,11 +12,26 @@ from time import monotonic, sleep
 from urllib.request import ProxyHandler, build_opener
 
 HEALTH_URL = "http://127.0.0.1:2000/deployment-health/"
+WEB_ADDRESS = ("0.0.0.0", 2000)
+WEB_WORKERS = 2
 WORKER_RETRY_SECONDS = 15
 
 
 class RuntimeFailure(Exception):
     """A runtime step failed with a message safe for the operator."""
+
+
+def _signal_group(process: subprocess.Popen, sig: signal.Signals) -> None:
+    try:
+        os.killpg(process.pid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # macOS 对已退出尚未回收的进程组也可能返回 EPERM。
+        if process.poll() is None:
+            raise
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, sig)
 
 
 def health() -> str | None:
@@ -44,6 +60,8 @@ class Runtime:
         }
         self.python_path = self.env.get("PYTHONPATH", "")
         self.web: subprocess.Popen | None = None
+        self._listener: socket.socket | None = None
+        self._pending: tuple[subprocess.Popen, socket.socket] | None = None
         self.worker_release: Path | None = None
         self.workers: dict[str, subprocess.Popen] = {}
         self.worker_retry_at: dict[str, float] = {}
@@ -112,22 +130,113 @@ class Runtime:
         if operation != "rollback" and self.manage(release, "migrate", "--noinput"):
             raise RuntimeFailure("目标版本的数据库迁移失败。")
 
+    def requires_migration(self, release: Path, operation: str) -> bool:
+        status = self.run(release, self.command(release, "-m", "bot_deploy.migrations", "plan"))
+        if status == 0:
+            return False
+        if status == 3 and operation == "upgrade":
+            return True
+        if status in (2, 3):
+            raise RuntimeFailure("目标版本与当前数据库迁移不兼容。")
+        raise RuntimeFailure("无法预检数据库迁移，继续运行原版本。")
+
     def spawn(self, release: Path, *args: str) -> subprocess.Popen:
         return subprocess.Popen(
             self.command(release, *args), cwd=release, env=self.environment(release), start_new_session=True,
         )
 
-    def start_web(self, release: Path) -> None:
-        self.web = self.spawn(
-            release, "-m", "gunicorn", "--bind", "0.0.0.0:2000", "--preload",
-            "--workers", "2", "--graceful-timeout", "10", "--no-control-socket", "bot_deploy.web:application",
+    def _spawn_web(self, release: Path, previous: str, gate: socket.socket | None = None) -> subprocess.Popen:
+        # 监听套接字始终由托管进程持有。新旧 Gunicorn 直接使用它，不引入额外的转发或请求重放。
+        if self._listener is None:
+            self._listener = socket.create_server(WEB_ADDRESS, backlog=2048)
+            self._listener.setblocking(False)
+        fd = self._listener.fileno()
+        fds = [fd]
+        env = self.environment(release)
+        env["BOT_PREVIOUS_RELEASE"] = previous
+        args = ["-m", "gunicorn", "--bind", f"fd://{fd}", "--preload",
+                "--workers", str(WEB_WORKERS), "--graceful-timeout", "30", "--no-control-socket"]
+        if gate is not None:
+            env["BOT_HANDOFF_FD"] = str(gate.fileno())
+            fds.append(gate.fileno())
+            args.extend(["--config", "python:bot_deploy.handoff"])
+        return subprocess.Popen(
+            self.command(release, *args, "bot_deploy.web:application"),
+            cwd=release, env=env, start_new_session=True, pass_fds=tuple(fds),
         )
+
+    def start_web(self, release: Path, previous: str = "") -> None:
+        self.web = self._spawn_web(release, previous)
+        self._wait_web(release)
+
+    def _wait_web(self, release: Path) -> None:
         deadline = monotonic() + 30
-        while self.web.poll() is None and monotonic() < deadline:
+        while self.web is not None and self.web.poll() is None and monotonic() < deadline:
             if health() == release.name:
                 return
             sleep(0.25)
         raise RuntimeFailure("目标版本启动失败或未通过 HTTP 健康检查。")
+
+    def prepare_web(self, release: Path, previous: str) -> None:
+        """两个新进程均通过就绪探测后才允许交接，期间旧站正常服务。"""
+        if self._pending is not None:
+            raise RuntimeFailure("已有候选 Web 进程。")
+        gate, child = socket.socketpair()
+        try:
+            with child:
+                candidate = self._spawn_web(release, previous, child)
+        except BaseException:
+            gate.close()
+            raise
+        self._pending = (candidate, gate)
+        gate.settimeout(0.25)
+        deadline = monotonic() + 30
+        ready = 0
+        try:
+            while candidate.poll() is None and monotonic() < deadline:
+                try:
+                    signal_byte = gate.recv(1)
+                except TimeoutError:
+                    continue
+                if signal_byte != b"R":
+                    break
+                ready += 1
+                if ready == WEB_WORKERS:
+                    return
+        except OSError:
+            pass
+        self.discard_web()
+        raise RuntimeFailure("候选 Web 进程未全部就绪。")
+
+    def discard_web(self) -> None:
+        if self._pending is not None:
+            candidate, gate = self._pending
+            self._pending = None
+            # 未放行的进程没有在途请求，先结束整个候选进程组再关闭控制端。
+            try:
+                _signal_group(candidate, signal.SIGKILL)
+                candidate.wait()
+            finally:
+                gate.close()
+
+    def promote_web(self, release: Path) -> None:
+        if self._pending is None or self._pending[0].poll() is not None:
+            raise RuntimeFailure("候选 Web 进程已退出。")
+        old = self.web
+        self.web, gate = self._pending
+        self._pending = None
+        # current 已原子切换，关闭控制端唤醒所有候选进程，旧进程只需完成在途请求。
+        gate.close()
+        if old is not None:
+            self._stop_processes([old], timeout=32)
+        self._wait_web(release)
+
+    def recover_web(self, release: Path, previous: str) -> None:
+        self.discard_web()
+        if self.web is not None and self.web.poll() is None and health() == release.name:
+            return
+        self.stop_web()
+        self.start_web(release, previous)
 
     def start_workers(self, release: Path) -> None:
         warmup = "warm_tron_address_cache"
@@ -173,25 +282,36 @@ class Runtime:
                     self.worker_retry_at[command] = now + WORKER_RETRY_SECONDS
                     print(f"Bot 后台命令 {command} 启动失败，将重试。", flush=True)
 
-    def stop(self) -> None:
-        processes = list(self.workers.values())
-        if self.web is not None:
-            processes.append(self.web)
+    @staticmethod
+    def _stop_processes(processes: list[subprocess.Popen], *, timeout: float = 12) -> None:
         for process in processes:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGTERM)
-        deadline = monotonic() + 12
+            _signal_group(process, signal.SIGTERM)
+        deadline = monotonic() + timeout
         for process in processes:
             try:
                 process.wait(timeout=max(0, deadline - monotonic()))
             except subprocess.TimeoutExpired:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
+                _signal_group(process, signal.SIGKILL)
                 process.wait()
             # The group can retain workers after its leader exits.
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-        self.web = None
+            _signal_group(process, signal.SIGKILL)
+
+    def stop_workers(self) -> None:
+        self._stop_processes(list(self.workers.values()))
         self.worker_release = None
         self.workers.clear()
         self.worker_retry_at.clear()
+        self.worker_commands.clear()
+
+    def stop_web(self) -> None:
+        if self.web is not None:
+            self._stop_processes([self.web], timeout=32)
+            self.web = None
+
+    def stop(self) -> None:
+        self.discard_web()
+        self.stop_workers()
+        self.stop_web()
+        if self._listener is not None:
+            self._listener.close()
+            self._listener = None

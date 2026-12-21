@@ -56,9 +56,9 @@ jobs:
         run: uv run --no-sync python -m unittest discover -s scripts -p 'test_*fuwu_release.py'
 
       - name: Test managed deployment
-        env:
-          PYTHONPATH: deployment
-        run: uv run --no-sync python manage.py test deployment.tests
+        run: |
+          uv pip install --target "$RUNNER_TEMP/bot-deploy" gunicorn==27.0.1 whitenoise==6.12.0
+          PYTHONPATH="$PWD/deployment:$RUNNER_TEMP/bot-deploy" uv run --no-sync python manage.py test deployment.tests
 
       - name: Run Django system checks
         run: uv run --no-sync python manage.py check

@@ -127,8 +127,23 @@ class Supervisor:
             self.runtime.start_web(target)
             self.state.activate(release.version)
             version = release.version
+        elif job is not None and job.status == "switching" and version == job.target_version:
+            # 无维护日志说明没有改表。current 已切换，可能已有新写入，不能恢复旧快照。
+            source = self.state.releases / job.source_version
+            target = self.state.releases / version
+            try:
+                self.runtime.start_web(target, job.source_version)
+            except (RuntimeFailure, OSError):
+                self.runtime.stop()
+                self.state.activate(job.source_version)
+                self.runtime.start_web(source)
+                version = job.source_version
+                self.state.mark(job, "failed", "目标版本重启失败，已切回原版本并保留当前数据。")
+            else:
+                self.state.mark(job, "succeeded", "已完成版本交接并通过 HTTP 健康检查。")
         else:
-            self.runtime.start_web(self.state.releases / version)
+            previous = job.source_version if job and job.status == "succeeded" and version == job.target_version else ""
+            self.runtime.start_web(self.state.releases / version, previous)
             if job is not None and job.status == "switching":
                 self.state.mark(job, "failed", "切换中断，原版本仍在运行。")
         self.runtime.start_workers(self.state.releases / version)
@@ -146,6 +161,18 @@ class Supervisor:
             return
 
         with deployment_lock(self.maintenance_lock, fcntl.LOCK_EX):
+            try:
+                if self.state.current_version() != job.source_version:
+                    raise RuntimeFailure("当前版本已变化，请刷新后重试。")
+                needs_migration = self.runtime.requires_migration(target, job.action)
+            except (RuntimeFailure, StateError, OSError) as error:
+                self.state.mark(job, "failed", failure_message(error))
+                return
+            if not needs_migration:
+                self.switch_compatible(job, target)
+                return
+
+            # 实际改表仍需独占数据库，沿用原有维护日志及失败恢复流程。
             self.state.mark(job, "switching")
             self.runtime.stop()
             try:
@@ -168,6 +195,35 @@ class Supervisor:
             self.state.clear_journal()
             self.runtime.start_workers(target)
             print(f"Bot {job.source_version} → {job.target_version} 切换成功。", flush=True)
+
+    def switch_compatible(self, job: Job, target: Path) -> None:
+        """不改表时先验证候选 Web，保持监听端口，后台任务按单实例交接。"""
+        source = self.state.releases / job.source_version
+        try:
+            self.runtime.prepare_web(target, job.source_version)
+            snapshot(self.state.database, self.backup_path(job))
+            self.state.mark(job, "switching")
+        except (RuntimeFailure, StateError, OSError, sqlite3.Error) as error:
+            self.runtime.discard_web()
+            self.state.mark(job, "failed", failure_message(error))
+            return
+
+        self.runtime.stop_workers()
+        try:
+            self.state.activate(job.target_version)
+            self.runtime.promote_web(target)
+        except (RuntimeFailure, StateError, OSError) as error:
+            self.runtime.discard_web()
+            if self.state.current_version() != job.source_version:
+                self.state.activate(job.source_version)
+            # 旧站一直可以写库，故障时只回切应用，绝不覆盖交接期间的写入。
+            self.runtime.recover_web(source, job.target_version)
+            self.runtime.start_workers(source)
+            self.state.mark(job, "failed", f"{failure_message(error)} 已切回原版本并保留当前数据。")
+            return
+        self.runtime.start_workers(target)
+        self.state.mark(job, "succeeded", "目标版本已通过 HTTP 健康检查，已完成平滑切换。")
+        print(f"Bot {job.source_version} → {job.target_version} 平滑切换成功。", flush=True)
 
     def run(self, stopping: Callable[[], bool]) -> None:
         try:
