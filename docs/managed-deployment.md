@@ -118,6 +118,7 @@ Fuwu 的 `stable` 渠道由发行流程管理。实例切换只使用匿名下�
 
 - `/var/lib/bot/data/db.sqlite3` 保存应用数据和 Django 登录会话。`/var/lib/bot/backups/` 保存每次切换前的 SQLite 备份，文件名对应任务 ID。可按实例的备份周期归档这些文件。
 - `/var/lib/bot/releases/` 保存已下载的运行版本。停止或重建容器时保留命名数据卷。`docker compose down --volumes` 会删除数据库、备份和版本状态。
+- `/var/lib/bot/previous.json` 记录最近一次成功切换的当前版本和上一版本。新任务失败后重启仍可为旧页面提供上一代静态资源。文件缺失或损坏不会阻止当前版本启动。
 - `docker compose logs bot` 查看切换结果。`docker compose exec bot python -m bot_deploy health` 检查容器当前选中的版本及数据库。更换托管进程或 Docker 镜像时使用 `docker compose up -d --build`。
 
 ## 本地 Docker 验收

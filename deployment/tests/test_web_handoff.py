@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import shutil
+import signal
 import socket
 import sys
 import unittest
@@ -16,7 +17,7 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 from bot_deploy import handoff, runtime
-from bot_deploy.state import State
+from bot_deploy.state import State, StateError
 
 
 APP = """
@@ -35,12 +36,18 @@ def application(environ, start_response):
     if environ["PATH_INFO"] == "/deployment-health/":
         with Path("checks").open("a") as output:
             print(os.getpid(), file=output)
+        if Path("pause-probe").exists():
+            Path("waiting").touch()
+            deadline = time.monotonic() + 15
+            while Path("pause-probe").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            status = "503 Service Unavailable"
         if Path("unhealthy").exists():
             status = "503 Service Unavailable"
         body = json.dumps({"version": version, "status": "ok"}).encode()
     elif environ["PATH_INFO"] == "/slow":
         with (root / "writes").open("a") as output:
-            print(version, file=output)
+            print(version + environ.get("QUERY_STRING", ""), file=output)
         deadline = time.monotonic() + 10
         while not (root / "finish").exists() and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -54,6 +61,13 @@ def application(environ, start_response):
 
 
 class HandoffSignalTests(unittest.TestCase):
+    alive = True
+
+    @staticmethod
+    def wsgi(environ, start_response):
+        start_response("200 OK", [])
+        return [json.dumps({"version": Path.cwd().name, "status": "ok"}).encode()]
+
     def test_disconnect_is_not_permission_to_serve(self):
         parent, worker_end = socket.socketpair()
         parent.close()
@@ -71,8 +85,6 @@ class HandoffSignalTests(unittest.TestCase):
             for _ in range(runtime.WEB_WORKERS + 1):
                 with patch.dict(os.environ, BOT_HANDOFF_FD=str(os.dup(worker_end.fileno())), BOT_DEPLOY_ROOT="."):
                     handoff.post_worker_init(self)
-
-    alive = True
 
 
 @unittest.skipUnless(find_spec("gunicorn"), "交接测试需要托管镜像使用的 Gunicorn。")
@@ -173,6 +185,64 @@ class WebHandoffTests(unittest.TestCase):
             self.assertLess(monotonic(), deadline)
             sleep(0.02)
         self.assertEqual(runtime.health(), self.new.name)
+
+    def test_ready_worker_exit_before_promotion_preserves_old_site(self):
+        old_web = self.server.web
+        self.server.prepare_web(self.new, self.old.name)
+        ready_pids = (self.new / "checks").read_text().splitlines()
+        self.assertEqual(len(set(ready_pids)), runtime.WEB_WORKERS)
+        # 令替补进程停在预检内部，已退出进程的就绪记录不能继续用于切流。
+        (self.new / "pause-probe").touch()
+        pid = int(ready_pids[0])
+        self.assertGreater(pid, 1)
+        self.assertEqual(os.getpgid(pid), self.server._pending.master.pid)
+        os.kill(pid, signal.SIGKILL)
+        try:
+            deadline = monotonic() + 10
+            while not (self.new / "waiting").exists():
+                self.assertLess(monotonic(), deadline)
+                self.assertEqual(self.request(), self.old.name)
+                sleep(0.02)
+            self.state.activate(self.new.name)
+            with self.assertRaises(runtime.RuntimeFailure):
+                self.server.promote_web(self.new)
+            self.assertIs(self.server.web, old_web)
+            self.assertEqual(self.request(), self.old.name)
+        finally:
+            self.server.discard_web()
+            self.state.activate(self.old.name)
+            self.server.recover_web(self.old, self.new.name)
+        self.assertIs(self.server.web, old_web)
+        self.assertEqual(runtime.health(), self.old.name)
+
+    def test_pointer_failure_leaves_busy_old_workers_and_their_writes_alone(self):
+        old_web = self.server.web
+        self.server.prepare_web(self.new, self.old.name)
+        writes = self.root / "writes"
+        with ThreadPoolExecutor(max_workers=runtime.WEB_WORKERS) as workers:
+            ids = range(runtime.WEB_WORKERS)
+            pending = [workers.submit(self.request, f"/slow?{i}", "POST") for i in ids]
+            try:
+                deadline = monotonic() + 5
+                while not writes.exists() or len(writes.read_text().splitlines()) < len(pending):
+                    self.assertLess(monotonic(), deadline)
+                    sleep(0.01)
+                with patch.object(Path, "replace", side_effect=OSError("rename failed")), self.assertRaises(StateError):
+                    self.state.activate(self.new.name)
+                self.assertEqual(self.state.current_version(), self.old.name)
+                self.server.discard_web()
+                # 旧进程都在处理写入。此时探测超时无法证明旧站已经退出。
+                with patch.object(runtime, "health", side_effect=AssertionError("不应探测繁忙的原站")):
+                    self.server.recover_web(self.old, self.new.name)
+                self.assertIs(self.server.web, old_web)
+                self.assertIsNone(old_web.poll())
+                self.assertTrue(all(not request.done() for request in pending))
+            finally:
+                (self.root / "finish").touch()
+            for request in pending:
+                self.assertEqual(request.result(timeout=5), self.old.name)
+        self.assertCountEqual(writes.read_text().splitlines(), [f"{self.old.name}{i}" for i in ids])
+        self.assertEqual(self.request(), self.old.name)
 
     def test_failed_probe_keeps_old_web_accepting_connections(self):
         (self.new / "unhealthy").touch()

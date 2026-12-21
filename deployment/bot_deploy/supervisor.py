@@ -100,7 +100,7 @@ class Supervisor:
         self.runtime.stop()
         restore(self.state.database, self.backup_path(job))
         self.state.activate(job.source_version)
-        self.runtime.start_web(self.state.releases / job.source_version)
+        self.runtime.start_web(self.state.releases / job.source_version, self.state.previous_version())
 
     def open_current(self) -> None:
         version = self.state.current_version()
@@ -110,7 +110,7 @@ class Supervisor:
             if job is None or journal != {"job_id": job.id}:
                 raise RuntimeFailure("恢复记录与版本任务不一致。")
             if job.status == "succeeded" and version == job.target_version:
-                self.runtime.start_web(self.state.releases / version)
+                self.runtime.start_web(self.state.releases / version, self.state.previous_version())
             else:
                 if job.status not in {"switching", "failed"}:
                     raise RuntimeFailure("恢复记录中的任务状态无效。")
@@ -136,14 +136,13 @@ class Supervisor:
             except (RuntimeFailure, OSError):
                 self.runtime.stop()
                 self.state.activate(job.source_version)
-                self.runtime.start_web(source)
+                self.runtime.start_web(source, self.state.previous_version())
                 version = job.source_version
                 self.state.mark(job, "failed", "目标版本重启失败，已切回原版本并保留当前数据。")
             else:
                 self.state.mark(job, "succeeded", "已完成版本交接并通过 HTTP 健康检查。")
         else:
-            previous = job.source_version if job and job.status == "succeeded" and version == job.target_version else ""
-            self.runtime.start_web(self.state.releases / version, previous)
+            self.runtime.start_web(self.state.releases / version, self.state.previous_version())
             if job is not None and job.status == "switching":
                 self.state.mark(job, "failed", "切换中断，原版本仍在运行。")
         self.runtime.start_workers(self.state.releases / version)
@@ -180,12 +179,12 @@ class Supervisor:
                 self.state.write_journal({"job_id": job.id})
                 self.runtime.migrate(target, job.action)
                 self.state.activate(job.target_version)
-                self.runtime.start_web(target)
+                self.runtime.start_web(target, job.source_version)
             except (RuntimeFailure, StateError, OSError, sqlite3.Error) as error:
                 if self.state.journal() is not None:
                     self.restore_source(job)
                 else:
-                    self.runtime.start_web(self.state.releases / job.source_version)
+                    self.runtime.start_web(self.state.releases / job.source_version, self.state.previous_version())
                 self.state.mark(job, "failed", f"{failure_message(error)} 原版本已恢复运行。")
                 self.state.clear_journal()
                 self.runtime.start_workers(self.state.releases / job.source_version)

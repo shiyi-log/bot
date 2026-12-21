@@ -62,6 +62,7 @@ class FakeRuntime:
     def start_web(self, release, previous=""):
         assert self.web_version is None
         self.web_version = release.name
+        self.previous_version = previous
         if release.name == self.fail_health_for:
             raise RuntimeFailure("HTTP 健康检查失败。")
 
@@ -127,6 +128,36 @@ class SupervisorTests(unittest.TestCase):
 
     def queue_upgrade(self):
         return self.state.enqueue("upgrade", PREVIOUS.version, CANDIDATE.version)
+
+    def test_failed_preflight_does_not_erase_the_previous_asset_source_on_restart(self):
+        self.runtime.needs_migration = False
+        self.runtime.stop()
+        initial = Release("2.6.7", "a" * 40, "b" * 64)
+        self.supervisor.prepare(initial)
+        self.state.activate(initial.version)
+        self.supervisor.open_current()
+        self.source.stable = Release("2.6.8", "c" * 40, "d" * 64)
+        self.supervisor.process(self.state.enqueue("upgrade", "2.6.7", "2.6.8"))
+        self.assert_running("2.6.8")
+        self.source.stable = Release("2.6.9", "e" * 40, "f" * 64)
+        with patch.object(self.runtime, "requires_migration", side_effect=RuntimeFailure("迁移不兼容。")):
+            self.supervisor.process(self.state.enqueue("upgrade", "2.6.8", "2.6.9"))
+        self.assertEqual(self.state.job().status, "failed")
+        self.runtime.stop()
+        self.supervisor.open_current()
+        self.assert_running("2.6.8")
+        self.assertEqual(self.runtime.previous_version, "2.6.7")
+
+    def test_previous_assets_after_rollback_are_from_the_newer_release(self):
+        self.runtime.needs_migration = False
+        self.supervisor.process(self.queue_upgrade())
+        self.supervisor.process(self.state.enqueue("rollback", CANDIDATE.version, PREVIOUS.version))
+        self.supervisor.process(self.state.enqueue("upgrade", PREVIOUS.version, "0.8.3"))
+        self.assertEqual(self.state.job().status, "failed")
+        self.runtime.stop()
+        self.supervisor.open_current()
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.runtime.previous_version, CANDIDATE.version)
 
     def test_compatible_upgrade_and_rollback_keep_serving_and_back_up_without_migrations(self):
         self.runtime.needs_migration = False

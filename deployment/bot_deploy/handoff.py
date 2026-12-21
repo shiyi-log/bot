@@ -39,15 +39,17 @@ def _probe(application, version: str) -> None:
 def post_worker_init(worker) -> None:
     """Gunicorn 在加载 WSGI 后、进入 accept 循环前调用。"""
     version = Path.cwd().name
+    _probe(worker.wsgi, version)
     with socket.socket(fileno=int(os.environ["BOT_HANDOFF_FD"])) as gate:
-        # 首批工作进程逐个报告就绪，后续补起的进程直接检查已放行标记。
+        # 进程 fork 后才创建独占的存活通道。进程退出时对端收到 EOF，不能沿用其就绪记录。
         if not select.select([gate], [], [], 0)[0]:
-            _probe(worker.wsgi, version)
-            gate.sendall(b"R")
-            while worker.alive:
-                worker.notify()
-                if select.select([gate], [], [], 0.25)[0]:
-                    break
+            alive, proof = socket.socketpair()
+            with alive, proof:
+                socket.send_fds(gate, [b"R"], [proof.fileno()])
+                while worker.alive:
+                    worker.notify()
+                    if select.select([gate], [], [], 0.25)[0]:
+                        break
         # 所有进程共享同一读端。只查看、不消费放行字节，不能将意外断连当作放行。
         if not worker.alive or gate.recv(1, socket.MSG_PEEK) != b"G":
             raise RuntimeError("未收到托管进程的切换确认。")

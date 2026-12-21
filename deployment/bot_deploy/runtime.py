@@ -2,11 +2,14 @@
 
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
 import sys
 from contextlib import suppress
+from dataclasses import dataclass, field
+from http.client import HTTPException
 from pathlib import Path
 from time import monotonic, sleep
 from urllib.request import ProxyHandler, build_opener
@@ -40,9 +43,45 @@ def health() -> str | None:
             result = json.load(response)
             if isinstance(result, dict) and result.get("status") == "ok" and isinstance(result.get("version"), str):
                 return result["version"]
-    except (OSError, ValueError):
+    except (HTTPException, OSError, ValueError):
         pass
     return None
+
+
+@dataclass
+class _Candidate:
+    master: subprocess.Popen
+    gate: socket.socket
+    workers: list[socket.socket] = field(default_factory=list)
+
+    def ready(self) -> bool:
+        # 存活通道只用于检查 EOF。任何一名已确认的进程退出都要放弃本次交接。
+        return (
+            self.master.poll() is None and len(self.workers) == WEB_WORKERS
+            and not select.select(self.workers, [], [], 0)[0]
+        )
+
+    def wait_ready(self) -> bool:
+        self.gate.settimeout(0.25)
+        deadline = monotonic() + 30
+        while self.master.poll() is None and monotonic() < deadline:
+            try:
+                data, fds, _, _ = socket.recv_fds(self.gate, 1, 1)
+            except TimeoutError:
+                continue
+            if data != b"R" or len(fds) != 1:
+                for fd in fds:
+                    os.close(fd)
+                return False
+            self.workers.append(socket.socket(fileno=fds[0]))
+            if len(self.workers) == WEB_WORKERS:
+                return self.ready()
+        return False
+
+    def close(self) -> None:
+        self.gate.close()
+        for worker in self.workers:
+            worker.close()
 
 
 class Runtime:
@@ -61,7 +100,8 @@ class Runtime:
         self.python_path = self.env.get("PYTHONPATH", "")
         self.web: subprocess.Popen | None = None
         self._listener: socket.socket | None = None
-        self._pending: tuple[subprocess.Popen, socket.socket] | None = None
+        self._pending: _Candidate | None = None
+        self._web_release: Path | None = None
         self.worker_release: Path | None = None
         self.workers: dict[str, subprocess.Popen] = {}
         self.worker_retry_at: dict[str, float] = {}
@@ -167,6 +207,7 @@ class Runtime:
 
     def start_web(self, release: Path, previous: str = "") -> None:
         self.web = self._spawn_web(release, previous)
+        self._web_release = release
         self._wait_web(release)
 
     def _wait_web(self, release: Path) -> None:
@@ -188,21 +229,10 @@ class Runtime:
         except BaseException:
             gate.close()
             raise
-        self._pending = (candidate, gate)
-        gate.settimeout(0.25)
-        deadline = monotonic() + 30
-        ready = 0
+        self._pending = _Candidate(candidate, gate)
         try:
-            while candidate.poll() is None and monotonic() < deadline:
-                try:
-                    signal_byte = gate.recv(1)
-                except TimeoutError:
-                    continue
-                if signal_byte != b"R":
-                    break
-                ready += 1
-                if ready == WEB_WORKERS:
-                    return
+            if self._pending.wait_ready():
+                return
         except OSError:
             pass
         self.discard_web()
@@ -210,32 +240,34 @@ class Runtime:
 
     def discard_web(self) -> None:
         if self._pending is not None:
-            candidate, gate = self._pending
+            candidate = self._pending
             self._pending = None
             # 未放行的进程没有在途请求，先结束整个候选进程组再关闭控制端。
             try:
-                _signal_group(candidate, signal.SIGKILL)
-                candidate.wait()
+                _signal_group(candidate.master, signal.SIGKILL)
+                candidate.master.wait()
             finally:
-                gate.close()
+                candidate.close()
 
     def promote_web(self, release: Path) -> None:
-        if self._pending is None or self._pending[0].poll() is not None:
+        if self._pending is None or not self._pending.ready():
             raise RuntimeFailure("候选 Web 进程已退出。")
-        candidate, gate = self._pending
+        candidate = self._pending
         # 先显式通知共用控制端的所有工作进程。发送失败时仍可丢弃候选并保留原站。
-        gate.sendall(b"G")
+        candidate.gate.sendall(b"G")
         old = self.web
-        self.web = candidate
+        self.web = candidate.master
+        self._web_release = release
         self._pending = None
-        gate.close()
+        candidate.close()
         if old is not None:
             self._stop_processes([old], timeout=32)
         self._wait_web(release)
 
     def recover_web(self, release: Path, previous: str) -> None:
         self.discard_web()
-        if self.web is not None and self.web.poll() is None and health() == release.name:
+        # 切流前失败时继续使用原进程。繁忙的旧站暂时无法响应探测不代表进程已退出。
+        if self._web_release == release and self.web is not None and self.web.poll() is None:
             return
         self.stop_web()
         self.start_web(release, previous)
@@ -309,6 +341,7 @@ class Runtime:
         if self.web is not None:
             self._stop_processes([self.web], timeout=32)
             self.web = None
+            self._web_release = None
 
     def stop(self) -> None:
         self.discard_web()
