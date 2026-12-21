@@ -22,6 +22,7 @@ from urllib.request import HTTPRedirectHandler, build_opener
 
 DEFAULT_RELEASE_URL = "https://fuwu.ylwg.me/api/downloads/bot"
 RELEASE_REPOSITORY = "shiyi-work/bot"
+LAST_PERSONAL_VERSION = "2.6.6"
 # 仅兼容切换前已存入 Fuwu 的历史清单。摘要覆盖原仓库、提交、版本及制品信息。
 LEGACY_MANIFEST_SHA256 = {
     "2.6.0": "97b94b7f75bfc3a8694abb9247cc8f166c567a9b1a73965e6d2c104b1ed66f94",
@@ -116,6 +117,15 @@ def _validate_url(base_url: str) -> str:
     return base_url.rstrip("/")
 
 
+def _release_repository(version: str, digest: str) -> str:
+    # 版本号已限定为三个单数字分量，历史版本不能换用新的组织清单。
+    if version > LAST_PERSONAL_VERSION:
+        return RELEASE_REPOSITORY
+    if LEGACY_MANIFEST_SHA256.get(version) != digest:
+        raise ReleaseError("历史清单与发行迁移记录不一致。")
+    return "shiyi-log/bot"
+
+
 def _catalog_release(entry: object) -> Release:
     if not isinstance(entry, dict):
         raise ReleaseError("发行目录格式无效。")
@@ -134,6 +144,7 @@ def _catalog_release(entry: object) -> Release:
         or entry.get("manifestKey") != f"releases/bot/v{version}/manifest.json"
     ):
         raise ReleaseError("发行目录版本记录无效。")
+    _release_repository(version, digest)
     return Release(version, revision, digest)
 
 
@@ -209,9 +220,7 @@ class ReleaseSource:
         if hashlib.sha256(body).hexdigest() != release.manifest_sha256:
             raise ReleaseError("发行清单的 SHA256 与发行目录不一致。")
         manifest = self._json(body)
-        repository = RELEASE_REPOSITORY
-        if LEGACY_MANIFEST_SHA256.get(version) == release.manifest_sha256:
-            repository = "shiyi-log/bot"
+        repository = _release_repository(version, release.manifest_sha256)
         if (
             not _stable_schema(manifest)
             or manifest.get("version") != version
