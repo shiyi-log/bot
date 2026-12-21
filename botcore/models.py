@@ -124,7 +124,11 @@ class PrivateSupportTask(models.Model):
     finished_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        indexes = [models.Index(fields=["status", "kind", "next_attempt_at"], name="private_support_due_idx")]
+        indexes = [
+            models.Index(fields=["status", "kind", "next_attempt_at"], name="private_support_due_idx"),
+            # 转发与回复队列排除 lookup，不能用 kind 等值前缀定位下一项。
+            models.Index(fields=["status", "next_attempt_at"], name="support_relay_due_idx"),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["receipt_id", "kind", "chat_id"], name="unique_private_support_receipt_destination",
@@ -215,6 +219,8 @@ class TelegramBroadcast(models.Model):
     request_id = models.UUIDField(unique=True, editable=False)
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="broadcasts")
     telegram_bot_id = models.PositiveBigIntegerField()
+    # 为空表示原有群发。单人通知固定本地用户编号，实际 Telegram 目标仍由投递快照保存。
+    private_user_id = models.BigIntegerField(null=True, editable=False)
     text = models.TextField(max_length=4096)
     created_at = models.DateTimeField(auto_now_add=True)
     cancelled_at = models.DateTimeField(null=True)
@@ -416,11 +422,12 @@ class BarkSetupDraft(models.Model):
 
 
 class BarkPersonalNotice(models.Model):
-    """非链上提醒只记录去重编号和投递进度。测试通知没有消息编号。"""
+    """默认仅记录去重和进度，授权的临时预览仅保存密文，投递结束即清空。"""
 
     binding = models.ForeignKey(BarkBinding, on_delete=models.CASCADE)
     version = models.UUIDField()
     message_id = models.PositiveBigIntegerField(null=True)
+    private_preview = models.TextField(null=True, editable=False)
     received_at = models.DateTimeField(default=timezone.now, db_index=True)
     attempts = models.PositiveSmallIntegerField(default=0)
     next_attempt_at = models.DateTimeField(default=timezone.now, null=True, db_index=True)

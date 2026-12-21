@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 
 from bot_deploy.releases import Release
-from bot_deploy.runtime import WORKER_RETRY_SECONDS, Runtime, RuntimeFailure
+from bot_deploy.runtime import WORKER_RETRY_SECONDS, MigrationMode, Runtime, RuntimeFailure
 from bot_deploy.state import State
 from bot_deploy.supervisor import Supervisor, snapshot
 
@@ -38,15 +38,15 @@ class FakeRuntime:
         self.worker_version = None
         self.fail_health_for = None
         self.migrations = []
-        self.needs_migration = True
+        self.mode = MigrationMode.MAINTENANCE
         self.pending = None
 
     def install(self, release):
         (release / ".venv").mkdir()
 
-    def requires_migration(self, release, operation):
-        assert self.web_version and self.worker_version
-        return self.needs_migration
+    def migration_mode(self, release, operation):
+        assert self.web_version and (self.worker_version or operation == "rollback")
+        return self.mode
 
     def migrate(self, release, action):
         assert self.web_version is None and self.worker_version is None
@@ -59,6 +59,13 @@ class FakeRuntime:
                 connection.execute("DELETE FROM bots")
                 connection.execute("INSERT INTO bots VALUES ('candidate-only')")
 
+    def migrate_online(self, release):
+        assert self.web_version == PREVIOUS.version and self.worker_version is None
+        self.migrations.append((release.name, "online"))
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("CREATE INDEX due_idx ON bots(name)")
+            connection.execute("INSERT INTO bots VALUES ('live-write')")
+
     def start_web(self, release, previous=""):
         assert self.web_version is None
         self.web_version = release.name
@@ -67,7 +74,8 @@ class FakeRuntime:
             raise RuntimeFailure("HTTP 健康检查失败。")
 
     def prepare_web(self, release, previous):
-        assert self.web_version == self.worker_version == previous
+        assert self.web_version == previous
+        assert self.worker_version == (None if self.mode is MigrationMode.ONLINE else previous)
         assert self.pending is None
         if release.name == self.fail_health_for:
             raise RuntimeFailure("候选进程未就绪。")
@@ -130,7 +138,7 @@ class SupervisorTests(unittest.TestCase):
         return self.state.enqueue("upgrade", PREVIOUS.version, CANDIDATE.version)
 
     def test_failed_preflight_does_not_erase_the_previous_asset_source_on_restart(self):
-        self.runtime.needs_migration = False
+        self.runtime.mode = MigrationMode.COMPATIBLE
         self.runtime.stop()
         initial = Release("2.6.7", "a" * 40, "b" * 64)
         self.supervisor.prepare(initial)
@@ -140,7 +148,7 @@ class SupervisorTests(unittest.TestCase):
         self.supervisor.process(self.state.enqueue("upgrade", "2.6.7", "2.6.8"))
         self.assert_running("2.6.8")
         self.source.stable = Release("2.6.9", "e" * 40, "f" * 64)
-        with patch.object(self.runtime, "requires_migration", side_effect=RuntimeFailure("迁移不兼容。")):
+        with patch.object(self.runtime, "migration_mode", side_effect=RuntimeFailure("迁移不兼容。")):
             self.supervisor.process(self.state.enqueue("upgrade", "2.6.8", "2.6.9"))
         self.assertEqual(self.state.job().status, "failed")
         self.runtime.stop()
@@ -149,7 +157,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.runtime.previous_version, "2.6.7")
 
     def test_previous_assets_after_rollback_are_from_the_newer_release(self):
-        self.runtime.needs_migration = False
+        self.runtime.mode = MigrationMode.COMPATIBLE
         self.supervisor.process(self.queue_upgrade())
         self.supervisor.process(self.state.enqueue("rollback", CANDIDATE.version, PREVIOUS.version))
         self.supervisor.process(self.state.enqueue("upgrade", PREVIOUS.version, "0.8.3"))
@@ -160,7 +168,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.runtime.previous_version, CANDIDATE.version)
 
     def test_compatible_upgrade_and_rollback_keep_serving_and_back_up_without_migrations(self):
-        self.runtime.needs_migration = False
+        self.runtime.mode = MigrationMode.COMPATIBLE
         with (
             patch.object(self.runtime, "stop", side_effect=AssertionError("中断 HTTP")),
             patch.object(self.state, "write_journal", side_effect=AssertionError("阻止业务请求")),
@@ -180,8 +188,89 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(self.bot_names(self.supervisor.backup_path(rollback)), self.bot_names())
         self.assertEqual(self.runtime.migrations, [(PREVIOUS.version, "install")])
 
+    def test_rollback_rechecks_pending_data_after_stopping_the_last_writer(self):
+        self.runtime.mode = MigrationMode.COMPATIBLE
+        self.supervisor.process(self.queue_upgrade())
+        rollback = self.state.enqueue("rollback", CANDIDATE.version, PREVIOUS.version)
+        prepare = self.runtime.prepare_web
+
+        def late_notice(target, previous):
+            prepare(target, previous)
+            self.add_bot("late-preview")
+
+        def recheck(target, operation):
+            if "late-preview" in self.bot_names():
+                self.assertIsNone(self.runtime.worker_version)
+                raise RuntimeFailure("仍有待清理的预览。")
+            return MigrationMode.COMPATIBLE
+
+        with (
+            patch.object(self.runtime, "prepare_web", side_effect=late_notice),
+            patch.object(self.runtime, "migration_mode", side_effect=recheck) as check,
+            patch.object(self.runtime, "stop", side_effect=AssertionError("中断 HTTP")),
+        ):
+            self.supervisor.process(rollback)
+        self.assertEqual(check.call_count, 2)
+        self.assert_running(CANDIDATE.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertIsNone(self.runtime.pending)
+        self.assertIn("late-preview", self.bot_names())
+
+    def online_upgrade(self):
+        self.runtime.mode = MigrationMode.ONLINE
+        self.enterContext(patch.object(self.runtime, "stop", side_effect=AssertionError("中断 HTTP")))
+        self.enterContext(patch.object(self.state, "write_journal", side_effect=AssertionError("阻止在线请求")))
+        self.enterContext(patch("bot_deploy.supervisor.restore", side_effect=AssertionError("覆盖在线写入")))
+        return self.queue_upgrade()
+
+    def test_online_expansion_backs_up_before_migration_and_keeps_web(self):
+        job = self.online_upgrade()
+        self.supervisor.process(job)
+        self.assert_running(CANDIDATE.version)
+        self.assertEqual(self.state.job().status, "succeeded")
+        self.assertEqual(self.bot_names(self.supervisor.backup_path(job)), ["before-upgrade"])
+        self.assertEqual(self.bot_names(), ["before-upgrade", "live-write"])
+        self.assertEqual(self.runtime.migrations[-1], (CANDIDATE.version, "online"))
+
+    def test_online_snapshot_failure_never_stops_workers_or_migrates(self):
+        job = self.online_upgrade()
+        with (
+            patch("bot_deploy.supervisor.snapshot", side_effect=OSError("disk full")),
+            patch.object(self.runtime, "stop_workers", side_effect=AssertionError("停止后台任务")),
+        ):
+            self.supervisor.process(job)
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertEqual(self.runtime.migrations, [(PREVIOUS.version, "install")])
+
+    def test_online_timeout_restores_workers_without_maintenance_fallback(self):
+        job = self.online_upgrade()
+        with (
+            patch.object(self.runtime, "migrate_online", side_effect=RuntimeFailure("锁冲突。")),
+            patch.object(self.runtime, "prepare_web", side_effect=AssertionError("不应启动")),
+        ):
+            self.supervisor.process(job)
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertEqual(self.bot_names(), ["before-upgrade"])
+
+    def test_online_candidate_failure_reuses_expansion_on_retry_and_preserves_writes(self):
+        job = self.online_upgrade()
+        self.runtime.fail_health_for = CANDIDATE.version
+        self.supervisor.process(job)
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertEqual(self.bot_names(), ["before-upgrade", "live-write"])
+        self.runtime.mode = MigrationMode.COMPATIBLE
+        self.runtime.fail_health_for = None
+        self.add_bot("after-failure")
+        self.supervisor.process(self.queue_upgrade())
+        self.assert_running(CANDIDATE.version)
+        self.assertEqual(self.bot_names(), ["after-failure", "before-upgrade", "live-write"])
+        self.assertEqual(self.runtime.migrations.count((CANDIDATE.version, "online")), 1)
+
     def test_failed_warmup_or_snapshot_keeps_original_web_and_workers(self):
-        self.runtime.needs_migration = False
+        self.runtime.mode = MigrationMode.COMPATIBLE
         with (
             patch.object(self.runtime, "stop_workers", side_effect=AssertionError("停止后台任务")),
             patch.object(self.runtime, "stop", side_effect=AssertionError("中断 HTTP")),
@@ -200,7 +289,7 @@ class SupervisorTests(unittest.TestCase):
             self.assertIsNone(self.runtime.pending)
 
     def test_failed_handoff_never_restores_a_stale_snapshot_over_live_writes(self):
-        self.runtime.needs_migration = False
+        self.runtime.mode = MigrationMode.COMPATIBLE
         promote = self.runtime.promote_web
 
         def fail_after_promotion(release):
@@ -219,7 +308,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.bot_names(), ["before-upgrade", "live-write"])
 
     def test_failed_pointer_swap_discards_candidate_and_resumes_previous_workers(self):
-        self.runtime.needs_migration = False
+        self.runtime.mode = MigrationMode.COMPATIBLE
         with (
             patch.object(self.state, "activate", side_effect=OSError("rename failed")),
             patch.object(self.runtime, "promote_web", side_effect=AssertionError("错误放行新站")),
@@ -264,7 +353,7 @@ class SupervisorTests(unittest.TestCase):
 
     def test_preflight_error_keeps_current_site_and_avoids_maintenance(self):
         with (
-            patch.object(self.runtime, "requires_migration", side_effect=RuntimeFailure("迁移不兼容。")),
+            patch.object(self.runtime, "migration_mode", side_effect=RuntimeFailure("迁移不兼容。")),
             patch.object(self.runtime, "stop", side_effect=AssertionError("中断 HTTP")),
         ):
             self.supervisor.process(self.queue_upgrade())
@@ -355,6 +444,41 @@ class SupervisorTests(unittest.TestCase):
         self.assertIn("稳定渠道已变化", self.state.job().message)
         self.assertEqual(self.bot_names(), ["before-upgrade"])
         self.assertEqual(list(self.state.backups.iterdir()), [])
+
+
+class MigrationModeTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict("os.environ", {}, clear=True))
+        self.runtime = Runtime(Path("/bot/data/db.sqlite3"))
+        self.release = Path("/bot/releases/2.6.9")
+        self.run_command = self.enterContext(patch.object(self.runtime, "run"))
+
+    def test_maintenance_is_opt_in_and_rollback_never_runs_migrations(self):
+        self.run_command.return_value = 3
+        with self.assertRaisesRegex(RuntimeFailure, "维护窗口"):
+            self.runtime.migration_mode(self.release, "upgrade")
+        self.runtime.env["BOT_ALLOW_MAINTENANCE_MIGRATIONS"] = "1"
+        self.assertIs(self.runtime.migration_mode(self.release, "upgrade"), MigrationMode.MAINTENANCE)
+        for status in (1, 2, 3, 4):
+            self.run_command.return_value = status
+            with self.assertRaises(RuntimeFailure):
+                self.runtime.migration_mode(self.release, "rollback")
+            self.assertEqual(self.run_command.call_args.args[1][-1], "rollback-plan")
+
+    def test_online_requires_clean_second_plan_and_never_invokes_manage(self):
+        self.run_command.side_effect = [4, 0, 0]
+        self.assertIs(self.runtime.migration_mode(self.release, "upgrade"), MigrationMode.ONLINE)
+        self.runtime.migrate_online(self.release)
+        self.assertEqual([c.args[1][-1] for c in self.run_command.call_args_list], ["plan", "online", "plan"])
+        for statuses in ([1], [3], [0, 4], [0, 2]):
+            self.run_command.side_effect = statuses
+            with self.assertRaises(RuntimeFailure):
+                self.runtime.migrate_online(self.release)
+
+    def test_rollback_preserves_single_message_history(self):
+        self.run_command.return_value = 5
+        with self.assertRaisesRegex(RuntimeFailure, "单人通知"):
+            self.runtime.migration_mode(self.release, "rollback")
 
 
 class RuntimeWorkerTests(unittest.TestCase):

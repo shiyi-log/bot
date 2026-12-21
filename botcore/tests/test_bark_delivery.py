@@ -47,9 +47,15 @@ class BarkDeliveryTests(TestCase):
         self.store = MemoryTronStore()
 
     def action(self, action, value=""):
-        return perform_bark_action(
-            bot=self.bot, telegram_bot_id=101, telegram_user_id=201, action=action, value=value,
-        )
+        owner = {"bot": self.bot, "telegram_bot_id": 101, "telegram_user_id": 201}
+        if action in ("private_on", "private_off"):
+            return self.toggle(owner, action)
+        return perform_bark_action(**owner, action=action, value=value)
+
+    @staticmethod
+    def toggle(owner, action):
+        revision = perform_bark_action(**owner, action="status").content_revision
+        return perform_bark_action(**owner, action=action, expected_version=revision)
 
     def bind(self):
         self.assertTrue(self.action("bind", "synthetic-bark-key").bound)
@@ -168,6 +174,12 @@ class BarkDeliveryTests(TestCase):
     def test_private_off_session_loss_or_identity_change_before_delivery_cancel(self):
         self.enable_inbox()
         self.assertTrue(self.queue_inbox())
+        for stale in ("", BarkBinding.objects.get().version.hex):
+            state = perform_bark_action(
+                bot=self.bot, telegram_bot_id=101, telegram_user_id=201, action="private_off", expected_version=stale,
+            )
+            self.assertIn("失效", state.message)
+            self.assertTrue(state.private_enabled)
         self.action("private_off")
         self.assertEqual(self.personal()["cancelled"], 1)
         self.assertFalse(self.queue_inbox(message_id=501))
@@ -191,9 +203,9 @@ class BarkDeliveryTests(TestCase):
         TelegramBotUser.objects.create(bot=bot, user=self.user, private_seen=True)
         owner = {"bot": bot, "telegram_bot_id": 102, "telegram_user_id": 201}
         perform_bark_action(**owner, action="bind", value="other-device")
-        self.assertFalse(perform_bark_action(**owner, action="private_on").private_enabled)
+        self.assertFalse(self.toggle(owner, "private_on").private_enabled)
         TelegramBot.objects.filter(pk=self.bot.pk).update(enabled=False)
-        self.assertTrue(perform_bark_action(**owner, action="private_on").private_enabled)
+        self.assertTrue(self.toggle(owner, "private_on").private_enabled)
         TelegramBot.objects.filter(pk=self.bot.pk).update(enabled=True)
         self.assertEqual(private_accounts().get().bark_binding.bot_id, bot.pk)
         self.assertFalse(self.action("status").private_enabled)

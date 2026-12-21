@@ -151,6 +151,9 @@ class OperatorWebTests(TestCase):
                 self.assertIsNone(self.state.job())
         stale = {**change, "source_version": "0.8.0"}
         self.assertEqual(browser.post(JOBS_URL, stale, content_type=JSON, **headers).status_code, 409)
+        with self.state.reserve_handoff("0.8.1"):
+            self.assertEqual(browser.post(JOBS_URL, change, content_type=JSON, **headers).status_code, 409)
+            self.assertEqual(browser.get(JOBS_URL).json(), {"current_version": "0.8.1", "job": None})
         response = browser.post(JOBS_URL, change, content_type=JSON, **headers)
         self.assertEqual(response.status_code, 202)
         job = asdict(self.state.job())

@@ -330,7 +330,14 @@ function confirmOperation(): void {
           当前版本 {{ proposedOperation.source_version }}，目标版本
           {{ proposedOperation.target_version }}。
         </p>
-        <p>系统会先备份 SQLite，切换期间服务将短暂停止。</p>
+        <p>系统会先检查数据库兼容性并备份 SQLite。切换时后台任务会短暂停顿。</p>
+        <p v-if="rollbackConfirmation">
+          回退保留当前数据。旧版无法使用现有数据库时，系统会取消回退。
+        </p>
+        <p v-else>
+          支持平滑升级的托管镜像会在兼容迁移期间继续提供网页和
+          API。其他迁移需要维护窗口。
+        </p>
       </template>
     </Modal>
   </ManagementPage>

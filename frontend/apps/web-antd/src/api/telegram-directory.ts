@@ -61,7 +61,15 @@ type SubscriptionFields = {
   usdt_threshold: string;
 };
 
+export type BarkContentMode = 'full' | 'private' | 'summary';
+
+export interface BarkContentSettings {
+  mode: BarkContentMode;
+  pending: Exclude<BarkContentMode, 'private'> | null;
+}
+
 export interface UserNotificationSettings {
+  bark_content?: BarkContentSettings | null;
   revision: string;
   subscriptions: Array<
     SubscriptionFields & {
@@ -74,6 +82,7 @@ export interface UserNotificationSettings {
 }
 
 export interface NotificationSettingsUpdate {
+  bark_content?: BarkContentMode;
   revision: string;
   subscriptions?: Array<Partial<SubscriptionFields> & { id: number }>;
   switches?: Partial<NotificationSwitches>;
@@ -138,6 +147,7 @@ export function updateUserNotificationSettingsApi(
   return requestBotApi<UserNotificationSettings>(
     `/users/${id}/notification-settings/`,
     { data, method: 'PATCH', params: { bot } },
+    ['bark_content'],
   );
 }
 

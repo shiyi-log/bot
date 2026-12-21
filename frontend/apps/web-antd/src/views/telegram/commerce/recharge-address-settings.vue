@@ -12,7 +12,11 @@ import {
 } from '#/api/commerce-recharges';
 import { useAuthStore } from '#/store';
 
-const props = defineProps<{ bot: RechargeBot }>();
+const props = defineProps<{
+  bot: RechargeBot;
+  disabled?: boolean;
+  inEditor?: boolean;
+}>();
 const emit = defineEmits<{ reload: [] }>();
 const auth = useAuthStore();
 const current = shallowRef<RechargeAddress>();
@@ -42,7 +46,8 @@ function matchesBot(config: RechargeAddress) {
 }
 
 async function load() {
-  if (!props.bot.telegram_bot_id) return;
+  if (!props.bot.telegram_bot_id || loading.value || props.disabled) return;
+  loadError.value = '';
   loading.value = true;
   try {
     const response = await getRechargeAddressApi(props.bot.id, lifetime.signal);
@@ -52,6 +57,7 @@ async function load() {
       return;
     }
     current.value = response;
+    if (props.inEditor && !props.disabled) edit();
   } catch (error) {
     if (!lifetime.signal.aborted)
       loadError.value = botApiErrorMessage(error, '收款配置加载失败。');
@@ -113,13 +119,30 @@ async function save() {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  if (!props.inEditor) void load();
+});
 onBeforeUnmount(() => lifetime.abort());
 </script>
 
 <template>
   <div class="management-toolbar-actions">
-    <span v-if="!bot.telegram_bot_id" class="text-muted-foreground">
+    <template v-if="inEditor">
+      <Button
+        :disabled="disabled || !bot.telegram_bot_id"
+        :loading="loading"
+        @click="load"
+      >
+        充值设置
+      </Button>
+      <span v-if="!bot.telegram_bot_id" class="text-muted-foreground text-sm">
+        请先绑定 Telegram 机器人身份。
+      </span>
+      <span v-else-if="loadError" class="text-destructive text-sm" role="alert">
+        {{ loadError }}
+      </span>
+    </template>
+    <span v-else-if="!bot.telegram_bot_id" class="text-muted-foreground">
       请先绑定 Telegram 机器人身份。
     </span>
     <Spin v-else-if="loading" size="small" />
@@ -146,7 +169,7 @@ onBeforeUnmount(() => lifetime.abort());
     <Modal
       v-if="open && current"
       open
-      title="收款设置"
+      :title="inEditor ? '充值设置' : '收款设置'"
       :closable="!saving"
       :keyboard="!saving"
       :mask-closable="false"

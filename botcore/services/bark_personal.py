@@ -1,21 +1,29 @@
-"""私聊与测试提醒。只接收必要的编号与时间，不接收消息对象或正文。"""
+"""个人私聊与测试提醒。按本人授权延迟生成预览，仅在投递期内保留密文。"""
 
+import json
 import os
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from uuid import uuid4
 
-from django.db.models import Exists, F, OuterRef
+from django.db import transaction
+from django.db.models import Exists, F, OuterRef, Q
 from django.utils import timezone
 
-from botcore.models import BarkPersonalNotice, TelegramLoginAccount
+from botcore.crypto import decrypt_text, encrypt_text
+from botcore.models import BarkBinding, BarkPersonalNotice, TelegramLoginAccount
 from botcore.modules import disabled_modules, module_enabled
 from botcore.private_notices.models import NoticePreference
-from botcore.private_notices.switches import is_allowed
+from botcore.private_notices.switches import allows, is_allowed
 from botcore.services.bark import send_bark
+from botcore.services.bark_content import content_owner, content_state
 from botcore.services.bark_delivery import (
     BATCH_SIZE, LEASE_TIME, MAX_ATTEMPTS, RETRY_DELAYS, active_bindings, deliver,
 )
+from botcore.tron.persistence import reserve_sqlite_write
+
+
+NOTICE_LIFETIME = timedelta(minutes=15)
 
 
 def private_accounts():
@@ -31,7 +39,10 @@ def private_accounts():
     ).exclude(session_string="")
 
 
-def queue_private_notice(*, account_id: int, telegram_user_id: int, message_id: int, received_at: datetime) -> bool:
+def queue_private_notice(
+    *, account_id: int, telegram_user_id: int, message_id: int, received_at: datetime,
+    preview: Callable[[str], str] | None = None,
+) -> bool:
     now = timezone.now()
     if (
         os.getenv("ENABLE_BARK_NETWORK") != "1" or os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") != "1"
@@ -40,30 +51,67 @@ def queue_private_notice(*, account_id: int, telegram_user_id: int, message_id: 
         or not module_enabled("bark", "accounts")
     ):
         return False
-    account = private_accounts().filter(
-        pk=account_id, telegram_id=telegram_user_id,
-        bark_binding__private_since__lt=received_at, bark_binding__enabled_since__lt=received_at,
-    ).select_related("bark_binding").first()
-    if not account:
-        return False
-    binding = account.bark_binding
-    if not is_allowed(
-        bot_id=binding.bot_id, telegram_bot_id=binding.telegram_bot_id, owner_id=telegram_user_id,
-        category="private", observed_at=received_at,
+    # 与撤销和设置变更按相同顺序锁定。锁内只读取当前更新中的字段，不发起网络请求。
+    with transaction.atomic():
+        bindings = BarkBinding.objects.filter(private_account_id=account_id)
+        reserve_sqlite_write(bindings, "enabled")
+        binding = bindings.select_for_update().first()
+        if not binding or not private_accounts().filter(
+            pk=account_id, telegram_id=telegram_user_id, bark_binding=binding,
+            bark_binding__private_since__lt=received_at, bark_binding__enabled_since__lt=received_at,
+        ).exists():
+            return False
+        owner = content_owner(binding)
+        if owner["owner_id"] != telegram_user_id:
+            return False
+        preference = NoticePreference.objects.select_for_update().filter(**owner).first() or NoticePreference(**owner)
+        if not allows(preference.rules, "private", received_at):
+            return False
+        notice, created = BarkPersonalNotice.objects.get_or_create(
+            binding=binding, message_id=message_id,
+            defaults={"version": binding.version, "received_at": received_at, "next_attempt_at": now},
+        )
+        if not created or preview is None:
+            return created
+        state = content_state(binding, preference)
+        if state.mode != "private" and state.since and received_at > state.since:
+            body = preview(state.mode)
+            if body:
+                notice.private_preview = encrypt_text(json.dumps({
+                    "device": binding.version.hex, "message": message_id, "revision": state.delivery_revision,
+                    "mode": state.mode, "body": body,
+                }, ensure_ascii=False))
+                notice.save(update_fields=["private_preview"])
+        return True
+
+
+def _authorized_preview(notice: BarkPersonalNotice, binding: BarkBinding) -> str | None:
+    """投递及每次重试重新确认披露范围，不能复用旧设备或其他消息的密文。"""
+    state = content_state(binding)
+    if state.mode == "private" or not state.since or notice.received_at <= state.since:
+        return None
+    try:
+        payload = json.loads(decrypt_text(notice.private_preview))
+    except (ValueError, RecursionError):
+        return None
+    if (
+        not isinstance(payload, dict) or payload.get("device") != binding.version.hex
+        or payload.get("message") != notice.message_id or payload.get("mode") != state.mode
+        or payload.get("revision") != state.delivery_revision or not isinstance(payload.get("body"), str)
     ):
-        return False
-    _, created = BarkPersonalNotice.objects.get_or_create(
-        binding=binding, message_id=message_id,
-        defaults={"version": binding.version, "received_at": received_at, "next_attempt_at": now},
-    )
-    return created
+        return None
+    if not BarkPersonalNotice.objects.filter(
+        pk=notice.pk, lease_id=notice.lease_id, private_preview__isnull=False, next_attempt_at__gt=timezone.now(),
+    ).exists():
+        return None
+    return payload["body"]
 
 
 def _push(notice: BarkPersonalNotice, send: Callable) -> str:
     binding = active_bindings().select_related("user").filter(
         pk=notice.binding_id, version=notice.version, enabled_since__lte=notice.received_at,
     ).first()
-    if not binding or notice.received_at < timezone.now() - timedelta(minutes=15):
+    if not binding or notice.received_at < timezone.now() - NOTICE_LIFETIME:
         return "cancelled"
     if notice.message_id is None:
         title, body = "🔔 Bark 测试通知", "个人设备推送正常。"
@@ -81,6 +129,11 @@ def _push(notice: BarkPersonalNotice, send: Callable) -> str:
             return "cancelled"
         moment = timezone.localtime(notice.received_at).strftime("%Y-%m-%d %H:%M:%S")
         title, body = "💬 Telegram 新私聊", f"你收到一条新的私聊消息。\n\n⏰收到时间：{moment}"
+        if notice.private_preview is not None:
+            preview = _authorized_preview(notice, binding)
+            if not preview:
+                return "cancelled"
+            body += "\n" + preview
     return deliver(binding, title=title, body=body, group="Telegram", attempts=notice.attempts, send=send)
 
 
@@ -115,7 +168,13 @@ def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = sen
         retry_at = None
         if outcome == "retried":
             retry_at = timezone.now() + timedelta(seconds=RETRY_DELAYS[notice.attempts - 1])
-        if owned.update(next_attempt_at=retry_at, lease_id=None):
+            if notice.private_preview and retry_at >= notice.received_at + NOTICE_LIFETIME:
+                outcome, retry_at = "cancelled", None
+        # 只有仍需重试的任务保留短期密文，成功、撤销与永久失败都只留去重信息。
+        changes = {"next_attempt_at": retry_at, "lease_id": None}
+        if retry_at is None:
+            changes["private_preview"] = None
+        if owned.update(**changes):
             results[outcome] += 1
     return results
 
@@ -123,6 +182,9 @@ def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = sen
 def prune_personal_notices() -> None:
     # 已完成的消息短期留存用于去重，超过接收窗口的旧消息不会再次入队。
     now = timezone.now()
+    BarkPersonalNotice.objects.filter(
+        Q(received_at__lt=now - NOTICE_LIFETIME) | Q(next_attempt_at__isnull=True), private_preview__isnull=False,
+    ).update(private_preview=None, lease_id=None, next_attempt_at=None)
     BarkPersonalNotice.objects.filter(received_at__lt=now - timedelta(days=1)).exclude(
         lease_id__isnull=False, next_attempt_at__gt=now,
     ).delete()

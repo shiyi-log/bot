@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from time import sleep
 
 from .releases import Release, ReleaseError, ReleaseSource
-from .runtime import Runtime, RuntimeFailure
+from .runtime import MigrationMode, Runtime, RuntimeFailure
 from .state import TERMINAL_STATUSES, Job, State, StateError, sync_directory
 
 
@@ -24,14 +24,37 @@ def deployment_lock(path: Path, mode: int) -> Iterator[None]:
         yield
 
 
+def _remove_private_previews(copy: sqlite3.Connection) -> None:
+    """旧版没有预览列。新版只保留去重记录，不可从备份恢复或重发短期私信内容。"""
+    columns = copy.execute("PRAGMA table_xinfo('botcore_barkpersonalnotice')").fetchall()
+    if not any(row[1].lower() == "private_preview" for row in columns):
+        return
+    with copy:
+        copy.execute("""
+            UPDATE botcore_barkpersonalnotice SET
+                private_preview = NULL, next_attempt_at = NULL, lease_id = NULL
+            WHERE private_preview IS NOT NULL
+        """)
+        if copy.execute("SELECT 1 FROM botcore_barkpersonalnotice WHERE private_preview IS NOT NULL LIMIT 1").fetchone():
+            raise RuntimeFailure("无法清理 SQLite 备份中的私聊预览。")
+    # 重建副本，去掉空闲页和已更新记录中残留的旧密文。
+    copy.execute("VACUUM")
+
+
 def snapshot(database: Path, destination: Path) -> None:
+    # SQLite 的匿名临时库由连接管理，出错或进程中断不会留下含预览的具名快照。
+    with closing(sqlite3.connect("")) as staging:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as source:
+            source.backup(staging)
+        _remove_private_previews(staging)
+        _publish_snapshot(staging, destination)
+
+
+def _publish_snapshot(staging: sqlite3.Connection, destination: Path) -> None:
     with NamedTemporaryFile(dir=destination.parent, prefix=".snapshot-") as temporary:
         path = Path(temporary.name)
-        with (
-            closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as source,
-            closing(sqlite3.connect(path)) as target,
-        ):
-            source.backup(target)
+        with closing(sqlite3.connect(path)) as target:
+            staging.backup(target)
             if target.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 raise RuntimeFailure("SQLite 备份未通过完整性检查。")
         os.fsync(temporary.fileno())
@@ -128,7 +151,7 @@ class Supervisor:
             self.state.activate(release.version)
             version = release.version
         elif job is not None and job.status == "switching" and version == job.target_version:
-            # 无维护日志说明没有改表。current 已切换，可能已有新写入，不能恢复旧快照。
+            # 无维护日志时旧站始终允许写入。包括已提交的在线扩展在内，保留当前数据库。
             source = self.state.releases / job.source_version
             target = self.state.releases / version
             try:
@@ -163,15 +186,15 @@ class Supervisor:
             try:
                 if self.state.current_version() != job.source_version:
                     raise RuntimeFailure("当前版本已变化，请刷新后重试。")
-                needs_migration = self.runtime.requires_migration(target, job.action)
+                mode = self.runtime.migration_mode(target, job.action)
             except (RuntimeFailure, StateError, OSError) as error:
                 self.state.mark(job, "failed", failure_message(error))
                 return
-            if not needs_migration:
-                self.switch_compatible(job, target)
+            if mode is not MigrationMode.MAINTENANCE:
+                self.switch_compatible(job, target, online=mode is MigrationMode.ONLINE)
                 return
 
-            # 实际改表仍需独占数据库，沿用原有维护日志及失败恢复流程。
+            # 仅在显式开放的维护窗口执行不兼容的正向迁移。
             self.state.mark(job, "switching")
             self.runtime.stop()
             try:
@@ -195,19 +218,34 @@ class Supervisor:
             self.runtime.start_workers(target)
             print(f"Bot {job.source_version} → {job.target_version} 切换成功。", flush=True)
 
-    def switch_compatible(self, job: Job, target: Path) -> None:
-        """不改表时先验证候选 Web，保持监听端口，后台任务按单实例交接。"""
+    def switch_compatible(self, job: Job, target: Path, *, online: bool = False) -> None:
+        """旧 Web 持续响应，在线扩展先提交再启动依赖新结构的候选进程。"""
         source = self.state.releases / job.source_version
+        workers_stopped = False
         try:
-            self.runtime.prepare_web(target, job.source_version)
+            if not online:
+                self.runtime.prepare_web(target, job.source_version)
             snapshot(self.state.database, self.backup_path(job))
             self.state.mark(job, "switching")
+            if online or job.action == "rollback":
+                self.runtime.stop_workers()
+                workers_stopped = True
+            if online:
+                self.runtime.migrate_online(target)
+                self.runtime.prepare_web(target, job.source_version)
+            elif job.action == "rollback":
+                # 预热和备份期间监听仍可能入队。最后一个写入者退出后再复核旧版能否接管。
+                if self.runtime.migration_mode(target, job.action) is not MigrationMode.COMPATIBLE:
+                    raise RuntimeFailure("回退前数据库状态已变化，继续运行当前版本。")
         except (RuntimeFailure, StateError, OSError, sqlite3.Error) as error:
             self.runtime.discard_web()
+            if workers_stopped:
+                self.runtime.start_workers(source)
             self.state.mark(job, "failed", failure_message(error))
             return
 
-        self.runtime.stop_workers()
+        if not workers_stopped:
+            self.runtime.stop_workers()
         try:
             self.state.activate(job.target_version)
             self.runtime.promote_web(target)

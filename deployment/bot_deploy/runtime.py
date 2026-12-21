@@ -9,6 +9,7 @@ import subprocess
 import sys
 from contextlib import suppress
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from http.client import HTTPException
 from pathlib import Path
 from time import monotonic, sleep
@@ -24,15 +25,23 @@ class RuntimeFailure(Exception):
     """A runtime step failed with a message safe for the operator."""
 
 
+class MigrationMode(Enum):
+    COMPATIBLE = auto()
+    ONLINE = auto()
+    MAINTENANCE = auto()
+
+
 def _signal_group(process: subprocess.Popen, sig: signal.Signals) -> None:
     try:
         os.killpg(process.pid, sig)
     except ProcessLookupError:
         pass
     except PermissionError:
-        # macOS 对已退出尚未回收的进程组也可能返回 EPERM。
-        if process.poll() is None:
-            raise
+        # macOS 上控制通道关闭可早于退出状态可读。仅在确认已退出后重试，不能忽略真实权限错误。
+        try:
+            process.wait(timeout=0.2)
+        except subprocess.TimeoutExpired:
+            raise PermissionError("无法向仍运行的进程组发送信号。") from None
         with suppress(ProcessLookupError):
             os.killpg(process.pid, sig)
 
@@ -170,15 +179,27 @@ class Runtime:
         if operation != "rollback" and self.manage(release, "migrate", "--noinput"):
             raise RuntimeFailure("目标版本的数据库迁移失败。")
 
-    def requires_migration(self, release: Path, operation: str) -> bool:
-        status = self.run(release, self.command(release, "-m", "bot_deploy.migrations", "plan"))
+    def migration_mode(self, release: Path, operation: str) -> MigrationMode:
+        command = "rollback-plan" if operation == "rollback" else "plan"
+        status = self.run(release, self.command(release, "-m", "bot_deploy.migrations", command))
         if status == 0:
-            return False
+            return MigrationMode.COMPATIBLE
+        if status == 4 and operation == "upgrade":
+            return MigrationMode.ONLINE
+        if status == 5 and operation == "rollback":
+            raise RuntimeFailure("已有单人通知记录，旧版无法区分群发和单发，请保留记录并向前修复。")
         if status == 3 and operation == "upgrade":
-            return True
-        if status in (2, 3):
+            if self.env.get("BOT_ALLOW_MAINTENANCE_MIGRATIONS") == "1":
+                return MigrationMode.MAINTENANCE
+            raise RuntimeFailure("目标版本需要维护窗口，已中止升级并继续运行原版本。")
+        if status in (2, 3, 4):
             raise RuntimeFailure("目标版本与当前数据库迁移不兼容。")
         raise RuntimeFailure("无法预检数据库迁移，继续运行原版本。")
+
+    def migrate_online(self, release: Path) -> None:
+        status = self.run(release, self.command(release, "-m", "bot_deploy.migrations", "online"))
+        if status or self.migration_mode(release, "upgrade") is not MigrationMode.COMPATIBLE:
+            raise RuntimeFailure("在线迁移未通过复核，请检查数据库和锁占用后重试。")
 
     def spawn(self, release: Path, *args: str) -> subprocess.Popen:
         return subprocess.Popen(

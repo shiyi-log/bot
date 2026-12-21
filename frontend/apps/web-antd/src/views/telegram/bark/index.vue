@@ -1,20 +1,31 @@
 <script lang="ts" setup>
-import type { TelegramBot } from '#/api/telegram-bots';
 import type {
   PrivateNoticeChannel,
   PrivateNoticeOverview,
 } from '#/api/private-notices';
+import type { TelegramBot } from '#/api/telegram-bots';
 
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue';
 
 import { Copy, ExternalLink } from '@vben/icons';
 
-import { Alert, Button, Card, Empty, Tag, message } from 'ant-design-vue';
+import { Alert, Button, Card, Empty, message, Tag } from 'ant-design-vue';
 
-import { getTelegramBotsApi } from '#/api/telegram-bots';
 import { getPrivateNoticeOverviewApi } from '#/api/private-notices';
+import { getTelegramBotsApi } from '#/api/telegram-bots';
+import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
+import DevicePanel from './device-panel.vue';
+
+const auth = useAuthStore();
+const canManageUsers = computed(
+  () =>
+    auth.can('directory.read') &&
+    auth.can('settings.manage') &&
+    auth.moduleEnabled('directory') &&
+    auth.moduleEnabled('bark'),
+);
 
 // 两个接口独立加载。undefined 表示尚未返回，null 表示读取失败。
 const overview = shallowRef<null | PrivateNoticeOverview>();
@@ -25,8 +36,8 @@ let disposed = false;
 const barkChannel = computed<PrivateNoticeChannel | undefined>(() =>
   overview.value?.channels.find((channel) => channel.channel === 'bark'),
 );
-const activeBots = computed(() =>
-  bots.value?.filter((bot) => bot.enabled && bot.username) ?? [],
+const activeBots = computed(
+  () => bots.value?.filter((bot) => bot.enabled && bot.username) ?? [],
 );
 
 function botUrl(bot: TelegramBot) {
@@ -52,7 +63,10 @@ async function loadActiveBots(): Promise<TelegramBot[]> {
       const results: TelegramBot[] = [];
       let expectedCount: number | undefined;
       for (let page = 1; ; page++) {
-        if (expectedCount !== undefined && page > Math.ceil(expectedCount / 100)) {
+        if (
+          expectedCount !== undefined &&
+          page > Math.ceil(expectedCount / 100)
+        ) {
           throw new Error('Bot 列表分页响应与总数不一致。');
         }
         const result = await getTelegramBotsApi({
@@ -64,7 +78,7 @@ async function loadActiveBots(): Promise<TelegramBot[]> {
         if (expectedCount !== result.count) {
           throw new Error('Bot 列表在分页读取期间发生变化。');
         }
-        if (expectedCount > 0 && !result.results.length) {
+        if (expectedCount > 0 && result.results.length === 0) {
           throw new Error('Bot 列表分页响应不完整。');
         }
         results.push(...result.results);
@@ -103,13 +117,17 @@ onUnmounted(() => {
 
 <template>
   <ManagementPage
-    description="Bark 设备由本人在 Telegram Bot 私聊中管理，后台只提供安全入口和投递状态。"
+    description="按机器人和用户管理通知参数与 Bark 设备。设备密钥仅显示末四位。"
     title="Bark 通知"
   >
+    <DevicePanel
+      v-if="canManageUsers"
+      :key="`${auth.session?.authenticated}:${auth.session?.user?.id}`"
+    />
     <Card :aria-busy="bots === undefined" class="bark-entry-card">
       <template #title>
         <div class="management-toolbar">
-          <h2 class="text-base font-semibold">设备设置入口</h2>
+          <h2 class="text-base font-semibold">私聊设备设置入口</h2>
           <Tag
             v-if="overview"
             :color="overview.bark_worker_enabled ? 'blue' : 'default'"
@@ -125,15 +143,22 @@ onUnmounted(() => {
       </template>
 
       <Alert
-        message="设备密钥不会在后台展示或保存为可读文本。请勿将密钥发给客服或发送到群聊。"
+        message="完整密钥不会在后台展示或保存为可读文本。请勿将密钥发给客服或发送到群聊。"
         show-icon
         type="info"
       />
 
       <section class="bark-steps" aria-label="Bark 设置步骤">
         <p>1. 打开 Bot 私聊，发送 <code>/bark</code>，点击「设置设备密钥」。</p>
-        <p>2. 在 10 分钟内直接以纯文本发送设备密钥或官方 Bark 链接，请勿转发消息。</p>
+        <p>
+          2. 在 10 分钟内直接以纯文本发送设备密钥或官方 Bark
+          链接，请勿转发消息。
+        </p>
         <p>3. 在 Bot 返回的菜单中测试、暂停、恢复或解除设备绑定。</p>
+        <p v-if="auth.moduleEnabled('accounts') && auth.moduleEnabled('bark')">
+          4. 要接收个人私聊提醒，请在后台登录同一 Telegram 账号，再到
+          <code>/bark</code> 开启私聊提醒，选择「推送内容」。
+        </p>
       </section>
 
       <div class="bark-command">
@@ -146,23 +171,32 @@ onUnmounted(() => {
         </Button>
       </div>
 
-      <div v-if="activeBots.length" class="bark-bot-list">
+      <p
+        v-if="canManageUsers && auth.moduleEnabled('accounts')"
+        class="bark-status-note"
+      >
+        在「通知参数」中调整 Bark 私聊推送内容后，若要显示更多信息，须由本人在
+        <code>/bark</code> 中确认。
+      </p>
+      <div v-if="activeBots.length > 0" class="bark-bot-list">
         <div v-for="bot in activeBots" :key="bot.id" class="bark-bot-row">
-          <div>
+          <div class="bark-bot-name">
             <strong>{{ bot.name }}</strong>
             <span v-if="bot.username" class="bark-bot-username">
               @{{ bot.username.replace(/^@/, '') }}
             </span>
           </div>
-          <a
-            :href="botUrl(bot)"
-            rel="noreferrer"
-            target="_blank"
-            :aria-label="'打开 ' + bot.name + ' 的 Telegram 私聊'"
-          >
-            <ExternalLink :size="14" aria-hidden="true" />
-            打开 Bot 私聊
-          </a>
+          <div class="management-toolbar-actions">
+            <a
+              :href="botUrl(bot)"
+              rel="noreferrer"
+              target="_blank"
+              :aria-label="`打开 ${ bot.name } 的 Telegram 私聊`"
+            >
+              <ExternalLink :size="14" aria-hidden="true" />
+              打开 Bot 私聊
+            </a>
+          </div>
         </div>
       </div>
       <Alert
@@ -268,7 +302,7 @@ onUnmounted(() => {
   border-top: 1px solid var(--bot-border, var(--management-divider));
 }
 
-.bark-bot-row > div {
+.bark-bot-name {
   display: grid;
   gap: 0.2rem;
   min-width: 0;

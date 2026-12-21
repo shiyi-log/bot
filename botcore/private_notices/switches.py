@@ -19,6 +19,7 @@ from botcore.models import TelegramBot, TelegramBotButton
 from botcore.modules import module_enabled
 from botcore.private_notices.models import NoticePreference, PrivateConnection
 from botcore.private_notices.preferences import cancel_pending
+from botcore.services.bark_content import clear_previews_for_owner
 
 if TYPE_CHECKING:
     from botcore.bot.updates import Reply
@@ -44,22 +45,22 @@ def _category_enabled(category: str) -> bool:
     return module_enabled("tron")
 
 
-def switch_states(rules: dict[str, str]) -> dict[str, bool]:
+def switch_states(rules: dict[str, object]) -> dict[str, bool]:
     return {category: rules.get(category) != "off" for category in SWITCH_CATEGORIES}
 
 
-def load_rules(bot_id: int, telegram_bot_id: int, owner_id: int) -> dict[str, str]:
+def load_rules(bot_id: int, telegram_bot_id: int, owner_id: int) -> dict[str, object]:
     return NoticePreference.objects.filter(
         bot_id=bot_id, telegram_bot_id=telegram_bot_id, owner_id=owner_id,
     ).values_list("rules", flat=True).first() or {}
 
 
-def allows(rules: dict[str, str], category: str, observed_at: datetime) -> bool:
+def allows(rules: dict[str, object], category: str, observed_at: datetime) -> bool:
     """重开后只接收新事件，不能补发曾被关闭的旧提醒。"""
     if category not in rules:
         return True
     since = rules[category]
-    if since == "off":
+    if not isinstance(since, str) or since == "off":
         return False
     try:
         return observed_at > datetime.fromisoformat(since)
@@ -84,6 +85,9 @@ def apply_switch_changes(settings: NoticePreference, changes: dict[str, bool]) -
     if not changed:
         return
     if "private" in changed:
+        if not changed["private"]:
+            # 关闭总开关时立即抹去本人的待发预览，保留去重记录和主动测试。
+            clear_previews_for_owner(settings.bot_id, settings.telegram_bot_id, settings.owner_id)
         connection = PrivateConnection.objects.select_for_update().filter(
             bot_id=settings.bot_id, telegram_bot_id=settings.telegram_bot_id, owner_id=settings.owner_id,
         ).first()

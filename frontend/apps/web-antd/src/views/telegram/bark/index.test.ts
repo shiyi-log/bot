@@ -1,5 +1,5 @@
-import type { TelegramBot } from '#/api/telegram-bots';
 import type { PrivateNoticeOverview } from '#/api/private-notices';
+import type { TelegramBot } from '#/api/telegram-bots';
 
 import { createApp } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
@@ -9,7 +9,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import BarkPage from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
+const auth = vi.hoisted(() => ({
+  can: vi.fn<(capability: string) => boolean>(() => true),
+  moduleEnabled: vi.fn<(key: string) => boolean>(() => true),
+}));
 
+vi.mock('#/store', () => ({ useAuthStore: () => auth }));
 vi.mock('#/api/request', () => ({
   requestClient: { instance: { request } },
 }));
@@ -69,6 +74,8 @@ afterEach(() => {
   unmount = undefined;
   document.body.replaceChildren();
   request.mockReset();
+  auth.can.mockReset();
+  auth.moduleEnabled.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -90,12 +97,36 @@ it('显示 Bark 私聊入口、Bot 链接和脱敏投递状态', async () => {
   expect(host.textContent).toContain('10 分钟内');
   expect(host.textContent).toContain('请勿将密钥发给客服');
   expect(host.querySelector('a[href="https://t.me/test_bot"]')).not.toBeNull();
+  expect(host.textContent).toContain('Bark 私聊推送内容');
+  expect(host.textContent).toContain('须由本人在 /bark 中确认');
+  expect(host.querySelector('a[href^="/admin/telegram-users"]')).toBeNull();
+  expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
   expect(host.textContent).toContain('个人 Bark 推送开关已开启');
   expect(host.textContent).toContain('秘书模式 Bark 投递状态');
   expect(host.textContent).toContain('秘书模式 Bark 网络已关闭');
   expect(host.textContent).toContain('已启用绑定2');
   expect(host.textContent).toContain('不会在后台展示或保存为可读文本');
-  expect(host.querySelector('input')).toBeNull();
+  expect(host.querySelector('input[type="password"]')).toBeNull();
+});
+
+it.each([
+  ['can', 'directory.read'],
+  ['can', 'settings.manage'],
+  ['moduleEnabled', 'directory'],
+  ['moduleEnabled', 'bark'],
+] as const)('缺少 %s 的 %s 时隐藏后台推送设置入口', async (check, key) => {
+  auth[check].mockImplementation((value) => value !== key);
+  request.mockImplementation(({ url }) => ({
+    data:
+      url === '/bots/'
+        ? { count: 1, next: null, previous: null, results: [bot] }
+        : overview,
+  }));
+  const host = mountPage();
+  await vi.waitFor(() => expect(host.textContent).toContain('测试机器人'));
+  expect(host.querySelector('a[href^="/admin/telegram-users"]')).toBeNull();
+  expect(host.querySelector('[aria-label="选择机器人"]')).toBeNull();
+  expect(host.querySelector('a[href="https://t.me/test_bot"]')).not.toBeNull();
 });
 
 it('秘书模式返回 403 时仍可打开 Bot 私聊，不显示虚假统计', async () => {
@@ -111,12 +142,15 @@ it('秘书模式返回 403 时仍可打开 Bot 私聊，不显示虚假统计', 
   const host = mountPage();
   await vi.waitFor(() => {
     expect(host.textContent).toContain('无法读取 Bark 状态');
-    expect(host.querySelector('a[href="https://t.me/test_bot"]')).not.toBeNull();
+    expect(
+      host.querySelector('a[href="https://t.me/test_bot"]'),
+    ).not.toBeNull();
   });
   expect(host.textContent).not.toContain('private failure');
   expect(host.textContent).not.toContain('近 24 小时成功');
   expect(host.textContent).not.toContain('没有已同步用户名');
   expect(host.textContent).not.toContain('个人 Bark 推送开关已关闭');
+  expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
 });
 
 it('Bot 列表重试失败时保留投递统计并区分加载失败和空列表', async () => {
@@ -129,16 +163,25 @@ it('Bot 列表重试失败时保留投递统计并区分加载失败和空列表
     expect(host.textContent).toContain('无法读取 Bot 列表');
     expect(host.textContent).toContain('近 24 小时成功4');
   });
-  expect(request.mock.calls.filter(([config]) => config.url === '/bots/')).toHaveLength(2);
+  expect(
+    request.mock.calls.filter(([config]) => config.url === '/bots/'),
+  ).toHaveLength(2);
   expect(host.textContent).not.toContain('没有已同步用户名');
   expect(host.textContent).not.toContain('private failure');
   expect(host.textContent).not.toContain('无法读取 Bark 状态');
+  expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
 });
 
 it('Bot 列表为空时提示检查身份，秘书模式网络沿用独立开关', async () => {
   request.mockImplementation(({ url }) => {
     if (url === '/private-notices/overview/') {
-      return { data: { ...overview, bark_network_enabled: true, network_enabled: true } };
+      return {
+        data: {
+          ...overview,
+          bark_network_enabled: true,
+          network_enabled: true,
+        },
+      };
     }
     return { data: { count: 0, next: null, previous: null, results: [] } };
   });
@@ -174,7 +217,12 @@ it('读取多页启用 Bot，避免超过一页后静默截断', async () => {
     name: `测试机器人 ${index + 1}`,
     username: `test_bot_${index + 1}`,
   }));
-  const secondBot = { ...bot, id: 101, name: '第二测试机器人', username: 'second_bot' };
+  const secondBot = {
+    ...bot,
+    id: 101,
+    name: '第二测试机器人',
+    username: 'second_bot',
+  };
   request.mockImplementation((config) => {
     if (config.url === '/private-notices/overview/') {
       return { data: overview };
@@ -194,5 +242,12 @@ it('读取多页启用 Bot，避免超过一页后静默截断', async () => {
   });
   const host = mountPage();
   await vi.waitFor(() => expect(host.textContent).toContain('第二测试机器人'));
-  expect(request.mock.calls.filter(([config]) => config.url === '/bots/')).toHaveLength(2);
+  expect(
+    host
+      .querySelector('a[href="https://t.me/second_bot"]')
+      ?.getAttribute('aria-label'),
+  ).toContain('第二测试机器人');
+  expect(
+    request.mock.calls.filter(([config]) => config.url === '/bots/'),
+  ).toHaveLength(2);
 });
