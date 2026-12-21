@@ -89,8 +89,8 @@ class RechargeWorker:
     def _ready(self, provider: TronGridProvider, store: TronRedisStore, progress: int) -> None:
         # 没有待到账订单时补扫会跳过取块。此时用低频只读探测确认固化接口及主网，
         # 不能让一个只响应普通区块请求的节点通过首次开单检查。
-        # 任何未完成的交易核验都表示交易回执路径尚未完全恢复。仅有区块头可读
-        # 不足以重新开放新充值，且这一判断读取持久 Redis 以覆盖进程重启。
+        # 有明确失败且尚未成功重试的回执查询时，区块头可读不足以恢复充值。
+        # 状态保存在持久 Redis，因此进程重启后仍会保守阻止恢复。
         if has_unresolved_recharge_check_errors(store):
             pulse("recharge", state="error", reason="upstream_error", generation=self.revision)
             return
