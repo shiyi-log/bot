@@ -126,6 +126,13 @@ def _enable_private(binding: BarkBinding) -> str:
     return "已开启私聊提醒。"
 
 
+def _clear_device_request(binding: BarkBinding) -> None:
+    preference = NoticePreference.objects.select_for_update().filter(**content_owner(binding)).first()
+    if preference and preference.rules.pop("bark_pending_device", None) is not None:
+        preference.revision = uuid4()
+        preference.save(update_fields=["rules", "revision"])
+
+
 @transaction.atomic
 def perform_bark_action(
     *, bot: TelegramBot, telegram_bot_id: int, telegram_user_id: int,
@@ -157,6 +164,7 @@ def perform_bark_action(
         # 解绑后仍用偏好版本区分两次未绑定状态，防止后台旧表单撤销本人的选择。
         preference, _ = NoticePreference.objects.select_for_update().get_or_create(**content_owner(binding))
         preference.rules.pop("bark_content", None)
+        preference.rules.pop("bark_pending_device", None)
         preference.revision = uuid4()
         preference.save(update_fields=["rules", "revision"])
         binding.delete()
@@ -183,6 +191,7 @@ def perform_bark_action(
                 return _state(binding, "该设备已绑定且暂停，请删除含密钥的消息，点击「恢复通知」并核对后确认。")
             return _state(binding, "该设备已绑定。")
         if binding:
+            _clear_device_request(binding)
             clear_previews(binding)
         binding = binding or BarkBinding(**owner)
         binding.device_key = key
@@ -197,6 +206,7 @@ def perform_bark_action(
         return _state(binding)
     if action == "resume":
         if not binding.enabled:
+            _clear_device_request(binding)
             binding.version = uuid4()
             binding.enabled = True
             binding.enabled_since = timezone.now()

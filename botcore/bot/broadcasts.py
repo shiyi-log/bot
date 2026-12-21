@@ -1,10 +1,6 @@
 """后台群发和单人私聊的预览、确认与收件人快照。网络投递由私聊进程负责。"""
 
-import os
-from collections.abc import Iterator
-from contextlib import contextmanager
 from hashlib import sha256
-from pathlib import Path
 from uuid import UUID, uuid4
 
 from django.contrib.auth import get_user_model
@@ -17,6 +13,7 @@ from django.utils import timezone
 from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
 from botcore.models import BroadcastDelivery, TelegramBot, TelegramBotUser, TelegramBroadcast
 from botcore.modules import module_enabled
+from botcore.services.managed_writes import managed_write
 from botcore.tron.persistence import reserve_sqlite_write
 
 PREVIEW_TTL = 600
@@ -119,35 +116,12 @@ def enqueue_broadcast(*, bot: int, text: str, confirmation: str, operator_id: in
     return _enqueue(bot=bot, text=text, confirmation=confirmation, operator_id=operator_id, user=None)
 
 
-@contextmanager
-def _private_submission_lock(root: str) -> Iterator[None]:
-    """托管回退核验后不得再写入旧版本无法识别的单发。入队时不等待维护锁。"""
-    if not root:
-        yield
-        return
-    try:
-        import fcntl
-
-        descriptor = os.open(Path(root) / ".maintenance.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    except (ImportError, OSError):
-        raise BroadcastConflict("无法核验托管版本状态，请稍后重试。") from None
-    with os.fdopen(descriptor, "a+b") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise BroadcastConflict("版本切换中，请稍后重试。") from None
-        except OSError:
-            raise BroadcastConflict("无法核验托管版本状态，请稍后重试。") from None
-        yield
-
-
 def enqueue_private_message(
     *, bot: int, user: int, text: str, confirmation: str, operator_id: int,
 ) -> tuple[TelegramBroadcast, bool]:
     if not is_valid_update_id(user):
         raise BroadcastConflict("请先选择一位收件人。")
-    root = os.environ.get("BOT_DEPLOY_ROOT", "")
-    with _private_submission_lock(root), transaction.atomic(durable=bool(root)):
+    with managed_write(BroadcastConflict):
         return _enqueue(bot=bot, text=text, confirmation=confirmation, operator_id=operator_id, user=user)
 
 

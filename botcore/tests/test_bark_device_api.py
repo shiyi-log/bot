@@ -1,8 +1,11 @@
 """仅用合成设备检查后台换绑、归属、撤销及不可回显约束。"""
 
+import fcntl
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid4
@@ -101,11 +104,22 @@ class BarkDeviceAPITests(TestCase):
         same = perform_bark_action(**params, action="bind", value=FIRST)
         self.assertFalse(same.enabled)
         self.assertIn("恢复通知", same.message)
+        self.assertIn("bark_pending_device", NoticePreference.objects.get().rules)
         self.assertTrue(perform_bark_action(**params, action="resume", expected_version=menu.version).enabled)
+        self.assertNotIn("bark_pending_device", NoticePreference.objects.get().rules)
         self.change(result, SECOND, 409)
         self.assertNotIn("masked_key", self.client.get(
             f"/api/users/{self.user.pk}/notification-settings/?bot={self.bot.pk}",
         ).content.decode())
+
+    def test_handoff_cannot_accept_a_new_unconfirmed_target(self):
+        state = self.get()
+        with TemporaryDirectory() as root, patch.dict(os.environ, BOT_DEPLOY_ROOT=root):
+            with (Path(root) / ".maintenance.lock").open("a+b") as guard:
+                fcntl.flock(guard, fcntl.LOCK_EX)
+                self.change(state, FIRST, 409)
+                self.assertEqual(self.get(), state)
+            self.assertTrue(self.change(state, FIRST)["bound"])
 
     def test_same_target_is_idempotent_and_replacement_revokes_every_old_device_task(self):
         account = TelegramLoginAccount.objects.create(
@@ -145,7 +159,7 @@ class BarkDeviceAPITests(TestCase):
         binding.refresh_from_db()
         preference.refresh_from_db()
         draft.refresh_from_db()
-        self.assertEqual(preference.rules, {"resource": "off"})
+        self.assertEqual(preference.rules, {"resource": "off", "bark_pending_device": binding.version.hex})
         self.assertNotEqual(binding.version, old)
         self.assertEqual(decrypt_text(binding.device_key), SECOND)
         self.assertIsNone(binding.private_account_id)

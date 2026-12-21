@@ -35,6 +35,23 @@ def old_graph(missing):
 
 @skipUnless(connection.vendor == "sqlite", "托管部署只支持 SQLite。")
 class RetainedExpansionTests(TestCase):
+    @override_settings(CONFIG_ENCRYPTION_KEY="synthetic-test-key")
+    def test_unconfirmed_device_blocks_legacy_menu_without_key_review(self):
+        binding = BarkBinding.objects.create(
+            bot=TelegramBot.objects.create(name="测试", telegram_id=9001), telegram_bot_id=9001,
+            user=TelegramUser.objects.create(telegram_id=9002), device_key="synthetic", enabled=False,
+        )
+        preference = NoticePreference.objects.create(
+            **content_owner(binding), rules={"bark_pending_device": binding.version.hex},
+        )
+        for first in range(len(EXTENSIONS)):
+            with self.subTest(first=first), old_graph(EXTENSIONS[first:]):
+                self.assertEqual(_check(connection, "rollback-plan"), 2)
+        preference.rules = {}
+        preference.save(update_fields=["rules"])
+        with old_graph(EXTENSIONS):
+            self.assertEqual(_check(connection, "rollback-plan"), 0)
+
     def test_single_recipient_blocks_only_older_versions_and_preserves_every_batch(self):
         bot = TelegramBot.objects.create(name="测试", telegram_id=9001)
         batch = TelegramBroadcast.objects.create(

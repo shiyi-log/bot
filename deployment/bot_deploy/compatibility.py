@@ -25,23 +25,26 @@ def has_orphaned_expansion(connection: BaseDatabaseWrapper, applied) -> bool:
         return any(key not in applied and change.exists(cursor) for key, change in _EXPANSIONS.items())
 
 
-def _preview_can_be_retained(cursor) -> bool:
+def _device_can_be_retained(cursor, *, legacy_preview: bool) -> bool:
     # 旧版不会清理临时预览。出现未清理的密文时应先在当前版本完成投递或撤销。
-    cursor.execute("SELECT 1 FROM botcore_barkpersonalnotice WHERE private_preview IS NOT NULL LIMIT 1")
-    if cursor.fetchone():
-        return False
+    if legacy_preview:
+        cursor.execute("SELECT 1 FROM botcore_barkpersonalnotice WHERE private_preview IS NOT NULL LIMIT 1")
+        if cursor.fetchone():
+            return False
     # 老程序会无痕完成“关闭 → 开启 → 关闭”。不能让未开启时的详细预选跨越该周期。
     cursor.execute("""
         SELECT 1 FROM botcore_barkbinding b
         JOIN botcore_telegramuser u ON u.id = b.user_id
         JOIN private_notices_noticepreference p ON p.owner_id = u.telegram_id
             AND p.bot_id = b.bot_id AND p.telegram_bot_id = b.telegram_bot_id
-        WHERE b.private_since IS NULL
+        WHERE json_extract(p.rules, '$.bark_pending_device') = b.version OR (
+            %s AND b.private_since IS NULL
             AND json_extract(p.rules, '$.bark_content.binding') = b.version
             AND json_extract(p.rules, '$.bark_content.private_since') IS NULL
             AND json_extract(p.rules, '$.bark_content.mode') IN ('summary', 'full')
+        )
         LIMIT 1
-    """)
+    """, [legacy_preview])
     return cursor.fetchone() is None
 
 
@@ -67,7 +70,7 @@ def expansion_status(connection: BaseDatabaseWrapper, unknown: set[tuple[str, st
             cursor.execute("SELECT 1 FROM botcore_telegrambroadcast WHERE private_user_id IS NOT NULL LIMIT 1")
             if cursor.fetchone():
                 return 5
-        if _BARK_PREVIEW in unknown and not _preview_can_be_retained(cursor):
+        if not _device_can_be_retained(cursor, legacy_preview=_BARK_PREVIEW in unknown):
             return 2
     return 0
 

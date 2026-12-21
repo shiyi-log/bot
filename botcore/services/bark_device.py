@@ -6,7 +6,6 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.views.decorators.debug import sensitive_variables
@@ -18,7 +17,8 @@ from botcore.models import BarkBinding, BarkPersonalNotice, BarkSetupDraft, Tele
 from botcore.modules import module_enabled
 from botcore.private_notices.models import NoticePreference
 from botcore.services.bark import parse_device_key
-from botcore.services.bark_content import content_state
+from botcore.services.bark_content import content_owner, content_state
+from botcore.services.managed_writes import managed_write
 from botcore.tron.persistence import reserve_sqlite_write
 
 
@@ -96,7 +96,7 @@ def read_device(bot_id: int, user_id: int, *, lock: bool = False) -> DeviceSetti
     return DeviceSettings(bot, user, binding, preference)
 
 
-@transaction.atomic
+@managed_write(DeviceConflict)
 @sensitive_variables()
 def change_device(bot_id: int, user_id: int, *, operator_id: int, revision: str, device_key: str) -> DeviceSettings:
     reserve_sqlite_write(TelegramBot.objects.filter(pk=bot_id), "enabled")
@@ -125,10 +125,6 @@ def change_device(bot_id: int, user_id: int, *, operator_id: int, revision: str,
             next_attempt_at=None, lease_id=None, private_preview=None,
         )
     preference = current.preference
-    if "bark_content" in preference.rules:
-        del preference.rules["bark_content"]
-        preference.revision = uuid4()
-        preference.save(update_fields=["rules", "revision"])
     binding = binding or BarkBinding(**owner)
     binding.device_key = key
     binding.version = uuid4()
@@ -136,5 +132,12 @@ def change_device(bot_id: int, user_id: int, *, operator_id: int, revision: str,
     binding.enabled_since = now
     binding.private_account = binding.private_since = None
     binding.save()
+    if not preference.pk:
+        preference, _ = NoticePreference.objects.select_for_update().get_or_create(**content_owner(binding))
+    preference.rules.pop("bark_content", None)
+    preference.rules["bark_pending_device"] = binding.version.hex
+    preference.revision = uuid4()
+    preference.save(update_fields=["rules", "revision"])
+    current.preference = preference
     current.binding = binding
     return current
