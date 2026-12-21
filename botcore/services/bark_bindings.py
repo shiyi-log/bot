@@ -22,6 +22,9 @@ from botcore.services.bark_content import (
 )
 
 
+PRIVATE_TOGGLES = frozenset({"private_on", "private_off"})
+
+
 @dataclass(frozen=True)
 class BarkState:
     bound: bool = False
@@ -142,11 +145,11 @@ def perform_bark_action(
         binding.user = user
     if action in CONTENT_ACTIONS:
         return _content_action(binding, action, expected_version)
-    if expected_version:
+    if expected_version or action in PRIVATE_TOGGLES:
         version = binding.version.hex if binding else ""
-        if action == "private_on" and binding:
+        if action in PRIVATE_TOGGLES and binding:
             version = content_state(binding).revision
-        if not constant_time_compare(version, expected_version):
+        if not binding or not constant_time_compare(version, expected_version):
             return _state(binding, "此按钮已失效，请使用最新的 Bark 菜单。")
     if action == "unbind" and binding:
         binding.delete()

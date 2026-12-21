@@ -18,10 +18,12 @@ def _check(connection: BaseDatabaseWrapper, operation: str) -> int:
     executor = MigrationExecutor(connection)
     executor.loader.check_consistent_history(connection)
     unknown = executor.loader.applied_migrations.keys() - executor.loader.disk_migrations.keys()
-    if unknown and operation == "rollback-plan":
-        from .compatibility import can_keep_expansion
+    if operation == "rollback-plan":
+        from .compatibility import can_keep_expansion, has_orphaned_preview
 
-        if can_keep_expansion(connection, unknown):
+        if not unknown and has_orphaned_preview(connection, executor.loader.applied_migrations):
+            return 2
+        if unknown and can_keep_expansion(connection, unknown):
             unknown.clear()
     if unknown or executor.loader.detect_conflicts():
         return 2

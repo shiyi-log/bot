@@ -12,10 +12,24 @@ _RELAY_SQL = (
 )
 
 
+def has_orphaned_preview(connection: BaseDatabaseWrapper, applied) -> bool:
+    """旧图可能完全不认识扩展，迁移记录缺失也必须检查真实列。"""
+    if _BARK_PREVIEW in applied:
+        return False
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT 1 FROM pragma_table_xinfo(%s) WHERE name = %s COLLATE NOCASE",
+            ["botcore_barkpersonalnotice", "private_preview"],
+        )
+        return cursor.fetchone() is not None
+
+
 def can_keep_expansion(connection: BaseDatabaseWrapper, unknown: set[tuple[str, str]]) -> bool:
     if connection.vendor != "sqlite" or unknown not in (
         {_RELAY_INDEX}, {_BARK_PREVIEW}, {_RELAY_INDEX, _BARK_PREVIEW},
     ):
+        return False
+    if has_orphaned_preview(connection, unknown):
         return False
     with connection.cursor() as cursor:
         names = ["0054_bark_setup_draft_activation", _RELAY_INDEX[1]]

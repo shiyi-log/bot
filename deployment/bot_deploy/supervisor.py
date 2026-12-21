@@ -24,14 +24,37 @@ def deployment_lock(path: Path, mode: int) -> Iterator[None]:
         yield
 
 
+def _remove_private_previews(copy: sqlite3.Connection) -> None:
+    """旧版没有预览列。新版只保留去重记录，不可从备份恢复或重发短期私信内容。"""
+    columns = copy.execute("PRAGMA table_xinfo('botcore_barkpersonalnotice')").fetchall()
+    if not any(row[1].lower() == "private_preview" for row in columns):
+        return
+    with copy:
+        copy.execute("""
+            UPDATE botcore_barkpersonalnotice SET
+                private_preview = NULL, next_attempt_at = NULL, lease_id = NULL
+            WHERE private_preview IS NOT NULL
+        """)
+        if copy.execute("SELECT 1 FROM botcore_barkpersonalnotice WHERE private_preview IS NOT NULL LIMIT 1").fetchone():
+            raise RuntimeFailure("无法清理 SQLite 备份中的私聊预览。")
+    # 重建副本，去掉空闲页和已更新记录中残留的旧密文。
+    copy.execute("VACUUM")
+
+
 def snapshot(database: Path, destination: Path) -> None:
+    # SQLite 的匿名临时库由连接管理，出错或进程中断不会留下含预览的具名快照。
+    with closing(sqlite3.connect("")) as staging:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as source:
+            source.backup(staging)
+        _remove_private_previews(staging)
+        _publish_snapshot(staging, destination)
+
+
+def _publish_snapshot(staging: sqlite3.Connection, destination: Path) -> None:
     with NamedTemporaryFile(dir=destination.parent, prefix=".snapshot-") as temporary:
         path = Path(temporary.name)
-        with (
-            closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as source,
-            closing(sqlite3.connect(path)) as target,
-        ):
-            source.backup(target)
+        with closing(sqlite3.connect(path)) as target:
+            staging.backup(target)
             if target.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 raise RuntimeFailure("SQLite 备份未通过完整性检查。")
         os.fsync(temporary.fileno())

@@ -16,7 +16,7 @@ from botcore.bot.transport import is_valid_update_id
 from botcore.models import BarkSetupDraft, TelegramBot, TelegramUser
 from botcore.modules import module_enabled
 from botcore.services.bark import parse_device_key
-from botcore.services.bark_bindings import perform_bark_action
+from botcore.services.bark_bindings import PRIVATE_TOGGLES, perform_bark_action
 from botcore.services.bark_content import CONTENT_ACTIONS, CONTENT_MODES
 
 if TYPE_CHECKING:
@@ -162,8 +162,9 @@ def bark_reply(
         return reply
 
     def key(label: str, operation: str) -> dict[str, str]:
-        # 启用按钮同时承诺当前显示的内容范围，模式变更后不能用旧按钮启用监听。
-        revision = state.content_revision if operation in CONTENT_ACTIONS or operation == "private_on" else state.version
+        # 开关都绑定当前监听周期和内容范围，旧菜单不能撤销新授权或清空新预览。
+        uses_content = operation in CONTENT_ACTIONS or operation in PRIVATE_TOGGLES
+        revision = state.content_revision if uses_content else state.version
         signature = _signature(bot.pk, telegram_bot_id, user_id, operation, revision)
         return {"text": label, "callback_data": f"bark:{operation}:{revision}:{signature}"}
 

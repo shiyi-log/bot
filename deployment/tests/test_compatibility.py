@@ -50,6 +50,29 @@ class RetainedExpansionTests(TestCase):
         BarkPersonalNotice.objects.filter(pk=notice.pk).update(private_preview=None)
         self.assertTrue(can_keep_expansion(connection, {RELAY_INDEX, PREVIEW}))
 
+    @override_settings(CONFIG_ENCRYPTION_KEY="synthetic-test-key")
+    def test_deleted_preview_record_cannot_hide_untracked_column_from_old_graph(self):
+        binding = BarkBinding.objects.create(
+            bot=TelegramBot.objects.create(name="测试", telegram_id=9001), telegram_bot_id=9001,
+            user=TelegramUser.objects.create(telegram_id=9002), device_key="synthetic",
+        )
+        BarkPersonalNotice.objects.create(
+            binding=binding, version=binding.version, message_id=1, private_preview="synthetic-encrypted-preview",
+        )
+        MigrationRecorder(connection).record_unapplied(*PREVIEW)
+        load = MigrationLoader.load_disk
+
+        def old_graph(loader):
+            load(loader)
+            loader.disk_migrations.pop(PREVIEW)
+            if missing_index:
+                loader.disk_migrations.pop(RELAY_INDEX)
+
+        for missing_index in (True, False):
+            with self.subTest(missing_index=missing_index), patch.object(MigrationLoader, "load_disk", old_graph):
+                self.assertEqual(_check(connection, "rollback-plan"), 2)
+        self.assertFalse(can_keep_expansion(connection, {RELAY_INDEX}))
+
     def test_preview_downgrade_requires_exact_ledger_and_column(self):
         self.assertTrue(can_keep_expansion(connection, {PREVIEW}))
         self.assertTrue(can_keep_expansion(connection, {RELAY_INDEX, PREVIEW}))

@@ -10,8 +10,9 @@ from telethon import types
 _SENSITIVE = re.compile(
     r"验证码|驗證碼|校验码|认证码|动态码|登录码|登陆码|登入碼|密码|密碼|口令|密钥|金鑰|助记词|私钥"
     r"|password|passcode|verificationcode|logincode|securitycode|onetimecode|otp[:=]|2fa[:=]"
+    r"|(?a:\b(?:otp|2fa)\b)"
     r"|api\.day\.app|/bark|/notify|t\.me/login|token[:=]"
-    r"|(?<!\d)\d{4,8}(?!\d)",
+    r"|(?<!\d)\d(?:[\s-]*\d){3,7}(?!\d)",
     re.IGNORECASE,
 )
 _MEDIA = (
@@ -23,8 +24,11 @@ _MEDIA = (
 
 def _sensitive(value: str) -> bool:
     normalized = unicodedata.normalize("NFKC", value)
-    compact = "".join(c for c in normalized if not c.isspace() and unicodedata.category(c) != "Cf" and c != "-")
-    return bool(_SENSITIVE.search(compact) or re.search(r"\b(?:otp|2fa)\b", normalized, re.IGNORECASE))
+    # 先保留原始分组，否则订单号和验证码可能被合并为一个超长数字串。
+    if _SENSITIVE.search(normalized):
+        return True
+    compact = "".join(c for c in normalized if not c.isspace() and unicodedata.category(c) not in {"Cf", "Pd"})
+    return bool(_SENSITIVE.search(compact))
 
 
 def _protected(event) -> bool:

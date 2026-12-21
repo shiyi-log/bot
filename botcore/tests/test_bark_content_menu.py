@@ -203,6 +203,44 @@ class BarkContentMenuTests(TestCase):
         self.assertIn("推送内容：隐私", self.command())
 
     @patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="1")
+    def test_old_stop_buttons_cannot_revoke_a_new_listener_or_erase_pending_content(self):
+        account = TelegramLoginAccount.objects.create(
+            phone="synthetic", label="合成账号", telegram_id=self.owner,
+            status=TelegramLoginAccount.Status.LOGGED_IN, session_string="synthetic-session",
+        )
+        self.command(self.key)
+        self.select("开启私聊提醒")
+        first_stop = self.buttons["关闭私聊提醒"]
+        self.select("关闭私聊提醒")
+        self.select("开启私聊提醒")
+        before_change = self.buttons["关闭私聊提醒"]
+        self.assertNotEqual(first_stop, before_change)
+        self.select("推送内容")
+        self.select("正文")
+        self.select("确认使用正文")
+        current_stop = self.buttons["关闭私聊提醒"]
+        binding = BarkBinding.objects.get()
+        self.assertTrue(queue_private_notice(
+            account_id=account.pk, telegram_user_id=self.owner, message_id=81,
+            received_at=timezone.now() + timedelta(seconds=1), preview=lambda mode: "合成正文",
+        ))
+        notice = BarkPersonalNotice.objects.get()
+        self.assertTrue(notice.private_preview)
+        for stale in (first_stop, before_change):
+            # 点击旧菜单会生成新的 update_id，不能只依赖 Telegram 更新去重。
+            reply = self.send(self.click(stale))
+            self.assertIn("失效", reply)
+            self.assertIn("私聊提醒：已开启", reply)
+            self.assertIn("推送内容：正文", reply)
+            self.assertEqual(BarkBinding.objects.get().private_since, binding.private_since)
+            pending = BarkPersonalNotice.objects.get()
+            self.assertEqual(pending.private_preview, notice.private_preview)
+            self.assertEqual(pending.next_attempt_at, notice.next_attempt_at)
+        self.assertIn("已关闭私聊提醒", self.send(self.click(current_stop)))
+        self.assertIsNone(BarkBinding.objects.get().private_account_id)
+        self.assertIsNone(BarkPersonalNotice.objects.get().private_preview)
+
+    @patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="1")
     def test_stopping_private_alerts_and_pausing_device_revoke_old_previews(self):
         TelegramLoginAccount.objects.create(
             phone="synthetic", label="合成账号", telegram_id=self.owner,

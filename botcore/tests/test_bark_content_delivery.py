@@ -56,6 +56,25 @@ class BarkPreviewTests(SimpleTestCase):
             with self.subTest(text=value[:16]):
                 self.assertEqual(render_preview(_event(raw_text=value), sender, "full"), "")
 
+    def test_sensitive_numbers_and_authentication_labels_in_body_or_sender(self):
+        for value in (
+            "订单 2026 123456", "订单２０２６－１２３４５６", "123456-789", "１２３‐４５６",
+            "1 2 3 4 5 6", "1 23-456 789", "Your OTP is SAMPLE", "启用２ＦＡ完成",
+        ):
+            with self.subTest(value=value):
+                sender = SimpleNamespace(first_name="甲")
+                self.assertEqual(render_preview(_event(raw_text=value), sender, "full"), "")
+                sender.first_name = value
+                self.assertEqual(render_preview(NoBody(), sender, "summary"), "")
+                self.assertEqual(render_preview(NoBody(), sender, "full"), "")
+
+    def test_ordinary_digits_and_embedded_letters_remain_visible(self):
+        sender = SimpleNamespace(first_name="Hotpot 12")
+        text = "A2FAKE 样机，第 123 号，长编号 123456789"
+        preview = render_preview(_event(raw_text=text), sender, "full")
+        self.assertIn(sender.first_name, preview)
+        self.assertIn(text, preview)
+
     def test_caption_is_limited_and_no_media_metadata_is_forwarded(self):
         sender = SimpleNamespace(first_name="甲")
         photo = types.MessageMediaPhoto()
