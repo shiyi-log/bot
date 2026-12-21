@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import shutil
+import socket
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +15,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from unittest.mock import patch
 
-from bot_deploy import runtime
+from bot_deploy import handoff, runtime
 from bot_deploy.state import State
 
 
@@ -50,6 +51,28 @@ def application(environ, start_response):
     start_response(status, [("Content-Length", str(len(body)))])
     return [body]
 """
+
+
+class HandoffSignalTests(unittest.TestCase):
+    def test_disconnect_is_not_permission_to_serve(self):
+        parent, worker_end = socket.socketpair()
+        parent.close()
+        with (
+            patch.dict(os.environ, BOT_HANDOFF_FD=str(worker_end.detach())),
+            self.assertRaisesRegex(RuntimeError, "未收到"),
+        ):
+            handoff.post_worker_init(self)
+
+    def test_one_marker_is_visible_to_both_workers_and_replacements(self):
+        parent, worker_end = socket.socketpair()
+        with parent, worker_end, patch.object(State, "current_version", return_value=Path.cwd().name):
+            parent.sendall(b"G")
+            parent.shutdown(socket.SHUT_WR)
+            for _ in range(runtime.WEB_WORKERS + 1):
+                with patch.dict(os.environ, BOT_HANDOFF_FD=str(os.dup(worker_end.fileno())), BOT_DEPLOY_ROOT="."):
+                    handoff.post_worker_init(self)
+
+    alive = True
 
 
 @unittest.skipUnless(find_spec("gunicorn"), "交接测试需要托管镜像使用的 Gunicorn。")

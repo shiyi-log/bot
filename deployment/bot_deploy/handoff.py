@@ -40,7 +40,7 @@ def post_worker_init(worker) -> None:
     """Gunicorn 在加载 WSGI 后、进入 accept 循环前调用。"""
     version = Path.cwd().name
     with socket.socket(fileno=int(os.environ["BOT_HANDOFF_FD"])) as gate:
-        # 同一 master 后续补起的进程也会继承控制端，此时对端已经关闭。
+        # 首批工作进程逐个报告就绪，后续补起的进程直接检查已放行标记。
         if not select.select([gate], [], [], 0)[0]:
             _probe(worker.wsgi, version)
             gate.sendall(b"R")
@@ -48,5 +48,8 @@ def post_worker_init(worker) -> None:
                 worker.notify()
                 if select.select([gate], [], [], 0.25)[0]:
                     break
-    if not worker.alive or State(Path(os.environ["BOT_DEPLOY_ROOT"])).current_version() != version:
+        # 所有进程共享同一读端。只查看、不消费放行字节，不能将意外断连当作放行。
+        if not worker.alive or gate.recv(1, socket.MSG_PEEK) != b"G":
+            raise RuntimeError("未收到托管进程的切换确认。")
+    if State(Path(os.environ["BOT_DEPLOY_ROOT"])).current_version() != version:
         raise RuntimeError("候选版本未被选中，进程退出。")

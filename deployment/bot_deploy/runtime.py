@@ -222,10 +222,12 @@ class Runtime:
     def promote_web(self, release: Path) -> None:
         if self._pending is None or self._pending[0].poll() is not None:
             raise RuntimeFailure("候选 Web 进程已退出。")
+        candidate, gate = self._pending
+        # 先显式通知共用控制端的所有工作进程。发送失败时仍可丢弃候选并保留原站。
+        gate.sendall(b"G")
         old = self.web
-        self.web, gate = self._pending
+        self.web = candidate
         self._pending = None
-        # current 已原子切换，关闭控制端唤醒所有候选进程，旧进程只需完成在途请求。
         gate.close()
         if old is not None:
             self._stop_processes([old], timeout=32)
