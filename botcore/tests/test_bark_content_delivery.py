@@ -201,19 +201,28 @@ class BarkContentDeliveryTests(TestCase):
         self.assertIsNone(BarkPersonalNotice.objects.get().next_attempt_at)
         self.send.assert_called_once()
 
-    def test_bark_network_close_after_claim_preserves_personal_notice_until_resume(self):
+    def test_network_pause_after_claim_preserves_last_attempt_and_preview(self):
         self.change("full")
         self.assertTrue(self.queue())
-
-        # 模拟领取租约后、Bark 发送前刚刚关闭网络许可。
-        with patch("botcore.services.bark_delivery.network_enabled", return_value=False):
-            self.assertEqual(self.deliver()["skipped"], 1)
         notice = BarkPersonalNotice.objects.get()
-        self.assertEqual((notice.attempts, notice.lease_id), (0, None))
-        self.assertIsNotNone(notice.private_preview)
-        self.send.assert_not_called()
+        original = notice.private_preview
+        self.assertIsNotNone(original)
+        BarkPersonalNotice.objects.filter(pk=notice.pk).update(attempts=3)
+
+        # 两个依赖都可能在领取租约后才暂停，不能用掉最后一次尝试。
+        for check in ("bark_delivery.network_enabled", "bark_personal.background_network_enabled"):
+            with self.subTest(check=check), patch(f"botcore.services.{check}", return_value=False):
+                self.assertEqual(self.deliver()["skipped"], 1)
+                notice.refresh_from_db()
+                self.assertEqual((notice.attempts, notice.lease_id), (3, None))
+                self.assertEqual(notice.private_preview, original)
+                self.assertEqual(notice.next_attempt_at, self.now)
+                self.send.assert_not_called()
 
         self.assertEqual(self.deliver()["sent"], 1)
+        self.assertIn("合成正文", self.send.call_args.kwargs["body"])
+        self.assert_cleared()
+        self.assertFalse(any(self.deliver().values()))
         self.send.assert_called_once()
 
     def test_no_retry_past_preview_expiry(self):

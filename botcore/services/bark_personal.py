@@ -117,9 +117,11 @@ def _push(notice: BarkPersonalNotice, send: Callable) -> str:
     if notice.message_id is None:
         title, body = "🔔 Bark 测试通知", "个人设备推送正常。"
     else:
+        # 个人账号网络或模块也可能在领取后暂停，恢复时再核对原消息的授权和时效。
+        if not background_network_enabled():
+            return "skipped"
         if (
-            not background_network_enabled()
-            or not is_allowed(
+            not is_allowed(
                 bot_id=binding.bot_id, telegram_bot_id=binding.telegram_bot_id, owner_id=binding.user.telegram_id,
                 category="private", observed_at=notice.received_at,
             )
