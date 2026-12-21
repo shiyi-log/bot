@@ -362,11 +362,17 @@ class SourceTests(TestCase):
             if self.pending.call_count >= 3 or len(waits) > 10:
                 stop.set()
 
+        # 在 TestCase 主线程内模拟工作循环，不能关闭承载测试事务的 MySQL 连接。
+        worker = "botcore.management.commands.monitor_freeze_sources"
         with (
             patch.object(stop, "wait", advance),
-            patch("botcore.management.commands.monitor_freeze_sources.pulse") as pulse,
+            patch(f"{worker}.close_old_connections") as recycle,
+            patch(f"{worker}.connections") as worker_connections,
+            patch(f"{worker}.pulse") as pulse,
         ):
             command._loop(self.pool, stop)
+        self.assertEqual(recycle.call_count, 3)
+        worker_connections.close_all.assert_called_once_with()
         reports = [
             (call.kwargs.get("state", "running"), call.kwargs.get("reason", ""))
             for call in pulse.call_args_list if call.args[0] == "freeze_pending"
