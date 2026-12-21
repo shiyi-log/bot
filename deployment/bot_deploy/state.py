@@ -83,16 +83,30 @@ class State:
             raise StateError("无法初始化更新目录。") from None
 
     @contextmanager
-    def _lock(self) -> Iterator[None]:
+    def _lock(self, *, wait: bool = True) -> Iterator[None]:
         try:
             descriptor = os.open(self.root / ".state.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise StateError("正在切换版本或交接托管镜像，请稍后再试。") from None
                 yield
             finally:
                 os.close(descriptor)
         except OSError:
             raise StateError("无法保存更新状态。") from None
+
+    @contextmanager
+    def reserve_handoff(self, version: str) -> Iterator[None]:
+        """临时 Web 存活时禁止并发提交版本任务，查询状态和业务写入照常。"""
+        with self._lock(wait=False):
+            job = self.job()
+            if self.current_version() != version or self.journal() is not None or (
+                job is not None and job.status not in TERMINAL_STATUSES
+            ):
+                raise StateError("当前版本或任务状态不允许交接镜像。")
+            yield
 
     def _release_dir(self, version: str) -> Path:
         if not _valid_version(version):
@@ -217,7 +231,7 @@ class State:
             raise StateError("版本号格式无效。")
         if not _valid_direction(action, source_version, target_version):
             raise StateError("目标版本与操作方向不符。")
-        with self._lock():
+        with self._lock(wait=False):
             if self.current_version() != source_version:
                 raise StateError("当前版本已变化，请刷新后重试。")
             existing = self.job()
