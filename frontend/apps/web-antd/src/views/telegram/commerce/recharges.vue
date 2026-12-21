@@ -177,6 +177,7 @@ watch(
           :key="bot.id"
           :bot="bot.id"
           :telegram-bot-id="bot.telegram_bot_id"
+          @reload="restoreBot"
         />
       </Modal>
       <RechargeOrders

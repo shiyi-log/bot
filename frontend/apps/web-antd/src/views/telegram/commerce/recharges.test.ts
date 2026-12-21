@@ -645,7 +645,13 @@ it('充值码入口仅在选定机器人后显示，切换机器人后丢弃旧�
     }
     if (url === '/commerce/cdk-bots/101/settings/') return old.promise;
     if (url === '/commerce/cdk-bots/102/settings/') {
-      return { data: { bot: 102, recharge_enabled: false } };
+      return {
+        data: {
+          bot: 102,
+          recharge_enabled: false,
+          telegram_bot_id: secondBot.telegram_bot_id,
+        },
+      };
     }
     return page([]);
   });
@@ -660,7 +666,13 @@ it('充值码入口仅在选定机器人后显示，切换机器人后丢弃旧�
   await vi.waitFor(() =>
     expect(body()).toContain('充值码管理 · 机器人测试 #102'),
   );
-  old.resolve({ data: { bot: 101, recharge_enabled: true } });
+  old.resolve({
+    data: {
+      bot: 101,
+      recharge_enabled: true,
+      telegram_bot_id: bot.telegram_bot_id,
+    },
+  });
   await nextTick();
   await nextTick();
   expect(button('生成充值码')).toBeUndefined();

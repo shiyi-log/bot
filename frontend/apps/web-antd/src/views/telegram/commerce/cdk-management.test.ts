@@ -69,7 +69,11 @@ const productCode: CommerceCdkCode = {
 const page = <T>(results: T[], count = results.length) => ({
   data: { count, next: null, previous: null, results },
 });
-const settings = { bot: 42, recharge_enabled: true };
+const settings = {
+  bot: 42,
+  recharge_enabled: true,
+  telegram_bot_id: '9007199254740993',
+};
 const grants = [
   'commerce.products.manage',
   'commerce.orders.read',
@@ -525,7 +529,14 @@ it('切换机器人后不应用迟到的充值渠道写入，启用请求须绑�
   request.mockImplementation(({ url, method }) => {
     if (method === 'PUT') return write.promise;
     if (url === cdkPath) return page([]);
-    return { data: { bot: current.value, recharge_enabled: false } };
+    return {
+      data: {
+        bot: current.value,
+        recharge_enabled: false,
+        telegram_bot_id:
+          current.value === 42 ? '9007199254740993' : '9007199254740994',
+      },
+    };
   });
   mount({
     setup: () => () =>
@@ -598,3 +609,68 @@ it('数量和期限是否合法在生成前校验，连续点击只提交一次'
   await nextTick();
   expect(document.querySelector('[aria-label="一次性兑换码"]')).toBeNull();
 });
+
+it.each([
+  ['已换绑', { telegram_bot_id: '9007199254740994' }, '机器人身份已变化'],
+  ['已解绑', { telegram_bot_id: null }, '机器人身份已变化'],
+  ['旧版响应', {}, '未返回机器人身份'],
+] as const)(
+  '同一本地编号下的 %s 设置不能用于展示或发码',
+  async (_, identity, warning) => {
+    request.mockImplementation(({ url }) =>
+      url === cdkPath
+        ? page([code])
+        : { data: { bot: 42, recharge_enabled: true, ...identity } },
+    );
+    mount({
+      components: { CdkRechargeManager },
+      template:
+        '<CdkRechargeManager :bot="42" telegram-bot-id="9007199254740993" />',
+    });
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(warning),
+    );
+    expect(document.body.textContent).toContain('ABC123');
+    expect(document.querySelector('[aria-label="开启充值码渠道"]')).toBeNull();
+    expect(button('生成充值码')).toBeUndefined();
+    expect(request.mock.calls.every(([payload]) => !payload.method)).toBe(true);
+  },
+);
+
+it.each(['换绑后的响应', '409 冲突'])(
+  '充值码开关写回遇到 %s，关闭写入并要求重新选择机器人',
+  async (caseName) => {
+    const reload = vi.fn();
+    request.mockImplementation(({ url, method }) => {
+      if (url === cdkPath) return page([]);
+      if (method === 'PUT') {
+        if (caseName === '409 冲突')
+          throw { isAxiosError: true, response: { status: 409, data: {} } };
+        return { data: { ...settings, telegram_bot_id: '9007199254740994' } };
+      }
+      return { data: { ...settings, recharge_enabled: false } };
+    });
+    mount({
+      components: { CdkRechargeManager },
+      setup: () => ({ reload }),
+      template:
+        '<CdkRechargeManager :bot="42" telegram-bot-id="9007199254740993" @reload="reload" />',
+    });
+    const toggle = () =>
+      document.querySelector<HTMLButtonElement>(
+        '[aria-label="开启充值码渠道"]',
+      );
+    await vi.waitFor(() => expect(toggle()).toBeTruthy());
+    toggle()!.click();
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('机器人身份已变化'),
+    );
+    expect(toggle()).toBeNull();
+    expect(button('生成充值码')).toBeUndefined();
+    await click('重新选择机器人');
+    expect(reload).toHaveBeenCalledOnce();
+    expect(
+      request.mock.calls.filter(([payload]) => payload.method === 'PUT'),
+    ).toHaveLength(1);
+  },
+);

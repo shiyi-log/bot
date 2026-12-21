@@ -202,6 +202,8 @@ class ShopCdkViewSet(viewsets.ReadOnlyModelViewSet):
         except CdkError as error:
             if error.code in {"already_created", "identity_conflict"}:
                 return Response({"detail": str(error)}, status=409)
+            if error.code == "generation_failed":
+                return Response({"detail": str(error)}, status=503)
             raise serializers.ValidationError({"detail": str(error)}) from error
         return Response({
             "batch": issued.batch.pk, "kind": issued.batch.kind, "count": len(issued.codes),
@@ -247,7 +249,10 @@ class CdkSettingsView(APIView):
     def get(self, request, bot_id):
         bot = generics.get_object_or_404(TelegramBot.objects.only("telegram_id"), pk=bot_id)
         enabled = ShopCdkSettings.objects.filter(bot=bot, telegram_bot_id=bot.telegram_id, recharge_enabled=True).exists()
-        return Response({"bot": bot.pk, "recharge_enabled": enabled})
+        return Response({
+            "bot": bot.pk, "telegram_bot_id": str(bot.telegram_id) if bot.telegram_id else None,
+            "recharge_enabled": enabled,
+        })
 
     def put(self, request, bot_id):
         payload = CdkSettingsInput(data=request.data)
@@ -264,4 +269,7 @@ class CdkSettingsView(APIView):
             if error.code == "identity_conflict":
                 return Response({"detail": str(error)}, status=409)
             raise serializers.ValidationError({"detail": str(error)}) from error
-        return Response({"bot": settings.bot_id, "recharge_enabled": settings.recharge_enabled})
+        return Response({
+            "bot": settings.bot_id, "telegram_bot_id": str(settings.telegram_bot_id),
+            "recharge_enabled": settings.recharge_enabled,
+        })

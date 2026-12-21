@@ -423,13 +423,16 @@ class CdkAdminApiTests(TestCase):
         }
         self.assertEqual(self.client.post(self.product_url, payload, format="json").status_code, 201)
         TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=self.bot.telegram_id + 1)
-        self.assertFalse(self.client.get(self.settings_url).json()["recharge_enabled"])
+        self.assertEqual(self.client.get(self.settings_url).json(), {
+            "bot": self.bot.pk, "telegram_bot_id": str(self.bot.telegram_id + 1), "recharge_enabled": False,
+        })
         self.assertEqual(self.client.put(self.settings_url, settings, format="json").status_code, 409)
         payload["request_id"] = str(uuid4())
         self.assertEqual(self.client.post(self.product_url, payload, format="json").status_code, 409)
         topup = {"bot": self.bot.pk, "currency": "TRX", "amount": "1", "count": 1, "request_id": str(uuid4())}
         self.assertEqual(self.client.post(self.recharge_url, topup, format="json").status_code, 400)
         TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=None)
+        self.assertIsNone(self.client.get(self.settings_url).json()["telegram_bot_id"])
         payload.pop("telegram_bot_id")
         self.assertEqual(self.client.post(self.product_url, payload, format="json").status_code, 400)
         self.assertEqual(ShopCdkBatch.objects.count(), 1)
@@ -484,7 +487,9 @@ class CdkAdminApiTests(TestCase):
         }, format="json")
         self.assertEqual(refused.status_code, 400)
         enabled = self.client.put(self.settings_url, {"recharge_enabled": True}, format="json")
-        self.assertEqual(enabled.json(), {"bot": self.bot.pk, "recharge_enabled": True})
+        self.assertEqual(enabled.json(), {
+            "bot": self.bot.pk, "telegram_bot_id": str(self.bot.telegram_id), "recharge_enabled": True,
+        })
         created = self.client.post(self.recharge_url, {
             "bot": self.bot.pk, "currency": "USDT", "amount": "5.250001", "count": 1,
             "request_id": str(uuid4()),
@@ -558,13 +563,32 @@ class CdkAdminApiTests(TestCase):
         self.assertEqual(self.client.get(self.codes).status_code, 401)
         self.assertEqual(ShopCdkBatch.objects.count(), 0)
 
+    def test_same_batch_retries_different_codes_with_identical_display_suffixes(self):
+        body = {"bot": self.bot.pk, "product": self.product.pk, "count": 2, "request_id": str(uuid4())}
+        draws = ["aa" * 24, "bb" * 21 + "aa" * 3, "cc" * 24]
+        with patch("botcore.commerce.cdk.secrets.token_hex", side_effect=draws):
+            response = self.client.post(self.product_url, body, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual([code[-6:] for code in response.json()["codes"]], ["AAAAAA", "CCCCCC"])
+        self.assertEqual(set(ShopCdkCode.objects.values_list("code_suffix", flat=True)), {"AAAAAA", "CCCCCC"})
+
+    def test_repeated_suffix_exhaustion_rolls_back_batch_and_allows_original_retry(self):
+        body = {"bot": self.bot.pk, "product": self.product.pk, "count": 2, "request_id": str(uuid4())}
+        with patch("botcore.commerce.cdk.secrets.token_hex", return_value="ab" * 24) as draw:
+            response = self.client.post(self.product_url, body, format="json")
+        self.assertEqual(response.status_code, 503)
+        self.assertLessEqual(draw.call_count, 10)
+        self.assertFalse(ShopCdkBatch.objects.exists())
+        self.assertFalse(ShopCdkCode.objects.exists())
+        self.assertEqual(self.client.post(self.product_url, body, format="json").status_code, 201)
+
     def test_batch_insert_failure_rolls_back_request_and_codes_together(self):
         request_id = uuid4()
         args = dict(
             bot_id=self.bot.pk, product_id=self.product.pk, request_id=request_id,
             operator_id=self.admin.pk, local_access=False, count=2,
         )
-        with patch("botcore.commerce.cdk.secrets.token_hex", return_value="ab" * 24), self.assertRaises(IntegrityError):
+        with patch.object(ShopCdkCode.objects, "bulk_create", side_effect=IntegrityError), self.assertRaises(IntegrityError):
             issue_product_codes(**args)
         self.assertFalse(ShopCdkBatch.objects.exists())
         self.assertFalse(ShopCdkCode.objects.exists())

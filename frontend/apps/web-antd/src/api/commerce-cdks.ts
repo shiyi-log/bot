@@ -9,6 +9,8 @@ export type CommerceCdkStatus = 'active' | 'expired' | 'redeemed' | 'revoked';
 export interface CommerceCdkSettings {
   bot: number;
   recharge_enabled: boolean;
+  // 旧服务未返回身份，不能把这种情况视为当前机器人已解绑。
+  telegram_bot_id?: null | string;
 }
 
 export interface CommerceCdkCode {

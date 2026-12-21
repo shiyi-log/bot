@@ -16,6 +16,7 @@ import CdkCodeList from './cdk-code-list.vue';
 import CdkGenerateDialog from './cdk-generate-dialog.vue';
 
 const props = defineProps<{ bot: number; telegramBotId: null | string }>();
+const emit = defineEmits<{ reload: [] }>();
 const auth = useAuthStore();
 const viewer = auth.session?.user?.id;
 const canRead = computed(
@@ -27,10 +28,37 @@ const saving = shallowRef(false);
 const loading = shallowRef(false);
 const dialogOpen = shallowRef(false);
 const version = shallowRef(0);
+const identityChanged = shallowRef(false);
 const settingsError = shallowRef('');
 const saveError = shallowRef('');
 let session = 0;
 let controller: AbortController | undefined;
+
+function invalidateIdentity() {
+  settings.value = undefined;
+  dialogOpen.value = false;
+  identityChanged.value = true;
+  settingsError.value =
+    '机器人身份已变化，请重新选择机器人后再管理充值码渠道。';
+}
+
+function verifyIdentity(result: CommerceCdkSettings) {
+  if (result.telegram_bot_id === undefined) {
+    // 旧版后端只能核对本地编号。保留掩码历史，不展示或修改渠道状态。
+    settings.value = undefined;
+    dialogOpen.value = false;
+    settingsError.value = '后台未返回机器人身份，请升级后台后重试。';
+    return false;
+  }
+  if (
+    result.bot !== props.bot ||
+    result.telegram_bot_id !== props.telegramBotId
+  ) {
+    invalidateIdentity();
+    return false;
+  }
+  return true;
+}
 
 async function loadSettings() {
   if (!canManage.value) return;
@@ -40,13 +68,11 @@ async function loadSettings() {
   loading.value = true;
   settings.value = undefined;
   settingsError.value = '';
+  identityChanged.value = false;
   try {
     const result = await getCommerceCdkSettingsApi(props.bot, signal);
-    if (signal.aborted) return;
-    if (
-      result.bot !== props.bot ||
-      typeof result.recharge_enabled !== 'boolean'
-    ) {
+    if (signal.aborted || !verifyIdentity(result)) return;
+    if (typeof result.recharge_enabled !== 'boolean') {
       throw new BotApiError(undefined, '充值码设置与所选机器人不一致。');
     }
     settings.value = result;
@@ -66,6 +92,7 @@ function reset() {
   controller?.abort();
   settings.value = undefined;
   settingsError.value = '';
+  identityChanged.value = false;
   saveError.value = '';
   dialogOpen.value = false;
   saving.value = false;
@@ -89,6 +116,7 @@ async function changeEnabled(enabled: boolean) {
     saving.value ||
     loading.value ||
     settings.value?.bot !== props.bot ||
+    settings.value.telegram_bot_id !== props.telegramBotId ||
     settings.value.recharge_enabled === enabled
   )
     return;
@@ -101,14 +129,18 @@ async function changeEnabled(enabled: boolean) {
       enabled,
       props.telegramBotId,
     );
-    if (owner !== session) return;
-    if (result.bot !== props.bot || result.recharge_enabled !== enabled) {
+    if (owner !== session || !verifyIdentity(result)) return;
+    if (result.recharge_enabled !== enabled) {
       throw new BotApiError(undefined, '充值码设置与提交内容不一致。');
     }
     settings.value = result;
     message.success(enabled ? '充值码渠道已开启' : '充值码渠道已关闭');
   } catch (cause) {
     if (owner !== session) return;
+    if (cause instanceof BotApiError && cause.status === 409) {
+      invalidateIdentity();
+      return;
+    }
     saveError.value = botApiErrorMessage(
       cause,
       '未能确认充值码开关状态，请核对最新设置。',
@@ -165,7 +197,10 @@ function closeDialog() {
       :message="settingsError"
     >
       <template #action>
-        <Button size="small" @click="loadSettings">重试</Button>
+        <Button v-if="identityChanged" size="small" @click="emit('reload')"
+          >重新选择机器人</Button
+        >
+        <Button v-else size="small" @click="loadSettings">重试</Button>
       </template>
     </Alert>
     <CdkCodeList :key="version" :bot="bot" :telegram-bot-id="telegramBotId" />

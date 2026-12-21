@@ -114,7 +114,16 @@ def _issue_batch(
     })
     if not created:
         raise CdkError("already_created", "该生成请求已处理，请先核对原批次。")
-    codes = tuple(f"BOT-{secrets.token_hex(24).upper()}" for _ in range(count))
+    # 作废确认只展示批次和末六位。批内不得有重尾，重试耗尽时整批回滚。
+    codes_by_suffix: dict[str, str] = {}
+    for _ in range(count + 8):
+        code = f"BOT-{secrets.token_hex(24).upper()}"
+        codes_by_suffix.setdefault(code[-6:], code)
+        if len(codes_by_suffix) == count:
+            break
+    else:
+        raise CdkError("generation_failed", "兑换码生成失败，未保存此批次，请稍后重试。")
+    codes = tuple(codes_by_suffix.values())
     ShopCdkCode.objects.bulk_create([
         ShopCdkCode(batch=batch, code_digest=_digest(code), code_suffix=code[-6:]) for code in codes
     ])
