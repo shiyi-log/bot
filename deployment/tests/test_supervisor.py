@@ -38,9 +38,15 @@ class FakeRuntime:
         self.worker_version = None
         self.fail_health_for = None
         self.migrations = []
+        self.needs_migration = True
+        self.pending = None
 
     def install(self, release):
         (release / ".venv").mkdir()
+
+    def requires_migration(self, release, operation):
+        assert self.web_version and self.worker_version
+        return self.needs_migration
 
     def migrate(self, release, action):
         assert self.web_version is None and self.worker_version is None
@@ -53,11 +59,34 @@ class FakeRuntime:
                 connection.execute("DELETE FROM bots")
                 connection.execute("INSERT INTO bots VALUES ('candidate-only')")
 
-    def start_web(self, release):
+    def start_web(self, release, previous=""):
         assert self.web_version is None
         self.web_version = release.name
+        self.previous_version = previous
         if release.name == self.fail_health_for:
             raise RuntimeFailure("HTTP 健康检查失败。")
+
+    def prepare_web(self, release, previous):
+        assert self.web_version == self.worker_version == previous
+        assert self.pending is None
+        if release.name == self.fail_health_for:
+            raise RuntimeFailure("候选进程未就绪。")
+        self.pending = release.name
+
+    def discard_web(self):
+        self.pending = None
+
+    def stop_workers(self):
+        self.worker_version = None
+
+    def promote_web(self, release):
+        assert self.pending == release.name and self.web_version is not None
+        self.web_version = self.pending
+        self.pending = None
+
+    def recover_web(self, release, previous):
+        self.discard_web()
+        self.web_version = release.name
 
     def start_workers(self, release):
         assert self.web_version == release.name and self.worker_version is None
@@ -99,6 +128,149 @@ class SupervisorTests(unittest.TestCase):
 
     def queue_upgrade(self):
         return self.state.enqueue("upgrade", PREVIOUS.version, CANDIDATE.version)
+
+    def test_failed_preflight_does_not_erase_the_previous_asset_source_on_restart(self):
+        self.runtime.needs_migration = False
+        self.runtime.stop()
+        initial = Release("2.6.7", "a" * 40, "b" * 64)
+        self.supervisor.prepare(initial)
+        self.state.activate(initial.version)
+        self.supervisor.open_current()
+        self.source.stable = Release("2.6.8", "c" * 40, "d" * 64)
+        self.supervisor.process(self.state.enqueue("upgrade", "2.6.7", "2.6.8"))
+        self.assert_running("2.6.8")
+        self.source.stable = Release("2.6.9", "e" * 40, "f" * 64)
+        with patch.object(self.runtime, "requires_migration", side_effect=RuntimeFailure("迁移不兼容。")):
+            self.supervisor.process(self.state.enqueue("upgrade", "2.6.8", "2.6.9"))
+        self.assertEqual(self.state.job().status, "failed")
+        self.runtime.stop()
+        self.supervisor.open_current()
+        self.assert_running("2.6.8")
+        self.assertEqual(self.runtime.previous_version, "2.6.7")
+
+    def test_previous_assets_after_rollback_are_from_the_newer_release(self):
+        self.runtime.needs_migration = False
+        self.supervisor.process(self.queue_upgrade())
+        self.supervisor.process(self.state.enqueue("rollback", CANDIDATE.version, PREVIOUS.version))
+        self.supervisor.process(self.state.enqueue("upgrade", PREVIOUS.version, "0.8.3"))
+        self.assertEqual(self.state.job().status, "failed")
+        self.runtime.stop()
+        self.supervisor.open_current()
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.runtime.previous_version, CANDIDATE.version)
+
+    def test_compatible_upgrade_and_rollback_keep_serving_and_back_up_without_migrations(self):
+        self.runtime.needs_migration = False
+        with (
+            patch.object(self.runtime, "stop", side_effect=AssertionError("中断 HTTP")),
+            patch.object(self.state, "write_journal", side_effect=AssertionError("阻止业务请求")),
+        ):
+            upgrade = self.queue_upgrade()
+            self.supervisor.process(upgrade)
+            self.assert_running(CANDIDATE.version)
+            self.assertEqual(self.state.job().status, "succeeded")
+            self.assertEqual(self.bot_names(self.supervisor.backup_path(upgrade)), ["before-upgrade"])
+
+            self.add_bot("after-upgrade")
+            rollback = self.state.enqueue("rollback", CANDIDATE.version, PREVIOUS.version)
+            self.supervisor.process(rollback)
+            self.assert_running(PREVIOUS.version)
+            self.assertEqual(self.state.job().status, "succeeded")
+            self.assertEqual(self.bot_names(), ["after-upgrade", "before-upgrade"])
+            self.assertEqual(self.bot_names(self.supervisor.backup_path(rollback)), self.bot_names())
+        self.assertEqual(self.runtime.migrations, [(PREVIOUS.version, "install")])
+
+    def test_failed_warmup_or_snapshot_keeps_original_web_and_workers(self):
+        self.runtime.needs_migration = False
+        with (
+            patch.object(self.runtime, "stop_workers", side_effect=AssertionError("停止后台任务")),
+            patch.object(self.runtime, "stop", side_effect=AssertionError("中断 HTTP")),
+        ):
+            self.runtime.fail_health_for = CANDIDATE.version
+            self.supervisor.process(self.queue_upgrade())
+            self.assert_running(PREVIOUS.version)
+            self.assertEqual(self.state.job().status, "failed")
+            self.assertIsNone(self.runtime.pending)
+
+            self.runtime.fail_health_for = None
+            with patch("bot_deploy.supervisor.snapshot", side_effect=OSError("disk full")):
+                self.supervisor.process(self.queue_upgrade())
+            self.assert_running(PREVIOUS.version)
+            self.assertEqual(self.state.job().status, "failed")
+            self.assertIsNone(self.runtime.pending)
+
+    def test_failed_handoff_never_restores_a_stale_snapshot_over_live_writes(self):
+        self.runtime.needs_migration = False
+        promote = self.runtime.promote_web
+
+        def fail_after_promotion(release):
+            promote(release)
+            self.assertEqual(self.state.current_version(), CANDIDATE.version)
+            self.add_bot("live-write")
+            raise RuntimeFailure("切换后检查失败。")
+
+        with (
+            patch.object(self.runtime, "promote_web", side_effect=fail_after_promotion),
+            patch("bot_deploy.supervisor.restore", side_effect=AssertionError("覆盖在线写入")),
+        ):
+            self.supervisor.process(self.queue_upgrade())
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertEqual(self.bot_names(), ["before-upgrade", "live-write"])
+
+    def test_failed_pointer_swap_discards_candidate_and_resumes_previous_workers(self):
+        self.runtime.needs_migration = False
+        with (
+            patch.object(self.state, "activate", side_effect=OSError("rename failed")),
+            patch.object(self.runtime, "promote_web", side_effect=AssertionError("错误放行新站")),
+        ):
+            self.supervisor.process(self.queue_upgrade())
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertIsNone(self.runtime.pending)
+
+    def interrupted_compatible_switch(self, *, activated=True):
+        job = self.queue_upgrade()
+        self.state.mark(job, "preparing")
+        self.supervisor.prepare(CANDIDATE)
+        snapshot(self.state.database, self.supervisor.backup_path(job))
+        self.state.mark(job, "switching")
+        if activated:
+            self.state.activate(job.target_version)
+        self.add_bot("live-write")
+        self.runtime.stop()
+
+    def test_restart_before_compatible_pointer_change_fails_the_job_without_replaying_it(self):
+        self.interrupted_compatible_switch(activated=False)
+        self.supervisor.open_current()
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertEqual(self.bot_names(), ["before-upgrade", "live-write"])
+
+    def test_restart_after_compatible_pointer_change_completes_without_database_restore(self):
+        self.interrupted_compatible_switch()
+        self.supervisor.open_current()
+        self.assert_running(CANDIDATE.version)
+        self.assertEqual(self.state.job().status, "succeeded")
+        self.assertEqual(self.bot_names(), ["before-upgrade", "live-write"])
+
+    def test_restart_after_compatible_pointer_change_keeps_writes_if_target_fails(self):
+        self.interrupted_compatible_switch()
+        self.runtime.fail_health_for = CANDIDATE.version
+        self.supervisor.open_current()
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertEqual(self.bot_names(), ["before-upgrade", "live-write"])
+
+    def test_preflight_error_keeps_current_site_and_avoids_maintenance(self):
+        with (
+            patch.object(self.runtime, "requires_migration", side_effect=RuntimeFailure("迁移不兼容。")),
+            patch.object(self.runtime, "stop", side_effect=AssertionError("中断 HTTP")),
+        ):
+            self.supervisor.process(self.queue_upgrade())
+        self.assert_running(PREVIOUS.version)
+        self.assertEqual(self.state.job().status, "failed")
+        self.assertEqual(list(self.state.backups.iterdir()), [])
 
     def test_upgrade_then_rollback_preserves_writes_made_at_both_versions(self):
         upgrade = self.queue_upgrade()

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +27,68 @@ class StateTests(unittest.TestCase):
         self.assertEqual(reopened.current_version(), "0.8.1")
         reopened.activate("0.8.0")
         self.assertEqual(self.state.current_version(), "0.8.0")
+
+    def finish_switch(self, action, target):
+        job = self.state.enqueue(action, self.state.current_version(), target)
+        self.state.mark(job, "preparing")
+        self.state.mark(job, "switching")
+        self.state.activate(target)
+        self.state.mark(job, "succeeded")
+
+    def test_only_completed_switches_replace_previous_release_in_both_directions(self):
+        self.state.activate("0.8.0")
+        self.assertEqual(self.state.previous_version(), "")
+        self.finish_switch("upgrade", "0.8.1")
+        saved = self.root / "previous.json"
+        self.assertEqual(json.loads(saved.read_bytes()), {"current": "0.8.1", "previous": "0.8.0"})
+        job = self.state.enqueue("upgrade", "0.8.1", "0.8.2")
+        self.assertEqual(State(self.root).previous_version(), "0.8.0")
+        self.state.mark(job, "failed")
+        self.assertEqual(State(self.root).previous_version(), "0.8.0")
+        self.finish_switch("rollback", "0.8.0")
+        self.assertEqual(json.loads(saved.read_bytes()), {"current": "0.8.0", "previous": "0.8.1"})
+        self.assertEqual(State(self.root).previous_version(), "0.8.1")
+
+    def test_legacy_success_is_preserved_before_another_request_replaces_the_job(self):
+        self.state.activate("0.8.0")
+        self.finish_switch("upgrade", "0.8.1")
+        (self.root / "previous.json").unlink(missing_ok=True)
+        self.assertEqual(State(self.root).previous_version(), "0.8.0")
+        job = self.state.enqueue("upgrade", "0.8.1", "0.8.2")
+        self.state.mark(job, "failed")
+        self.assertEqual(State(self.root).previous_version(), "0.8.0")
+
+    def test_unwritable_previous_record_keeps_success_and_retries_before_next_request(self):
+        self.state.activate("0.8.0")
+        path = self.root / "previous.json"
+        path.mkdir()
+        with self.assertLogs("bot_deploy.state", level="WARNING") as logs:
+            self.finish_switch("upgrade", "0.8.1")
+        self.assertIn("bot.previous_release_unavailable", logs.output[0])
+        self.assertEqual(self.state.job().status, "succeeded")
+        self.assertEqual(State(self.root).previous_version(), "0.8.0")
+        path.rmdir()
+        next_job = self.state.enqueue("upgrade", "0.8.1", "0.8.2")
+        self.assertEqual(next_job.status, "queued")
+        self.assertEqual(State(self.root).previous_version(), "0.8.0")
+
+    def test_invalid_previous_release_never_supplies_an_unrelated_asset_directory(self):
+        self.state.activate("0.8.1")
+        path = self.root / "previous.json"
+        for content in (
+            "invalid", "null", "{}",
+            '{"current":"0.8.2","previous":"0.8.0"}',
+            '{"current":"0.8.1","previous":"0.8.1"}',
+            '{"current":"0.8.1","previous":"../0.8.0"}',
+            '{"current":"0.8.1","previous":123}',
+        ):
+            with self.subTest(content=content):
+                path.write_text(content)
+                self.assertEqual(State(self.root).previous_version(), "")
+        path.rename(self.root / "other")
+        (self.root / "other").write_text('{"current":"0.8.1","previous":"0.8.0"}')
+        path.symlink_to(self.root / "other")
+        self.assertEqual(State(self.root).previous_version(), "")
 
     def test_pointer_rejects_other_locations_and_symlinked_directories(self):
         self.state.current.symlink_to(self.state.releases / "0.8.1")

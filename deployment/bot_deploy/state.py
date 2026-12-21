@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
 import re
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
@@ -67,6 +69,7 @@ class State:
         self.database = self.data / "db.sqlite3"
         self._job_path = root / "job.json"
         self._journal_path = root / "journal.json"
+        self._previous_path = root / "previous.json"
 
     def initialize(self) -> None:
         """Create the managed directories before the supervisor starts."""
@@ -173,6 +176,41 @@ class State:
             raise StateError("更新任务格式无效。")
         return job
 
+    def _stored_previous(self, current: str) -> str:
+        try:
+            info = self._previous_path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 1024:
+                return ""
+            pair = self._read_document(self._previous_path)
+        except (OSError, StateError, RecursionError):
+            return ""
+        if not pair or pair.get("current") != current:
+            return ""
+        previous = pair.get("previous")
+        return previous if _valid_version(previous) and previous != current else ""
+
+    def previous_version(self) -> str:
+        """只为当前安装版本恢复上一代静态资源，兼容旧安装和写入中断。"""
+        current = self.current_version()
+        if not current:
+            return ""
+        job = self.job()
+        if job and job.status == "succeeded" and job.target_version == current:
+            return job.source_version
+        return self._stored_previous(current)
+
+    def _remember_previous(self, job: Job) -> None:
+        # 任务终态已持久化。辅助文件写入失败不能中断服务，下次覆盖任务前再补写。
+        try:
+            self._write_document(
+                self._previous_path, {"current": job.target_version, "previous": job.source_version},
+            )
+        except OSError as error:
+            logging.getLogger(__name__).warning(
+                "bot.previous_release_unavailable error_type=%s 无法保存上一代静态资源版本。",
+                type(error).__name__,
+            )
+
     def enqueue(self, action: str, source_version: str, target_version: str) -> Job:
         """Accept a request only against the current version and an idle updater."""
         if not (_valid_version(source_version) and _valid_version(target_version)):
@@ -185,6 +223,11 @@ class State:
             existing = self.job()
             if (existing is not None and existing.status not in TERMINAL_STATUSES) or self.journal() is not None:
                 raise StateError("已有更新任务正在处理。")
+            if (
+                existing and existing.status == "succeeded" and existing.target_version == source_version
+                and self._stored_previous(source_version) != existing.source_version
+            ):
+                self._remember_previous(existing)
             job = Job(uuid4().hex, action, source_version, target_version, "queued")
             self._write_document(self._job_path, asdict(job))
             return job
@@ -201,6 +244,8 @@ class State:
                 raise StateError("当前版本尚未切换到目标版本。")
             updated = replace(existing, status=status, message=message)
             self._write_document(self._job_path, asdict(updated))
+            if status == "succeeded":
+                self._remember_previous(updated)
             return updated
 
     def journal(self) -> dict[str, object] | None:
