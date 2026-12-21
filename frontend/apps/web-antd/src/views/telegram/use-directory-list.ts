@@ -21,6 +21,7 @@ import { useEntityOptions } from './use-entity-options';
 import { useLatestList } from './use-latest-list';
 
 export type DirectoryRoute =
+  | 'CommerceUsers'
   | 'TelegramGroupMembers'
   | 'TelegramGroups'
   | 'TelegramUsers';

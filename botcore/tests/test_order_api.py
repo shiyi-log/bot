@@ -112,7 +112,8 @@ class ShopOrderAPITests(TestCase):
             "public_id": str(self.order.public_id), "bot": self.bot.pk, "bot_name": "订单商城",
             "telegram_bot_id": "9007199254740995", "telegram_user_id": "9007199254740993",
             "product_name": "基础套餐", "quantity": 2, "currency": "USDT",
-            "unit_price": "9007199254.740993", "total": "18014398509.481986", "status": "paid",
+            "unit_price": "9007199254.740993", "total": "18014398509.481986",
+            "payment_channel": "balance", "status": "paid",
             "handling_status": "unhandled", "handling_version": 0,
             "created_at": order["created_at"], "delivered_at": None,
         })

@@ -6,7 +6,7 @@ import type { RechargeBot } from '#/api/commerce-recharges';
 import { computed, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
-import { Alert, Button, Card, Tag } from 'ant-design-vue';
+import { Alert, Button, Card, Modal, Tag } from 'ant-design-vue';
 
 import { getRechargeBotsApi } from '#/api/commerce-recharges';
 import { useAuthStore } from '#/store';
@@ -14,11 +14,14 @@ import { useAuthStore } from '#/store';
 import ManagementPage from '../components/management-page.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
+import CdkRechargeManager from './cdk-recharge-manager.vue';
 import RechargeAddressSettings from './recharge-address-settings.vue';
 import RechargeOrders from './recharge-orders.vue';
 
 const auth = useAuthStore();
 const canRead = computed(() => auth.can('commerce.recharges'));
+const canReadCdks = computed(() => auth.can('commerce.orders.read'));
+const showCdks = shallowRef(false);
 const route = useRoute();
 const router = useRouter();
 const bot = shallowRef<RechargeBot>();
@@ -48,6 +51,7 @@ const {
 });
 
 async function restoreBot() {
+  showCdks.value = false;
   bot.value = undefined;
   if (!canRead.value || route.name !== 'CommerceRechargeReview') {
     reset();
@@ -119,6 +123,9 @@ watch(
               只读
             </Tag>
           </div>
+          <Button v-if="bot && canReadCdks" @click="showCdks = true"
+            >充值码管理</Button
+          >
           <RechargeAddressSettings
             v-if="bot && auth.can('commerce.orders')"
             :key="bot.id"
@@ -129,7 +136,7 @@ watch(
             v-else-if="allBots && auth.can('commerce.orders')"
             class="text-muted-foreground text-sm"
           >
-            选择单个机器人后可查看收款设置。
+            选择单个机器人后可查看收款设置和充值码管理。
           </span>
         </div>
         <Alert
@@ -157,6 +164,21 @@ watch(
           </template>
         </Alert>
       </Card>
+      <Modal
+        v-if="bot && canReadCdks && showCdks"
+        open
+        :title="'充值码管理 · ' + bot.name + ' #' + bot.id"
+        :width="980"
+        :footer="null"
+        :mask-closable="false"
+        @cancel="showCdks = false"
+      >
+        <CdkRechargeManager
+          :key="bot.id"
+          :bot="bot.id"
+          :telegram-bot-id="bot.telegram_bot_id"
+        />
+      </Modal>
       <RechargeOrders
         v-if="allBots || bot"
         :key="`${auth.session?.user?.id ?? 'local'}:${bot?.id ?? 'all'}`"

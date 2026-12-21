@@ -21,6 +21,8 @@ const path = '/commerce/products/';
 const product: CommerceProduct = {
   bot: 42,
   bot_name: '测试商城',
+  cdk_enabled: false,
+  telegram_bot_id: '9007199254740993',
   currency: 'USDT',
   description: '购买后自动开通',
   enabled: true,

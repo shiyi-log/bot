@@ -326,7 +326,7 @@ describe('Telegram 按钮显示位置', () => {
     { hint: '逐项关闭提醒', label: '通知管理', module: 'notifications' },
     { hint: '人工审核通过后入账', label: '充值', module: 'recharge' },
     { hint: '充值入账和订单扣款', label: '余额明细', module: 'balance' },
-    { hint: '实付金额和交付状态', label: '我的订单', module: 'orders' },
+    { hint: '订单金额和交付状态', label: '我的订单', module: 'orders' },
     { hint: '查看储值、下单与查询订单', label: '商城', module: 'shop' },
   ])(
     '配置 $label 模块时使用默认按键文字并清空链接',

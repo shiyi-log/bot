@@ -5,7 +5,7 @@ import sqlite3
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import OperationalError, transaction
-from django.db.models import BigIntegerField, Case, Count, F, FilteredRelation, Q, When
+from django.db.models import BigIntegerField, Case, Count, F, FilteredRelation, OuterRef, Q, Subquery, When
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.db.models.functions import Coalesce
 from django.utils.decorators import method_decorator
@@ -36,6 +36,7 @@ from botcore.api.module_middleware import disabled_bot_fields, is_directory_sele
 from botcore.api.operator_access import backoffice_request_capabilities, has_superuser_session
 from botcore.bot.admin_operations import clone_bot, lock_button_bots, save_button_preset
 from botcore.bot.button_presets import SUBMENU_PRESETS
+from botcore.commerce.models import ShopLedgerEntry
 from botcore.models import (
     TelegramBot,
     TelegramBotButton,
@@ -398,6 +399,11 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
         ).annotate(
             trx_balance_sun=_wallet_balance("wallet__trx_balance_sun"),
             usdt_balance_sun=_wallet_balance("wallet__usdt_balance_sun"),
+            telegram_bot_id=F("wallet_bot_id"),
+            private_identity=F("bots__private_telegram_bot_id"),
+            latest_entry=Subquery(
+                ShopLedgerEntry.objects.filter(account_id=OuterRef("wallet__pk")).order_by("-pk").values("pk")[:1],
+            ),
         )
 
 

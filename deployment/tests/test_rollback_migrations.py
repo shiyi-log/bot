@@ -12,11 +12,11 @@ from unittest.mock import patch
 from bot_deploy.migrations import main as migration_check
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
-from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
 from . import docker_smoke
+from .migration_fixtures import bot_graph_before, migrate_bot_schema, use_0057_history
 
 
 @skipUnless(connection.vendor == "sqlite", "托管版本切换仅支持 SQLite。")
@@ -73,27 +73,44 @@ class RollbackMigrationTests(TestCase):
             self.assertEqual(database.read_bytes(), b"")
 
     def test_rollback_requires_all_applied_bot_migrations(self):
-        load_disk = MigrationLoader.load_disk
-
-        def load_baseline(loader):
-            # 用本地迁移文件模拟不同旧版本缺少的迁移，离线测试无需历史 Git 标签。
-            load_disk(loader)
-            for app, name in list(loader.disk_migrations):
-                if app == "botcore" and name >= missing_from:
-                    del loader.disk_migrations[app, name]
-
+        use_0057_history(self)
         with patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])):
             self.assertEqual(migration_check("rollback"), 0)
             for missing_from in ("0026", "0028", "0029", "0030", "0031", "0032", "0033",
                                  "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043",
                                  "0044", "0045", "0046", "0047", "0048", "0049", "0050", "0051", "0052",
                                  "0053", "0054", "0055", "0056", "0057"):
-                with self.subTest(missing_from=missing_from), patch.object(MigrationLoader, "load_disk", load_baseline):
+                with self.subTest(missing_from=missing_from), bot_graph_before(missing_from):
                     self.assertEqual(migration_check("rollback"), 2)
                     self.assertEqual(migration_check("plan"), 2)
                     self.assertEqual(migration_check("online"), 2)
                     self.assertEqual(migration_check("rollback-plan"), 0 if missing_from >= "0055" else 2)
             self.assertEqual(migration_check("rollback"), 0)
+
+
+@skipUnless(connection.vendor == "sqlite", "托管版本切换仅支持 SQLite。")
+class CommerceMigrationTests(TransactionTestCase):
+    def test_cdk_and_adjustment_each_require_maintenance_and_prevent_legacy_rollback(self):
+        self.enterContext(patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])))
+        migrate_bot_schema(self, "0057_single_recipient")
+
+        for migration, next_number in (("0058_shop_cdks", "0059"), ("0059_shop_balance_adjustments", "0060")):
+            with self.subTest(migration=migration):
+                # 单独验证每步的维护要求，避免后续迁移掩盖前一步意外放行。
+                with bot_graph_before(next_number):
+                    before = connection.connection.total_changes
+                    self.assertEqual(migration_check("plan"), 3)
+                    self.assertEqual(migration_check("online"), 3)
+                    self.assertEqual(connection.connection.total_changes, before)
+                    MigrationExecutor(connection).migrate([("botcore", migration)])
+                    self.assertEqual(migration_check("plan"), 0)
+                    self.assertEqual(migration_check("rollback-plan"), 0)
+                before = connection.connection.total_changes
+                for missing_from in sorted({"0055", "0058", migration[:4]}):
+                    with self.subTest(missing_from=missing_from), bot_graph_before(missing_from):
+                        self.assertEqual(migration_check("rollback-plan"), 2)
+                        self.assertEqual(migration_check("rollback"), 2)
+                self.assertEqual(connection.connection.total_changes, before)
 
 
 class SmokeScenarioTests(SimpleTestCase):

@@ -58,7 +58,7 @@ def save_product(
 ) -> tuple[ShopProduct, bool]:
     if not changes or changes.keys() - {
         "name", "description", "currency", "price_sun", "stock", "sort_order", "row", "position",
-        "subscription_days", "enabled",
+        "subscription_days", "cdk_enabled", "enabled",
     }:
         raise ValidationError({"detail": "请只提交可编辑的商品字段。"})
     reserve_sqlite_write(ShopProduct.objects.filter(pk__isnull=True), "stock")
@@ -66,7 +66,7 @@ def save_product(
         pk=operator_id, is_active=True, is_staff=True, is_superuser=True,
     ).exists():
         raise PermissionDenied("当前账号无权管理商品。")
-    owner = TelegramBot.objects.select_for_update().only("name").get(pk=bot)
+    owner = TelegramBot.objects.select_for_update().only("name", "telegram_id").get(pk=bot)
     products = ShopProduct.objects.select_for_update()
     if product_id is None:
         if request_id is None:
@@ -74,6 +74,9 @@ def save_product(
         # 先核对重放，再检查位置。重试时原商品可能已经移动或原位置已另作他用。
         if changes.get("sort_order") == DEFAULT_PRODUCT_SORT_ORDER and not ({"row", "position"} & changes.keys()):
             del changes["sort_order"]
+        # 关闭商品码等同于旧版未提供该字段，只有显式开启才改变创建请求摘要。
+        if changes.get("cdk_enabled") is False:
+            del changes["cdk_enabled"]
         digest = _digest({"bot": bot, **changes})
         product = products.filter(create_request_id=request_id).first()
         if product is None:

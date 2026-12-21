@@ -22,6 +22,7 @@ _RESOURCES = {
     "shop-recharge": "recharge",
     "shop-order": "orders",
     "shop-product": "products",
+    "shop-cdk": "commerce",
     "tron-address": "tron",
     "tron-transfer-event": "tron",
     "tron-alert": "tron",
@@ -29,11 +30,15 @@ _RESOURCES = {
 _VIEWS = {
     "telegram-bot-clone": "clone",
     "order-center": "order_center",
+    "shop-balance-adjustment-list": "commerce",
     "shop-subscription-list": "subscriptions",
     "shop-recharge-review": "recharge",
     # 机器人简表也用于筛选商品、订阅和订单。
     "shop-recharge-bots": "commerce",
     "shop-recharge-address": "recharge",
+    "shop-cdk-settings": "recharge",
+    "shop-cdk-generate-product": "products",
+    "shop-cdk-generate-recharge": "recharge",
     "private-notice-overview": "private_notices",
     "tron-freeze-settings": "tron",
     "tron-freeze-broadcast-list": "tron",

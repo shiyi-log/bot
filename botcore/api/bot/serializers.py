@@ -12,7 +12,9 @@ from botcore.api.recharges import AmountField
 from botcore.api.telegram_ids import TelegramIdField
 from botcore.bot.admin_operations import lock_button_bots
 from botcore.bot.button_presets import clean_submenu, submenu_presets
-from botcore.bot.transport import telegram_bot_id_from_token
+from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
+from botcore.commerce.adjustments import wallet_version
+from botcore.commerce.services import ShopOwner
 from botcore.crypto import encrypt_text
 from botcore.models import (
     TelegramBot,
@@ -293,6 +295,25 @@ class TelegramUserSerializer(serializers.ModelSerializer):
             "trx_balance", "usdt_balance",
         ]
         read_only_fields = fields
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if "trx_balance" not in data:
+            return data
+        # 只有具备财务权限的单机器人目录带有这组注解。缺失身份时不签发可编辑版本。
+        identity = instance["telegram_bot_id"]
+        data["telegram_bot_id"] = str(identity) if is_valid_update_id(identity) else None
+        data["balance_version"] = None
+        if (
+            data["telegram_bot_id"] and is_valid_update_id(instance["telegram_id"])
+            and instance["is_active"] and not instance["is_bot"]
+            and instance["private_identity"] in (None, identity)
+        ):
+            data["balance_version"] = wallet_version(
+                ShopOwner(instance["bot"], identity, instance["telegram_id"]),
+                instance["trx_balance_sun"], instance["usdt_balance_sun"], instance["latest_entry"],
+            )
+        return data
 
     def get_display_name(self, obj):
         profile = obj if isinstance(obj, dict) else vars(obj)

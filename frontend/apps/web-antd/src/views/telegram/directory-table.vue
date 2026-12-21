@@ -44,6 +44,8 @@ const {
   withGroups,
 } = useDirectoryList(props.routeName, props.query);
 
+defineExpose({ reload: loadData });
+
 function changePage(next: TablePaginationConfig) {
   pagination.page = next.current || 1;
   pagination.pageSize = next.pageSize || 20;
@@ -126,7 +128,7 @@ function changePage(next: TablePaginationConfig) {
       @change="changePage"
     >
       <template #bodyCell="cell">
-        <slot v-bind="cell"></slot>
+        <slot v-bind="cell" :busy="loading || resolving"></slot>
       </template>
     </Table>
   </Card>

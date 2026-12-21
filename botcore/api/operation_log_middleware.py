@@ -46,6 +46,7 @@ _OPERATIONS = {
     ("shop-recharge-address", "PUT"): ("settings", "update_settings"),
     ("shop-product-list", "POST"): ("shop-products", "create"),
     ("shop-product-detail", "PATCH"): ("shop-products", "update"),
+    ("shop-balance-adjustment-list", "POST"): ("shop-balances", "create"),
     ("bot-settings", "PATCH"): ("settings", "update_settings"),
     ("tron-freeze-settings", "PATCH"): ("settings", "update_settings"),
     ("tron-freeze-broadcast-list", "POST"): ("settings", "update_settings"),

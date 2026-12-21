@@ -178,6 +178,23 @@ it('订单系统复用原有直达链接，兼容本机查单和旧版员工超�
   ]);
 });
 
+it('订单用户列表需要具备订单和目录权限，商城或目录关闭时不可访问', () => {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  const path = '/admin/commerce/users';
+  const grants = ['commerce.orders', 'directory.read', 'bots.read'];
+  const menu = (permissions: string[], disabled: string[] = []) =>
+    createAccessMenus(accessRoutes, router, permissions, disabled)
+      .find((item) => item.path === '/admin/commerce')
+      ?.children?.some((item) => item.path === path) ?? false;
+  expect(router.resolve(path).name).toBe('CommerceUsers');
+  expect(menu(grants)).toBe(true);
+  for (const permission of grants) {
+    expect(menu(grants.filter((item) => item !== permission))).toBe(false);
+  }
+  expect(menu(grants, ['directory'])).toBe(false);
+  expect(menu(grants, ['commerce'])).toBe(false);
+});
+
 it('会话登录仅接收后台路由返回路径', () => {
   expect(loginDestination('/admin/telegram-buttons?bot=101')).toBe(
     '/admin/telegram-buttons?bot=101',

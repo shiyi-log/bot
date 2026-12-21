@@ -42,7 +42,8 @@ class ShopOrderSerializer(serializers.ModelSerializer):
         model = ShopOrder
         fields = (
             "public_id", "bot", "bot_name", "telegram_bot_id", "telegram_user_id",
-            "product_name", "quantity", "currency", "unit_price", "total", "status", "created_at", "delivered_at",
+            "product_name", "quantity", "currency", "unit_price", "total", "payment_channel", "status",
+            "created_at", "delivered_at",
             "handling_status", "handling_version", *SUBSCRIPTION_FIELDS,
         )
 
@@ -61,6 +62,8 @@ class ShopOrderDetailSerializer(ShopOrderSerializer):
         fields = (*ShopOrderSerializer.Meta.fields, "ledger")
 
     def get_ledger(self, order):
+        if order.payment_channel != ShopOrder.PaymentChannel.BALANCE:
+            return None
         return ledger_snapshot(
             account_id=order.account_id, kind=ShopLedgerEntry.Kind.ORDER, reference=str(order.public_id),
             order_id=order.pk, currency=order.currency, amount_sun=-order.total_sun,
@@ -75,7 +78,7 @@ def shop_order_queryset(filters=None):
     orders = ShopOrder.objects.select_related("account__bot", "account__user").only(
         "public_id", "account__bot__name", "account__telegram_bot_id", "account__user__telegram_id",
         "product_name", "quantity", "currency", "unit_price_sun", "total_sun", "status", "created_at", "delivered_at",
-        "handling_status", "handling_version", *SUBSCRIPTION_FIELDS,
+        "payment_channel", "handling_status", "handling_version", *SUBSCRIPTION_FIELDS,
     )
     if not filters:
         return orders

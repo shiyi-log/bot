@@ -18,7 +18,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
-from botcore.models import TelegramBot, TelegramBroadcast
+from .migration_fixtures import migrate_bot_schema, use_0057_history
 
 MIGRATION = ("botcore", "0055_add_support_relay_index")
 PREVIEW = ("botcore", "0056_bark_personal_preview")
@@ -90,6 +90,7 @@ class OnlinePolicyTests(SimpleTestCase):
 @skipUnless(connection.vendor == "sqlite", "托管在线迁移只支持 SQLite。")
 class OnlineMigrationTests(TestCase):
     def setUp(self):
+        use_0057_history(self)
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.dict(
             os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"]), BOT_DEPLOY_ROOT=str(self.root),
@@ -233,9 +234,20 @@ class OnlineCommandTests(TransactionTestCase):
         root = Path(__file__).resolve().parents[2]
         with TemporaryDirectory() as directory:
             database = Path(directory) / "shared file.sqlite3"
+            # 子进程独立加载 Django，只向它提供截至 0057 的迁移包。
+            package = Path(directory) / "migrations_0057"
+            package.mkdir()
+            (package / "__init__.py").touch()
+            for migration in (root / "botcore/migrations").glob("[0-9]*.py"):
+                if migration.name < "0058":
+                    (package / migration.name).symlink_to(migration)
+            (Path(directory) / "settings_0057.py").write_text(
+                "from config.settings import *\nMIGRATION_MODULES = {'botcore': 'migrations_0057'}\n"
+            )
             env = {
                 **os.environ, "SQLITE_NAME": str(database), "BOT_DEPLOY_ROOT": directory,
-                "PYTHONPATH": os.pathsep.join((str(root / "deployment"), os.getenv("PYTHONPATH", ""))),
+                "DJANGO_SETTINGS_MODULE": "settings_0057",
+                "PYTHONPATH": os.pathsep.join((directory, str(root / "deployment"), os.getenv("PYTHONPATH", ""))),
                 "DATABASE_URL": "", "PYTHON_DOTENV_DISABLED": "1",
                 "ENABLE_TELEGRAM_NETWORK": "0", "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0", "ENABLE_TRON_NETWORK": "0",
                 "ENABLE_AWS_LIGHTSAIL_NETWORK": "0", "ENABLE_PRIVATE_NOTICE_NETWORK": "0", "ENABLE_BARK_NETWORK": "0",
@@ -244,15 +256,14 @@ class OnlineCommandTests(TransactionTestCase):
             command = [sys.executable, "-m", "bot_deploy.migrations", "online"]
             self.assertEqual(run(command, cwd=root, env=env, timeout=30).returncode, 1)
             self.assertFalse(database.exists())
+            old = migrate_bot_schema(self, "0054_bark_setup_draft_activation")
             with closing(sqlite3.connect(database)) as writer:
-                bot = TelegramBot.objects.create(name="测试", telegram_id=9001)
-                old_batch = TelegramBroadcast.objects.create(
+                bot = old.get_model("botcore", "TelegramBot").objects.create(name="测试", telegram_id=9001)
+                old_batch = old.get_model("botcore", "TelegramBroadcast").objects.create(
                     request_id=uuid4(), bot=bot, telegram_bot_id=bot.telegram_id, text="旧版群发",
                 )
                 connection.connection.backup(writer)
                 writer.execute("PRAGMA journal_mode=DELETE")
-                writer.executemany("DELETE FROM django_migrations WHERE app=? AND name=?", EXTENSIONS)
-                drop_extensions(writer)
                 writer.execute("CREATE TABLE old_writes(value TEXT)")
                 writer.execute("INSERT INTO old_writes VALUES ('before')")
                 writer.commit()

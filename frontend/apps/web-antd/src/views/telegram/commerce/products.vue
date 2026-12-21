@@ -19,10 +19,12 @@ import {
   Card,
   Empty,
   message,
+  Modal,
   Pagination,
   Popconfirm,
   Select,
   Spin,
+  Switch,
   Tag,
 } from 'ant-design-vue';
 
@@ -37,6 +39,8 @@ import { useAuthStore } from '#/store';
 import ListSearchToolbar from '../components/list-search-toolbar.vue';
 import ManagementPage from '../components/management-page.vue';
 import { useLatestList } from '../use-latest-list';
+import CdkCodeList from './cdk-code-list.vue';
+import CdkGenerateDialog from './cdk-generate-dialog.vue';
 import ProductBotSelect from './product-bot-select.vue';
 import ProductEditor from './product-editor.vue';
 
@@ -51,6 +55,8 @@ const filtered = computed(
   () => bot.value || kind.value || status.value || appliedKeyword.value,
 );
 const editor = shallowRef<{ target?: CommerceProduct }>();
+const cdkTarget = shallowRef<CommerceProduct>();
+const cdkHistory = shallowRef<CommerceProduct>();
 const pending = shallowReactive(new Set<number>());
 const changeError = shallowRef('');
 let session = 0;
@@ -118,7 +124,10 @@ function saved(product: CommerceProduct) {
   return refresh();
 }
 
-async function toggle(product: CommerceProduct) {
+async function toggle(
+  product: CommerceProduct,
+  field: 'cdk_enabled' | 'enabled',
+) {
   if (
     !allowed.value ||
     inactive ||
@@ -128,15 +137,17 @@ async function toggle(product: CommerceProduct) {
   )
     return;
   const owner = session;
-  const enabled = !product.enabled;
+  const enabled = !product[field];
   pending.add(product.id);
   changeError.value = '';
   try {
-    const result = await updateCommerceProductApi(product, { enabled });
+    const result = await updateCommerceProductApi(product, {
+      [field]: enabled,
+    });
     if (
       result.id !== product.id ||
       result.bot !== product.bot ||
-      result.enabled !== enabled
+      result[field] !== enabled
     ) {
       throw new Error('商品状态与提交内容不一致');
     }
@@ -144,7 +155,9 @@ async function toggle(product: CommerceProduct) {
     if (owner !== session) return;
     changeError.value = botApiErrorMessage(
       error,
-      '未能确认上下架结果，请核对最新商品状态。',
+      field === 'enabled'
+        ? '未能确认上下架结果，请核对最新商品状态。'
+        : '未能确认商品码开关状态，请核对最新商品状态。',
     );
   } finally {
     if (owner === session) {
@@ -159,6 +172,8 @@ function leave() {
   session++;
   pending.clear();
   editor.value = undefined;
+  cdkTarget.value = undefined;
+  cdkHistory.value = undefined;
   clear();
 }
 
@@ -169,6 +184,13 @@ watch(
     return reset();
   },
   { immediate: true },
+);
+watch(
+  () => bot.value?.value,
+  () => {
+    cdkHistory.value = undefined;
+    cdkTarget.value = undefined;
+  },
 );
 
 onBeforeUnmount(leave);
@@ -275,6 +297,7 @@ onActivated(() => {
               <th scope="col">行号</th>
               <th scope="col">列号</th>
               <th scope="col">状态</th>
+              <th scope="col">商品码</th>
               <th scope="col" class="actions">操作</th>
             </tr>
           </thead>
@@ -318,6 +341,37 @@ onActivated(() => {
                   item.enabled ? '已上架' : '已下架'
                 }}</Tag>
               </td>
+              <td class="cdk">
+                <span class="mobile-label">商品码 </span>
+                <Switch
+                  :aria-label="`商品码兑换 ${item.name}`"
+                  :checked="item.cdk_enabled"
+                  :disabled="loading || pending.has(item.id)"
+                  :loading="pending.has(item.id)"
+                  @change="toggle(item, 'cdk_enabled')"
+                />
+                <Button
+                  type="link"
+                  size="small"
+                  :disabled="
+                    !item.telegram_bot_id ||
+                    !item.cdk_enabled ||
+                    loading ||
+                    pending.has(item.id)
+                  "
+                  @click="cdkTarget = item"
+                >
+                  生成
+                </Button>
+                <Button
+                  v-if="auth.can('commerce.orders.read')"
+                  type="link"
+                  size="small"
+                  :disabled="loading || pending.has(item.id)"
+                  @click="cdkHistory = item"
+                  >管理</Button
+                >
+              </td>
               <td class="actions">
                 <Button
                   type="link"
@@ -331,7 +385,7 @@ onActivated(() => {
                   :ok-text="item.enabled ? '确认下架' : '确认上架'"
                   cancel-text="取消"
                   :disabled="loading || pending.has(item.id)"
-                  @confirm="toggle(item)"
+                  @confirm="toggle(item, 'enabled')"
                 >
                   <Button
                     type="link"
@@ -364,6 +418,32 @@ onActivated(() => {
       @saved="saved"
       @close="editor = undefined"
       @refresh="refresh"
+    />
+    <Modal
+      v-if="allowed && cdkHistory && auth.can('commerce.orders.read')"
+      open
+      :title="'商品码管理 · ' + cdkHistory.name + ' #' + cdkHistory.id"
+      :width="980"
+      :footer="null"
+      @cancel="cdkHistory = undefined"
+    >
+      <p class="mb-3">
+        {{ cdkHistory.bot_name }} · 机器人 #{{ cdkHistory.bot }}
+      </p>
+      <CdkCodeList
+        :bot="cdkHistory.bot"
+        :telegram-bot-id="cdkHistory.telegram_bot_id"
+        :product-id="cdkHistory.id"
+      />
+    </Modal>
+    <CdkGenerateDialog
+      v-if="allowed && cdkTarget"
+      :key="`${cdkTarget.id}:${cdkTarget.version}`"
+      :bot="cdkTarget.bot"
+      :product="cdkTarget"
+      :telegram-bot-id="cdkTarget.telegram_bot_id"
+      kind="product"
+      @close="cdkTarget = undefined"
     />
   </ManagementPage>
 </template>
@@ -398,6 +478,15 @@ onActivated(() => {
   width: 15%;
 }
 
+.cdk {
+  width: 15%;
+  white-space: nowrap;
+}
+
+.cdk :deep(.ant-btn) {
+  padding-inline: 0.5rem;
+}
+
 .products :deep(.ant-tag) {
   margin: 0;
 }
@@ -421,7 +510,7 @@ onActivated(() => {
   }
   .products tr {
     display: grid;
-    grid-template-areas: 'product status' 'owner owner' 'kind price' 'row position' 'stock actions';
+    grid-template-areas: 'product status' 'owner owner' 'kind price' 'row position' 'stock cdk' 'actions actions';
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 0.5rem;
     align-items: center;
@@ -450,6 +539,13 @@ onActivated(() => {
   .status {
     grid-area: status;
     text-align: right;
+  }
+  .cdk {
+    grid-area: cdk;
+    text-align: right;
+  }
+  .cdk :deep(.ant-switch) {
+    vertical-align: middle;
   }
   .price {
     grid-area: price;
@@ -486,7 +582,7 @@ onActivated(() => {
     flex-basis: 100%;
   }
   .products tr {
-    grid-template-areas: 'product status' 'owner owner' 'kind kind' 'price price' 'row position' 'stock actions';
+    grid-template-areas: 'product status' 'owner owner' 'kind kind' 'price price' 'row position' 'stock cdk' 'actions actions';
   }
   .price {
     text-align: left;

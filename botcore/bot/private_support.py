@@ -14,6 +14,7 @@ from django.utils import timezone
 from botcore.bot.bark_menu import BARK_HELP, bark_setup_input_reply, contains_bark_input
 from botcore.bot.button_layout import keyboard_parent
 from botcore.bot.button_presets import MONITOR_SHORTCUTS, PRICE_888_SHORTCUTS, button_enabled
+from botcore.bot.cdk_input import contains_cdk
 from botcore.bot.id_query import SELECTION_FIELDS, is_id_share, shared_id_reply
 from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.recharge_input import recharge_input_reply
@@ -275,8 +276,10 @@ def private_message_replies(
     chat_id = message.private_user_id
     if chat_id is None:
         return None
-    if message.command in {"/notify", "/notifications"}:
+    if message.command in {"/notify", "/notifications", "/cdk"}:
         return None
+    if contains_cdk(message.message):
+        return _reply(chat_id, "请在私聊中直接发送 /cdk 和完整兑换码，请勿转发或附在图片说明中。")
     # 误粘、转发或媒体说明中的配置命令也不能进入客服复制和地址备注。
     if any(
         isinstance(value, str) and re.search(r"/notify(?:@|\s|$)", value, re.IGNORECASE)

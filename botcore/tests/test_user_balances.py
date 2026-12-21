@@ -43,6 +43,8 @@ class UserBalanceTests(TestCase):
                 self.assertEqual(response.json()["count"], 1)
                 row, = response.json()["results"]
                 self.assertEqual((row["trx_balance"], row["usdt_balance"]), (trx, usdt))
+                self.assertEqual(row["telegram_bot_id"], str(bot.telegram_id))
+                self.assertTrue(row["balance_version"])
                 self.assertEqual(self.client.get(self.detail, {"bot": bot.pk}).json(), row)
                 self.assertIn("no-store", response["Cache-Control"])
 
@@ -50,6 +52,8 @@ class UserBalanceTests(TestCase):
         row = self.client.get(self.detail, {"bot": self.bot.pk}).json()
         self.assertIsNone(row["trx_balance"])
         self.assertIsNone(row["usdt_balance"])
+        self.assertIsNone(row["telegram_bot_id"])
+        self.assertIsNone(row["balance_version"])
 
     def test_new_users_have_zero_balance_without_new_accounts_or_additional_queries(self):
         with CaptureQueriesContext(connection) as single:
@@ -70,6 +74,8 @@ class UserBalanceTests(TestCase):
             self.assertEqual(self.client.get(self.detail, params).json(), row)
         self.assertNotIn("trx_balance", row)
         self.assertNotIn("usdt_balance", row)
+        self.assertNotIn("telegram_bot_id", row)
+        self.assertNotIn("balance_version", row)
         self.assertFalse(any(ShopAccount._meta.db_table in query["sql"] for query in queries))
 
     def test_global_directory_and_non_financial_roles_never_read_balances(self):
