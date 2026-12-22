@@ -1,9 +1,5 @@
 # Backend API Contract
 
-## 待接入的网络管理接口
-
-本次仅提供客户端和独立组件，未注册 HTTP 路由，也未挂载管理入口。组件测试以模拟响应验证 `/api/network-controls/` 和 `/api/network-options/` 的读取、按键更新、版本冲突回读与权限展示。待业务进程接入后统一发布正式契约。
-
 Base path: `/api/`. JSON is used for request and response bodies. The router, domain views, serializers and pagination live in `botcore/api/`.
 
 Telegram IDs in bot, account, user, group, and member responses use JSON integers within the JavaScript safe integer range. IDs outside `[-9007199254740991, 9007199254740991]` are formatted as decimal strings. This also applies to `group_telegram_id` and `telegram_user_id`. Database record IDs and foreign-key IDs are unaffected. The bot write API accepts an integer or a decimal string for `telegram_id` and stores a signed 64-bit integer. Clients sending an ID outside the safe integer range should send it as a string. Null values remain null.
@@ -133,6 +129,8 @@ A committed skip emits `tron.scan_backlog_skipped` even when routine scan loggin
 
 ## Network runtime controls
 
+Open **运行设置 → 网络调用** to read the report and manage permissions and connection options. Only the active network tab polls the report. Navigating to a different page with the same tab name does not start polling.
+
 Network permissions use the saved database values. Before the first save, each permission inherits its [legacy default](../README.md#网络调用与后台任务). A saved disabled value takes precedence over environment variables and launcher flags.
 
 Reading network controls requires the `settings.manage` capability and the enabled settings module. Changing permissions also requires an authenticated, active, named staff superuser session. A local developer identity with this capability or a non-staff superuser can read the report with `can_manage=false`. Reads are uncached. These controls do not replace the business module switches. A network call requires both its network permission and the relevant module to be effective.
@@ -186,7 +184,7 @@ All endpoints require `broadcasts.manage` (authenticated, active staff superuser
 | Request | Contract |
 | --- | --- |
 | `POST /api/broadcasts/preview/` | Send `bot` (positive local integer) and `text` (nonblank plain text whose Telegram UTF-16 length is at most 4096 code units). Returns `bot`, `bot_name`, decimal string `telegram_bot_id`, original `text`, `total` and a signed `confirmation` or null for an empty audience. No writes or Telegram calls. |
-| `POST /api/broadcasts/` | Send the original `bot`, `text` and `confirmation`. Returns a summary, 201 on enqueue or 200 for the same submitted preview, including after cancellation. A new preview creates a distinct request. |
+| `POST /api/broadcasts/` | Send the original `bot`, `text` and `confirmation`. Returns a summary, 201 on enqueue or 200 for the same submitted preview, including after cancellation. With Telegram enabled and the delivery worker offline, an exact replay still returns the original batch without adding deliveries. A new confirmation returns 409 until the worker is ready. |
 | `GET /api/broadcasts/?bot=1` | One required local bot ID. Returns standard pagination with the newest batches first, including prior identities with their original Telegram bot IDs. |
 | `POST /api/broadcasts/{request_id}/cancel/` | Send only `bot`. Returns 200 with the current summary. Cancels pending rows only. Repetition and cancellation after completion have no further effect. |
 
@@ -512,6 +510,8 @@ Migration `0034` assigns deterministic `RCL<id>` numbers to existing requests. A
 
 ## Personal Bark notifications
 
+If the Bark network is disabled or its runtime status cannot be read, the device editor discards the device key draft and revokes local edit access. After recovery, it waits for any in-flight read or save to complete and reloads the device permissions. It never resubmits the previous save automatically.
+
 `GET /api/users/{id}/bark-device/?bot={bot}` requires `settings.manage`, the directory and Bark modules, an enabled bot with verified identity, and a current private-chat association. The response has local `bot` and `user`, `bound`, `enabled`, `private_enabled`, `can_edit`, opaque `revision` and `masked_key`. The server returns eight mask characters and the last four key characters, or null when unavailable. Only the selected owner and bot identity are considered. Device and notification preference requests are independent.
 
 `PATCH` uses the same URL with precisely `revision` and write-only `device_key` (raw key or official link). It requires an authenticated active staff superuser, CSRF and the Bark network. An invalid key returns 400 without echoing it. Missing private relationships return 404, conflicting revisions return 409, and a disabled network returns 503. The same key at the current revision preserves authorization. A changed key invalidates the previous version, cancels queued personal tasks, clears previews, resets private consent and leaves the new device paused. The owner reviews the masked key and confirms resume in `/bark`. This does not enable personal listening. Requests already in flight may finish.
@@ -797,6 +797,10 @@ Cleanup checks current state in each Redis transaction, including when a concurr
 | `records:freeze_group_index` | 哈希。用 `<binding_id>:<alert_id>` 定位群播通知，任务结束后保留，防止重放再次入队。 |
 
 告警、来源去重、阶段变化和适用的通知通过同一 Redis 仓储提交。外部查询和发送均在 Redis 写事务外进行。提交冲突时复核当前状态，Redis 不可用时不能将本轮结果标为已完成。恢复后依持久游标、索引和租约继续处理，仍在投递前检查有效期。
+
+TRONSentinel 收到 FloodWait 后先在 SQL 的 `TronFreezeSettings.sentinel_retry_pending` 暂存按 Telegram 身份区分的期限，再在 SQL 事务外同步到上述 Redis 哈希。此内部字段不进入 API 响应，不更新设置版本。同步时对同一身份取更晚期限，过期项可丢弃。只有原快照未变时才清空待同步记录。同步失败或快照变化时，下一轮重新读取并复核，期间暂停本轮群消息查询。切换账号独立计时，切回原账号仍须等到原期限。
+
+SQL 写入失败时仍尝试写入 Redis。两处都无法写入时，当前进程按上游要求等待并记录脱敏告警，重启后无法保证恢复未写入的期限。恢复采集前应核对存储状态和剩余等待时间。该机制不改变 Redis 对扫描游标、事件、提醒和投递状态的管理。
 
 ### Automatic recharge checks
 
