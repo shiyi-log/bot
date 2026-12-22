@@ -340,6 +340,7 @@ class SourceTests(TestCase):
 
         self.sentinel.side_effect = pause_and_resume
         self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertEqual(self.stream.waiting_reason, "configuration")
         self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
         self.balance.get_freeze_balances.assert_not_called()
 
@@ -922,6 +923,28 @@ class SourceTests(TestCase):
             call_command("monitor_freeze_sources", "--once", stdout=log, stderr=log)
         self.assertNotIn("secret-key", log.getvalue())
         self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 10)
+
+    def test_once_reports_reenabled_sentinel_empty_page_as_incomplete(self):
+        self.sentinel.return_value = (10, [])
+        self.stream.poll()
+        previous = self.store.get("freeze_source_cursor", "sentinel")
+
+        def pause_and_resume(*args):
+            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            return 10, []
+
+        self.sentinel.side_effect = pause_and_resume
+        log = StringIO()
+        with (
+            patch.dict(os.environ, ENABLE_TRON_NETWORK="0"),
+            self.assertRaisesMessage(CommandError, "部分冻结预警来源核验失败"),
+        ):
+            call_command("monitor_freeze_sources", "--once", stdout=log, stderr=log)
+
+        self.assertIn("尚未完成本轮核验", log.getvalue())
+        self.assertNotIn("冻结线索检查完成", log.getvalue())
+        self.assertEqual(self.store.get("freeze_source_cursor", "sentinel"), previous)
 
     @override_settings(TRON_REDIS_URL="redis://fake.test/0")
     def test_once_reports_persisted_sentinel_rate_limit_as_incomplete_without_polling(self):

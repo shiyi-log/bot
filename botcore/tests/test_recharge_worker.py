@@ -29,6 +29,7 @@ from botcore.tests.test_auto_recharge import RechargeFixture, TX_ID
 from botcore.tests.test_tron_notification_events import native_transfer
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
+from botcore.tron.providers import TronRateLimited
 from botcore.tron.redis_store import TronRedisUnavailable
 from botcore.tron.scan_cursor import load_scan_cursor
 
@@ -350,6 +351,16 @@ class WorkerLifecycleTests(TestCase):
             worker.tick(provider, store)
         provider.get_confirmed_transaction_receipt.assert_called_once()
         self.assertEqual(NetworkHeartbeat.objects.get(pk="recharge").state, "error")
+
+    def test_receipt_rate_limit_survives_end_of_batch_heartbeat(self):
+        worker, store, provider = self._recharge_worker_case()
+        with (
+            patch(f"{WORKER}.sweep_recharge_blocks", return_value=0),
+            patch("botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=TronRateLimited(30)),
+        ):
+            worker.tick(provider, store)
+        heartbeat = NetworkHeartbeat.objects.get(pk="recharge")
+        self.assertEqual((heartbeat.state, heartbeat.reason), ("error", "rate_limited"))
 
     def test_failed_receipt_check_stays_unready_during_backoff(self):
         worker, store, provider = self._recharge_worker_case()

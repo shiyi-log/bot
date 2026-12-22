@@ -16,9 +16,10 @@ from django.utils import timezone
 from botcore.bot.recharge_delivery import deliver_recharge_batch
 from botcore.bot.transport import TelegramBotIdentity
 from botcore.commerce.auto_recharge import create_recharge_order, credit_confirmed_recharge, expire_recharge_orders
+from botcore.commerce.chain_receipts import begin_recharge_check, retry_recharge_check
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry
 from botcore.commerce.recharge_checks import process_recharge_checks
-from botcore.commerce.recharge_notifications import ShopRechargeNotification
+from botcore.commerce.recharge_notifications import ShopRechargeNotification, enqueue_recharge_notification
 from botcore.commerce.recharges import (
     RechargeError, ShopReceivingAddress, ShopRechargeRequest, confirm_recharge, reject_recharge,
 )
@@ -246,6 +247,30 @@ class AutomaticScanTests(RechargeFixture, TestCase):
             self.assertIn(order.order_number, text)
             self.assertIn(format_sun(order.amount_sun), text)
             self.assertIn(TX_ID, markup["inline_keyboard"][0][0]["url"])
+
+    def test_takeover_during_credit_rolls_back_balance_order_and_notice(self):
+        order = self.create()
+        provider = self.payment(order)
+
+        def take_over(*args, **kwargs):
+            enqueue_recharge_notification(*args, **kwargs)
+            self.now += timedelta(seconds=31)
+            token = begin_recharge_check(self.store, 1)
+            self.assertIsNotNone(token)
+            retry_recharge_check(self.store, 1, now=self.now, token=token, check_path_error=True)
+
+        with patch("botcore.commerce.auto_recharge.enqueue_recharge_notification", side_effect=take_over):
+            self.scan(provider)
+        order.refresh_from_db()
+        self.assertEqual(order.status, "pending")
+        self.assertFalse(ShopLedgerEntry.objects.exists())
+        self.assertFalse(ShopRechargeNotification.objects.exists())
+        self.assertEqual(shop_summary(self.owners[0]).trx_balance_sun, 0)
+        self.assertTrue(self.store.get("recharge_checks", 1)["check_path_error"])
+        self.now += timedelta(seconds=16)
+        self.scan(provider)
+        self.assertEqual(ShopLedgerEntry.objects.count(), 1)
+        self.assertEqual(ShopRechargeNotification.objects.count(), 1)
 
     def test_trx_outbox_failure_and_lost_redis_ack_recover_exactly_once(self):
         order = self.create()

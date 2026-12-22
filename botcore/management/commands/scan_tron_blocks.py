@@ -215,14 +215,17 @@ class Command(BaseCommand):
                     if isinstance(error, TronConfigurationError) and not once and not announced:
                         try:
                             network_disabled = not network_enabled_strict("tron")
+                            observed_revision = current if network_disabled else generation(SCANNER)
                         except DatabaseError:
                             network_disabled = False
-                        if network_disabled:
-                            # 首次许可检查后刚好关网时等待重新授权。仍开启时
-                            # 的缺少密钥或节点配置错误继续快速失败。
+                            observed_revision = current
+                        if network_disabled or observed_revision != current:
+                            # 首次配置与关网或换配置重叠时重新加载。
+                            # 代际未变的配置错误继续使用首次启动的失败语义。
                             network_race_waiting = True
-                            pulse(SCANNER, state="waiting", reason="network_disabled", generation=current)
-                            pulse("recharge", state="waiting", reason="network_disabled", generation=current)
+                            reason = "network_disabled" if network_disabled else "configuration"
+                            pulse(SCANNER, state="waiting", reason=reason, generation=observed_revision)
+                            pulse("recharge", state="waiting", reason=reason, generation=observed_revision)
                             wait(IDLE_POLL_SECONDS)
                             continue
                     if not once:

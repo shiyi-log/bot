@@ -2,6 +2,7 @@
 
 import re
 import secrets
+from collections.abc import Callable
 from datetime import timedelta
 
 from django.db import transaction
@@ -90,7 +91,9 @@ def expire_recharge_orders() -> int:
 
 
 @transaction.atomic(durable=True)
-def credit_confirmed_recharge(receipt: ConfirmedReceipt) -> ShopRechargeRequest | None:
+def credit_confirmed_recharge(
+    receipt: ConfirmedReceipt, *, before_commit: Callable[[], None] | None = None,
+) -> ShopRechargeRequest | None:
     """返回本次新入账的订单。并发重放、已结束的订单和无匹配的凭证均不改余额。"""
     tx_id = normalized_tx_id(receipt.tx_id)
     if (
@@ -127,4 +130,6 @@ def credit_confirmed_recharge(receipt: ConfirmedReceipt) -> ShopRechargeRequest 
         "status", "tx_id", "redis_event_index", "amount_sun", "block_number", "block_timestamp", "credited_at",
     ])
     enqueue_recharge_notification(order, balance_sun=getattr(entry.account, BALANCE_FIELDS[receipt.currency]))
+    if before_commit is not None:
+        before_commit()
     return order

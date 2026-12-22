@@ -301,6 +301,43 @@ class ScannerConnectionTests(TransactionTestCase):
         ])
         self.assertEqual(wait.call_args_list, [call(15)])
 
+    def test_initial_configuration_retries_if_network_already_reopened(self):
+        command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
+        with (
+            patch.object(scan_tron_blocks, "network_enabled_strict", return_value=True),
+            patch.object(scan_tron_blocks, "generation", side_effect=["old", "new", "new"]),
+            patch.object(scan_tron_blocks, "disabled_modules", return_value=frozenset()),
+            patch.object(scan_tron_blocks, "configure_tron_provider", side_effect=[
+                scan_tron_blocks.TronConfigurationError("首次配置期间关网"), KeyboardInterrupt,
+            ]) as configure,
+            patch.object(scan_tron_blocks, "pulse") as pulse,
+            patch.object(scan_tron_blocks.time, "sleep") as wait,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            command._run({"once": False, "confirmations": 0, "batch_size": 1, "verbosity": 0})
+        self.assertEqual(configure.call_count, 2)
+        wait.assert_called_once_with(3)
+        pulse.assert_any_call("scan_tron_blocks", state="waiting", reason="configuration", generation="new")
+
+    def test_initial_configuration_error_still_fails_without_generation_change(self):
+        for once in (False, True):
+            with self.subTest(once=once):
+                command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
+                with (
+                    patch.object(scan_tron_blocks, "network_enabled_strict", return_value=True),
+                    patch.object(scan_tron_blocks, "generation", return_value="current"),
+                    patch.object(scan_tron_blocks, "disabled_modules", return_value=frozenset()),
+                    patch.object(scan_tron_blocks, "configure_tron_provider", side_effect=(
+                        scan_tron_blocks.TronConfigurationError("缺少节点配置")
+                    )) as configure,
+                    patch.object(scan_tron_blocks, "pulse"),
+                    patch.object(scan_tron_blocks.time, "sleep") as wait,
+                    self.assertRaisesMessage(CommandError, "缺少节点配置"),
+                ):
+                    command._run({"once": once, "confirmations": 0, "batch_size": 1, "verbosity": 0})
+                configure.assert_called_once_with(strict_network=True)
+                wait.assert_not_called()
+
     def test_standalone_scanner_waits_when_network_closes_during_initial_configuration(self):
         command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
         provider = Mock(spec=TronBlockProvider)

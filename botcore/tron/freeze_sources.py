@@ -133,7 +133,10 @@ class FreezeSource:
             if source_since(_config(), self.kind) != since:
                 self.waiting_reason = "no_sources"
                 return False
-            return generation(worker_name) == revision
+            if generation(worker_name) != revision:
+                self.waiting_reason = "configuration"
+                return False
+            return True
 
         store = get_tron_store()
         previous = cursor = None
@@ -173,7 +176,7 @@ class FreezeSource:
             if since < row["observed_at"] and now < row["expires_at"]
             and not store.get("freeze_signal_index", _source_key(row))
         }
-        if (not candidates and cursor == previous) or not still_current():
+        if not still_current() or (not candidates and cursor == previous):
             return 0, 0
         monitored, subscriptions, groups = prepare_freeze_delivery(
             list(candidates.values()), self._balance_provider() if candidates else None,
