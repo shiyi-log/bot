@@ -204,6 +204,13 @@ def recharge_check_claim_is_active(store: TronRedisStore, check_id: int, token: 
     )
 
 
+def recharge_check_claim_has_expired(store: TronRedisStore, check_id: int) -> bool:
+    check = store.get("recharge_checks", check_id)
+    return bool(
+        check and check.get("check_path_inflight") and not _active_inflight(check, timezone.now())
+    )
+
+
 def finish_recharge_check(store: TronRedisStore, check_id: int, token: str | None = None) -> None:
     """仅在确认已提交或已排除该事件时删除核对任务，保留原始事件及其索引。"""
     def finish(txn: TronRedisTransaction) -> None:
@@ -299,7 +306,7 @@ def _remove_inflight(txn: TronRedisTransaction, check_id: int) -> None:
 
 
 def begin_recharge_check(
-    store: TronRedisStore, check_id: int, *, started_at: datetime | None = None,
+    store: TronRedisStore, check_id: int, *, started_at: datetime | None = None, allow_takeover: bool = True,
 ) -> str | None:
     """领取核验任务并返回唯一令牌，短暂正常查询不阻断开单，超时后允许接管。"""
     token = uuid4().hex
@@ -315,6 +322,8 @@ def begin_recharge_check(
         # 到期集合是候选快照，领取事务需复核最新退避时间。
         ready = _recharge_check_time(check, "next_attempt_at", "充值核对任务重试记录无效。")
         if ready > now or _active_inflight(check, now):
+            return None
+        if check.get("check_path_inflight") and not allow_takeover:
             return None
         started = (started_at or now).isoformat()
         check["check_path_inflight"] = True

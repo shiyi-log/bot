@@ -9,7 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from botcore import network_health
-from botcore.commerce.chain_receipts import begin_recharge_check, is_shop_receipt
+from botcore.commerce.chain_receipts import begin_recharge_check, is_shop_receipt, recharge_check_claim_has_expired
 from botcore.commerce.models import ShopCurrency
 from botcore.commerce.recharge_notifications import enqueue_recharge_notification
 from botcore.commerce.recharges import MAX_PENDING_RECHARGES, RechargeError, ShopRechargeRequest, get_receiving_address
@@ -97,19 +97,24 @@ def _recharge_order_for_amount(address: str, currency: str, amount_sun: int):
     )
 
 
-@transaction.atomic
 def claim_recharge_check(store: TronRedisStore, event: dict) -> str | None:
-    """领取与入账按订单串行，节点回执查询在锁释放后进行。"""
+    """接管与入账按订单串行，常规领取和节点查询无需锁订单。"""
+    check_id = event["id"]
+    token = begin_recharge_check(store, check_id, allow_takeover=False)
+    if token is not None or not recharge_check_claim_has_expired(store, check_id):
+        return token
     address, currency, amount = event.get("to_address"), event.get("currency"), event.get("amount_sun")
     if (
         isinstance(address, str) and currency in ShopCurrency.values
         and type(amount) is int and 0 < amount <= MAX_AMOUNT_SUN
     ):
-        order = _recharge_order_for_amount(address, currency, amount)
-        reserve_sqlite_write(order.filter(pk__isnull=True), "status")
-        # 领取时还没有固化区块时间。同一收款地址、币种和金额永久对应同一订单。
-        order.select_for_update().values_list("pk", flat=True).first()
-    return begin_recharge_check(store, event["id"])
+        with transaction.atomic():
+            order = _recharge_order_for_amount(address, currency, amount)
+            reserve_sqlite_write(order.filter(pk__isnull=True), "status")
+            # 接管时还没有固化区块时间。同一收款地址、币种和金额永久对应同一订单。
+            order.select_for_update().values_list("pk", flat=True).first()
+            return begin_recharge_check(store, check_id)
+    return begin_recharge_check(store, check_id)
 
 
 @transaction.atomic(durable=True)
