@@ -139,6 +139,7 @@ class Command(BaseCommand):
         reload_config = True
         revision = None
         announced = False
+        network_race_waiting = False
         warnings = RuntimeWarningLimiter()
         next_progress_at = float("-inf")
         recharges = RechargeWorker(self._recharge_event)
@@ -165,7 +166,7 @@ class Command(BaseCommand):
                 try:
                     current = generation(SCANNER) if not once else None
                     if not network_enabled_strict("tron"):
-                        if once or not announced:
+                        if once or (not announced and not network_race_waiting):
                             raise CommandError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
                         if provider is not None:
                             recharges.close()
@@ -177,6 +178,8 @@ class Command(BaseCommand):
                             self._event("INFO", "tron.scan_paused", "TRON 网络已关闭，等待恢复。")
                         wait(IDLE_POLL_SECONDS)
                         continue
+                    # 许可已明确恢复后，后续配置错误应按首次启动错误处理。
+                    network_race_waiting = False
                     disabled = disabled_modules()
                     if "tron" in disabled:
                         if once:
@@ -209,6 +212,19 @@ class Command(BaseCommand):
                     reason = "configuration" if isinstance(error, TronConfigurationError) else (
                         "database_error" if isinstance(error, DatabaseError) else "redis_unavailable"
                     )
+                    if isinstance(error, TronConfigurationError) and not once and not announced:
+                        try:
+                            network_disabled = not network_enabled_strict("tron")
+                        except DatabaseError:
+                            network_disabled = False
+                        if network_disabled:
+                            # 首次许可检查后刚好关网时等待重新授权。仍开启时
+                            # 的缺少密钥或节点配置错误继续快速失败。
+                            network_race_waiting = True
+                            pulse(SCANNER, state="waiting", reason="network_disabled", generation=current)
+                            pulse("recharge", state="waiting", reason="network_disabled", generation=current)
+                            wait(IDLE_POLL_SECONDS)
+                            continue
                     if not once:
                         pulse("recharge", state="waiting", reason=reason, generation=current)
                         pulse(SCANNER, state="waiting", reason=reason)

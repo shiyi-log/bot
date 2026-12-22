@@ -752,6 +752,16 @@ class SourceTests(TestCase):
         self.assertEqual(self.store.get("freeze_source_cursor", retry_key), retry)
         self.assertIn("尚未完成本轮核验", log.getvalue())
 
+    @override_settings(TRON_REDIS_URL="redis://fake.test/0")
+    def test_malformed_sentinel_retry_record_fails_as_redis_unavailable(self):
+        retry_key = "sentinel_retry:301"
+        self.store.atomic(lambda txn: txn.put("freeze_source_cursor", retry_key, []))
+
+        with self.assertRaisesMessage(TronRedisUnavailable, "TRONSentinel 限流记录无效"):
+            self.stream.poll()
+
+        self.sentinel.assert_not_called()
+
     def test_continuous_sources_are_independent_and_respect_floodwait(self):
         gate = threading.Barrier(2)
         calls = set()

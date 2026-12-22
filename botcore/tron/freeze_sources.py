@@ -64,6 +64,8 @@ def _sentinel_retry_key(config: TronFreezeSettings) -> str:
 def _retry_deadline(record: dict | None) -> datetime | None:
     if record is None:
         return None
+    if not isinstance(record, dict):
+        raise TronRedisUnavailable("TRONSentinel 限流记录无效。")
     value = record.get("retry_at")
     if not isinstance(value, str):
         raise TronRedisUnavailable("TRONSentinel 限流记录无效。")

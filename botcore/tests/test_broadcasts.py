@@ -112,6 +112,34 @@ class MissingBroadcastWorkerTests(TestCase):
         PrivateWorker()._tick(cycle, "broadcast", Event(), show_empty=False)
         self.assertFalse(broadcast_ready())
 
+    def test_empty_round_after_transient_network_failure_does_not_open_admission(self):
+        worker = PrivateWorker()
+        delivery = Mock(return_value={})
+        NetworkSwitch.objects.create(pk="telegram", enabled=True)
+        ModuleSwitch.objects.create(key="telegram", enabled=True)
+        ModuleSwitch.objects.create(key="broadcasts", enabled=True)
+        with (
+            patch("botcore.management.commands.process_private_messages.network_health.generation", return_value="rev"),
+            patch("botcore.network_health.generation", return_value="rev"),
+            patch(
+                "botcore.management.commands.process_private_messages.network_enabled",
+                side_effect=[False, True, True, True],
+            ),
+            patch("botcore.management.commands.process_private_messages.module_enabled", return_value=True),
+        ):
+            worker._tick(delivery, "broadcast", Event(), show_empty=False)
+            delivery.assert_not_called()
+            beat = NetworkHeartbeat.objects.get(pk="process_private_messages")
+            self.assertEqual((beat.state, beat.reason), ("waiting", "starting"))
+            self.assertFalse(broadcast_ready())
+
+            worker._tick(delivery, "broadcast", Event(), show_empty=False)
+
+            delivery.assert_called_once()
+            beat.refresh_from_db()
+            self.assertEqual(beat.state, "running")
+            self.assertTrue(broadcast_ready())
+
     def test_disabled_module_pauses_heartbeat_and_reopening_needs_a_fresh_tick(self):
         NetworkSwitch.objects.create(pk="telegram", enabled=True)
         worker, deliver, stop = PrivateWorker(), Mock(return_value={}), Event()

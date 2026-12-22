@@ -404,6 +404,8 @@ class PrivateSupportCommandTests(TransactionTestCase):
         stopped_reported = Event()
         pulse_states = []
 
+        command = Command()
+
         def tick(delivery, lane, current_stop, **options):
             if lane != "broadcast":
                 current_stop.wait(1)
@@ -412,7 +414,7 @@ class PrivateSupportCommandTests(TransactionTestCase):
             if not release_broadcast.wait(2):
                 raise AssertionError("广播队列未收到释放信号")
             # 模拟群发批次已经通过 stop 检查，随后才完成最后一次进度上报。
-            network_health.pulse("process_private_messages")
+            command._pulse(current_stop)
 
         original_pulse = network_health.pulse
 
@@ -423,7 +425,6 @@ class PrivateSupportCommandTests(TransactionTestCase):
             if worker == "process_private_messages" and kwargs.get("state") == "stopped":
                 stopped_reported.set()
 
-        command = Command()
         with (
             patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}),
             patch.object(command, "_tick", side_effect=tick),
@@ -434,13 +435,69 @@ class PrivateSupportCommandTests(TransactionTestCase):
             self.assertTrue(broadcast_started.wait(2))
             stop.set()
             self.assertTrue(stopped_reported.wait(2))
+            self.assertFalse(network_health.broadcast_ready())
             release_broadcast.set()
             supervisor.join(3)
 
         self.assertFalse(supervisor.is_alive())
-        self.assertEqual(pulse_states, ["stopped", "running", "stopped"])
+        self.assertEqual(pulse_states, ["stopped", "stopped"])
         heartbeat = network_health.NetworkHeartbeat.objects.get(pk="process_private_messages")
         self.assertEqual(heartbeat.state, "stopped")
+        self.assertFalse(network_health.broadcast_ready())
+
+    def test_stop_keeps_broadcast_unready_while_another_lane_is_joining(self):
+        stop = Event()
+        broadcast_started = Event()
+        relay_started = Event()
+        release_broadcast = Event()
+        late_pulse_done = Event()
+        release_relay = Event()
+        stopped_reported = Event()
+
+        command = Command()
+
+        def tick(delivery, lane, current_stop, **options):
+            if lane == "broadcast":
+                broadcast_started.set()
+                if not release_broadcast.wait(2):
+                    raise AssertionError("广播队列未收到释放信号")
+                command._pulse(current_stop)
+                late_pulse_done.set()
+                return
+            if lane == "relay":
+                relay_started.set()
+                if not release_relay.wait(2):
+                    raise AssertionError("客服队列未收到释放信号")
+
+        original_pulse = network_health.pulse
+
+        def observe_pulse(worker, **kwargs):
+            original_pulse(worker, **kwargs)
+            if worker == "process_private_messages" and kwargs.get("state") == "stopped":
+                stopped_reported.set()
+
+        with (
+            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}),
+            patch.object(command, "_tick", side_effect=tick),
+            patch("botcore.management.commands.process_private_messages.network_health.pulse", side_effect=observe_pulse),
+        ):
+            supervisor = threading.Thread(target=command._supervise, args=(stop,), kwargs={"show_empty": False})
+            supervisor.start()
+            self.assertTrue(broadcast_started.wait(2))
+            self.assertTrue(relay_started.wait(2))
+            stop.set()
+            self.assertTrue(stopped_reported.wait(2))
+            self.assertFalse(network_health.broadcast_ready())
+
+            release_broadcast.set()
+            self.assertTrue(late_pulse_done.wait(2))
+            # 另一个 lane 仍在 join，迟到的群发进度上报不能重新打开闸门。
+            self.assertFalse(network_health.broadcast_ready())
+
+            release_relay.set()
+            supervisor.join(3)
+
+        self.assertFalse(supervisor.is_alive())
         self.assertFalse(network_health.broadcast_ready())
 
 

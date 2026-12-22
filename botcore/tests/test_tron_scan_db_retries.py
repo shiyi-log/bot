@@ -300,3 +300,44 @@ class ScannerConnectionTests(TransactionTestCase):
             call(strict_network=True),
         ])
         self.assertEqual(wait.call_args_list, [call(15)])
+
+    def test_standalone_scanner_waits_when_network_closes_during_initial_configuration(self):
+        command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
+        provider = Mock(spec=TronBlockProvider)
+        states = iter((True, False, True))
+        with (
+            patch.object(scan_tron_blocks, "network_enabled_strict", side_effect=lambda _key: next(states)) as network,
+            patch.object(scan_tron_blocks, "generation", return_value="revision-1"),
+            patch.object(
+                scan_tron_blocks,
+                "configure_tron_provider",
+                side_effect=[
+                    scan_tron_blocks.TronConfigurationError("网络在首次配置期间关闭"),
+                    (provider, None),
+                ],
+            ) as configure,
+            patch.object(scan_tron_blocks, "get_tron_store", return_value=MemoryTronStore()),
+            patch.object(scan_tron_blocks, "disabled_modules", return_value=frozenset()),
+            patch.object(scan_tron_blocks, "refresh_monitored_addresses"),
+            patch.object(scan_tron_blocks, "scan_blocks", side_effect=KeyboardInterrupt) as scan,
+            patch.object(scan_tron_blocks, "RechargeWorker"),
+            patch.object(scan_tron_blocks, "pulse"),
+            patch.object(command, "_event"),
+            patch.object(scan_tron_blocks.time, "sleep", return_value=None) as wait,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            command._run({
+                "once": False, "confirmations": 0, "fetch_workers": 1,
+                "batch_size": 1, "verbosity": 0,
+            })
+
+        self.assertEqual(network.call_count, 3)
+        self.assertEqual(configure.call_args_list, [call(strict_network=True), call(strict_network=True)])
+        wait.assert_called_once_with(3)
+        scan.assert_called_once()
+        self.assertIs(scan.call_args.args[0], provider)
+        self.assertEqual(scan.call_args.kwargs["confirmations"], 0)
+        self.assertEqual(scan.call_args.kwargs["batch_size"], 1)
+        self.assertEqual(scan.call_args.kwargs["fetch_workers"], 1)
+        self.assertTrue(scan.call_args.kwargs["stop_on_conflict"])
+        self.assertTrue(scan.call_args.kwargs["collect_recharges"])

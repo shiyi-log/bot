@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from botcore.commerce.chain_receipts import (
     begin_recharge_check,
+    clear_recharge_check_error,
     clear_recharge_sweep_failure,
     due_recharge_checks,
     finish_recharge_check,
@@ -30,6 +31,8 @@ from botcore.tests.test_tron_notification_events import (
 )
 from botcore.tests.tron_store_fake import MemoryTronStore, _MemoryTransaction
 from botcore.tron.addresses import hex_to_address
+from botcore.tron.confirmed_receipts import UnmatchedReceipt
+from botcore.tron.providers import TronRateLimited
 from botcore.tron.redis_store import TronRedisUnavailable
 from botcore.tron.scan_cursor import load_scan_cursor
 from botcore.tron.scanner import scan_blocks
@@ -108,6 +111,18 @@ class RechargeCheckTests(TestCase):
         self.assertEqual(token, "")
         clear_recharge_sweep_failure(self.store, revision, token)
         self.assertEqual(recharge_sweep_failure_state(self.store, revision), (False, None))
+
+    def test_new_sweep_failure_without_token_stays_fail_closed(self):
+        revision = "network-generation-malformed"
+        self.store.atomic(lambda txn: txn.put(
+            "recharge_sweep_failures", revision,
+            {"revision": revision, "reason": "TimeoutError"},
+        ))
+
+        self.assertEqual(recharge_sweep_failure_state(self.store, revision), (True, None))
+        clear_recharge_sweep_failure(self.store, revision, "")
+        self.assertEqual(recharge_sweep_failure_state(self.store, revision), (True, None))
+        self.assertIsNotNone(self.store.get("recharge_sweep_failures", revision))
 
     def test_legacy_sweep_failure_from_another_revision_is_ignored(self):
         self.store.atomic(lambda txn: txn.put(
@@ -464,6 +479,75 @@ class RechargeCheckTests(TestCase):
         self.assertTrue(self.store.get("recharge_checks", event["id"])["check_path_error"])
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
+    def test_rate_limit_stops_batch_when_heartbeat_callback_fails(self):
+        load_scan_cursor(self.store, 100)
+        self.block.block["transactions"].append({**self.transfer, "txID": "cd" * 32})
+        scan_blocks(self.block, store=self.store)
+        first, second = self.due()
+
+        def failed_heartbeat(_error):
+            raise DatabaseError("心跳数据库暂不可用")
+
+        with patch(
+            "botcore.commerce.recharge_checks.verify_confirmed_receipt",
+            side_effect=TronRateLimited(30),
+        ) as verify:
+            counts = process_recharge_checks(
+                self.block, self.store, on_lookup_error=failed_heartbeat,
+            )
+
+        verify.assert_called_once()
+        self.assertEqual(counts["failed"], 1)
+        self.assertTrue(self.store.get("recharge_checks", first["id"])["check_path_error"])
+        self.assertFalse(self.store.get("recharge_checks", second["id"]).get("check_path_error", False))
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_stopping_after_lookup_releases_claim_without_clearing_existing_error(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        retry_recharge_check(
+            self.store, event["id"], now=timezone.now(), check_path_error=True,
+        )
+        stop_checks = Mock(side_effect=[False, True])
+
+        with patch(
+            "botcore.commerce.recharge_checks.verify_confirmed_receipt", return_value=None,
+        ):
+            counts = process_recharge_checks(
+                self.block, self.store, should_stop=stop_checks,
+            )
+
+        record = self.store.get("recharge_checks", event["id"])
+        self.assertEqual(counts, {"credited": 0, "deferred": 0, "failed": 0, "skipped": 0})
+        self.assertTrue(record["check_path_error"])
+        self.assertNotIn("check_path_inflight", record)
+        self.assertNotIn("check_path_token", record)
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_stale_unmatched_receipt_does_not_clear_error_after_configuration_switch(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        retry_recharge_check(
+            self.store, event["id"], now=timezone.now(), check_path_error=True,
+        )
+        stop_checks = Mock(side_effect=[False, True])
+
+        with patch(
+            "botcore.commerce.recharge_checks.verify_confirmed_receipt",
+            side_effect=UnmatchedReceipt("旧配置不匹配"),
+        ):
+            counts = process_recharge_checks(
+                self.block, self.store, should_stop=stop_checks,
+            )
+
+        record = self.store.get("recharge_checks", event["id"])
+        self.assertEqual(counts, {"credited": 0, "deferred": 0, "failed": 0, "skipped": 0})
+        self.assertTrue(record["check_path_error"])
+        self.assertNotIn("check_path_inflight", record)
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
     def test_normal_lookup_in_flight_does_not_block_readiness(self):
         load_scan_cursor(self.store, 100)
         scan_blocks(self.block, store=self.store)
@@ -500,13 +584,58 @@ class RechargeCheckTests(TestCase):
             "id": 1, "attempts": 0, "next_attempt_at": now.isoformat(),
         }))
         expired_started = now - timedelta(seconds=31)
-        begin_recharge_check(self.store, 1, started_at=expired_started)
-
-        begin_recharge_check(self.store, 1, started_at=now)
+        first = begin_recharge_check(self.store, 1, started_at=expired_started)
+        second = begin_recharge_check(self.store, 1, started_at=now)
 
         check = self.store.get("recharge_checks", 1)
-        self.assertEqual(check["check_path_started_at"], expired_started.isoformat())
+        self.assertNotEqual(first, second)
+        self.assertEqual(check["check_path_started_at"], now.isoformat())
+        self.assertEqual(check["check_path_token"], second)
+        self.assertFalse(has_unresolved_recharge_check_errors(self.store))
+
+    def test_active_recharge_claim_is_not_duplicated(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 0, "next_attempt_at": now.isoformat(),
+        }))
+
+        first = begin_recharge_check(self.store, 1, started_at=now)
+        second = begin_recharge_check(self.store, 1, started_at=now + timedelta(seconds=1))
+
+        self.assertIsNotNone(first)
+        self.assertIsNone(second)
+        self.assertEqual(self.store.get("recharge_checks", 1)["check_path_token"], first)
+
+    def test_stale_owner_cannot_clear_new_owner_failure(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 0, "next_attempt_at": now.isoformat(),
+        }))
+
+        first = begin_recharge_check(self.store, 1, started_at=now - timedelta(seconds=31))
+        second = begin_recharge_check(self.store, 1, started_at=now)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertNotEqual(first, second)
+
+        set_recharge_check_error(self.store, 1, True, second)
+        clear_recharge_check_error(self.store, 1, first)
+        finish_recharge_check(self.store, 1, first)
+
+        self.assertTrue(self.store.get("recharge_checks", 1)["check_path_error"])
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_recharge_worker_skips_claimed_task_without_querying_provider(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        self.assertIsNotNone(begin_recharge_check(self.store, event["id"]))
+
+        with patch("botcore.commerce.recharge_checks.verify_confirmed_receipt") as verify:
+            counts = process_recharge_checks(self.block, self.store)
+
+        verify.assert_not_called()
+        self.assertEqual(counts["skipped"], 1)
 
     def test_retry_rejects_corrupt_inflight_start_time_instead_of_resetting_it(self):
         now = timezone.now()

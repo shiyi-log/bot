@@ -161,14 +161,29 @@ def due_recharge_checks(store: TronRedisStore, *, now: datetime, limit: int) -> 
     return events
 
 
-def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
+def _owns_recharge_check(check: dict[str, Any], token: str | None) -> bool:
+    """只允许当前核验领取者修改任务，兼容尚未迁移的旧记录。"""
+    current = check.get("check_path_token")
+    if token is None:
+        return current is None
+    return isinstance(current, str) and current == token
+
+
+def _release_recharge_check(check: dict[str, Any]) -> None:
+    check.pop("check_path_inflight", None)
+    check.pop("check_path_started_at", None)
+    check.pop("check_path_token", None)
+
+
+def finish_recharge_check(store: TronRedisStore, check_id: int, token: str | None = None) -> None:
     """仅在确认已提交或已排除该事件时删除核对任务，保留原始事件及其索引。"""
     def finish(txn: TronRedisTransaction) -> None:
         check = txn.get("recharge_checks", check_id)
+        if check is None or not _owns_recharge_check(check, token):
+            return
         txn.delete("recharge_checks", check_id)
-        if check is not None:
-            # 首次索引迁移扫描读取提交后的任务集合，因此先暂存删除。
-            _update_error_index(txn, check_id, False)
+        # 首次索引迁移扫描读取提交后的任务集合，因此先暂存删除。
+        _update_error_index(txn, check_id, False)
         _remove_inflight(txn, check_id)
 
     store.atomic(finish)
@@ -252,23 +267,20 @@ def _remove_inflight(txn: TronRedisTransaction, check_id: int) -> None:
         txn.delete(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY)
 
 
-def begin_recharge_check(store: TronRedisStore, check_id: int, *, started_at: datetime | None = None) -> None:
-    """记录核验在途状态，短暂正常查询不阻断开单，超时后按异常退出处理。"""
+def begin_recharge_check(
+    store: TronRedisStore, check_id: int, *, started_at: datetime | None = None,
+) -> str | None:
+    """领取核验任务并返回唯一令牌，短暂正常查询不阻断开单，超时后允许接管。"""
     requested_started = (started_at or datetime.now(UTC)).isoformat()
+    token = uuid4().hex
 
-    def begin(txn: TronRedisTransaction) -> None:
+    def begin(txn: TronRedisTransaction) -> str | None:
         entries = _inflight_entries(txn.get(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY))
         if entries is None:
             raise TronRedisUnavailable("充值核验在途索引损坏，请核对持久 Redis。")
         check = txn.get("recharge_checks", check_id)
         if check is None:
-            return
-        # 重试同一任务时保留最早的开始时间。否则一个被强制终止后已超时的
-        # 查询可以通过再次领取把 30 秒闸门重置为新鲜状态。
-        candidates = [requested_started]
-        for value in entries:
-            if value["id"] == check_id:
-                candidates.append(value["started_at"])
+            return None
         existing_started = check.get("check_path_started_at")
         if check.get("check_path_inflight"):
             if not isinstance(existing_started, str):
@@ -279,16 +291,23 @@ def begin_recharge_check(store: TronRedisStore, check_id: int, *, started_at: da
                 raise TronRedisUnavailable("充值核验任务在途时间无效，请核对持久 Redis。") from None
             if parsed.utcoffset() is None:
                 raise TronRedisUnavailable("充值核验任务在途时间无效，请核对持久 Redis。")
-            candidates.append(existing_started)
-        started = min(candidates, key=datetime.fromisoformat)
+            # 未超时的任务仍由原消费者持有，其他消费者不能重复查询或写回状态。
+            if datetime.now(UTC) - parsed < _INFLIGHT_TIMEOUT:
+                return None
+            # 超时接管时必须生成新的起始时间，旧消费者的写回会因令牌失效而失效。
+            started = requested_started
+        else:
+            started = requested_started
         check["check_path_inflight"] = True
         check["check_path_started_at"] = started
+        check["check_path_token"] = token
         txn.put("recharge_checks", check_id, check)
         entries = [entry for entry in entries if entry["id"] != check_id]
         entries.append({"id": check_id, "started_at": started})
         txn.put(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY, {"items": entries})
+        return token
 
-    store.atomic(begin)
+    return store.atomic(begin)
 
 
 def _update_error_index(txn: TronRedisTransaction, check_id: int, failed: bool) -> None:
@@ -442,9 +461,9 @@ def recharge_sweep_failure_state(store: TronRedisStore, revision: str) -> tuple[
         # 旧单键可能属于已经切换掉的网络配置，兼容时可忽略。新集合
         # 出现版本错配则说明持久状态损坏，必须保持 fail-closed。
         return (False, None) if legacy else (True, None)
-    # 迁移前的单键记录没有 token。空字符串是可清除的兼容令牌，
-    # 损坏记录仍返回 None 并保持 fail-closed。
-    return True, token if token is not None else ""
+    # 迁移前的单键记录没有 token。空字符串只作为旧格式的兼容令牌，
+    # 新集合的损坏记录必须保持 None，防止成功探测误删故障标记。
+    return True, token if token is not None or not legacy else ""
 
 
 def has_recharge_sweep_failure(store: TronRedisStore, revision: str) -> bool:
@@ -464,38 +483,58 @@ def clear_recharge_sweep_failure(store: TronRedisStore, revision: str, token: st
             key = _LEGACY_SWEEP_FAILURE_KEY
             record = txn.get(collection, key)
         state = _sweep_failure(record)
-        if state is not None and state[0] == revision and (
-            state[1] == token or (token == "" and state[1] is None)
-        ):
+        matches = state is not None and state[0] == revision and state[1] is not None and state[1] == token
+        legacy_compat = (
+            collection == _ERROR_INDEX_COLLECTION and token == "" and state is not None
+            and state[0] == revision and state[1] is None
+        )
+        if matches or legacy_compat:
             txn.delete(collection, key)
 
     store.atomic(clear)
 
 
-def set_recharge_check_error(store: TronRedisStore, check_id: int, failed: bool) -> None:
+def set_recharge_check_error(store: TronRedisStore, check_id: int, failed: bool, token: str | None = None) -> None:
     """持久记录回执查询路径状态，避免 worker 重启丢失最近一次核验结果。"""
     def update(txn: TronRedisTransaction) -> None:
         check = txn.get("recharge_checks", check_id)
-        if check is None:
+        if check is None or not _owns_recharge_check(check, token):
             return
         check["check_path_error"] = failed
-        check.pop("check_path_inflight", None)
-        check.pop("check_path_started_at", None)
-        _remove_inflight(txn, check_id)
+        if failed:
+            _release_recharge_check(check)
+            _remove_inflight(txn, check_id)
         txn.put("recharge_checks", check_id, check)
         _update_error_index(txn, check_id, failed)
 
     store.atomic(update)
 
 
-def clear_recharge_check_error(store: TronRedisStore, check_id: int) -> None:
+def clear_recharge_check_error(
+    store: TronRedisStore, check_id: int, token: str | None = None, *, release: bool = False,
+) -> None:
     """记录查询已正常返回，即使链上回执尚未固化也可恢复查询路径就绪。"""
-    set_recharge_check_error(store, check_id, False)
+    def clear(txn: TronRedisTransaction) -> None:
+        check = txn.get("recharge_checks", check_id)
+        if check is None or not _owns_recharge_check(check, token):
+            return
+        if release:
+            # 查询已因配置切换而失效，只放弃本轮领取。旧故障状态仍须等
+            # 当前配置下的有效查询成功后才能清除。
+            _release_recharge_check(check)
+            _remove_inflight(txn, check_id)
+            txn.put("recharge_checks", check_id, check)
+            return
+        check["check_path_error"] = False
+        txn.put("recharge_checks", check_id, check)
+        _update_error_index(txn, check_id, False)
+
+    store.atomic(clear)
 
 
 def retry_recharge_check(
     store: TronRedisStore, check_id: int, *, now: datetime, pending: bool = False,
-    check_path_error: bool | None = None,
+    check_path_error: bool | None = None, token: str | None = None,
 ) -> None:
     """无法核验时无限重试，未固化和异常路径保留各自的退避计数。
 
@@ -505,7 +544,7 @@ def retry_recharge_check(
     """
     def defer(txn: TronRedisTransaction) -> None:
         check = txn.get("recharge_checks", check_id)
-        if check is None:
+        if check is None or not _owns_recharge_check(check, token):
             return
         try:
             ready = datetime.fromisoformat(check["next_attempt_at"])
@@ -518,8 +557,7 @@ def retry_recharge_check(
                     raise ValueError
         except (TypeError, ValueError, KeyError):
             raise TronRedisUnavailable("充值核对任务重试记录无效。") from None
-        check.pop("check_path_inflight", None)
-        check.pop("check_path_started_at", None)
+        _release_recharge_check(check)
         _remove_inflight(txn, check_id)
         if check_path_error is not None:
             check["check_path_error"] = check_path_error
