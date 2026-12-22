@@ -19,6 +19,9 @@ class _MemoryTransaction:
     def get(self, collection: str, key: int | str) -> _Record | None:
         return deepcopy(self.rows.get(collection, {}).get(str(key)))
 
+    def records(self, collection: str) -> list[_Record]:
+        return deepcopy(list(self.rows.get(collection, {}).values()))
+
     def put(self, collection: str, key: int | str, record: _Record) -> None:
         self.rows.setdefault(collection, {})[str(key)] = deepcopy(record)
 

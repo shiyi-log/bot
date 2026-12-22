@@ -170,7 +170,11 @@ def _error_index(record: dict[str, Any] | None) -> tuple[set[int], bool] | None:
     values = record.get("ids")
     if not isinstance(values, list) or any(type(value) is not int or value < 1 for value in values):
         return None
-    blocked = record.get("blocked", False)
+    # The blocked marker was added with the persistent index. Treat older or
+    # malformed records as invalid so compatibility initialization fails closed.
+    if "blocked" not in record:
+        return None
+    blocked = record["blocked"]
     if type(blocked) is not bool:
         return None
     return set(values), blocked
@@ -201,10 +205,10 @@ def _update_error_index(txn: TronRedisTransaction, check_id: int, failed: bool) 
     txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {"ids": sorted(ids), "blocked": blocked})
 
 
-def _legacy_error_state(store: TronRedisStore) -> tuple[set[int], bool]:
+def _legacy_error_state(records: Iterable[dict[str, Any]]) -> tuple[set[int], bool]:
     ids: set[int] = set()
     blocked = False
-    for check in store.records("recharge_checks"):
+    for check in records:
         status = check.get("check_path_error")
         if status is True:
             identifier = check.get("id")
@@ -234,20 +238,17 @@ def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
     if indexed is not None:
         ids, blocked = indexed
         return bool(ids) or blocked
-    # 仅旧数据或损坏的索引需要一次全量兼容扫描。之后持久索引由下方原子事务维护。
-    ids, blocked = _legacy_error_state(store)
-
+    # 仅旧数据或损坏的索引需要一次全量兼容扫描。扫描必须在同一
+    # watched transaction 中进行，避免扫描快照与并发 set/clear 操作交错。
     def initialize(txn: TronRedisTransaction) -> None:
-        # A concurrent worker may have created the index after the compatibility
-        # scan. Preserve that newer atomic result instead of overwriting it with
-        # the stale scan snapshot when Redis retries the transaction.
-        current = _error_index(txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY))
-        if current is None:
-            values, current_blocked = ids, blocked
-        else:
-            values, current_blocked = current
+        ids, blocked = _legacy_error_state(txn.records("recharge_checks"))
+        # A malformed persisted index is itself evidence that readiness cannot
+        # be trusted. Keep the gate closed while rebuilding a valid index.
+        current = txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY)
+        if current is not None and _error_index(current) is None:
+            blocked = True
         txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {
-            "ids": sorted(values), "blocked": current_blocked,
+            "ids": sorted(ids), "blocked": blocked,
         })
 
     store.atomic(initialize)

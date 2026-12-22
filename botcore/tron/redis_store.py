@@ -85,6 +85,22 @@ class TronRedisTransaction:
         raw = pending[field] if field in pending else self._pipeline.hget(f"{self._prefix}:records:{collection}", field)
         return _decode(raw) if raw is not None else None
 
+    def records(self, collection: str) -> list[_Record]:
+        """Read a complete record collection inside the watched transaction."""
+        pending = self._records.get(collection, {})
+        raw_records = self._pipeline.hgetall(f"{self._prefix}:records:{collection}")
+        records: dict[str, _Record] = {}
+        for field, raw in raw_records.items():
+            field = field.decode() if isinstance(field, bytes) else field
+            if raw is not None:
+                records[str(field)] = _decode(raw)
+        for field, raw in pending.items():
+            if raw is None:
+                records.pop(field, None)
+            else:
+                records[field] = _decode(raw)
+        return list(records.values())
+
     def put(self, collection: str, key: int | str, record: _Record) -> None:
         value = json.dumps(record, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         if collection in _DUE_COLLECTIONS:

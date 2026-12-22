@@ -143,6 +143,18 @@ class RechargeCheckTests(TestCase):
         with patch.object(self.store, "records", side_effect=AssertionError("unexpected full scan")):
             self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
+    def test_legacy_initialization_reads_records_inside_atomic_transaction(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 1, "next_attempt_at": now.isoformat(),
+        }))
+        with patch.object(self.store, "records", side_effect=AssertionError("scan must be transactional")):
+            self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        self.assertEqual(
+            self.store.get("recharge_check_meta", "unresolved_errors"),
+            {"ids": [1], "blocked": False},
+        )
+
     def test_malformed_legacy_record_without_valid_id_remains_fail_closed(self):
         now = timezone.now()
         for value in ({"attempts": 1}, {"id": None, "attempts": 1}, {"id": "1", "attempts": 1}):
@@ -152,6 +164,18 @@ class RechargeCheckTests(TestCase):
                     "recharge_checks", 1, {**value, "next_attempt_at": now.isoformat()},
                 ))
                 self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_malformed_error_index_remains_fail_closed(self):
+        for index in ({"ids": []}, {"ids": ["bad"], "blocked": False}, {"ids": [], "blocked": "false"}):
+            with self.subTest(index=index):
+                self.store = MemoryTronStore()
+                self.store.atomic(lambda txn, index=index: txn.put(
+                    "recharge_check_meta", "unresolved_errors", index,
+                ))
+                self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+                self.assertEqual(
+                    self.store.get("recharge_check_meta", "unresolved_errors")["blocked"], True,
+                )
 
     def test_database_lookup_failure_invalidates_readiness_before_retry(self):
         load_scan_cursor(self.store, 100)
