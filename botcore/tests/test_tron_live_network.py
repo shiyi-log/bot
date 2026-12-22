@@ -3,10 +3,12 @@
 import os
 from datetime import timedelta
 from io import StringIO
+from threading import Event
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import OperationalError
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -22,6 +24,7 @@ from botcore.tron.providers import (
 
 
 SCANNER = "botcore.management.commands.scan_tron_blocks"
+MONITOR = "botcore.management.commands.monitor_tron"
 
 
 class NetworkSwitchTests(TestCase):
@@ -58,6 +61,70 @@ class NetworkSwitchTests(TestCase):
         with self.assertRaisesMessage(OSError, "网络已关闭"):
             TronGridProvider("https://example.test", "one,two").get_scan_tip()
         self.open_url.assert_called_once()
+
+    def test_monitor_waits_during_network_shutdown_and_resumes_in_same_process(self):
+        switch = NetworkSwitch.objects.create(pk="tron", enabled=True)
+        self.runtime.tron_monitor_enabled = True
+        self.runtime.save()
+        states = []
+
+        def wait(seconds):
+            row = NetworkHeartbeat.objects.get(pk="monitor_tron")
+            states.append((row.state, row.reason, poll.call_count))
+            if len(states) == 3:
+                raise KeyboardInterrupt
+            switch.enabled = len(states) == 2
+            switch.version += 1
+            switch.save()
+
+        with (
+            patch.dict(os.environ, {"BOT_DEPLOY_ROOT": "/managed"}),
+            patch(f"{MONITOR}.poll_enabled_addresses", return_value={"checked": 1, "updated": 1, "errors": 0}) as poll,
+            patch.object(Event, "wait", side_effect=wait),
+        ):
+            call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
+        self.assertEqual(states, [("running", "", 1), ("waiting", "network_disabled", 1), ("running", "", 2)])
+        self.assertIs(poll.call_args_list[0].args[0], poll.call_args_list[1].args[0])
+        self.open_url.assert_not_called()
+
+    def test_monitor_once_rejects_revocation_after_startup_check(self):
+        NetworkSwitch.objects.create(pk="tron", enabled=False)
+        with (
+            patch(f"{MONITOR}.network_enabled", return_value=True),
+            patch.object(Event, "wait", side_effect=AssertionError("单次检查不能等待")),
+            self.assertRaisesMessage(CommandError, "TRON network is disabled"),
+        ):
+            call_command("monitor_tron", "--once", stdout=StringIO(), stderr=StringIO())
+        self.open_url.assert_not_called()
+
+    def test_monitor_resumes_when_network_reopens_before_handling_revocation(self):
+        switch = NetworkSwitch.objects.create(pk="tron", enabled=True)
+        self.runtime.tron_monitor_enabled = True
+        self.runtime.save()
+
+        def configure(**kwargs):
+            if switch.version > 1:
+                return configure_tron_provider(**kwargs)
+            # 节点配置已读到关网，但在命令处理异常前许可已经恢复。
+            switch.enabled = False
+            switch.version += 1
+            switch.save()
+            try:
+                return configure_tron_provider(**kwargs)
+            finally:
+                switch.enabled = True
+                switch.version += 1
+                switch.save()
+
+        with (
+            patch.dict(os.environ, {"BOT_DEPLOY_ROOT": "/managed"}),
+            patch(f"{MONITOR}.configure_tron_provider", side_effect=configure),
+            patch(f"{MONITOR}.poll_enabled_addresses", return_value={"checked": 1, "updated": 1, "errors": 0}) as poll,
+            patch.object(Event, "wait", side_effect=[None, KeyboardInterrupt]),
+        ):
+            call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
+        poll.assert_called_once()
+        self.open_url.assert_not_called()
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})
     def test_scanner_reloads_settings_after_success_and_replaces_recharge_worker(self):
@@ -125,7 +192,6 @@ class NetworkSwitchTests(TestCase):
 
     def test_database_error_while_loading_generation_retries_without_unbound_revision(self):
         from botcore.management.commands.scan_tron_blocks import Command
-        from threading import Event
 
         command = Command(stdout=StringIO(), stderr=StringIO())
         stop = Event()

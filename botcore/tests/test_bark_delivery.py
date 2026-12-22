@@ -225,6 +225,34 @@ class BarkDeliveryTests(TestCase):
         self.assertFalse(private_accounts().exists())
         self.send.assert_not_called()
 
+    def test_account_network_pause_after_claim_releases_lease_for_immediate_delivery(self):
+        self.enable_inbox()
+        self.assertTrue(self.queue_inbox())
+        notice = BarkPersonalNotice.objects.get()
+
+        def disable_account_network():
+            NetworkSwitch.objects.create(key="telegram_account", enabled=False)
+            return False
+
+        with patch(
+            "botcore.services.bark_personal.background_network_enabled",
+            side_effect=disable_account_network,
+        ):
+            self.assertEqual(self.personal()["skipped"], 1)
+
+        notice.refresh_from_db()
+        self.assertEqual(notice.attempts, 0)
+        self.assertIsNone(notice.lease_id)
+        self.assertLessEqual(notice.next_attempt_at, self.now)
+        self.send.assert_not_called()
+
+        NetworkSwitch.objects.filter(key="telegram_account").update(enabled=True)
+        self.assertEqual(self.personal()["sent"], 1)
+        notice.refresh_from_db()
+        self.assertIsNone(notice.lease_id)
+        self.assertIsNone(notice.next_attempt_at)
+        self.send.assert_called_once()
+
     def test_private_alerts_have_one_target_even_with_duplicate_logins_and_disabled_bots(self):
         self.enable_inbox()
         TelegramLoginAccount.objects.create(

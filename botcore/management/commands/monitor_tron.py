@@ -101,7 +101,17 @@ class Command(BaseCommand):
                         close_old_connections()
                     revision = generation(MONITOR) if not once else None
                     _require_module()
-                    configured, settings = configure_tron_provider(require_monitoring=True, previous=provider)
+                    try:
+                        configured, settings = configure_tron_provider(require_monitoring=True, previous=provider)
+                    except TronConfigurationError as exc:
+                        if once or isinstance(exc, TronMonitoringPaused):
+                            raise
+                        if network_enabled("tron"):
+                            # 检查后可能已关网再重开，旧配置错误不能让新一轮退出。
+                            if generation(MONITOR) != revision:
+                                continue
+                            raise
+                        raise TronMonitoringPaused(str(exc), MODULE_RECHECK_SECONDS, "network_disabled") from exc
                     interval = _interval(settings.tron_poll_interval)
                     if provider is None:
                         write_runtime_event(
