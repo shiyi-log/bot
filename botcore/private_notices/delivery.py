@@ -10,6 +10,7 @@ from django.utils import timezone
 from botcore.crypto import decrypt_text
 from botcore.modules import disabled_modules
 from botcore.models import NetworkSwitch
+from botcore.network import network_snapshot
 from botcore.private_notices import providers
 from botcore.private_notices.models import NoticeChannel, NoticePreference, PrivateDelivery
 
@@ -35,17 +36,6 @@ def _finish(tasks: QuerySet[PrivateDelivery], status: str, code: str = "") -> in
 
 def _explicitly_disabled(key: str) -> bool:
     return NetworkSwitch.objects.filter(pk=key, version__gt=0, enabled=False).exists()
-
-
-def _release_after_network_pause(owned: QuerySet[PrivateDelivery], task: PrivateDelivery) -> bool:
-    """外部调用前后关网时释放本次预扣，保留正文和任务编号等待恢复。"""
-    if not _explicitly_disabled("private_notice") and not (
-        task.route.channel == NoticeChannel.Channel.BARK and _explicitly_disabled("bark")
-    ):
-        return False
-    return bool(owned.filter(attempts=task.attempts + 1).update(
-        attempts=F("attempts") - 1, lease_id=None, lease_until=None,
-    ))
 
 
 def prune_deliveries() -> dict[str, int]:
@@ -96,14 +86,13 @@ def _deliver(pk: int) -> str | None:
     if task.attempts >= MAX_ATTEMPTS:
         return "failed" if _finish(owned, "failed", "attempts_exhausted") else None
     if not providers.network_enabled(task.route.channel):
-        # 热切换只暂停已领取的 Bark 任务，释放租约并保留正文，恢复后继续投递。
-        # 未保存的旧环境开关保留原有终态语义。
-        if task.route.channel == NoticeChannel.Channel.BARK and (
-            _explicitly_disabled("bark") or _explicitly_disabled("private_notice")
-        ):
-            owned.update(lease_id=None, lease_until=None)
-            return None
-        return "cancelled" if _finish(owned, "cancelled", "disabled") else None
+        # 仅未配置过许可且旧环境未启用 Bark 的任务沿用原取消语义。
+        if task.route.channel == NoticeChannel.Channel.BARK:
+            flags = network_snapshot()
+            if flags["bark"] == (False, 0) and flags["private_notice"][0]:
+                return "cancelled" if _finish(owned, "cancelled", "disabled") else None
+        owned.update(lease_id=None, lease_until=None)
+        return None
 
     target = decrypt_text(task.route.target)
     body = decrypt_text(task.body)
@@ -119,7 +108,11 @@ def _deliver(pk: int) -> str | None:
             title="私聊通知测试" if task.is_test else "Telegram 私聊提醒", body=body,
         )
     except providers.DeliveryError as error:
-        if error.code == "disabled" and _release_after_network_pause(owned, task):
+        if error.code == "disabled":
+            # 适配器在发出请求前拒绝。即使此时已重新启用，也按本次未发送处理。
+            owned.filter(attempts=task.attempts + 1).update(
+                attempts=F("attempts") - 1, lease_id=None, lease_until=None,
+            )
             return None
         if error.retryable and task.attempts < len(RETRY_DELAYS):
             delay = RETRY_DELAYS[task.attempts]

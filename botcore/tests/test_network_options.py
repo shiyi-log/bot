@@ -94,6 +94,25 @@ class NetworkOptionsTests(TestCase):
             self.assertEqual(notice_targets("email"), {ALIAS: EMAIL})
             self.assertEqual(notice_targets("webhook"), {ALIAS: WEBHOOK})
 
+    def test_large_inherited_mappings_keep_old_bindings_but_new_writes_are_limited(self):
+        for key, address, transport in (("email", EMAIL, "_send_email"), ("webhook", WEBHOOK, "_post")):
+            with self.subTest(key=key):
+                bound = normalize_target(key, ALIAS)
+                first = {f"offline_target_{i:04d}": address for i in range(500)}
+                targets = {**first, ALIAS: address}
+                with patch.dict(os.environ, {f"PRIVATE_NOTICE_{key.upper()}S": json.dumps(targets)}), \
+                        patch("botcore.private_notices.providers.network_enabled", return_value=True), \
+                        patch(f"botcore.private_notices.providers.{transport}") as send:
+                    self.assertEqual(self.read()[key]["count"], 501)
+                    self.update(key, {"version": 0, "targets": targets}, 400)
+                    self.assertEqual(notice_targets(key), targets)
+                    send_notice(channel=key, target=bound, title="示例", body="测试", event_id="test")
+                    send.assert_called_once()
+                    self.assertEqual(send.call_args.args[0], address)
+                    saved = self.update(key, {"version": 0, "targets": first})
+                    self.assertEqual(saved["count"], 500)
+                    self.assertNotIn(ALIAS, notice_targets(key))
+
     def test_pending_rotation_keeps_one_snapshot_and_stale_writes_conflict(self):
         saved = self.update("pending", {"version": 0, "api_key": SECOND})
         self.assertEqual(saved["version"], 1)

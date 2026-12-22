@@ -90,7 +90,7 @@ def _smtp(data: dict) -> dict:
 
 
 @sensitive_variables()
-def _validated(key: str, data: dict) -> dict:
+def _validated(key: str, data: dict, *, inherited: bool = False) -> dict:
     if not isinstance(data, dict) or data.keys() - FIELDS[key]:
         raise OptionInputError("请检查配置组及字段。")
     if key == "pending":
@@ -101,16 +101,21 @@ def _validated(key: str, data: dict) -> dict:
     from botcore.private_notices.providers import validate_notice_target
 
     targets = data.get("targets")
-    if not isinstance(targets, dict) or not 1 <= len(targets) <= 500:
+    # 旧部署没有数量上限。继承时逐个过滤失效绑定，不能截断仍在使用的目标。
+    if not isinstance(targets, dict) or not targets or (not inherited and len(targets) > 500):
         raise OptionInputError("请填写 1 至 500 个通知目标。")
-    try:
-        for alias, address in targets.items():
+    valid = {}
+    for alias, address in targets.items():
+        try:
             if not _text(address, 2048 if key == "webhook" else 320):
                 raise ValueError
             validate_notice_target(key, alias, address)
-    except (TypeError, ValueError, ValidationError):
-        raise OptionInputError("请核对绑定码与接收地址。Webhook 须使用 HTTPS。") from None
-    return {"targets": targets}
+        except (TypeError, ValueError, ValidationError):
+            if inherited:
+                continue
+            raise OptionInputError("请核对绑定码与接收地址。Webhook 须使用 HTTPS。") from None
+        valid[alias] = address
+    return {"targets": valid} if valid else {}
 
 
 @sensitive_variables()
@@ -132,22 +137,7 @@ def _inherited(key: str) -> dict:
     if not raw:
         return {}
     targets = json.loads(raw)
-    if not isinstance(targets, dict):
-        return {}
-    # 旧部署可能在同一映射中残留已失效的绑定码。保留仍符合当前
-    # 绑定规则的目标，避免一个坏条目让整组历史配置全部失效。
-    from botcore.private_notices.providers import validate_notice_target
-
-    valid = {}
-    for alias, address in targets.items():
-        if len(valid) >= 500:
-            break
-        try:
-            validate_notice_target(key, alias, address)
-        except (TypeError, ValueError, ValidationError):
-            continue
-        valid[alias] = address
-    return {} if not valid else {"targets": valid}
+    return {"targets": targets} if isinstance(targets, dict) and targets else {}
 
 
 @sensitive_variables()
@@ -161,7 +151,7 @@ def _read(key: str, row: NetworkOption | None) -> tuple[dict, bool]:
             if not isinstance(document, dict) or document.get("key") != key:
                 return {}, True
             data = document["data"]
-        return ({} if data == {} else _validated(key, data)), False
+        return ({} if data == {} else _validated(key, data, inherited=row is None)), False
     except (ValueError, KeyError, TypeError, RecursionError, ImproperlyConfigured):
         return {}, True
 

@@ -152,20 +152,50 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertNotEqual(task.body, "")
         self.send.assert_not_called()
 
+    def test_pause_after_claim_keeps_unreserved_webhook_for_resume(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True)
+        task = self.enqueue()
+        body = task.body
+
+        def pause(channel=""):
+            if channel:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+                return False
+            return True
+
+        with patch("botcore.private_notices.providers.network_enabled", side_effect=pause):
+            self.assertFalse(any(deliver_due().values()))
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.body, task.lease_id), ("pending", 0, body, None))
+        self.send.assert_not_called()
+        NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+        self.assertEqual(deliver_due()["sent"], 1)
+        self.send.assert_called_once()
+
     def test_bark_pause_after_reservation_keeps_body_and_restores_attempt(self):
         NetworkSwitch.objects.create(pk="bark", enabled=True, version=1)
         NoticeChannel.objects.filter(pk=self.route.pk).update(channel="bark")
-        task = self.enqueue()
+        task = self.enqueue(attempts=MAX_ATTEMPTS - 1)
+        body = task.body
 
         def pause_then_fail(**kwargs):
             NetworkSwitch.objects.filter(pk="bark").update(enabled=False, version=2)
+            # 适配器已拒绝本次请求，在投递器处理异常前恢复也不能丢失任务。
+            NetworkSwitch.objects.filter(pk="bark").update(enabled=True, version=3)
             raise DeliveryError("disabled", retryable=False)
 
         self.send.side_effect = pause_then_fail
         self.assertFalse(any(deliver_due().values()))
         task.refresh_from_db()
-        self.assertEqual((task.status, task.attempts, task.body, task.lease_id), ("pending", 0, task.body, None))
+        self.assertEqual((task.status, task.attempts, task.body), ("pending", MAX_ATTEMPTS - 1, body))
+        self.assertIsNone(task.lease_id)
+        self.assertIsNone(task.lease_until)
         self.send.assert_called_once()
+        self.send.side_effect = None
+        self.assertEqual(deliver_due()["sent"], 1)
+        self.assertFalse(any(deliver_due().values()))
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual({call.kwargs["event_id"] for call in self.send.call_args_list}, {str(task.event_id)})
 
     def test_permanent_error_and_unreadable_body_do_not_block_other_notices(self):
         self.enqueue(body="不是密文")
