@@ -355,10 +355,6 @@ class TronIndexTests(TestCase):
                     with self.assertRaisesRegex(TronRedisUnavailable, index):
                         self.replay(TX)
                     after = deepcopy(self.store._rows)
-                    for snapshot in (before, after):
-                        initialized = snapshot.get("meta", {}).get("initialized")
-                        if initialized is not None:
-                            initialized.pop("mainnet_cursor_established", None)
                     self.assertEqual(after, before)
                     self.assertEqual(self.store._sequences, before_sequences)
 
