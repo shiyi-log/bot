@@ -19,7 +19,7 @@ from botcore.models import (
     BroadcastDelivery, ModuleSwitch, NetworkHeartbeat, NetworkSwitch, OperationLog, TelegramBot, TelegramBroadcast,
 )
 from botcore.modules import ACCOUNT_LOGIN_MODULE, module_enabled
-from botcore.network import NETWORKS, lock_network, network_enabled, network_snapshot
+from botcore.network import NETWORKS, lock_network, network_enabled, network_enabled_strict, network_snapshot
 from botcore.network_health import TTL, broadcast_ready, generation, pulse, request_generation
 
 
@@ -143,6 +143,12 @@ class NetworkControlTests(TestCase):
             self.assertIsNone(request_generation("tron"))
             self.assertEqual(self.client.get(ROOT).status_code, 503)
         self.assertFalse(network_enabled("unregistered"))
+
+    def test_strict_network_read_preserves_temporary_database_errors(self):
+        with patch.object(NetworkSwitch.objects, "filter", side_effect=DatabaseError("temporary")):
+            self.assertFalse(network_enabled("tron"))
+            with self.assertRaises(DatabaseError):
+                network_enabled_strict("tron")
 
     def test_on_demand_status_rejects_late_completions_and_clears_obsolete_times(self):
         self.write("usdt_price", True)

@@ -90,7 +90,7 @@ class NetworkSwitchTests(TestCase):
     def test_monitor_once_rejects_revocation_after_startup_check(self):
         NetworkSwitch.objects.create(pk="tron", enabled=False)
         with (
-            patch(f"{MONITOR}.network_enabled", return_value=True),
+            patch(f"{MONITOR}.network_enabled_strict", return_value=True),
             patch.object(Event, "wait", side_effect=AssertionError("单次检查不能等待")),
             self.assertRaisesMessage(CommandError, "TRON network is disabled"),
         ):

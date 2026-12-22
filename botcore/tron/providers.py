@@ -23,7 +23,7 @@ from typing import Any, Protocol, TypedDict
 from django.db import connection
 
 from botcore.models import BotSettings
-from botcore.network import network_enabled
+from botcore.network import network_enabled, network_enabled_strict
 from botcore.tron.addresses import hex_to_address, is_valid_tron_address
 from botcore.tron.block_transfers import (
     APPROVE_METHOD_ID,
@@ -163,9 +163,11 @@ def resolve_tron_api_key(settings: BotSettings) -> str:
 
 def configure_tron_provider(
     *, require_monitoring: bool = False, previous: TronGridProvider | None = None,
+    strict_network: bool = False,
 ) -> tuple[TronGridProvider, BotSettings]:
     """校验网络开关和 TRON API Key，再构造只读客户端。密钥直接读取已存配置或环境变量。"""
-    if not network_enabled("tron"):
+    network_check = network_enabled_strict if strict_network else network_enabled
+    if not network_check("tron"):
         raise TronConfigurationError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
     settings = BotSettings.objects.filter(singleton_key=1).first() or BotSettings()
     if require_monitoring and not settings.tron_monitor_enabled:

@@ -10,7 +10,7 @@ from django.db import DatabaseError, close_old_connections, connection
 
 from botcore import local_process_lock
 from botcore.modules import module_enabled
-from botcore.network import network_enabled
+from botcore.network import network_enabled_strict
 from botcore.network_health import generation, pulse
 from botcore.runtime_logging import (
     RuntimeWarningLimiter,
@@ -56,7 +56,16 @@ class Command(BaseCommand):
     def handle(self, *args, once: bool, verbosity: int, local_launcher: bool = False, **options) -> None:
         if local_launcher and once:
             raise CommandError("本地启动器只支持常驻资源监控。")
-        if not network_enabled("tron"):
+        try:
+            enabled = network_enabled_strict("tron")
+        except DatabaseError:
+            if not local_launcher:
+                raise CommandError(format_runtime_event(
+                    LOG_COMPONENT, "ERROR", "tron.monitor_database_failed",
+                    "TRON 资源监控暂时无法读写数据库。",
+                )) from None
+            enabled = True
+        if not enabled:
             if not local_launcher:
                 raise CommandError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
             write_runtime_event(
@@ -102,11 +111,19 @@ class Command(BaseCommand):
                     revision = generation(MONITOR) if not once else None
                     _require_module()
                     try:
-                        configured, settings = configure_tron_provider(require_monitoring=True, previous=provider)
+                        configured, settings = configure_tron_provider(
+                            require_monitoring=True, previous=provider, strict_network=True,
+                        )
                     except TronConfigurationError as exc:
                         if once or isinstance(exc, TronMonitoringPaused):
                             raise
-                        if network_enabled("tron"):
+                        try:
+                            enabled = network_enabled_strict("tron")
+                        except DatabaseError as db_error:
+                            raise TronMonitoringPaused(
+                                "TRON 网络许可暂时无法读取。", DATABASE_RETRY_SECONDS, "database_error",
+                            ) from db_error
+                        if enabled:
                             # 检查后可能已关网再重开，旧配置错误不能让新一轮退出。
                             if generation(MONITOR) != revision:
                                 continue
