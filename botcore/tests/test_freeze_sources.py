@@ -446,6 +446,27 @@ class SourceTests(TestCase):
             call_command("monitor_freeze_sources", "--once")
             self.assertEqual([call.args[0].kind for call in loop.call_args_list], [PENDING])
 
+    def test_continuous_command_waits_when_all_sources_start_disabled(self):
+        # 两类来源都暂不可用时，常驻进程仍需保留循环等待动态恢复。
+        kinds = []
+
+        def run_once(lane, stop, once=False):
+            kinds.append(lane.kind)
+            stop.set()
+
+        with (
+            patch(
+                "botcore.management.commands.monitor_freeze_sources.availability",
+                return_value={"pending_available": False, "sentinel_available": False},
+            ),
+            patch("botcore.local_process_lock.fcntl", None),
+            patch.object(Command, "_loop", side_effect=run_once),
+            patch("botcore.management.commands.monitor_freeze_sources.pulse"),
+        ):
+            call_command("monitor_freeze_sources")
+
+        self.assertCountEqual(kinds, [PENDING, SENTINEL_WARNING])
+
     def test_idle_error_success_and_shutdown_heartbeats_follow_actual_collection(self):
         # 同一线程依次遇到后台关闭、读节点失败、成功恢复。停用时不能发出网络请求。
         command = Command(stderr=StringIO())

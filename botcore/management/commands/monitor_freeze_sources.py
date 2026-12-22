@@ -60,10 +60,12 @@ class Command(BaseCommand):
         if not any(sources.values()):
             if local_launcher:
                 return
-            raise CommandError(
-                "请在运行设置核对待打包节点、HTTPS 主机名单和 TRON 网络开关，或启用 Telegram 个人账号网络。",
-                returncode=78,
-            )
+            if once:
+                raise CommandError(
+                    "请在运行设置核对待打包节点、HTTPS 主机名单和 TRON 网络开关，或启用 Telegram 个人账号网络。",
+                    returncode=78,
+                )
+            # 常驻模式保留本地检查循环，网络或来源配置恢复后即可重新发现来源。
         stop = threading.Event()
         self.output_lock = threading.Lock()
         # 常驻时保留两个独立循环。未配置的来源只复核开关，不连接第三方。
