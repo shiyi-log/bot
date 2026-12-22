@@ -40,7 +40,7 @@ def _provider() -> TronGridProvider:
     return TronGridProvider("https://example.test", "fake-tron-key")
 
 
-@patch("botcore.tron.providers.network_enabled", new=lambda key: key == "tron")
+@patch("botcore.tron.providers.network_enabled_strict", new=lambda key: key == "tron")
 class TronGridBlockProviderTests(SimpleTestCase):
     @patch("botcore.tron.providers._MAX_DECOMPRESSED_BLOCK_BYTES", 32)
     @patch("botcore.tron.providers.urllib.request.urlopen")
@@ -100,7 +100,7 @@ class TronGridBlockProviderTests(SimpleTestCase):
                     _provider().get_block(42)
 
 
-@patch("botcore.tron.providers.network_enabled", new=lambda key: key == "tron")
+@patch("botcore.tron.providers.network_enabled_strict", new=lambda key: key == "tron")
 class SolidBlockProviderTests(SimpleTestCase):
     genesis = {"blockID": "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc"}
 
@@ -202,7 +202,7 @@ class SolidBlockProviderTests(SimpleTestCase):
         self.open.assert_called_once()
 
 
-@patch("botcore.tron.providers.network_enabled", new=lambda key: key == "tron")
+@patch("botcore.tron.providers.network_enabled_strict", new=lambda key: key == "tron")
 class TronGridBlockCursorTests(TestCase):
     def setUp(self):
         self.store = MemoryTronStore()

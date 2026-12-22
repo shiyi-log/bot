@@ -106,6 +106,47 @@ class PrivateNoticeProviderTests(TestCase):
         self.smtp.send_message.assert_not_called()
         self.smtp.close.assert_called_once()
 
+    def test_mail_rechecks_bound_target_before_sending(self):
+        for target_map in ({}, {ALIAS: "new@example.org"}):
+            with self.subTest(target_map=target_map):
+                os.environ["PRIVATE_NOTICE_EMAILS"] = json.dumps({ALIAS: EMAIL})
+                self.smtp.reset_mock()
+                bound = normalize_target("email", ALIAS)
+
+                def replace_target(*args, **kwargs):
+                    os.environ["PRIVATE_NOTICE_EMAILS"] = json.dumps(target_map)
+
+                self.smtp.login.side_effect = replace_target
+                self.assert_error("email", bound, "invalid_target")
+                self.smtp.login.assert_called_once_with("sender", TOKEN)
+                self.smtp.send_message.assert_not_called()
+                self.smtp.close.assert_called_once()
+
+    def test_mail_rechecks_smtp_configuration_before_sending(self):
+        def rotate_password(*args, **kwargs):
+            os.environ["PRIVATE_NOTICE_SMTP_PASSWORD"] = "rotated-password"
+            return self.smtp
+
+        for stage in ("connect", "login"):
+            with self.subTest(stage=stage):
+                os.environ["PRIVATE_NOTICE_SMTP_PASSWORD"] = TOKEN
+                self.ssl_smtp.reset_mock()
+                self.ssl_smtp.side_effect = None
+                self.smtp.reset_mock()
+                bound = normalize_target("email", ALIAS)
+                if stage == "connect":
+                    self.ssl_smtp.side_effect = rotate_password
+                else:
+                    self.smtp.login.side_effect = rotate_password
+
+                self.assert_error("email", bound, "unavailable", retry=True)
+                if stage == "connect":
+                    self.smtp.login.assert_not_called()
+                else:
+                    self.smtp.login.assert_called_once_with("sender", TOKEN)
+                self.smtp.send_message.assert_not_called()
+                self.smtp.close.assert_called_once()
+
     def test_rejects_arbitrary_destinations_and_ciphertext(self):
         for channel, value in (
             ("unknown", TOKEN), ("pushplus", "bad"), ("pushplus", URL), ("email", EMAIL),

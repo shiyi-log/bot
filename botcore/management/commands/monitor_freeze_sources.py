@@ -25,7 +25,7 @@ def _failure_reason(error):
         return "redis_unavailable"
     if isinstance(error, DatabaseError):
         return "database_error"
-    if getattr(error, "retry_after", 0) > 15 or getattr(error, "code", None) == 429:
+    if getattr(error, "rate_limited", False) or getattr(error, "retry_after", 0) > 15 or getattr(error, "code", None) == 429:
         return "rate_limited"
     return "upstream_error"
 

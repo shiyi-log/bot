@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from io import StringIO
 from unittest.mock import Mock, call, patch
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import OperationalError, connections
 from django.test import TransactionTestCase
 
@@ -15,6 +15,67 @@ from botcore.tron.subscriptions import eligible_addresses
 
 
 class ScannerConnectionTests(TransactionTestCase):
+    def test_continuous_scanner_retries_temporary_network_switch_error(self):
+        command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
+        provider = Mock(spec=TronBlockProvider)
+        with (
+            patch.object(scan_tron_blocks, "network_enabled_strict", side_effect=[
+                OperationalError("temporary network switch read failure"), True,
+            ]) as network_enabled,
+            patch.object(scan_tron_blocks, "generation", return_value="revision-1"),
+            patch.object(scan_tron_blocks, "configure_tron_provider", return_value=(provider, None)) as configure,
+            patch.object(scan_tron_blocks, "get_tron_store", return_value=MemoryTronStore()),
+            patch.object(scan_tron_blocks, "disabled_modules", return_value=frozenset()),
+            patch.object(scan_tron_blocks, "refresh_monitored_addresses"),
+            patch.object(scan_tron_blocks, "scan_blocks", side_effect=KeyboardInterrupt) as scan,
+            patch.object(scan_tron_blocks, "RechargeWorker"),
+            patch.object(scan_tron_blocks, "pulse"),
+            patch.object(scan_tron_blocks.time, "sleep", return_value=None) as wait,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            command._run({
+                "once": False, "confirmations": 0, "fetch_workers": 1, "batch_size": 1, "verbosity": 0,
+            })
+
+        self.assertEqual(network_enabled.call_args_list, [call("tron"), call("tron")])
+        configure.assert_called_once_with()
+        scan.assert_called_once()
+        wait.assert_called_once_with(15)
+
+    def test_one_shot_network_switch_database_error_fails_without_waiting(self):
+        command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
+        with (
+            patch.object(
+                scan_tron_blocks,
+                "network_enabled_strict",
+                side_effect=OperationalError("temporary network switch read failure"),
+            ) as network_enabled,
+            patch.object(scan_tron_blocks.time, "sleep") as wait,
+            self.assertRaisesMessage(CommandError, "无法读取 TRON 配置"),
+        ):
+            command._run({
+                "once": True, "confirmations": 0, "fetch_workers": 1, "batch_size": 1, "verbosity": 0,
+            })
+
+        network_enabled.assert_called_once_with("tron")
+        wait.assert_not_called()
+
+    def test_rate_limit_wait_keeps_remaining_delay_after_generation_database_error(self):
+        wait = Mock(return_value=False)
+        with (
+            patch.object(
+                scan_tron_blocks,
+                "generation",
+                side_effect=[OperationalError("temporary generation read failure"), "revision-1"],
+            ) as read_generation,
+            patch.object(scan_tron_blocks, "pulse") as heartbeat,
+        ):
+            scan_tron_blocks._wait_for_rate_limit(wait, 7, "revision-1")
+
+        self.assertEqual(wait.call_args_list, [call(3), call(3), call(1)])
+        self.assertEqual(read_generation.call_count, 2)
+        self.assertEqual(heartbeat.call_count, 2)
+
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1", "BOT_RUNTIME_LOG_FORMAT": "structured"})
     def test_local_retry_discards_broken_connections_and_rechecks_backlog(self):
         store = MemoryTronStore()

@@ -395,7 +395,7 @@ def _require_request_network() -> None:
     # 复核新建的连接应在发起 HTTP 前释放，不影响其他任务自己的连接和事务。
     owns_connection = connection.connection is None
     try:
-        if not network_enabled("tron"):
+        if not network_enabled_strict("tron"):
             raise OSError("TRON 只读网络已关闭。")
     finally:
         if owns_connection and connection.connection is not None:

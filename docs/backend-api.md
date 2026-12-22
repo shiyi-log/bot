@@ -786,6 +786,7 @@ Cleanup checks current state in each Redis transaction, including when a concurr
 | `records:freeze_signal_index` | 哈希。按待打包交易哈希和合约下标或 TRONSentinel 消息编号去重，保留历史来源索引。 |
 | `records:freeze_activity` | 哈希。按地址记录最近阶段，链上记录使过时线索失效，群消息不能覆盖链上记录。 |
 | `records:freeze_source_cursor` | 哈希。记录 TRONSentinel 已处理的群消息进度，和本轮命中结果原子提交。 |
+| `records:freeze_source_cursor` 的 `sentinel_retry:<telegram_id>` 字段 | 哈希字段。保存该 Telegram 账号的 FloodWait 截止时间，不设 TTL。监督进程停止并重新启动时仍须等到截止时间，账号更换使用独立字段，过期后在下一次采集前原子清除。字段损坏或 Redis 无法读取时采集失败并保持保守等待。 |
 | `records:freeze_group_notices` | 哈希。按独立的通知编号保存绑定、来源、到期时间、尝试次数及租约。发送成功、最终失败或取消时移除。 |
 | `freeze_group_notices:due` | 有序集合。按下次尝试与租约到期中的较晚时间调度，和群播任务同时写入、更新和移除。 |
 | `records:freeze_group_index` | 哈希。用 `<binding_id>:<alert_id>` 定位群播通知，任务结束后保留，防止重放再次入队。 |

@@ -34,7 +34,7 @@ TRANSACTIONS = {"data": [{"txID": "ab" * 32}]}
 RESOURCES = {"EnergyLimit": "200", "EnergyUsed": 40, "freeNetLimit": 600}
 
 
-@patch("botcore.tron.providers.network_enabled", new=lambda key: key == "tron")
+@patch("botcore.tron.providers.network_enabled_strict", new=lambda key: key == "tron")
 class SnapshotValidationTests(TestCase):
     def setUp(self):
         self.address = TronAddress.objects.create(address=ADDRESS)
@@ -87,6 +87,17 @@ class SnapshotValidationTests(TestCase):
                 self.assertEqual(self.address.last_error, "")
                 self.assertEqual(self.store.records("alerts"), [])
                 self.assertEqual(self.store.records("notifications"), [])
+
+    def test_request_network_database_error_reaches_monitor_retry_path(self):
+        with patch.object(
+            self.provider,
+            "get_snapshot",
+            side_effect=OperationalError("temporary network switch read failure"),
+        ):
+            with self.assertRaises(OperationalError):
+                poll_enabled_addresses(self.provider)
+        self.address.refresh_from_db()
+        self.assertIsNone(self.address.last_checked_at)
 
     def test_success_codes_allow_normal_snapshot_updates(self):
         for code in (0, "0", 200, "200", "SUCCESS"):
@@ -526,6 +537,34 @@ class MonitorCommandTests(TestCase):
         self.assertEqual(db.close.call_count, 2)
         self.assertEqual(stderr.getvalue().count("暂时无法读写数据库"), 1)
         self.assertNotIn("private", stderr.getvalue())
+
+    def test_request_network_database_error_retries_monitor_after_provider_check(self):
+        stderr = StringIO()
+        waits = []
+
+        def wait(seconds):
+            waits.append(seconds)
+            if len(waits) == 4:
+                raise KeyboardInterrupt
+
+        with (
+            patch("botcore.tron.monitoring.get_tron_store", return_value=MemoryTronStore()),
+            patch.object(
+                TronGridProvider,
+                "get_snapshot",
+                side_effect=[
+                    OperationalError("temporary network switch read failure"),
+                    TronSnapshot(balance_sun=1),
+                ],
+            ) as fetch,
+            patch.object(threading.Event, "wait", side_effect=wait),
+        ):
+            call_command("monitor_tron", stdout=StringIO(), stderr=stderr)
+
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(waits, [5, 5, 5, 5])
+        self.assertIn("暂时无法读写数据库", stderr.getvalue())
+        self.assertNotIn("temporary network switch read failure", stderr.getvalue())
 
     def test_database_errors_in_one_pass_fail_without_leaking_details(self):
         for stage in ("configure_tron_provider", "poll_enabled_addresses"):

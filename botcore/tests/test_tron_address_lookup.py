@@ -41,7 +41,7 @@ def native_transfer(number, sender, receiver, *, result="SUCCESS"):
     }
 
 
-@patch("botcore.tron.providers.network_enabled", new=lambda key: key == "tron")
+@patch("botcore.tron.providers.network_enabled_strict", new=lambda key: key == "tron")
 class TronAddressLookupTests(SimpleTestCase):
     def setUp(self):
         self.provider = TronGridProvider("https://example.test", "synthetic-key")

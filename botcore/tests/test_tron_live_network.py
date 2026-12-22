@@ -2,7 +2,7 @@
 
 import os
 from datetime import timedelta
-from io import StringIO
+from io import BytesIO, StringIO
 from threading import Event
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -61,6 +61,28 @@ class NetworkSwitchTests(TestCase):
         with self.assertRaisesMessage(OSError, "网络已关闭"):
             TronGridProvider("https://example.test", "one,two").get_scan_tip()
         self.open_url.assert_called_once()
+
+    def test_request_network_read_preserves_temporary_database_error(self):
+        NetworkSwitch.objects.create(pk="tron", enabled=True)
+        provider, _ = configure_tron_provider()
+        original_filter = NetworkSwitch.objects.filter
+        switch_reads = 0
+
+        def fail_tron_read(*args, **kwargs):
+            nonlocal switch_reads
+            if kwargs.get("pk") == "tron":
+                switch_reads += 1
+                if switch_reads == 1:
+                    raise OperationalError("temporary network switch read failure")
+            return original_filter(*args, **kwargs)
+
+        with patch.object(NetworkSwitch.objects, "filter", side_effect=fail_tron_read):
+            with self.assertRaises(OperationalError):
+                provider.get_scan_tip()
+            self.open_url.assert_not_called()
+            self.open_url.side_effect = [BytesIO(b'{"block_header":{"raw_data":{"number":42}}}')]
+            self.assertEqual(provider.get_scan_tip()[0], 42)
+            self.assertEqual(switch_reads, 2)
 
     def test_monitor_waits_during_network_shutdown_and_resumes_in_same_process(self):
         switch = NetworkSwitch.objects.create(pk="tron", enabled=True)
@@ -222,7 +244,10 @@ class NetworkSwitchTests(TestCase):
         provider, _ = configure_tron_provider()
         store = MemoryTronStore()
         head = {"block_header": {"raw_data": {"number": 100, "timestamp": int(timezone.now().timestamp() * 1000)}}}
-        with patch.object(provider, "get_solid_block", return_value=head) as fetch:
+        with (
+            patch.object(provider, "get_solid_block", return_value=head) as fetch,
+            patch("botcore.tron.redis_store.get_tron_store", return_value=store),
+        ):
             worker.tick(provider, store)
             self.assertEqual(NetworkHeartbeat.objects.get(pk="recharge").reason, "no_addresses")
             fetch.assert_not_called()

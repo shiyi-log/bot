@@ -1,6 +1,5 @@
 """动态网络任务调度。子命令一律用替身，进程接管测试也只读写临时目录。"""
 
-import fcntl
 import os
 import signal
 import sqlite3
@@ -13,6 +12,7 @@ from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import skipUnless
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
@@ -20,6 +20,7 @@ from django.db import OperationalError
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.utils import timezone
 
+from botcore import local_process_lock, network_worker_group
 from botcore.crypto import encrypt_text
 from botcore.management.commands import supervise_network_workers as supervisor
 from botcore.models import (
@@ -121,7 +122,7 @@ class WorkerPoolTests(SimpleTestCase):
         self.pool.reconcile({BARK, "scan_tron_blocks"})
         bark.kill.assert_called_once()
         self.assertEqual(self.spawn.call_count, 2)
-        bark.poll.return_value = -signal.SIGKILL
+        bark.poll.return_value = 1
         self.pool.reconcile({BARK, "scan_tron_blocks"})
         self.assertIs(self.pool.children[BARK], replacement)
         scanner.terminate.assert_not_called()
@@ -145,6 +146,15 @@ class WorkerPoolTests(SimpleTestCase):
         self.assertEqual(set(self.pool.children), desired)
         self.assertIs(self.pool.children[NOTICE], running)
         self.assertEqual(self.spawn.call_count, 5)
+
+    def test_network_worker_group_rejects_platform_without_process_groups(self):
+        with (
+            patch.object(network_worker_group, "PROCESS_GROUPS_SUPPORTED", False),
+            patch.object(subprocess, "Popen") as start,
+            self.assertRaisesRegex(OSError, "Unix 进程组"),
+        ):
+            network_worker_group.NetworkWorkerGroup([sys.executable], cwd=".")
+        start.assert_not_called()
 
     def test_all_workers_share_one_shutdown_deadline(self):
         stuck, other = Mock(), Mock()
@@ -321,6 +331,10 @@ for _ in range(900):
 """
 
 
+@skipUnless(
+    local_process_lock.fcntl is not None and network_worker_group.PROCESS_GROUPS_SUPPORTED,
+    "需要 Unix 文件锁、进程组和 select.poll 支持。",
+)
 class NetworkProcessTests(SimpleTestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
@@ -384,6 +398,7 @@ class NetworkProcessTests(SimpleTestCase):
         if not marker.exists() or not marker.stat().st_size:
             return False
         with marker.open() as stream:
+            fcntl = local_process_lock.fcntl
             try:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:

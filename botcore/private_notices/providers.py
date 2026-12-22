@@ -147,7 +147,7 @@ def _post(url: str, payload: dict[str, str], *, pushplus: bool = False) -> None:
                 _pushplus_result(response.read(_MAX_RESPONSE + 1))
 
 
-def _send_email(address: str, title: str, body: str) -> None:
+def _smtp_config() -> dict[str, str | int]:
     from botcore.network_options import smtp_settings
 
     try:
@@ -159,6 +159,13 @@ def _send_email(address: str, title: str, body: str) -> None:
         validate_email(sender)
     except (KeyError, ValueError, ValidationError):
         raise DeliveryError("not_configured", retryable=False) from None
+    return config
+
+
+def _send_email(address: str, title: str, body: str, *, target: str | None = None) -> None:
+    config = _smtp_config()
+    host, port = config["host"], config["port"]
+    user, password, sender = config["user"], config["password"], config["sender"]
     message = EmailMessage()
     message["From"] = sender
     message["To"] = address
@@ -170,8 +177,16 @@ def _send_email(address: str, title: str, body: str) -> None:
         _require_network("email")
         with closing(smtplib.SMTP_SSL(host, port, timeout=_TIMEOUT, context=context)) as smtp:
             _require_network("email")
+            if _smtp_config() != config:
+                raise DeliveryError("unavailable", retryable=True)
             smtp.login(user, password)
             _require_network("email")
+            if target is not None:
+                expected, current_address = _mapped_target("email", target.partition(":")[0])
+                if expected != target or current_address != address:
+                    raise DeliveryError("invalid_target", retryable=False)
+            if _smtp_config() != config:
+                raise DeliveryError("unavailable", retryable=True)
             smtp.send_message(message, from_addr=sender, to_addrs=[address])
     except smtplib.SMTPRecipientsRefused as exc:
         code = exc.recipients.get(address, (0,))[0]
@@ -197,7 +212,7 @@ def send_notice(*, channel: str, target: str, title: str, body: str, event_id: s
             if channel == "webhook":
                 _post(address, {"event_id": event_id, "title": title, "body": body})
             else:
-                _send_email(address, title, body)
+                _send_email(address, title, body, target=target)
         elif channel == "bark":
             if bark is None:
                 raise DeliveryError("not_configured", retryable=False)

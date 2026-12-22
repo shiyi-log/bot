@@ -35,9 +35,11 @@ _MESSAGE = re.compile(
 class SentinelUnavailable(RuntimeError):
     """外层只记录固定诊断，限流时至少等待 Telegram 要求的时长。"""
 
-    def __init__(self, retry_after: int = 15):
+    def __init__(self, retry_after: int = 15, *, rate_limited: bool | None = None):
         super().__init__("TRONSentinel 暂时无法读取，请核对账号、群组身份及网络状态。")
         self.retry_after = retry_after
+        # FloodWait 可能恰好要求 15 秒，不能仅由等待时长判断来源。
+        self.rate_limited = retry_after > 15 if rate_limited is None else rate_limited
 
 
 def _eligible(account: TelegramLoginAccount) -> bool:
@@ -135,6 +137,6 @@ def poll_sentinel(
             raise SentinelUnavailable()
         return result
     except (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError) as error:
-        raise SentinelUnavailable(max(1, error.seconds)) from None
+        raise SentinelUnavailable(max(1, error.seconds), rate_limited=True) from None
     except Exception:
         raise SentinelUnavailable() from None

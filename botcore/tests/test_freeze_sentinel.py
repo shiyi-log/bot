@@ -134,8 +134,16 @@ class SentinelTests(TestCase):
             with self.assertRaises(SentinelUnavailable) as ctx:
                 poll_sentinel(self.account, 10, self.since)
             self.assertEqual(ctx.exception.retry_after, delay)
+            self.assertEqual(ctx.exception.rate_limited, delay == 51)
             self.assertNotIn("sensitive", str(ctx.exception))
         self.assertEqual(self.client.disconnect.await_count, 3)
+
+    def test_exactly_fifteen_second_flood_wait_is_marked_as_rate_limited(self):
+        self.client.get_messages.side_effect = errors.FloodWaitError(request=None, capture=15)
+        with self.assertRaises(SentinelUnavailable) as ctx:
+            poll_sentinel(self.account, 10, self.since)
+        self.assertEqual(ctx.exception.retry_after, 15)
+        self.assertTrue(ctx.exception.rate_limited)
 
     def test_revoked_during_read_discards_signals(self):
         async def changed(*args, **kwargs):

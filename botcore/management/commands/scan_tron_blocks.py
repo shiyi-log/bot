@@ -11,7 +11,7 @@ from django.db import DatabaseError, close_old_connections, connection
 from botcore.local_process_lock import local_database_process_lock
 from botcore.management.recharge_worker import RechargeWorker
 from botcore.modules import disabled_modules
-from botcore.network import network_enabled
+from botcore.network import network_enabled_strict
 from botcore.network_health import generation, pulse
 from botcore.runtime_logging import (
     RuntimeLogValue,
@@ -44,9 +44,10 @@ def _wait_for_rate_limit(wait: Callable[[int], bool | None], delay: int, revisio
         delay -= step
         if delay:
             try:
-                if generation(SCANNER) != revision:
-                    return
+                current = generation(SCANNER)
             except DatabaseError:
+                current = revision
+            if current != revision:
                 return
             pulse(SCANNER, state="waiting", reason="rate_limited", generation=revision)
 
@@ -91,7 +92,12 @@ class Command(BaseCommand):
             return
         if options["once"]:
             raise CommandError("本地启动器只支持常驻扫块。")
-        if not network_enabled("tron"):
+        try:
+            enabled = network_enabled_strict("tron")
+        except DatabaseError:
+            # 网络许可读失败交给常驻循环重试，实际扫块前仍须再次获得明确许可。
+            enabled = True
+        if not enabled:
             write_runtime_event(
                 self.stdout, LOG_COMPONENT, "INFO", "tron.scan_disabled",
                 "TRON 扫块器未启动，TRON 网络访问未开启。请在运行设置中开启只读网络。",
@@ -158,7 +164,7 @@ class Command(BaseCommand):
                 current = None
                 try:
                     current = generation(SCANNER) if not once else None
-                    if not network_enabled("tron"):
+                    if not network_enabled_strict("tron"):
                         if once or provider is None:
                             raise CommandError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
                         return
@@ -195,7 +201,7 @@ class Command(BaseCommand):
                     if not once:
                         pulse("recharge", state="waiting", reason=reason, generation=current)
                         pulse(SCANNER, state="waiting", reason=reason)
-                    if stop_event is None:
+                    if once or (stop_event is None and not isinstance(error, DatabaseError)):
                         raise CommandError(format_runtime_event(
                             LOG_COMPONENT, "ERROR", "tron.scan_configuration_failed", message,
                         )) from None
@@ -231,7 +237,7 @@ class Command(BaseCommand):
                         provider, confirmations=confirmations,
                         batch_size=options["batch_size"] if once else workers,
                         fetch_workers=workers, stop_on_conflict=not once,
-                        should_stop=lambda: (stop_event is not None and stop_event.is_set()) or not network_enabled("tron"),
+                        should_stop=lambda: (stop_event is not None and stop_event.is_set()) or not network_enabled_strict("tron"),
                         collect_recharges="recharge" not in disabled,
                         store=store, on_block_committed=None if once else log_progress,
                     )

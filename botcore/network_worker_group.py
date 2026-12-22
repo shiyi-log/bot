@@ -1,12 +1,18 @@
 """每条后台命令独占一个 Unix 进程组，监督器与组长任一退出都会终止该组。"""
 
 import os
+import select
 import signal
 import stat
 import subprocess
 import sys
 from contextlib import suppress
-from select import POLLIN, poll
+
+
+PROCESS_GROUPS_SUPPORTED = (
+    hasattr(os, "getpgrp") and hasattr(os, "killpg") and hasattr(signal, "SIGKILL")
+    and hasattr(select, "POLLIN") and hasattr(select, "poll")
+)
 
 
 def _watch_supervisor():
@@ -22,6 +28,8 @@ def _watch_supervisor():
 
 class NetworkWorkerGroup:
     def __init__(self, argv, *, cwd):
+        if not PROCESS_GROUPS_SUPPORTED:
+            raise OSError("网络任务需要 Unix 进程组和 select.poll 支持。")
         # 两个进程都由监督器直接回收。先建立独立进程组，再让业务命令加入，继承原有日志输出。
         self.guard = subprocess.Popen(
             [sys.executable, "-I", "-S", __file__, "--watch-supervisor"],
@@ -29,8 +37,8 @@ class NetworkWorkerGroup:
         )
         self.killed = False
         try:
-            self.control = poll()
-            self.control.register(self.guard.stdout, POLLIN)
+            self.control = select.poll()
+            self.control.register(self.guard.stdout, select.POLLIN)
             if not self.control.poll(2000) or self.guard.stdout.read(1) != b"1":
                 raise OSError("网络任务进程组未就绪。")
             self.worker = subprocess.Popen(
