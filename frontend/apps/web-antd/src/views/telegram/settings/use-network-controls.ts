@@ -172,6 +172,8 @@ export function useNetworkControls() {
       ) {
         throw new Error('未确认开关的新版本');
       }
+      // 已核对本次写入的回执，后续状态同步无需再检查旧确认。
+      pending.value = undefined;
       apply(data);
       saved.value = `已保存「${target.label}」的网络设置。`;
     } catch (error) {

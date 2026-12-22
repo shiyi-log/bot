@@ -26,6 +26,7 @@ from botcore.models import (
     BarkBinding, BarkPersonalNotice, NetworkHeartbeat, NetworkSwitch,
     PrivateSupportTask, SupportReplyLink, TelegramBot, TelegramUser,
 )
+from botcore.modules import module_snapshot, set_module
 from botcore.network_health import TTL, broadcast_ready, generation, pulse
 from botcore.private_notices.models import NoticeChannel, PrivateConnection, PrivateDelivery
 
@@ -420,18 +421,42 @@ class NetworkProcessTests(SimpleTestCase):
         self.assertTrue(guards[0].stdin.closed)
         self.assertTrue(guards[0].stdout.closed)
 
-    def test_lost_guard_stops_worker_and_reaping_twice_never_signals_a_reused_pid(self):
+    def lose_guard(self):
         group = supervisor.NetworkWorkerGroup([sys.executable, "manage.py", "run_bot"], cwd=self.directory)
         self.addCleanup(group.wait, timeout=5)
         self.addCleanup(group.kill)
         self.wait_for(lambda: list(self.directory.glob("*.started")))
         group.guard.kill()
-        self.wait_for(lambda: group.poll() is not None)
+        self.assertTrue(group.control.poll(5000))
+        self.assertIsNone(group.worker.poll())
+        return group
+
+    def test_lost_guard_reaps_live_worker_and_schedules_retry_in_the_same_round(self):
+        group = self.lose_guard()
+        pool = supervisor.WorkerPool(Mock(), local_launcher=False, verbosity=1)
+        pool.children["run_bot"] = group
+        with patch.object(supervisor, "pulse") as pulse, patch.object(supervisor, "monotonic", return_value=100):
+            pool.reconcile({"run_bot"})
+        self.assertFalse(pool.children)
+        self.assertEqual(pool.retry_at, {"run_bot": 100 + supervisor.RETRY_SECONDS})
+        pulse.assert_called_once_with("run_bot", state="error", reason="start_failed")
         self.assertEqual(group.worker.returncode, -signal.SIGKILL)
+        self.assertEqual(group.guard.returncode, -signal.SIGKILL)
+        # 重复回收不得向可能已复用的进程组编号发送信号。
         with patch.object(os, "killpg") as send:
             group.wait()
             group.kill()
             send.assert_not_called()
+
+    def test_lost_guard_wait_is_bounded_and_reaping_continues_next_round(self):
+        group = self.lose_guard()
+        with patch.object(group.worker, "wait", side_effect=subprocess.TimeoutExpired("run_bot", 1)) as wait:
+            self.assertIsNone(group.poll())
+            wait.assert_called_once()
+            self.assertLess(wait.call_args.kwargs["timeout"], supervisor.POLL_SECONDS)
+        self.wait_for(lambda: group.poll() is not None)
+        self.assertEqual(group.worker.returncode, -signal.SIGKILL)
+        self.assertTrue(group.guard.stdout.closed)
 
     def test_command_exit_and_live_disable_reap_only_the_affected_trees(self):
         first = self.launch_trees()
@@ -490,6 +515,23 @@ class NetworkProcessTests(SimpleTestCase):
 
 
 class WorkerHeartbeatTests(TestCase):
+    def test_broadcast_readiness_rechecks_live_modules_inside_a_menu_snapshot(self):
+        NetworkSwitch.objects.create(key="telegram", enabled=True)
+        name = "process_private_messages"
+        for key in ("broadcasts", "telegram"):
+            with self.subTest(module=key), module_snapshot():
+                pulse(name)
+                self.assertTrue(broadcast_ready())
+                self.assertTrue(set_module(key, enabled=False, version=0))
+                self.assertFalse(broadcast_ready())
+                # 共用的私聊进程可以继续上报心跳，不能据此恢复已被关闭的群发。
+                pulse(name)
+                self.assertFalse(broadcast_ready())
+                self.assertTrue(set_module(key, enabled=True, version=1))
+                self.assertFalse(broadcast_ready())
+                pulse(name)
+                self.assertTrue(broadcast_ready())
+
     def test_reopened_network_does_not_accept_the_previous_round(self):
         flag = NetworkSwitch.objects.create(key="telegram", enabled=True)
         name = "process_private_messages"

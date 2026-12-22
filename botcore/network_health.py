@@ -9,7 +9,6 @@ from django.db.models import Case, F, When
 from django.utils import timezone
 
 from botcore.models import BotSettings, ModuleSwitch, NetworkHeartbeat, NetworkOption
-from botcore.modules import module_enabled
 from botcore.network import NETWORKS, lock_network, network_enabled, network_snapshot
 
 
@@ -162,10 +161,13 @@ def _ready(names, revision):
 
 def broadcast_ready() -> bool:
     try:
-        return (
-            network_enabled("telegram") and module_enabled("telegram", "broadcasts")
-            and _ready(["process_private_messages"], generation("process_private_messages"))
-        )
+        name = "process_private_messages"
+        if not network_enabled("telegram"):
+            return False
+        # 私聊进程仍可能为其他功能上报心跳，群发提交不能沿用菜单读取时的模块快照。
+        if ModuleSwitch.objects.filter(pk__in=WORKER_MODULES[name], enabled=False).exists():
+            return False
+        return _ready([name], generation(name))
     except DatabaseError:
         return False
 

@@ -185,6 +185,9 @@ it('恢复 Telegram 明确确认积压数量，重复点击只写一次，已提
     }),
   );
   await vi.waitFor(() => expect(text()).toContain('投递进程尚未就绪'));
+  expect(text()).toContain('已保存「TelegramBotAPI」的网络设置');
+  expect(text()).not.toContain('重新确认');
+  expect(text()).not.toContain('确认开启');
   expect(text()).toContain('暂停提交');
   expect(control(telegram.label).getAttribute('aria-checked')).toBe('true');
 });

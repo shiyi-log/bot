@@ -65,8 +65,13 @@ class NetworkWorkerGroup:
         if status is not None:
             self._finish()
         elif not self.killed and self.control.poll(0):
-            # 管道意外关闭说明组长已退出，停止失去保护的业务进程，交给监督器退避重启。
+            # 组长意外退出时立即清理整组，尽量在本轮报告退出码，让监督器安排退避重启。
             self.kill()
+            try:
+                return self.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                # 不阻塞其他命令。下轮继续回收，确认退出前不能启动替代进程。
+                return None
         return status
 
     def wait(self, timeout=None):
