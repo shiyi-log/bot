@@ -25,6 +25,7 @@ from botcore.tests.test_auto_recharge import RechargeFixture, TX_ID
 from botcore.tests.test_tron_notification_events import native_transfer
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
+from botcore.tron.redis_store import TronRedisUnavailable
 from botcore.tron.scan_cursor import load_scan_cursor
 
 WORKER = "botcore.management.recharge_worker"
@@ -256,6 +257,20 @@ class WorkerLifecycleTests(TestCase):
                 worker.tick(provider, store)
             self.assertFalse(has_recharge_sweep_failure(store, revision))
             self.assertTrue(recharge_ready())
+
+    def test_sweep_marker_failure_does_not_skip_queued_receipt_checks(self):
+        worker, store, provider = self._recharge_worker_case()
+        pulse("scan_tron_blocks")
+        pulse("recharge")
+        with (
+            patch(f"{WORKER}.sweep_recharge_blocks", side_effect=TimeoutError("固化节点离线")),
+            patch(f"{WORKER}.mark_recharge_sweep_failure", side_effect=TronRedisUnavailable("Redis 暂不可用")),
+            patch(f"{WORKER}.process_recharge_checks", return_value={"credited": 1, "failed": 0, "skipped": 0}) as checks,
+            patch(f"{WORKER}.expire_recharge_orders"),
+        ):
+            self.assertFalse(worker.tick(provider, store))
+        checks.assert_called_once()
+        self.assertEqual(NetworkHeartbeat.objects.get(pk="recharge").state, "error")
 
     @override_settings(TRON_REDIS_URL="redis://example.test/0")
     def test_lock_rechecks_persistent_error_after_late_failure_and_heartbeat_write_error(self):

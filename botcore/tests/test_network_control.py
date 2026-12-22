@@ -188,6 +188,19 @@ class NetworkControlTests(TestCase):
         self.write("telegram", True, 2, confirm_pending=0)
         self.assertFalse(broadcast_ready())
 
+    def test_disabled_network_revokes_a_fresh_running_worker_state(self):
+        self.assertEqual(self.write("telegram", True, confirm_pending=0).status_code, 200)
+        pulse("run_bot")
+        pulse("process_private_messages")
+        report = self.client.get(ROOT).json()
+        self.assertEqual(item(report, "process_private_messages", "workers")["state"], "running")
+
+        self.assertEqual(self.write("telegram", False, 1).status_code, 200)
+        report = self.client.get(ROOT).json()
+        worker = item(report, "process_private_messages", "workers")
+        self.assertEqual(worker["state"], "stopped")
+        self.assertEqual(worker["detail"], "所需网络许可已关闭")
+
     def test_relaunch_invalidates_broadcast_until_the_new_worker_reports_progress(self):
         self.write("telegram", True, confirm_pending=0)
         name = "process_private_messages"

@@ -1,5 +1,6 @@
 """验证自动充值的区块筛选、待核对队列和重启恢复。"""
 
+from copy import deepcopy
 from datetime import timedelta
 from threading import Event, Thread
 from unittest.mock import Mock, patch
@@ -27,7 +28,7 @@ from botcore.models import TelegramBot, TelegramUser
 from botcore.tests.test_tron_notification_events import (
     RECIPIENT_HEX, FakeTransferBlockProvider, native_transfer, usdt_transfer,
 )
-from botcore.tests.tron_store_fake import MemoryTronStore
+from botcore.tests.tron_store_fake import MemoryTronStore, _MemoryTransaction
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.redis_store import TronRedisUnavailable
 from botcore.tron.scan_cursor import load_scan_cursor
@@ -118,6 +119,30 @@ class RechargeCheckTests(TestCase):
             recharge_sweep_failure_state(self.store, "new-network-generation"),
             (False, None),
         )
+
+    def test_new_sweep_failure_with_mismatched_revision_stays_blocked(self):
+        self.store.atomic(lambda txn: txn.put(
+            "recharge_sweep_failures", "network-generation-a",
+            {"revision": "network-generation-b", "reason": "TimeoutError", "token": "bad"},
+        ))
+
+        self.assertEqual(
+            recharge_sweep_failure_state(self.store, "network-generation-a"),
+            (True, None),
+        )
+
+    def test_sweep_failure_lookup_reads_new_and_legacy_keys_in_one_transaction(self):
+        revision = "legacy-network-generation"
+        token = "migrating-token"
+        self.store.atomic(lambda txn: txn.put(
+            "recharge_check_meta", "sweep_failure",
+            {"revision": revision, "reason": "TimeoutError", "token": token},
+        ))
+
+        # 若读取先看到新键为空，迁移随后删除旧键，两个独立读取会漏掉故障。
+        # 这里确认查找过程通过同一个受监视事务读取两个兼容位置。
+        with patch.object(self.store, "get", side_effect=AssertionError("lookup escaped transaction")):
+            self.assertEqual(recharge_sweep_failure_state(self.store, revision), (True, token))
 
     def test_corrupt_inflight_index_cannot_be_overwritten_by_new_check(self):
         now = timezone.now()
@@ -229,6 +254,68 @@ class RechargeCheckTests(TestCase):
         with patch.object(self.store, "records", side_effect=AssertionError("unexpected full scan")):
             self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
+    def test_large_error_index_uses_constant_time_membership_after_one_migration_scan(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: [
+            txn.put("recharge_checks", identifier, {
+                "id": identifier, "attempts": 1, "next_attempt_at": now.isoformat(),
+            })
+            for identifier in range(1, 1001)
+        ])
+
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        self.assertEqual(
+            self.store.get("recharge_check_meta", "unresolved_errors"),
+            {"version": 2, "blocked": False},
+        )
+        self.assertEqual(len(self.store.records("recharge_check_errors")), 1000)
+        with patch.object(self.store, "records", side_effect=AssertionError("indexed lookup scanned tasks")):
+            self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+            set_recharge_check_error(self.store, 1, True)
+            set_recharge_check_error(self.store, 1, True)
+            set_recharge_check_error(self.store, 2, False)
+            set_recharge_check_error(self.store, 2, False)
+            self.assertIsNotNone(self.store.get("recharge_check_errors", 1))
+            self.assertIsNone(self.store.get("recharge_check_errors", 2))
+
+    def test_old_error_index_migrates_to_membership_collection_on_read(self):
+        self.store.atomic(lambda txn: (
+            txn.put("recharge_check_meta", "unresolved_errors", {"ids": [1, 2, 3], "blocked": False}),
+            txn.put("recharge_checks", 1, {"id": 1, "attempts": 1}),
+            txn.put("recharge_checks", 2, {"id": 2, "attempts": 1}),
+            txn.put("recharge_checks", 3, {"id": 3, "attempts": 1}),
+        ))
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        self.assertEqual(
+            self.store.get("recharge_check_meta", "unresolved_errors"),
+            {"version": 2, "blocked": False},
+        )
+        self.assertEqual(len(self.store.records("recharge_check_errors")), 3)
+
+    def test_legacy_error_index_migration_removes_cleared_member_atomically(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: (
+            txn.put("recharge_check_meta", "unresolved_errors", {"ids": [1, 2], "blocked": False}),
+            txn.put("recharge_checks", 1, {
+                "id": 1, "attempts": 1, "check_path_error": True,
+                "next_attempt_at": now.isoformat(),
+            }),
+            txn.put("recharge_checks", 2, {
+                "id": 2, "attempts": 1, "check_path_error": True,
+                "next_attempt_at": now.isoformat(),
+            }),
+        ))
+
+        set_recharge_check_error(self.store, 1, False)
+
+        self.assertEqual(
+            self.store.get("recharge_check_meta", "unresolved_errors"),
+            {"version": 2, "blocked": False},
+        )
+        self.assertIsNone(self.store.get("recharge_check_errors", 1))
+        self.assertEqual(self.store.get("recharge_check_errors", 2), {"id": 2})
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
     def test_first_incremental_error_index_update_preserves_legacy_attempts(self):
         now = timezone.now()
         self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
@@ -241,12 +328,12 @@ class RechargeCheckTests(TestCase):
         set_recharge_check_error(self.store, 2, True)
         self.assertEqual(
             self.store.get("recharge_check_meta", "unresolved_errors"),
-            {"ids": [1, 2], "blocked": False},
+            {"version": 2, "blocked": False},
         )
         set_recharge_check_error(self.store, 2, False)
         self.assertEqual(
             self.store.get("recharge_check_meta", "unresolved_errors"),
-            {"ids": [1], "blocked": False},
+            {"version": 2, "blocked": False},
         )
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
@@ -263,7 +350,7 @@ class RechargeCheckTests(TestCase):
 
         self.assertEqual(
             self.store.get("recharge_check_meta", "unresolved_errors"),
-            {"ids": [1], "blocked": False},
+            {"version": 2, "blocked": False},
         )
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
@@ -284,15 +371,28 @@ class RechargeCheckTests(TestCase):
             self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
     def test_concurrent_initialization_preserves_existing_blocked_marker(self):
-        current = {"ids": [], "blocked": True}
+        corrupt = {"ids": [], "blocked": "invalid"}
         self.store.atomic(lambda txn: txn.put(
-            "recharge_check_meta", "unresolved_errors", current,
+            "recharge_check_meta", "unresolved_errors", corrupt,
         ))
-        original_get = self.store.get
-        with patch.object(self.store, "get", side_effect=(None, original_get)):
+        original_atomic = self.store.atomic
+        observations = []
+
+        def conflict_then_retry(callback):
+            stale_txn = _MemoryTransaction(deepcopy(self.store._rows), self.store._sequences.copy())
+            observations.append(callback(stale_txn))
+            # 另一个初始化事务已将损坏索引迁移为 fail-closed 状态。
+            original_atomic(lambda txn: txn.put(
+                "recharge_check_meta", "unresolved_errors", {"version": 2, "blocked": True},
+            ))
+            return original_atomic(callback)
+
+        with patch.object(self.store, "atomic", side_effect=conflict_then_retry):
             self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        self.assertEqual(observations, [True])
         self.assertEqual(
-            self.store.get("recharge_check_meta", "unresolved_errors"), current,
+            self.store.get("recharge_check_meta", "unresolved_errors"),
+            {"version": 2, "blocked": True},
         )
 
     def test_legacy_initialization_reads_records_inside_atomic_transaction(self):
@@ -304,7 +404,7 @@ class RechargeCheckTests(TestCase):
             self.assertTrue(has_unresolved_recharge_check_errors(self.store))
         self.assertEqual(
             self.store.get("recharge_check_meta", "unresolved_errors"),
-            {"ids": [1], "blocked": False},
+            {"version": 2, "blocked": False},
         )
 
     def test_malformed_legacy_record_without_valid_id_remains_fail_closed(self):
@@ -373,6 +473,84 @@ class RechargeCheckTests(TestCase):
         }))
         begin_recharge_check(self.store, 1, started_at=now - timedelta(seconds=31))
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_retry_does_not_reset_expired_inflight_lookup_timeout(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 0, "next_attempt_at": now.isoformat(),
+        }))
+        expired_started = now - timedelta(seconds=31)
+        begin_recharge_check(self.store, 1, started_at=expired_started)
+
+        begin_recharge_check(self.store, 1, started_at=now)
+
+        check = self.store.get("recharge_checks", 1)
+        self.assertEqual(check["check_path_started_at"], expired_started.isoformat())
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_retry_rejects_corrupt_inflight_start_time_instead_of_resetting_it(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 0, "next_attempt_at": now.isoformat(),
+            "check_path_inflight": True, "check_path_started_at": "invalid-time",
+        }))
+
+        with self.assertRaisesMessage(TronRedisUnavailable, "在途时间无效"):
+            begin_recharge_check(self.store, 1, started_at=now)
+
+        check = self.store.get("recharge_checks", 1)
+        self.assertEqual(check["check_path_started_at"], "invalid-time")
+
+    def test_error_and_inflight_readiness_uses_atomic_store_boundary(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: (
+            txn.put("recharge_checks", 1, {
+                "id": 1, "attempts": 0, "next_attempt_at": now.isoformat(),
+            }),
+            txn.put("recharge_check_meta", "inflight_checks", {
+                "items": [{"id": 1, "started_at": (now - timedelta(seconds=31)).isoformat()}],
+            }),
+            txn.put("recharge_check_meta", "unresolved_errors", {"ids": [], "blocked": False}),
+        ))
+        with patch.object(self.store, "get", side_effect=AssertionError("read escaped transaction")):
+            self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_readiness_observes_failure_after_inflight_state_changes(self):
+        now = timezone.now()
+        started = now - timedelta(seconds=10)
+        self.store.atomic(lambda txn: (
+            txn.put("recharge_checks", 1, {
+                "id": 1, "attempts": 0, "check_path_inflight": True,
+                "check_path_started_at": started.isoformat(), "next_attempt_at": now.isoformat(),
+            }),
+            txn.put("recharge_check_meta", "inflight_checks", {
+                "items": [{"id": 1, "started_at": started.isoformat()}],
+            }),
+            txn.put("recharge_check_meta", "unresolved_errors", {"ids": [], "blocked": False}),
+        ))
+        original_atomic = self.store.atomic
+        observations = []
+
+        def transition_then_recheck(callback):
+            stale_txn = _MemoryTransaction(deepcopy(self.store._rows), self.store._sequences.copy())
+            observations.append(callback(stale_txn))
+            # 模拟另一事务将正常在途状态改为明确失败，并原子更新两个索引。
+            def mark_failed(txn):
+                check = txn.get("recharge_checks", 1)
+                check["check_path_error"] = True
+                check.pop("check_path_inflight", None)
+                check.pop("check_path_started_at", None)
+                txn.put("recharge_checks", 1, check)
+                txn.put("recharge_check_meta", "unresolved_errors", {"version": 2, "blocked": False})
+                txn.put("recharge_check_errors", 1, {"id": 1})
+                txn.delete("recharge_check_meta", "inflight_checks")
+
+            original_atomic(mark_failed)
+            return original_atomic(callback)
+
+        with patch.object(self.store, "atomic", side_effect=transition_then_recheck):
+            self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        self.assertEqual(observations, [False])
 
     def test_lookup_marker_survives_process_interrupt_before_provider_returns(self):
         load_scan_cursor(self.store, 100)

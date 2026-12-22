@@ -102,7 +102,8 @@ def _worker(key, row, revision, now, flags):
         permitted = any(flags[k][0] for k in dependencies)
     else:
         permitted = all(flags[k][0] for k in dependencies)
-    if not permitted and (not fresh(row, revision, now) or row.state == "stopped"):
+    # 许可关闭后，旧的有效心跳也不能继续展示为运行中。
+    if not permitted:
         state, detail = "stopped", "所需网络许可已关闭"
     elif row is None:
         state, detail = "unknown", "尚无心跳"

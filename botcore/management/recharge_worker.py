@@ -139,10 +139,24 @@ class RechargeWorker:
             except Exception as error:
                 # 补扫失败时仍要消费普通扫块已提交的候选，且不能让单个节点故障阻塞普通订阅。
                 failure = error
-                if self.revision is not None:
-                    mark_recharge_sweep_failure(store, self.revision, type(error).__name__)
                 if report_failure is not None:
-                    report_failure(error)
+                    # 先撤销当前轮次的健康证明，即使持久化补扫故障时 Redis 暂时不可用，
+                    # 也不能让旧的 running 心跳继续放行充值。
+                    try:
+                        report_failure(error)
+                    except Exception as heartbeat_error:
+                        failure = heartbeat_error
+                if self.revision is not None:
+                    try:
+                        mark_recharge_sweep_failure(store, self.revision, type(error).__name__)
+                    except TronRedisUnavailable as marker_error:
+                        # 故障标记写入失败时仍消费已有候选，并保留更保守的 Redis 故障状态。
+                        failure = marker_error
+                        if report_failure is not None:
+                            try:
+                                report_failure(marker_error)
+                            except Exception as heartbeat_error:
+                                failure = heartbeat_error
                 if not once and self.warnings.permits("sweep"):
                     self.event(
                         "WARNING", "tron.recharge_sweep_retry", "固化区块补扫失败，将从原位置继续。",

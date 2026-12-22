@@ -26,6 +26,7 @@ _UNCREDITED = Q(
 )
 _ERROR_INDEX_COLLECTION = "recharge_check_meta"
 _ERROR_INDEX_KEY = "unresolved_errors"
+_ERROR_MEMBERS_COLLECTION = "recharge_check_errors"
 _INFLIGHT_INDEX_KEY = "inflight_checks"
 _INFLIGHT_TIMEOUT = timedelta(seconds=30)
 _LEGACY_SWEEP_FAILURE_KEY = "sweep_failure"
@@ -163,32 +164,47 @@ def due_recharge_checks(store: TronRedisStore, *, now: datetime, limit: int) -> 
 def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
     """仅在确认已提交或已排除该事件时删除核对任务，保留原始事件及其索引。"""
     def finish(txn: TronRedisTransaction) -> None:
+        check = txn.get("recharge_checks", check_id)
         txn.delete("recharge_checks", check_id)
+        if check is not None:
+            # 首次索引迁移扫描读取提交后的任务集合，因此先暂存删除。
+            _update_error_index(txn, check_id, False)
         _remove_inflight(txn, check_id)
-        _update_error_index(txn, check_id, False)
 
     store.atomic(finish)
 
 
-def _error_index(record: dict[str, Any] | None) -> tuple[set[int], bool] | None:
+def _error_index(record: dict[str, Any] | None) -> tuple[bool, set[int] | None] | None:
     if record is None or not isinstance(record, dict):
         return None
-    values = record.get("ids")
-    if not isinstance(values, list) or any(type(value) is not int or value < 1 for value in values):
-        return None
-    # The blocked marker was added with the persistent index. Treat older or
-    # malformed records as invalid so compatibility initialization fails closed.
     if "blocked" not in record:
         return None
     blocked = record["blocked"]
     if type(blocked) is not bool:
         return None
-    return set(values), blocked
+    if "ids" not in record:
+        if type(record.get("version")) is not int or record["version"] != 2:
+            return None
+        return blocked, None
+    values = record.get("ids")
+    if "version" in record or not isinstance(values, list):
+        return None
+    if any(type(value) is not int or value < 1 for value in values):
+        return None
+    # 旧版索引只在迁移时解析，后续写入会规范化为固定大小的 count。
+    return blocked, set(values)
 
 
-def _error_ids(record: dict[str, Any] | None) -> set[int] | None:
-    state = _error_index(record)
-    return None if state is None else state[0]
+def _check_has_unresolved_error(check: dict[str, Any]) -> bool:
+    status = check.get("check_path_error")
+    if status is True:
+        return True
+    if status is False:
+        return False
+    if "check_path_error" in check:
+        return True
+    attempts = check.get("attempts")
+    return type(attempts) is not int or attempts != 0
 
 
 def _inflight_entries(record: dict[str, Any] | None) -> list[dict[str, Any]] | None:
@@ -213,8 +229,8 @@ def _inflight_entries(record: dict[str, Any] | None) -> list[dict[str, Any]] | N
     return entries
 
 
-def _inflight_blocked(store: TronRedisStore, *, now: datetime | None = None) -> bool:
-    entries = _inflight_entries(store.get(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY))
+def _inflight_blocked_record(record: dict[str, Any] | None, *, now: datetime | None = None) -> bool:
+    entries = _inflight_entries(record)
     if entries is None:
         return True
     current = now or datetime.now(UTC)
@@ -238,7 +254,7 @@ def _remove_inflight(txn: TronRedisTransaction, check_id: int) -> None:
 
 def begin_recharge_check(store: TronRedisStore, check_id: int, *, started_at: datetime | None = None) -> None:
     """记录核验在途状态，短暂正常查询不阻断开单，超时后按异常退出处理。"""
-    started = (started_at or datetime.now(UTC)).isoformat()
+    requested_started = (started_at or datetime.now(UTC)).isoformat()
 
     def begin(txn: TronRedisTransaction) -> None:
         entries = _inflight_entries(txn.get(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY))
@@ -247,6 +263,24 @@ def begin_recharge_check(store: TronRedisStore, check_id: int, *, started_at: da
         check = txn.get("recharge_checks", check_id)
         if check is None:
             return
+        # 重试同一任务时保留最早的开始时间。否则一个被强制终止后已超时的
+        # 查询可以通过再次领取把 30 秒闸门重置为新鲜状态。
+        candidates = [requested_started]
+        for value in entries:
+            if value["id"] == check_id:
+                candidates.append(value["started_at"])
+        existing_started = check.get("check_path_started_at")
+        if check.get("check_path_inflight"):
+            if not isinstance(existing_started, str):
+                raise TronRedisUnavailable("充值核验任务在途时间无效，请核对持久 Redis。")
+            try:
+                parsed = datetime.fromisoformat(existing_started)
+            except ValueError:
+                raise TronRedisUnavailable("充值核验任务在途时间无效，请核对持久 Redis。") from None
+            if parsed.utcoffset() is None:
+                raise TronRedisUnavailable("充值核验任务在途时间无效，请核对持久 Redis。")
+            candidates.append(existing_started)
+        started = min(candidates, key=datetime.fromisoformat)
         check["check_path_inflight"] = True
         check["check_path_started_at"] = started
         txn.put("recharge_checks", check_id, check)
@@ -258,44 +292,48 @@ def begin_recharge_check(store: TronRedisStore, check_id: int, *, started_at: da
 
 
 def _update_error_index(txn: TronRedisTransaction, check_id: int, failed: bool) -> None:
-    """在同一 Redis 事务中维护未解决查询错误的编号集合。"""
+    """在同一 Redis 事务中维护幂等未解决错误成员。"""
     current = txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY)
     state = _error_index(current)
     if state is None:
-        # 增量更新可能早于 readiness 检查。先在同一事务内重建旧记录，
-        # 避免另一个任务的标记或清除覆盖旧的 attempts=1 错误。
+        # 首次创建或修复索引时，由于调用方已暂存当前任务的状态，
+        # 全量兼容读取可直接构造事务提交后的成员集合。
         ids, blocked = _legacy_error_state(txn.records("recharge_checks"))
         if current is not None:
             # 损坏的持久索引无法恢复可信状态，保持 fail-closed。
             blocked = True
-    else:
-        ids, blocked = state
-    if failed:
-        ids.add(check_id)
-    else:
-        ids.discard(check_id)
-    txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {"ids": sorted(ids), "blocked": blocked})
+        for identifier in ids:
+            txn.put(_ERROR_MEMBERS_COLLECTION, identifier, {"id": identifier})
+        txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {"version": 2, "blocked": blocked})
+        return
+
+    blocked, legacy_ids = state
+    if legacy_ids is not None:
+        # 旧列表只在格式迁移时展开一次，之后通过独立成员 hash 判重。
+        for identifier in legacy_ids:
+            txn.put(_ERROR_MEMBERS_COLLECTION, identifier, {"id": identifier})
+        txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {"version": 2, "blocked": blocked})
+
+    member = txn.get(_ERROR_MEMBERS_COLLECTION, check_id)
+    present = member == {"id": check_id}
+    if member is not None and not present:
+        # 损坏的成员状态不能证明计数正确，保留关闭状态。
+        txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {"version": 2, "blocked": True})
+        return
+    if failed and not present:
+        txn.put(_ERROR_MEMBERS_COLLECTION, check_id, {"id": check_id})
+    elif not failed and present:
+        txn.delete(_ERROR_MEMBERS_COLLECTION, check_id)
+    txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {"version": 2, "blocked": blocked})
 
 
 def _legacy_error_state(records: Iterable[dict[str, Any]]) -> tuple[set[int], bool]:
     ids: set[int] = set()
     blocked = False
     for check in records:
-        status = check.get("check_path_error")
-        if status is True:
-            identifier = check.get("id")
-            unresolved = True
-        elif status is False:
+        if not _check_has_unresolved_error(check):
             continue
-        elif "check_path_error" in check:
-            identifier = check.get("id")
-            unresolved = True
-        else:
-            attempts = check.get("attempts")
-            unresolved = type(attempts) is not int or attempts != 0
-            identifier = check.get("id") if unresolved else None
-        if not unresolved:
-            continue
+        identifier = check.get("id")
         if type(identifier) is int and identifier > 0:
             ids.add(identifier)
         else:
@@ -306,33 +344,44 @@ def _legacy_error_state(records: Iterable[dict[str, Any]]) -> tuple[set[int], bo
 
 def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
     """判断是否有回执查询路径错误尚未被成功的节点查询清除。"""
-    indexed = _error_index(store.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY))
-    if indexed is not None:
-        ids, blocked = indexed
-        if ids or blocked:
-            return True
-        # 正常查询的短暂在途状态不阻断开单，进程异常退出后才由超时标记恢复阻断。
-        return _inflight_blocked(store)
-    # 仅旧数据或损坏的索引需要一次全量兼容扫描。扫描必须在同一
-    # watched transaction 中进行，避免扫描快照与并发 set/clear 操作交错。
-    def initialize(txn: TronRedisTransaction) -> None:
+    now = datetime.now(UTC)
+
+    def inspect(txn: TronRedisTransaction) -> bool:
+        record = txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY)
+        indexed = _error_index(record)
+        if indexed is not None:
+            blocked, legacy_ids = indexed
+            if legacy_ids is not None:
+                for identifier in legacy_ids:
+                    txn.put(_ERROR_MEMBERS_COLLECTION, identifier, {"id": identifier})
+                txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {
+                    "version": 2, "blocked": blocked,
+                })
+                has_errors = bool(legacy_ids)
+            else:
+                has_errors = txn.count(_ERROR_MEMBERS_COLLECTION) > 0
+            if has_errors or blocked:
+                return True
+            # 正常查询的短暂在途状态不阻断开单，进程异常退出后才由超时标记恢复阻断。
+            return _inflight_blocked_record(
+                txn.get(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY), now=now,
+            )
+
+        # 仅旧数据或损坏的索引需要一次全量兼容扫描。扫描、初始化和
+        # 在途状态判断必须属于同一个 watched transaction，避免开单线程
+        # 在两个索引读取之间观察到一个混合快照。
         ids, blocked = _legacy_error_state(txn.records("recharge_checks"))
-        current = txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY)
-        current_state = _error_index(current)
-        if current_state is not None:
-            # 并发初始化可能已经记录了 fail-closed 标记，后续事务重建索引时不能清除它。
-            blocked = blocked or current_state[1]
-        elif current is not None:
+        if record is not None:
             # 持久索引损坏本身就说明状态不可确认，重建有效索引时仍保持阻断。
             blocked = True
-        txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {
-            "ids": sorted(ids), "blocked": blocked,
-        })
+        for identifier in ids:
+            txn.put(_ERROR_MEMBERS_COLLECTION, identifier, {"id": identifier})
+        txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {"version": 2, "blocked": blocked})
+        return blocked or bool(ids) or _inflight_blocked_record(
+            txn.get(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY), now=now,
+        )
 
-    store.atomic(initialize)
-    state = _error_index(store.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY))
-    # 初始化事务已提交但复读仍不可用时，无法证明没有未解决错误。
-    return state is None or bool(state[0]) or state[1] or _inflight_blocked(store)
+    return store.atomic(inspect)
 
 
 def _sweep_failure(record: dict[str, Any] | None) -> tuple[str, str | None] | None:
@@ -373,10 +422,16 @@ def mark_recharge_sweep_failure(store: TronRedisStore, revision: str, reason: st
 
 def recharge_sweep_failure_state(store: TronRedisStore, revision: str) -> tuple[bool, str | None]:
     """读取当前配置的故障及其版本令牌，供恢复探测后条件清除。"""
-    record = store.get(_SWEEP_FAILURE_COLLECTION, revision)
-    if record is None:
+    def read(txn: TronRedisTransaction) -> tuple[dict[str, Any] | None, bool]:
+        record = txn.get(_SWEEP_FAILURE_COLLECTION, revision)
+        if record is not None:
+            # 新集合按 key 隔离版本。即使 payload 的 revision 被破坏，也
+            # 不能退回旧单键并把持久状态误判为无故障。
+            return record, False
         # 兼容迁移前的单键标记。新写入始终使用按版本隔离的集合。
-        record = store.get(_ERROR_INDEX_COLLECTION, _LEGACY_SWEEP_FAILURE_KEY)
+        return txn.get(_ERROR_INDEX_COLLECTION, _LEGACY_SWEEP_FAILURE_KEY), True
+
+    record, legacy = store.atomic(read)
     if record is None:
         return False, None
     state = _sweep_failure(record)
@@ -384,7 +439,9 @@ def recharge_sweep_failure_state(store: TronRedisStore, revision: str) -> tuple[
         return True, None
     marker_revision, token = state
     if marker_revision != revision:
-        return False, None
+        # 旧单键可能属于已经切换掉的网络配置，兼容时可忽略。新集合
+        # 出现版本错配则说明持久状态损坏，必须保持 fail-closed。
+        return (False, None) if legacy else (True, None)
     # 迁移前的单键记录没有 token。空字符串是可清除的兼容令牌，
     # 损坏记录仍返回 None 并保持 fail-closed。
     return True, token if token is not None else ""
@@ -424,8 +481,8 @@ def set_recharge_check_error(store: TronRedisStore, check_id: int, failed: bool)
         check["check_path_error"] = failed
         check.pop("check_path_inflight", None)
         check.pop("check_path_started_at", None)
-        txn.put("recharge_checks", check_id, check)
         _remove_inflight(txn, check_id)
+        txn.put("recharge_checks", check_id, check)
         _update_error_index(txn, check_id, failed)
 
     store.atomic(update)
@@ -466,10 +523,10 @@ def retry_recharge_check(
         _remove_inflight(txn, check_id)
         if check_path_error is not None:
             check["check_path_error"] = check_path_error
+        txn.put("recharge_checks", check_id, check)
+        if check_path_error is not None:
             _update_error_index(txn, check_id, check_path_error)
         if ready > now:
-            if check_path_error is not None:
-                txn.put("recharge_checks", check_id, check)
             return
         counter_key = "pending_attempts" if pending else "attempts"
         attempts = check[counter_key]
