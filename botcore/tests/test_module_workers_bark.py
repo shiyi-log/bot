@@ -4,7 +4,7 @@ import asyncio
 import os
 from datetime import timedelta
 from io import StringIO
-from threading import Event
+from threading import Barrier, Event
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -181,6 +181,55 @@ class BarkWorkerSwitchTests(TestCase):
         self.assertEqual(observed, [("waiting", "network_disabled"), ("running", "")])
         self.assertEqual(NetworkHeartbeat.objects.get(key="deliver_bark_notifications").state, "stopped")
         deliver.assert_called_once()
+
+    @override_settings(TRON_REDIS_URL="redis://isolated.invalid")
+    def test_resident_listener_has_a_dedicated_worker_with_all_delivery_lanes(self):
+        stop = Event()
+        started = Barrier(3)
+        executor = worker.ThreadPoolExecutor
+        observed = {}
+
+        class RecordingExecutor(executor):
+            def __init__(self, *args, **kwargs):
+                observed["max_workers"] = kwargs.get("max_workers")
+                super().__init__(*args, **kwargs)
+
+        def deliver(lane, **kwargs):
+            started.wait(timeout=2)
+            stop.wait(timeout=2)
+            observed.setdefault("started_lanes", []).append(lane)
+            return {"sent": 0, "failed": 0}
+
+        def listen(listener_stop, emit):
+            started.wait(timeout=2)
+            listener_stop.set()
+
+        command = worker.Command()
+        command._event = Mock()
+        with (
+            patch.object(worker, "ThreadPoolExecutor", RecordingExecutor),
+            patch.object(worker, "network_enabled", return_value=True),
+            patch.object(worker, "module_enabled", return_value=True),
+            patch.object(worker, "generation", return_value="test-generation"),
+            patch.object(worker, "pulse"),
+            patch.object(worker, "prune_personal_notices"),
+            patch.object(worker.connections, "close_all"),
+            patch.object(
+                worker, "deliver_personal_batch",
+                side_effect=lambda **kwargs: deliver("个人通知", **kwargs),
+            ),
+            patch.object(
+                worker, "deliver_monitor_batch",
+                side_effect=lambda **kwargs: deliver("地址监控", **kwargs),
+            ),
+            patch.object(worker, "run_bark_incoming", side_effect=listen) as incoming,
+        ):
+            command._run(stop, once=False)
+
+        self.assertEqual(observed["max_workers"], 4)
+        self.assertCountEqual(observed["started_lanes"], ["个人通知", "地址监控"])
+        self.assertTrue(stop.is_set())
+        incoming.assert_called_once()
 
 
 @patch.dict(os.environ, ENABLE_BARK_NETWORK="1", ENABLE_TELEGRAM_ACCOUNT_NETWORK="1")

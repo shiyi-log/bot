@@ -25,6 +25,7 @@ _UNCREDITED = Q(
 )
 _ERROR_INDEX_COLLECTION = "recharge_check_meta"
 _ERROR_INDEX_KEY = "unresolved_errors"
+_SWEEP_FAILURE_KEY = "sweep_failure"
 
 
 @dataclass
@@ -242,10 +243,13 @@ def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
     # watched transaction 中进行，避免扫描快照与并发 set/clear 操作交错。
     def initialize(txn: TronRedisTransaction) -> None:
         ids, blocked = _legacy_error_state(txn.records("recharge_checks"))
-        # A malformed persisted index is itself evidence that readiness cannot
-        # be trusted. Keep the gate closed while rebuilding a valid index.
         current = txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY)
-        if current is not None and _error_index(current) is None:
+        current_state = _error_index(current)
+        if current_state is not None:
+            # 并发初始化可能已经记录了 fail-closed 标记，后续事务重建索引时不能清除它。
+            blocked = blocked or current_state[1]
+        elif current is not None:
+            # 持久索引损坏本身就说明状态不可确认，重建有效索引时仍保持阻断。
             blocked = True
         txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {
             "ids": sorted(ids), "blocked": blocked,
@@ -255,6 +259,48 @@ def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
     state = _error_index(store.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY))
     # 初始化事务已提交但复读仍不可用时，无法证明没有未解决错误。
     return state is None or bool(state[0]) or state[1]
+
+
+def _sweep_failure(record: dict[str, Any] | None) -> str | None:
+    if not isinstance(record, dict):
+        return None
+    revision = record.get("revision")
+    reason = record.get("reason")
+    if not isinstance(revision, str) or not revision or not isinstance(reason, str) or not reason:
+        return None
+    return revision
+
+
+def mark_recharge_sweep_failure(store: TronRedisStore, revision: str, reason: str) -> None:
+    """持久记录同一网络配置下的固化补扫故障，避免心跳写入失败时放行开单。"""
+    if not revision or not reason:
+        raise ValueError("充值固化补扫故障标记缺少配置版本或原因。")
+
+    def mark(txn: TronRedisTransaction) -> None:
+        txn.put(_ERROR_INDEX_COLLECTION, _SWEEP_FAILURE_KEY, {
+            "revision": revision, "reason": reason,
+        })
+
+    store.atomic(mark)
+
+
+def has_recharge_sweep_failure(store: TronRedisStore, revision: str) -> bool:
+    """只阻断当前配置版本的补扫故障，损坏标记保持关闭以便 fail-closed。"""
+    record = store.get(_ERROR_INDEX_COLLECTION, _SWEEP_FAILURE_KEY)
+    if record is None:
+        return False
+    marker_revision = _sweep_failure(record)
+    return marker_revision is None or marker_revision == revision
+
+
+def clear_recharge_sweep_failure(store: TronRedisStore, revision: str) -> None:
+    """仅清除当前配置版本的补扫故障标记。"""
+    def clear(txn: TronRedisTransaction) -> None:
+        record = txn.get(_ERROR_INDEX_COLLECTION, _SWEEP_FAILURE_KEY)
+        if _sweep_failure(record) == revision:
+            txn.delete(_ERROR_INDEX_COLLECTION, _SWEEP_FAILURE_KEY)
+
+    store.atomic(clear)
 
 
 def set_recharge_check_error(store: TronRedisStore, check_id: int, failed: bool) -> None:

@@ -9,7 +9,12 @@ from django.db import DatabaseError, close_old_connections, connections
 from django.db.models import F
 
 from botcore.commerce.auto_recharge import expire_recharge_orders
-from botcore.commerce.chain_receipts import has_unresolved_recharge_check_errors
+from botcore.commerce.chain_receipts import (
+    clear_recharge_sweep_failure,
+    has_recharge_sweep_failure,
+    has_unresolved_recharge_check_errors,
+    mark_recharge_sweep_failure,
+)
 from botcore.commerce.recharge_checks import process_recharge_checks
 from botcore.commerce.recharges import ShopReceivingAddress
 from botcore.modules import module_enabled
@@ -102,7 +107,8 @@ class RechargeWorker:
             return
         # 补扫历史区块时也要验证当前固化链头，不能让旧链头把新充值误报为可用。
         now = monotonic()
-        if now >= self.probe_at:
+        sweep_failed = has_recharge_sweep_failure(store, self.revision)
+        if now >= self.probe_at or sweep_failed:
             head = provider.get_solid_block(None, deadline=now + 5)
             solid_block_number(head)
             timestamp = head["block_header"]["raw_data"]["timestamp"]
@@ -115,6 +121,8 @@ class RechargeWorker:
                 pulse("recharge", state="error", reason="upstream_error", generation=self.revision)
                 return
             self.probe_at = now + 30
+            if sweep_failed:
+                clear_recharge_sweep_failure(store, self.revision)
         pulse("recharge", generation=self.revision)
 
     def tick(self, provider: TronGridProvider, store: TronRedisStore, *, once: bool = False) -> bool:
@@ -131,6 +139,8 @@ class RechargeWorker:
             except Exception as error:
                 # 补扫失败时仍要消费普通扫块已提交的候选，且不能让单个节点故障阻塞普通订阅。
                 failure = error
+                if self.revision is not None:
+                    mark_recharge_sweep_failure(store, self.revision, type(error).__name__)
                 if report_failure is not None:
                     report_failure(error)
                 if not once and self.warnings.permits("sweep"):

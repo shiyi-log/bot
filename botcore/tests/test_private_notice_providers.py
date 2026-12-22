@@ -296,6 +296,20 @@ class PrivateNoticeProviderTests(TestCase):
                 self.client.close.assert_called_once()
                 self.https.side_effect = None
 
+    def test_webhook_rechecks_permission_after_connect(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        bound = normalize_target("webhook", ALIAS)
+
+        def disable_after_connect(*args, **kwargs):
+            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            return self.client
+
+        self.https.side_effect = disable_after_connect
+        self.assert_error("webhook", bound, "disabled")
+        self.https.assert_called_once_with("notify.example.org", 8443, timeout=5)
+        self.client.request.assert_not_called()
+        self.client.close.assert_called_once()
+
     def test_pushplus_uses_personal_text_and_requires_acceptance_reference(self):
         self.response.read.return_value = b'{"code":200,"data":"message-id"}'
         send_notice(channel="pushplus", target=normalize_target("pushplus", TOKEN), **NOTICE)

@@ -525,6 +525,24 @@ class SourceTests(TestCase):
 
         self.assertEqual(stop.wait.call_args_list, [call(2), call(2)])
 
+    def test_sentinel_flood_wait_returns_when_bound_account_changes(self):
+        stop = Mock()
+        stop.wait.return_value = False
+        command = Command()
+        revisions = generation("monitor_freeze_sources"), generation("freeze_sentinel")
+        with (
+            patch("botcore.management.commands.monitor_freeze_sources._sentinel_identity", side_effect=[
+                (self.reader.pk, 302, 302, "logged_in"),
+            ]),
+            patch.object(command, "_report") as report,
+        ):
+            command._retry_wait(
+                stop, "freeze_sentinel", revisions, 180, "rate_limited",
+                identity=(self.reader.pk, 301, 301, "logged_in"),
+            )
+        self.assertEqual(stop.wait.call_args_list, [call(2)])
+        report.assert_not_called()
+
     def test_disabled_sentinel_during_flood_wait_releases_pending_heartbeat(self):
         command = Command()
         command.output_lock = threading.Lock()

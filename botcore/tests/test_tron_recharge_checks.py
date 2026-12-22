@@ -197,6 +197,18 @@ class RechargeCheckTests(TestCase):
         with patch.object(self.store, "get", side_effect=read_once):
             self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
+    def test_concurrent_initialization_preserves_existing_blocked_marker(self):
+        current = {"ids": [], "blocked": True}
+        self.store.atomic(lambda txn: txn.put(
+            "recharge_check_meta", "unresolved_errors", current,
+        ))
+        original_get = self.store.get
+        with patch.object(self.store, "get", side_effect=(None, original_get)):
+            self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        self.assertEqual(
+            self.store.get("recharge_check_meta", "unresolved_errors"), current,
+        )
+
     def test_legacy_initialization_reads_records_inside_atomic_transaction(self):
         now = timezone.now()
         self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {

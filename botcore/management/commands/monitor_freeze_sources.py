@@ -11,6 +11,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connections
 
 from botcore import local_process_lock
+from botcore.models import TronFreezeSettings
 from botcore.network import network_enabled
 from botcore.network_health import TTL, generation, pulse
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
@@ -28,6 +29,19 @@ def _failure_reason(error):
     if getattr(error, "rate_limited", False) or getattr(error, "retry_after", 0) > 15 or getattr(error, "code", None) == 429:
         return "rate_limited"
     return "upstream_error"
+
+
+def _sentinel_identity():
+    """返回 TRONSentinel 当前绑定身份，用于中断旧账号的退避等待。"""
+
+    config = TronFreezeSettings.objects.select_related("sentinel_account").filter(pk=1).first()
+    account = config.sentinel_account if config else None
+    return (
+        config.sentinel_account_id if config else None,
+        config.sentinel_telegram_id if config else None,
+        account.telegram_id if account else None,
+        account.status if account else None,
+    )
 
 
 class Command(BaseCommand):
@@ -113,7 +127,7 @@ class Command(BaseCommand):
                 reason = "no_sources"
             pulse("monitor_freeze_sources", state=state, reason=reason, generation=overall, record_result=record_result)
 
-    def _retry_wait(self, stop, name, revisions, delay, reason):
+    def _retry_wait(self, stop, name, revisions, delay, reason, *, identity=None):
         refresh = TTL.total_seconds() * 0.8
         pending = name == "freeze_pending"
         interval = 2 if pending else refresh
@@ -129,6 +143,13 @@ class Command(BaseCommand):
             delay -= step
             elapsed += step
             probe_elapsed += step
+            if name == "freeze_sentinel" and identity is not None:
+                try:
+                    if _sentinel_identity() != identity:
+                        return
+                except DatabaseError:
+                    # 配置暂时不可读时继续遵守上游退避期限，避免提前访问 Telegram。
+                    pass
             if delay <= 0 or probe_elapsed < interval:
                 continue
             probe_elapsed = 0
@@ -159,12 +180,15 @@ class Command(BaseCommand):
             while not stop.is_set():
                 delay = 1 if lane.kind == PENDING else 15
                 revisions = (None, None)
+                identity = None
                 try:
                     if not once:
                         close_old_connections()
                         revisions = generation("monitor_freeze_sources"), generation(name)
                     alerts, notices = lane.poll()
                 except (SentinelUnavailable, HTTPException, OSError, ValueError, DatabaseError, TronRedisUnavailable) as exc:
+                    if name == "freeze_sentinel":
+                        identity = getattr(lane, "identity", None)
                     delay = max(15, getattr(exc, "retry_after", 0))
                     if once or warnings.permits(lane.kind, type(exc).__name__):
                         with self.output_lock:
@@ -177,7 +201,7 @@ class Command(BaseCommand):
                         return False
                     reason = _failure_reason(exc)
                     self._report(name, revisions, "error", reason, record_result=True)
-                    self._retry_wait(stop, name, revisions, delay, reason)
+                    self._retry_wait(stop, name, revisions, delay, reason, identity=identity)
                 else:
                     if once or alerts:
                         with self.output_lock:

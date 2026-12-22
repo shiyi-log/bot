@@ -145,6 +145,7 @@ class PrivateNoticeDeliveryTests(TestCase):
         NetworkSwitch.objects.create(pk="bark", enabled=True, version=1)
         NoticeChannel.objects.filter(pk=self.route.pk).update(channel="bark")
         task = self.enqueue()
+        body = task.body
         NetworkSwitch.objects.filter(pk="bark").update(enabled=False, version=2)
         self.assertFalse(any(deliver_due().values()))
         task.refresh_from_db()
@@ -196,6 +197,40 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertFalse(any(deliver_due().values()))
         self.assertEqual(self.send.call_count, 2)
         self.assertEqual({call.kwargs["event_id"] for call in self.send.call_args_list}, {str(task.event_id)})
+
+    def test_repeated_pause_after_reservation_does_not_consume_attempts(self):
+        NetworkSwitch.objects.create(pk="bark", enabled=True, version=1)
+        NoticeChannel.objects.filter(pk=self.route.pk).update(channel="bark")
+        task = self.enqueue()
+        body = task.body
+
+        pauses = 0
+
+        def pause_twice_then_send(**kwargs):
+            nonlocal pauses
+            if pauses < 2:
+                pauses += 1
+                switch = NetworkSwitch.objects.get(pk="bark")
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=switch.version + 1)
+                # 适配器在真正请求前拒绝，随后恢复开关，模拟领取后的关网竞态。
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=switch.version + 2)
+                raise DeliveryError("disabled", retryable=False)
+
+        self.send.side_effect = pause_twice_then_send
+        self.assertFalse(any(deliver_due().values()))
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.body), ("pending", 0, body))
+        self.assertEqual(self.send.call_count, 1)
+
+        self.assertFalse(any(deliver_due().values()))
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts), ("pending", 0))
+        self.assertEqual(self.send.call_count, 2)
+
+        self.assertEqual(deliver_due()["sent"], 1)
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.body), ("sent", 1, ""))
+        self.assertEqual(self.send.call_count, 3)
 
     def test_permanent_error_and_unreadable_body_do_not_block_other_notices(self):
         self.enqueue(body="不是密文")

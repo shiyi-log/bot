@@ -11,7 +11,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from botcore.commerce.auto_recharge import create_recharge_order
-from botcore.commerce.chain_receipts import set_recharge_check_error
+from botcore.commerce.chain_receipts import has_recharge_sweep_failure, set_recharge_check_error
 from botcore.commerce.models import ShopAccount
 from botcore.commerce.recharges import RechargeError, ShopReceivingAddress, ShopRechargeRequest
 from botcore.commerce.services import ShopOwner
@@ -205,6 +205,34 @@ class WorkerLifecycleTests(TestCase):
                 worker.tick(provider, store)
             self.assertTrue(store.get("recharge_checks", 1)["check_path_error"])
             self.assertFalse(recharge_ready())
+
+    @override_settings(TRON_REDIS_URL="redis://example.test/0")
+    def test_sweep_failure_blocks_when_error_heartbeat_write_fails_until_backfill_recovers(self):
+        BotSettings.objects.create(tron_api_key="synthetic")
+        worker, store, provider = self._recharge_worker_case()
+        with patch("botcore.tron.redis_store.get_tron_store", return_value=store):
+            pulse("scan_tron_blocks")
+            pulse("recharge")
+            self.assertTrue(recharge_ready())
+            with (
+                patch(f"{WORKER}.sweep_recharge_blocks", side_effect=TimeoutError("固化节点离线")),
+                patch(f"{WORKER}.process_recharge_checks", return_value={"credited": 0, "failed": 0, "skipped": 0}),
+                patch(f"{WORKER}.expire_recharge_orders"),
+                patch("botcore.network_health._record", side_effect=DatabaseError("心跳数据库暂不可用")),
+            ):
+                worker.tick(provider, store)
+            revision = worker.revision
+            self.assertTrue(has_recharge_sweep_failure(store, revision))
+            self.assertFalse(recharge_ready())
+
+            with (
+                patch(f"{WORKER}.sweep_recharge_blocks", return_value=0),
+                patch(f"{WORKER}.process_recharge_checks", return_value={"credited": 0, "failed": 0, "skipped": 0}),
+                patch(f"{WORKER}.expire_recharge_orders"),
+            ):
+                worker.tick(provider, store)
+            self.assertFalse(has_recharge_sweep_failure(store, revision))
+            self.assertTrue(recharge_ready())
 
     @override_settings(TRON_REDIS_URL="redis://example.test/0")
     def test_lock_rechecks_persistent_error_after_late_failure_and_heartbeat_write_error(self):

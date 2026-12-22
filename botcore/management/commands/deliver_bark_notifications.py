@@ -72,7 +72,9 @@ class Command(BaseCommand):
                 self._loop(lane, deliver, stop, once=True)
             return
         self._event("INFO", "bark.started", "Bark 通知投递已启动。")
-        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="bark") as pool:
+        # 两条投递通道之外还要常驻运行 Bark 私聊监听。为后续增加投递通道留出独立线程，
+        # 避免监听任务排队后无法建立账号连接。
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="bark") as pool:
             try:
                 workers = [pool.submit(self._loop, lane, deliver, stop) for lane, deliver in lanes.items()]
                 # 监听线程根据最新账号网络和用户授权增减连接，关闭时不连接 Telegram。

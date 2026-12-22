@@ -127,6 +127,7 @@ class FreezeSource:
         self.pending = None
         self.balances = None
         self.waiting_reason = ""
+        self.identity = None
 
     def _balance_provider(self):
         # 余额始终从项目原有的账户接口查询，专用交易池节点无需支持 v1。
@@ -155,6 +156,14 @@ class FreezeSource:
         # 读取配置前记录来源版本，识别一次采集期间关闭又重新开启的开关。
         revision = generation(worker_name)
         config = _config()
+        if not pending:
+            account = config.sentinel_account if config else None
+            self.identity = (
+                config.sentinel_account_id if config else None,
+                config.sentinel_telegram_id if config else None,
+                account.telegram_id if account else None,
+                account.status if account else None,
+            )
         since = source_since(config, self.kind)
         if not since:
             self.waiting_reason = "no_sources"

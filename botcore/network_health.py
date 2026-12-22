@@ -181,7 +181,10 @@ def recharge_ready(*, lock: bool = False) -> bool:
         # 看到这个持久阻断标记。该读取放在 lock_network 之前，先排除
         # 已知的错误。取得网络行锁后仍须在心跳复核之后再次读取，避免
         # 锁等待期间新写入的阻断标记被旧的 running 心跳掩盖。
-        from botcore.commerce.chain_receipts import has_unresolved_recharge_check_errors
+        from botcore.commerce.chain_receipts import (
+            has_recharge_sweep_failure,
+            has_unresolved_recharge_check_errors,
+        )
         from botcore.tron.redis_store import get_tron_store
 
         store = get_tron_store()
@@ -197,11 +200,14 @@ def recharge_ready(*, lock: bool = False) -> bool:
         config = BotSettings.objects.filter(singleton_key=1).first() or BotSettings()
         if not settings.TRON_REDIS_URL or not parse_tron_api_keys(resolve_tron_api_key(config)):
             return False
-        if not _ready(["scan_tron_blocks", "recharge"], generation("recharge")):
+        revision = generation("recharge")
+        if has_recharge_sweep_failure(store, revision):
+            return False
+        if not _ready(["scan_tron_blocks", "recharge"], revision):
             return False
         # 持久错误标记是开单边界的最终依据。网络锁和心跳检查完成后必须复读，
         # 因为工作线程可能在等待网络锁期间记录新的核验失败。
-        return not has_unresolved_recharge_check_errors(store)
+        return not has_unresolved_recharge_check_errors(store) and not has_recharge_sweep_failure(store, revision)
     except (DatabaseError, TronRedisUnavailable):
         return False
 
