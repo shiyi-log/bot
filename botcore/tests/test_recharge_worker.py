@@ -6,7 +6,7 @@ from threading import Event, current_thread
 from unittest.mock import Mock, call, patch
 
 from django.core.management import CommandError, call_command
-from django.db import DatabaseError
+from django.db import DatabaseError, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
@@ -353,14 +353,17 @@ class WorkerLifecycleTests(TestCase):
         self.assertEqual(NetworkHeartbeat.objects.get(pk="recharge").state, "error")
 
     def test_receipt_rate_limit_survives_end_of_batch_heartbeat(self):
-        worker, store, provider = self._recharge_worker_case()
-        with (
-            patch(f"{WORKER}.sweep_recharge_blocks", return_value=0),
-            patch("botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=TronRateLimited(30)),
-        ):
-            worker.tick(provider, store)
-        heartbeat = NetworkHeartbeat.objects.get(pk="recharge")
-        self.assertEqual((heartbeat.state, heartbeat.reason), ("error", "rate_limited"))
+        for sweep_failure in (None, TimeoutError()):
+            with self.subTest(sweep_failed=sweep_failure is not None), transaction.atomic():
+                worker, store, provider = self._recharge_worker_case()
+                with (
+                    patch(f"{WORKER}.sweep_recharge_blocks", return_value=0, side_effect=sweep_failure),
+                    patch("botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=TronRateLimited(30)),
+                ):
+                    worker.tick(provider, store)
+                heartbeat = NetworkHeartbeat.objects.get(pk="recharge")
+                self.assertEqual((heartbeat.state, heartbeat.reason), ("error", "rate_limited"))
+                transaction.set_rollback(True)
 
     def test_failed_receipt_check_stays_unready_during_backoff(self):
         worker, store, provider = self._recharge_worker_case()

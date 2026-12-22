@@ -216,7 +216,12 @@ class RechargeWorker:
             raise CommandError("充值固化区块补扫失败，已保留扫块进度。") from None
         if not once and self.revision is not None and not self._paused():
             if failure is not None or checks["failed"]:
-                self._failed(failure if failure is not None else lookup_failure)
+                # 存储故障仍优先报告，普通补扫失败不覆盖回执的明确分类。
+                if lookup_failure is not None and not isinstance(
+                    failure, (TronRedisUnavailable, DatabaseError, TronRateLimited),
+                ):
+                    failure = lookup_failure
+                self._failed(failure)
             else:
                 self._ready(
                     provider, store, progress, sweep_observation=sweep_observation,

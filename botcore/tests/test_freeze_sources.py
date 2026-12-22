@@ -523,6 +523,52 @@ class SourceTests(TestCase):
         self.assertEqual((heartbeat.state, heartbeat.reason), ("running", ""))
         self.assertNotIn(stream, command.source_states)
 
+    def test_reenabled_source_reports_waiting_before_current_generation_error(self):
+        command = Command(stderr=StringIO())
+        command.output_lock = threading.Lock()
+        command.source_states = {}
+        overall, stream = "monitor_freeze_sources", "freeze_sentinel"
+        previous = generation(stream)
+        command._report(stream, (generation(overall), previous), "running", "")
+        stop = threading.Event()
+        reports = []
+
+        def poll(*args):
+            if self.sentinel.call_count > 1:
+                raise TimeoutError
+            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            return 10, []
+
+        def advance(delay):
+            reports.append(NetworkHeartbeat.objects.in_bulk([stream, overall]))
+            if len(reports) == 2:
+                stop.set()
+                return True
+            self.now += timedelta(seconds=delay)
+            return False
+
+        self.sentinel.side_effect = poll
+        worker = "botcore.management.commands.monitor_freeze_sources"
+        with (
+            patch.object(stop, "wait", side_effect=advance),
+            patch(f"{worker}.close_old_connections"),
+            patch(f"{worker}.connections"),
+        ):
+            command._loop(self.stream, stop)
+
+        waiting, failed = reports
+        current = generation(stream)
+        self.assertNotEqual(current, previous)
+        self.assertEqual(waiting[stream].generation, current)
+        self.assertEqual((waiting[stream].state, waiting[stream].reason), ("waiting", "configuration"))
+        self.assertEqual((waiting[overall].generation, waiting[overall].state), (generation(overall), "waiting"))
+        self.assertIsNone(waiting[stream].last_success_at)
+        self.assertEqual(failed[stream].generation, current)
+        self.assertEqual((failed[stream].state, failed[stream].reason), ("error", "upstream_error"))
+        self.assertEqual(failed[overall].state, "error")
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+
     def test_pending_retry_wakes_for_new_connection_but_preserves_old_node_delay(self):
         stop = Mock()
         stop.wait.return_value = False

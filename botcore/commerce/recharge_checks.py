@@ -7,9 +7,8 @@ from time import monotonic
 from django.db import DatabaseError
 from django.utils import timezone
 
-from botcore.commerce.auto_recharge import credit_confirmed_recharge
+from botcore.commerce.auto_recharge import claim_recharge_check, credit_confirmed_recharge
 from botcore.commerce.chain_receipts import (
-    begin_recharge_check,
     clear_recharge_check_error,
     due_recharge_checks,
     finish_recharge_check,
@@ -43,7 +42,7 @@ def process_recharge_checks(
             break
         identifier = event["id"]
         # 短暂在途状态不阻断开单，进程异常退出后由超时恢复阻断。
-        token = begin_recharge_check(store, identifier)
+        token = claim_recharge_check(store, event)
         if token is None:
             counts["skipped"] += 1
             continue
