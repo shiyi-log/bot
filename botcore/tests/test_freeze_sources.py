@@ -35,7 +35,7 @@ from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.contracts import DEFAULT_USDT_CONTRACT
 from botcore.tron.freeze_config import PENDING, SENTINEL_RESULT, SENTINEL_WARNING, availability, pending_url
-from botcore.tron.freeze_retry import remember_sentinel_retry
+from botcore.tron.freeze_retry import remember_sentinel_retry, sentinel_retry_active
 from botcore.tron.freeze_sentinel import SentinelUnavailable
 from botcore.tron.freeze_sources import FreezeSource
 from botcore.tron import freeze_sources
@@ -816,6 +816,10 @@ class SourceTests(TestCase):
         ):
             self.stream.poll()
         self.sentinel.assert_called_once()
+
+    def test_sentinel_stays_closed_if_settings_row_is_removed_before_retry_check(self):
+        self.config.delete()
+        self.assertTrue(sentinel_retry_active(self.store, self.config, self.now))
 
     def test_sentinel_does_not_read_other_accounts_damaged_retry_during_recovery(self):
         other_key = "sentinel_retry:302"
