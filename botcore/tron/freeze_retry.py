@@ -41,7 +41,9 @@ def sentinel_retry_active(store, config: TronFreezeSettings, now: datetime) -> b
     """读取限流期限，并在过期时原子清理，避免新进程在期限内访问 Telegram。"""
 
     key = _sentinel_retry_key(config)
-    pending = config.sentinel_retry_pending
+    # 配置对象可能是在另一个采集者写入待同步期限之前读取的。调用前重新查询，
+    # 避免旧快照让限流期间的 Telegram 请求漏过。
+    pending = TronFreezeSettings.objects.values_list("sentinel_retry_pending", flat=True).get(pk=1)
     if pending is not None:
         if not _flush_pending(store, key, pending, now):
             # 同步期间其他采集者可能写入更长的等待期限，下轮要重读配置。

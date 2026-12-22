@@ -38,6 +38,7 @@ from botcore.tron.freeze_config import PENDING, SENTINEL_RESULT, SENTINEL_WARNIN
 from botcore.tron.freeze_retry import remember_sentinel_retry
 from botcore.tron.freeze_sentinel import SentinelUnavailable
 from botcore.tron.freeze_sources import FreezeSource
+from botcore.tron import freeze_sources
 from botcore.tron.providers import TronGridProvider
 from botcore.tron.redis_store import TronRedisUnavailable
 from botcore.tron.scanner import scan_blocks
@@ -783,6 +784,38 @@ class SourceTests(TestCase):
             self.assertEqual(self.stream.poll(), (0, 0))
         self.sentinel.assert_called_once()
         self.assertEqual(self.stream.waiting_reason, "rate_limited")
+
+    def test_sentinel_rechecks_pending_wait_after_current_configuration_read(self):
+        # 另一个采集者可以在当前配置读完后、限流检查前写入 SQL 暂存期限。
+        # 返回旧配置快照时，限流检查仍必须 fail-closed，不能再次访问 Telegram。
+        real_config = freeze_sources._config
+        calls = 0
+
+        def read_config():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return self.config
+            if calls == 2:
+                with (
+                    patch.object(freeze_sources, "_config", side_effect=real_config),
+                    patch.object(self.store, "_commit", side_effect=TronRedisUnavailable()),
+                    self.assertLogs("botcore.tron.freeze_retry"),
+                    self.assertRaises(SentinelUnavailable),
+                ):
+                    FreezeSource(SENTINEL_WARNING).poll()
+                # 故意返回旧快照，复现当前采集者的读取窗口。
+                return self.config
+            return real_config()
+
+        self.sentinel.side_effect = [SentinelUnavailable(180, rate_limited=True), (10, [])]
+        with (
+            patch.object(freeze_sources, "_config", side_effect=read_config),
+            patch.object(self.store, "_commit", side_effect=TronRedisUnavailable()),
+            self.assertRaises(TronRedisUnavailable),
+        ):
+            self.stream.poll()
+        self.sentinel.assert_called_once()
 
     def test_sentinel_does_not_read_other_accounts_damaged_retry_during_recovery(self):
         other_key = "sentinel_retry:302"
