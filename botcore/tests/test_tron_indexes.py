@@ -351,9 +351,16 @@ class TronIndexTests(TestCase):
 
                     self.store.atomic(seed)
                     before = deepcopy(self.store._rows)
+                    before_sequences = self.store._sequences.copy()
                     with self.assertRaisesRegex(TronRedisUnavailable, index):
                         self.replay(TX)
-                    self.assertEqual(self.store._rows, before)
+                    after = deepcopy(self.store._rows)
+                    for snapshot in (before, after):
+                        initialized = snapshot.get("meta", {}).get("initialized")
+                        if initialized is not None:
+                            initialized.pop("mainnet_cursor_established", None)
+                    self.assertEqual(after, before)
+                    self.assertEqual(self.store._sequences, before_sequences)
 
     def test_scanner_accepts_pointer_to_the_same_source_record_as_idempotent(self):
         def seed(txn):

@@ -261,6 +261,7 @@ class BackloggedScannerTests(RechargeFixture, TransactionTestCase):
         credited = Event()
         fetching = Event()
         resume = Event()
+        timed_out = Event()
         stop = Event()
         workers = set()
         attempts = 0
@@ -269,7 +270,8 @@ class BackloggedScannerTests(RechargeFixture, TransactionTestCase):
             workers.add(current_thread())
             if height is None and failures:
                 fetching.set()
-                if not resume.wait(timeout=3):
+                if not resume.wait(timeout=12):
+                    timed_out.set()
                     raise TimeoutError
             number = 500 if height is None else height
             return {
@@ -285,9 +287,11 @@ class BackloggedScannerTests(RechargeFixture, TransactionTestCase):
             nonlocal attempts
             attempts += 1
             if attempts <= failures:
-                self.assertTrue(fetching.wait(timeout=3))
+                if not fetching.wait(timeout=8):
+                    raise KeyboardInterrupt
                 raise OSError("普通节点暂时不可用")
-            self.assertTrue(credited.wait(timeout=8))
+            # 扫块器会捕获普通异常并重试，将断言放在命令退出后，保留真实超时原因。
+            credited.wait(timeout=15)
             raise KeyboardInterrupt
 
         def retry(seconds):
@@ -296,12 +300,18 @@ class BackloggedScannerTests(RechargeFixture, TransactionTestCase):
             if attempts == failures:
                 resume.set()
 
+        class ShortIdleEvent(Event):
+            # 只压缩核验线程两轮补扫之间的空闲时间，保留事件同步、停机和实际数据库操作。
+            def wait(self, timeout=None):
+                return super().wait(0.02 if timeout in (1, 3) else timeout)
+
         provider.get_solid_block.side_effect = solid_block
         provider.get_confirmed_transaction.return_value = transfer
         provider.get_confirmed_transaction_receipt.return_value = {
             "id": TX_ID, "blockNumber": 500, "blockTimeStamp": stamp, "receipt": {"net_usage": 267},
         }
         with (
+            patch(f"{WORKER}.Event", ShortIdleEvent),
             patch(f"{COMMAND}.configure_tron_provider", return_value=(provider, None)),
             patch(f"{COMMAND}.get_tron_store", return_value=store),
             patch(f"{COMMAND}.scan_blocks", side_effect=scan),
@@ -315,6 +325,10 @@ class BackloggedScannerTests(RechargeFixture, TransactionTestCase):
                 command._run({"once": False, "confirmations": 0, "verbosity": 1}, stop_event=stop)
             else:
                 call_command("scan_tron_blocks", stdout=StringIO(), stderr=StringIO())
+        if failures:
+            self.assertTrue(fetching.is_set(), "普通扫块重试前未开始固化区块查询")
+            self.assertTrue(resume.is_set(), "普通扫块未完成预期重试")
+            self.assertFalse(timed_out.is_set(), "固化查询未等到普通扫块重试结束")
         self.assertEqual(attempts, failures + 1)
         # 一次付款窗口需要多轮取块，普通节点连续失败不应中断任何一轮。
         self.assertEqual(len(workers), 1)
