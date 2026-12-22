@@ -301,6 +301,9 @@ it('Bot 列表为空时提示检查身份，秘书模式网络沿用独立开关
     expect(host.textContent).toContain('没有已同步用户名');
     expect(host.textContent).toContain('秘书模式 Bark 网络已开启');
   });
+  expect(
+    request.mock.calls.filter(([config]) => config.url === '/bots/'),
+  ).toHaveLength(1);
   expect(host.textContent).not.toContain('无法读取 Bot 列表');
 });
 

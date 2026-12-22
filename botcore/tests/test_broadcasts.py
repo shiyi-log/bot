@@ -282,6 +282,27 @@ class BroadcastAPITests(TestCase):
             self.assertEqual(self.post(cancel, {"bot": self.bot.pk}).json()["cancelled"], 1)
         self.assertEqual(TelegramBroadcast.objects.count(), 1)
 
+    def test_offline_worker_allows_replay_but_rejects_another_preview_of_the_same_message(self):
+        contact(self.bot, 110)
+        original = {**self.body, "confirmation": self.preview()["confirmation"]}
+        another = {**self.body, "confirmation": self.preview()["confirmation"]}
+        self.assertNotEqual(original["confirmation"], another["confirmation"])
+        created = self.post(self.url, original)
+        self.assertEqual(created.status_code, 201, created.content)
+
+        self.ready.return_value = False
+        self.ready.reset_mock()
+        replay = self.post(self.url, original)
+        self.assertEqual((replay.status_code, replay.json()), (200, created.json()))
+        self.ready.assert_not_called()
+
+        rejected = self.post(self.url, another)
+        self.assertEqual(rejected.status_code, 409, rejected.content)
+        self.assertIn("投递服务", rejected.json()["detail"])
+        self.ready.assert_called_once_with()
+        self.assertEqual(TelegramBroadcast.objects.count(), 1)
+        self.assertEqual(BroadcastDelivery.objects.count(), 1)
+
     def test_filters_and_64_bit_ids_snapshot_replay_history_and_cancellation(self):
         chat = 2**62 + 1
         contact(self.bot, chat)

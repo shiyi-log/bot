@@ -25,9 +25,13 @@ const keyDraft = shallowRef('');
 const loading = shallowRef(false);
 const saving = shallowRef(false);
 const showSettings = shallowRef(false);
+const needsPermissionCheck = shallowRef(
+  props.runtime?.network_enabled !== true,
+);
 const canEdit = computed(
   () =>
     props.runtime?.network_enabled &&
+    !needsPermissionCheck.value &&
     device.value?.can_edit &&
     auth.session?.authenticated &&
     auth.session.user?.id &&
@@ -136,11 +140,23 @@ function closeSettings() {
 }
 
 watch(
-  () => props.runtime?.network_enabled,
-  (enabled) => {
-    if (enabled === false) cancelEdit();
-    // 关闭网络时旧访问结果不可用于恢复编辑，重新读取该用户设备的实际权限。
-    if (enabled && device.value?.can_edit === false) void load();
+  [() => props.runtime && props.runtime.network_enabled, loading, saving],
+  ([enabled, reading, writing], [wasEnabled]) => {
+    // 手动刷新会先进入读取中（undefined），只有关网或读取失败才撤销当前权限。
+    if (enabled === false || enabled === null) {
+      cancelEdit();
+      needsPermissionCheck.value = true;
+      return;
+    }
+    if (!enabled || reading || writing) return;
+    // 恢复时等旧读写结束再回读，避免迟到的结果恢复编辑或重放保存。
+    if (
+      needsPermissionCheck.value ||
+      (!wasEnabled && device.value?.can_edit === false)
+    ) {
+      needsPermissionCheck.value = false;
+      void load();
+    }
   },
 );
 

@@ -1,25 +1,34 @@
+import type { VNode } from 'vue';
+
 import type { NetworkControls, NetworkRow } from '#/api/network-control';
 
-import { createApp, nextTick, reactive } from 'vue';
-import { createMemoryHistory, createRouter } from 'vue-router';
+import { createApp, h, KeepAlive, nextTick, reactive } from 'vue';
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 
 import { afterEach, expect, it, vi } from 'vitest';
 
 import Settings from './index.vue';
 
-const { general, request } = vi.hoisted(() => ({
+const { connections, general, request } = vi.hoisted(() => ({
+  connections: vi.fn(),
   general: vi.fn(),
   request: vi.fn(),
 }));
 const auth = reactive({
   can: () => true,
   refreshSession: vi.fn().mockResolvedValue(undefined),
-  session: { authenticated: true, local_access: false, user: { id: 'operator' } },
+  session: {
+    authenticated: true,
+    local_access: false,
+    user: { id: 'operator' },
+  },
 });
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/api/bot-settings', () => ({ getBotSettingsApi: general }));
 vi.mock('#/store', () => ({ useAuthStore: () => auth }));
-vi.mock('./runtime-connections.vue', () => ({ default: () => null }));
+vi.mock('./runtime-connections.vue', () => ({
+  default: { mounted: connections, render: () => h('div') },
+}));
 vi.mock('./NetworkOptions.vue', () => ({ default: () => '附属网络配置' }));
 
 const path = '/network-controls/';
@@ -90,10 +99,22 @@ let unmount: (() => void) | undefined;
 async function mount() {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ component: Settings, path: '/admin/settings' }],
+    routes: [
+      {
+        component: Settings,
+        name: 'TelegramBotSettings',
+        path: '/admin/settings',
+      },
+      { component: { render: () => '其他页面' }, path: '/other' },
+    ],
   });
   await router.push('/admin/settings?tab=network&context=keep');
-  const app = createApp(Settings).use(router);
+  const app = createApp(() =>
+    h(RouterView, null, {
+      default: ({ Component }: { Component: VNode }) =>
+        h(KeepAlive, null, () => Component),
+    }),
+  ).use(router);
   app.mount(document.body.appendChild(document.createElement('div')));
   unmount = () => app.unmount();
   await vi.waitFor(() => expect(request).toHaveBeenCalled());
@@ -114,6 +135,7 @@ afterEach(() => {
   vi.useRealTimers();
   request.mockReset();
   general.mockReset();
+  connections.mockReset();
   auth.refreshSession.mockClear();
   document.body.replaceChildren();
 });
@@ -148,6 +170,48 @@ it('网络直达独立加载，区分权限、真实心跳和开单状态，切�
   await vi.waitFor(() => expect(general).toHaveBeenCalledTimes(1));
   expect(router.currentRoute.value.query).toEqual({ context: 'keep' });
   expect(writes()).toHaveLength(0);
+});
+
+it('缓存的运行设置忽略其他路由的标签，首次进入基础设置才加载并保留草稿', async () => {
+  request.mockResolvedValue(snapshot());
+  general.mockResolvedValue({
+    telegram_api_id: '123',
+    tron_api_key_previews: [],
+    tron_api_url: 'https://example.com',
+  });
+  const router = await mount();
+  await router.push('/other');
+  await nextTick();
+  expect(text()).toBe('其他页面');
+  expect(general).not.toHaveBeenCalled();
+  expect(connections).not.toHaveBeenCalled();
+
+  await router.push('/admin/settings?tab=network');
+  await vi.waitFor(() => expect(control(telegram.label).disabled).toBe(false));
+  expect(general).not.toHaveBeenCalled();
+  expect(connections).not.toHaveBeenCalled();
+
+  await router.push('/admin/settings');
+  const apiId = () =>
+    document.querySelector<HTMLInputElement>(
+      'input[placeholder*="TELEGRAM_API_ID"]',
+    );
+  await vi.waitFor(() => expect(apiId()?.value).toBe('123'));
+  const draft = apiId();
+  if (!draft) throw new Error('找不到 Telegram API ID');
+  draft.value = '456';
+  draft.dispatchEvent(new Event('input', { bubbles: true }));
+  await nextTick();
+
+  request.mockClear();
+  await router.push('/other?tab=network');
+  await nextTick();
+  expect(request).not.toHaveBeenCalled();
+  await router.push('/admin/settings');
+  await nextTick();
+  expect(apiId()?.value).toBe('456');
+  expect(general).toHaveBeenCalledTimes(1);
+  expect(connections).toHaveBeenCalledTimes(1);
 });
 
 it('本机只读身份提供员工管理员登录入口', async () => {

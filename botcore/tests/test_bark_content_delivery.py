@@ -14,11 +14,11 @@ from django.utils import timezone
 from telethon import events, types
 
 from botcore.crypto import decrypt_text
-from botcore.models import BarkBinding, BarkPersonalNotice, TelegramBot, TelegramLoginAccount, TelegramUser
+from botcore.models import BarkBinding, BarkPersonalNotice, NetworkSwitch, TelegramBot, TelegramLoginAccount, TelegramUser
 from botcore.private_notices.models import NoticePreference
 from botcore.private_notices.switches import apply_switch_changes
 from botcore.runtime_logging import RuntimeWarningLimiter
-from botcore.services import bark_incoming
+from botcore.services import bark_incoming, bark_personal
 from botcore.services.bark import BarkError
 from botcore.services.bark_content import apply_content_change, content_owner
 from botcore.services.bark_personal import deliver_personal_batch, prune_personal_notices, queue_private_notice
@@ -224,6 +224,87 @@ class BarkContentDeliveryTests(TestCase):
         self.assert_cleared()
         self.assertFalse(any(self.deliver().values()))
         self.send.assert_called_once()
+
+    def pause_after_claim(self, change, *, network="telegram_account"):
+        push = bark_personal._push
+
+        def pause(notice, send):
+            switch = NetworkSwitch.objects.create(key=network, enabled=False)
+            outcome = push(notice, send)
+            self.assertEqual(outcome, "skipped")
+            change()
+            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True)
+            return outcome
+
+        with patch.object(bark_personal, "_push", side_effect=pause):
+            return self.deliver()
+
+    def assert_cancelled_after_pause(self, change, **kwargs):
+        self.assertEqual(self.pause_after_claim(change, **kwargs)["cancelled"], 1)
+        notice = BarkPersonalNotice.objects.get()
+        self.assertIsNone(notice.lease_id)
+        self.assertIsNone(notice.next_attempt_at)
+        self.assertIsNone(notice.private_preview)
+        self.assertFalse(any(self.deliver().values()))
+        self.send.assert_not_called()
+
+    def test_pause_rechecks_binding_version_before_releasing_notice(self):
+        self.change("full")
+        self.assertTrue(self.queue())
+        self.assert_cancelled_after_pause(lambda: BarkBinding.objects.update(version=uuid4()))
+
+    def test_pause_rechecks_account_session_before_releasing_notice(self):
+        self.change("full")
+        self.assertTrue(self.queue())
+        self.assert_cancelled_after_pause(lambda: TelegramLoginAccount.objects.update(session_string=""))
+
+    def test_pause_rechecks_private_preference_even_without_preview(self):
+        self.assertTrue(self.queue())
+
+        def mute_and_resume():
+            apply_switch_changes(self.preference, {"private": False})
+            apply_switch_changes(self.preference, {"private": True})
+
+        self.assert_cancelled_after_pause(mute_and_resume)
+
+    def test_bark_pause_rechecks_content_revision_after_preview_was_prepared(self):
+        self.change("full")
+        self.assertTrue(self.queue())
+
+        def invalidate_preview():
+            self.preference.rules["bark_content"]["delivery_revision"] = uuid4().hex
+            self.preference.save(update_fields=["rules"])
+
+        self.assert_cancelled_after_pause(invalidate_preview, network="bark")
+
+    def test_pause_wipes_preview_that_expired_after_claim(self):
+        self.change("full")
+        self.assertTrue(self.queue())
+        self.now += timedelta(minutes=14, seconds=59)
+
+        def expire():
+            self.now += timedelta(seconds=2)
+
+        self.assert_cancelled_after_pause(expire)
+
+    def test_pause_does_not_change_reclaimed_notice(self):
+        self.change("full")
+        self.assertTrue(self.queue())
+        notice = BarkPersonalNotice.objects.get()
+        original = notice.private_preview
+        new_lease = uuid4()
+
+        def reclaim():
+            self.now += timedelta(seconds=61)
+            BarkPersonalNotice.objects.update(
+                lease_id=new_lease, next_attempt_at=self.now + timedelta(seconds=60), attempts=2,
+            )
+
+        self.assertFalse(any(self.pause_after_claim(reclaim).values()))
+        notice.refresh_from_db()
+        self.assertEqual((notice.lease_id, notice.attempts, notice.private_preview), (new_lease, 2, original))
+        self.assertEqual(notice.next_attempt_at, self.now + timedelta(seconds=60))
+        self.send.assert_not_called()
 
     def test_no_retry_past_preview_expiry(self):
         self.change("full")

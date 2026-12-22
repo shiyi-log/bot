@@ -40,7 +40,13 @@ afterEach(() => {
 async function mountPage(component: Component, path = '/') {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ component, path: '/' }],
+    routes: [
+      {
+        component,
+        name: component === Settings ? 'TelegramBotSettings' : 'TronAddresses',
+        path: '/',
+      },
+    ],
   });
   await router.push(path);
   const host = document.createElement('div');

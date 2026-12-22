@@ -405,6 +405,74 @@ it('停网时设备只读，网络恢复后重新读取服务端权限', async (
   expect(api.getBarkDeviceApi).toHaveBeenCalledTimes(2);
 });
 
+it('运行状态读取失败后丢弃草稿，恢复时复核权限，持续开启时不重复读取', async () => {
+  await selectUser();
+  await click('修改设备密钥');
+  await input('新设备密钥', draftKey);
+  api.getBarkRuntimeStatusApi.mockRejectedValueOnce(new Error('timeout'));
+  await click('刷新状态');
+  await vi.waitFor(() =>
+    expect(host.textContent).toContain('个人 Bark 推送状态不可用'),
+  );
+  expect(editor()).toBeNull();
+  await click('刷新状态');
+  await click('修改设备密钥');
+  expect(editor()?.value).toBe('');
+  expect(api.getBarkDeviceApi).toHaveBeenCalledTimes(2);
+  await click('刷新状态');
+  await vi.waitFor(() =>
+    expect(host.textContent).toContain('个人 Bark 推送开关已开启'),
+  );
+  expect(api.getBarkDeviceApi).toHaveBeenCalledTimes(2);
+  expect(api.updateBarkDeviceApi).not.toHaveBeenCalled();
+});
+
+it.each(['已载入', '读取中', '保存中'])(
+  '设备%s时关网再开启，旧权限和迟到的响应不能恢复编辑',
+  async (phase) => {
+    let finish: (() => void) | undefined;
+    if (phase !== '已载入') {
+      const request =
+        phase === '读取中' ? api.getBarkDeviceApi : api.updateBarkDeviceApi;
+      request.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve(state);
+        }),
+      );
+    }
+    await selectUser();
+    if (phase !== '读取中') {
+      await click('修改设备密钥');
+      await input('新设备密钥', draftKey);
+      if (phase === '保存中') await click('保存密钥');
+    }
+    api.getBarkRuntimeStatusApi.mockResolvedValueOnce({
+      ...runtime,
+      network_enabled: false,
+    });
+    await click('刷新状态');
+    await vi.waitFor(() =>
+      expect(host.textContent).toContain('个人 Bark 推送开关已关闭'),
+    );
+    expect(editor()).toBeNull();
+    api.getBarkDeviceApi.mockResolvedValue({ ...nextState, can_edit: false });
+    await click('刷新状态');
+    await vi.waitFor(() =>
+      expect(host.textContent).toContain('个人 Bark 推送开关已开启'),
+    );
+    expect(button('修改设备密钥')).toBeUndefined();
+    finish?.();
+    await vi.waitFor(() =>
+      expect(host.textContent).toContain(nextState.masked_key),
+    );
+    expect(api.getBarkDeviceApi).toHaveBeenCalledTimes(2);
+    expect(button('修改设备密钥')).toBeUndefined();
+    expect(api.updateBarkDeviceApi).toHaveBeenCalledTimes(
+      phase === '保存中' ? 1 : 0,
+    );
+  },
+);
+
 it.each(['local', 'read-only'])(
   '会话或服务端不允许编辑时仅显示脱敏值（%s）',
   async (permission) => {

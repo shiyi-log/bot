@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from django.utils import timezone
 
 from botcore.crypto import decrypt_text, encrypt_text
@@ -14,7 +14,7 @@ from botcore.models import BarkBinding, BarkPersonalNotice, TelegramLoginAccount
 from botcore.modules import disabled_modules, module_enabled
 from botcore.network import network_enabled
 from botcore.private_notices.models import NoticePreference
-from botcore.private_notices.switches import allows, is_allowed
+from botcore.private_notices.switches import allows
 from botcore.services.bark import send_bark
 from botcore.services.bark_content import content_owner, content_state
 from botcore.services.bark_delivery import (
@@ -86,9 +86,11 @@ def queue_private_notice(
         return True
 
 
-def _authorized_preview(notice: BarkPersonalNotice, binding: BarkBinding) -> str | None:
+def _authorized_preview(
+    notice: BarkPersonalNotice, binding: BarkBinding, preference: NoticePreference,
+) -> str | None:
     """投递及每次重试重新确认披露范围，不能复用旧设备或其他消息的密文。"""
-    state = content_state(binding)
+    state = content_state(binding, preference)
     if state.mode == "private" or not state.since or notice.received_at <= state.since:
         return None
     try:
@@ -101,43 +103,71 @@ def _authorized_preview(notice: BarkPersonalNotice, binding: BarkBinding) -> str
         or payload.get("revision") != state.delivery_revision or not isinstance(payload.get("body"), str)
     ):
         return None
-    if not BarkPersonalNotice.objects.filter(
-        pk=notice.pk, lease_id=notice.lease_id, private_preview__isnull=False, next_attempt_at__gt=timezone.now(),
-    ).exists():
-        return None
     return payload["body"]
 
 
-def _push(notice: BarkPersonalNotice, send: Callable) -> str:
-    binding = active_bindings().select_related("user").filter(
+def _authorized_target(notice: BarkPersonalNotice, *, lock: bool = False) -> tuple[BarkBinding, str] | None:
+    """网络暂停只影响本次请求，设备、账号和消息授权决定任务能否保留。"""
+    def rows(queryset):
+        return queryset.select_for_update() if lock else queryset
+
+    binding = rows(active_bindings()).select_related("user").filter(
         pk=notice.binding_id, version=notice.version, enabled_since__lte=notice.received_at,
     ).first()
-    if not binding or notice.received_at < timezone.now() - NOTICE_LIFETIME:
+    if not binding:
+        return None
+    if notice.message_id is None:
+        return binding, ""
+    if not rows(private_accounts()).filter(
+        bark_binding=binding, bark_binding__private_since__lt=notice.received_at,
+    ).exists():
+        return None
+    owner = content_owner(binding)
+    preference = rows(NoticePreference.objects).filter(**owner).first() or NoticePreference(**owner)
+    if not allows(preference.rules, "private", notice.received_at):
+        return None
+    if notice.private_preview is None:
+        return binding, ""
+    preview = _authorized_preview(notice, binding, preference)
+    return (binding, preview) if preview else None
+
+
+def _push(notice: BarkPersonalNotice, send: Callable) -> str:
+    if notice.received_at < timezone.now() - NOTICE_LIFETIME:
         return "cancelled"
+    if notice.message_id is not None and not background_network_enabled():
+        return "skipped"
+    target = _authorized_target(notice)
+    if not target:
+        return "cancelled"
+    binding, preview = target
     if notice.message_id is None:
         title, body = "🔔 Bark 测试通知", "个人设备推送正常。"
     else:
-        # 个人账号网络或模块也可能在领取后暂停，恢复时再核对原消息的授权和时效。
-        if not background_network_enabled():
-            return "skipped"
-        if (
-            not is_allowed(
-                bot_id=binding.bot_id, telegram_bot_id=binding.telegram_bot_id, owner_id=binding.user.telegram_id,
-                category="private", observed_at=notice.received_at,
-            )
-            or not private_accounts().filter(
-                bark_binding=binding, bark_binding__private_since__lt=notice.received_at,
-            ).exists()
-        ):
-            return "cancelled"
         moment = timezone.localtime(notice.received_at).strftime("%Y-%m-%d %H:%M:%S")
         title, body = "💬 Telegram 新私聊", f"你收到一条新的私聊消息。\n\n⏰收到时间：{moment}"
-        if notice.private_preview is not None:
-            preview = _authorized_preview(notice, binding)
-            if not preview:
+        if preview:
+            if not BarkPersonalNotice.objects.filter(
+                pk=notice.pk, lease_id=notice.lease_id,
+                private_preview__isnull=False, next_attempt_at__gt=timezone.now(),
+            ).exists():
                 return "cancelled"
             body += "\n" + preview
     return deliver(binding, title=title, body=body, group="Telegram", attempts=notice.attempts, send=send)
+
+
+@transaction.atomic
+def _release_skipped(notice: BarkPersonalNotice, owned: QuerySet[BarkPersonalNotice]) -> str | None:
+    # 领取后可能换绑、撤销或过期。与入队相同，先锁授权再凭原租约写回。
+    reserve_sqlite_write(owned, "attempts")
+    authorized = _authorized_target(notice, lock=True) is not None
+    now = timezone.now()
+    attempts = max(notice.attempts - 1, 0)
+    if authorized and notice.received_at >= now - NOTICE_LIFETIME:
+        updated = owned.update(attempts=attempts, lease_id=None, next_attempt_at=now)
+        return "skipped" if updated else None
+    updated = owned.update(attempts=attempts, lease_id=None, next_attempt_at=None, private_preview=None)
+    return "cancelled" if updated else None
 
 
 def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = send_bark) -> dict[str, int]:
@@ -174,14 +204,9 @@ def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = sen
             if notice.private_preview and retry_at >= notice.received_at + NOTICE_LIFETIME:
                 outcome, retry_at = "cancelled", None
         elif outcome == "skipped":
-            # 关闭发生在领取后、真实请求前时归还本次预扣次数和租约，保留正文等待恢复。
-            changes = {
-                "attempts": max(notice.attempts - 1, 0),
-                "next_attempt_at": timezone.now(),
-                "lease_id": None,
-            }
-            if owned.update(**changes):
-                results["skipped"] += 1
+            released = _release_skipped(notice, owned)
+            if released:
+                results[released] += 1
             continue
         # 只有仍需重试的任务保留短期密文，成功、撤销与永久失败都只留去重信息。
         changes = {"next_attempt_at": retry_at, "lease_id": None}
