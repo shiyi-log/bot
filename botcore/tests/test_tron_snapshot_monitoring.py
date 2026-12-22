@@ -16,7 +16,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from botcore import local_process_lock
-from botcore.models import BotSettings, TelegramBot, TelegramUser, TronAddress, TronSubscription
+from botcore.models import BotSettings, NetworkHeartbeat, TelegramBot, TelegramUser, TronAddress, TronSubscription
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.monitoring import poll_enabled_addresses
@@ -424,6 +424,36 @@ class MonitorCommandTests(TestCase):
         self.assertEqual(moved.api_keys, ["synthetic"])
         self.assertIsNot(moved, rekeyed)
         self.assertEqual(rekeyed.api_keys, ["next", "another"])
+
+    def test_wait_heartbeat_does_not_refresh_last_sample_result(self):
+        # 第 5 秒仅续心跳，第 6 秒完成下一次采样，不能被心跳写入限频吞掉。
+        BotSettings.objects.update(tron_poll_interval=6)
+        start = timezone.now()
+        for errors, state, field in ((0, "running", "last_success_at"), (1, "error", "last_error_at")):
+            NetworkHeartbeat.objects.filter(pk="monitor_tron").delete()
+            observed = []
+
+            def wait(seconds):
+                row = NetworkHeartbeat.objects.get(pk="monitor_tron")
+                observed.append((row.state, row.heartbeat_at - start, getattr(row, field) - start))
+                if len(observed) == 4:
+                    raise KeyboardInterrupt
+                clock.return_value += timedelta(seconds=seconds)
+
+            with (
+                self.subTest(state=state),
+                patch("django.utils.timezone.now", return_value=start) as clock,
+                patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
+                    "checked": 1, "updated": 1 - errors, "errors": errors,
+                }) as poll,
+                patch.object(threading.Event, "wait", side_effect=wait),
+            ):
+                call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
+                self.assertEqual(poll.call_count, 2)
+                self.assertEqual(observed, [
+                    (state, timedelta(seconds=beat), timedelta(seconds=result))
+                    for beat, result in ((0, 0), (5, 0), (6, 6), (11, 6))
+                ])
 
     def test_continuous_monitor_initially_disabled_waits_until_configured(self):
         BotSettings.objects.update(tron_monitor_enabled=False, tron_api_key="")

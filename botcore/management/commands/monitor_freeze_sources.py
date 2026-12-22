@@ -11,6 +11,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connections
 
 from botcore import local_process_lock
+from botcore.network import network_enabled
 from botcore.network_health import TTL, generation, pulse
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
 from botcore.tron.freeze_config import PENDING, SENTINEL_WARNING, availability
@@ -87,39 +88,54 @@ class Command(BaseCommand):
         finally:
             pulse("monitor_freeze_sources", state="stopped")
 
-    def _report(self, name, revisions, state, reason):
+    def _report(self, name, revisions, state, reason, *, record_result=None):
         overall, revision = revisions
-        pulse(name, state=state, reason=reason, generation=revision)
+        pulse(name, state=state, reason=reason, generation=revision, record_result=record_result)
         with self.output_lock:
-            self.source_states[name] = state
-            # 空闲来源不能冲掉另一个来源的故障；只有当前来源自己的结果才续期。
+            self.source_states[name] = revision, state
+            # 只有仍属当前配置的故障能压过健康来源。空闲线程不能替另一线程续期。
             priority = {"waiting": 0, "running": 1, "error": 2}
-            if all(priority[state] >= priority[other] for other in self.source_states.values()):
-                if state == "waiting":
-                    reason = "no_sources"
-                pulse("monitor_freeze_sources", state=state, reason=reason, generation=overall)
+            for other, (previous, status) in tuple(self.source_states.items()):
+                if priority[status] <= priority[state]:
+                    continue
+                try:
+                    if previous is None or generation(other) == previous:
+                        return
+                except DatabaseError:
+                    return
+                del self.source_states[other]
+            if state == "waiting":
+                reason = "no_sources"
+            pulse("monitor_freeze_sources", state=state, reason=reason, generation=overall, record_result=record_result)
 
     def _retry_wait(self, stop, name, revisions, delay, reason):
-        # 旧节点的限流不应让新节点等数小时。仅配置版本改变时提前结束等待，
-        # 同一节点仍由客户端的限流截止时间约束。Telegram 的 FloodWait 完整保留。
         refresh = TTL.total_seconds() * 0.8
-        interval = 2 if name == "freeze_pending" else refresh
+        pending = name == "freeze_pending"
+        interval = 2 if pending else refresh
         elapsed = 0
         while delay > interval:
             if stop.wait(interval):
                 return
             delay -= interval
             elapsed += interval
-            if name == "freeze_pending" and revisions[1]:
-                try:
-                    if generation(name) != revisions[1]:
-                        return
-                except DatabaseError:
+            try:
+                current = generation(name)
+                # 交易池换节点后允许提前检查新配置，同节点仍由客户端执行限流。
+                if pending and revisions[1] is not None and current != revisions[1]:
                     return
-            # 退避期间保留故障状态，不让等待中的正常进程被误判为失联。
-            if elapsed >= refresh:
-                self._report(name, revisions, "error", reason)
+                if elapsed < refresh:
+                    continue
                 elapsed = 0
+                overall = generation("monitor_freeze_sources")
+                state, detail = "error", reason
+                if not pending and current != revisions[1]:
+                    # 网络切换不能缩短 Telegram 的 FloodWait，也不能把旧错误写成新配置的结果。
+                    state = "waiting"
+                    detail = "rate_limited" if network_enabled("telegram_account") else "network_disabled"
+                self._report(name, (overall, current), state, detail, record_result=False)
+            except DatabaseError:
+                # 读取配置失败时仍须遵守上游要求的等待时长。
+                continue
         stop.wait(delay)
 
     def _loop(self, lane, stop, once=False):
@@ -146,7 +162,7 @@ class Command(BaseCommand):
                     if once:
                         return False
                     reason = _failure_reason(exc)
-                    self._report(name, revisions, "error", reason)
+                    self._report(name, revisions, "error", reason, record_result=True)
                     self._retry_wait(stop, name, revisions, delay, reason)
                 else:
                     if once or alerts:

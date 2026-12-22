@@ -372,6 +372,26 @@ class TronIndexTests(TestCase):
         self.assertEqual(len(self.store.records("events")), 2)
         self.assertEqual(len(self.store.records("alerts")), 1)
 
+    def test_scanner_rejects_index_source_without_matching_record_id(self):
+        def seed(txn):
+            txn.put("events", 7, {**self.event})
+            txn.put("event_index", f"{TX.lower()}:0", {"id": 7})
+            txn.put("alerts", 8, {
+                "address": self.address.pk, "alert_type": "authorization_changed",
+                "tx_id": TX, "event_index": 2,
+            })
+            txn.put("alert_index", f"{self.address.pk}:authorization_changed:{TX.lower()}:2", {"id": 8})
+
+        self.store.atomic(seed)
+        with self.assertRaisesRegex(TronRedisUnavailable, "event_index"):
+            self.replay(TX)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+
+        self.store.atomic(lambda txn: txn.put("events", 7, {**self.event, "id": 7}))
+        with self.assertRaisesRegex(TronRedisUnavailable, "alert_index"):
+            self.replay(TX)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+
     def test_retry_rechecks_source_and_skips_changed_transaction_without_double_counting(self):
         self.store.atomic(lambda txn: txn.put("events", 1, {**self.event, "id": 1}))
         original = self.store.atomic

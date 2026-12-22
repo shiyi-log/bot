@@ -55,6 +55,11 @@ def network_enabled(channel: str = "") -> bool:
     )
 
 
+def _require_network(channel: str) -> None:
+    if not network_enabled(channel):
+        raise DeliveryError("disabled", retryable=False)
+
+
 def validate_notice_target(channel: str, alias: str, address: str) -> None:
     """后台保存、本人绑定和真实投递都按同一规则核对目标。"""
     if not isinstance(alias, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", alias):
@@ -123,9 +128,11 @@ def _post(url: str, payload: dict[str, str], *, pushplus: bool = False) -> None:
     # 单次直连，不跟随重定向。Webhook 地址仅来自服务端配置。
     parsed = urlsplit(url)
     path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+    data = json.dumps(payload, ensure_ascii=False).encode()
+    _require_network("pushplus" if pushplus else "webhook")
     with closing(HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=_TIMEOUT)) as client:
         client.request(
-            "POST", path, body=json.dumps(payload, ensure_ascii=False).encode(),
+            "POST", path, body=data,
             headers={"Content-Type": "application/json"},
         )
         with client.getresponse() as response:
@@ -158,8 +165,13 @@ def _send_email(address: str, title: str, body: str) -> None:
     message["Subject"] = title
     message.set_content(body)
     try:
-        with closing(smtplib.SMTP_SSL(host, port, timeout=_TIMEOUT, context=ssl.create_default_context())) as smtp:
+        # 读取设置、建立 TLS 连接和登录都可能耗时，停网后不再启动下一步。
+        context = ssl.create_default_context()
+        _require_network("email")
+        with closing(smtplib.SMTP_SSL(host, port, timeout=_TIMEOUT, context=context)) as smtp:
+            _require_network("email")
             smtp.login(user, password)
+            _require_network("email")
             smtp.send_message(message, from_addr=sender, to_addrs=[address])
     except smtplib.SMTPRecipientsRefused as exc:
         code = exc.recipients.get(address, (0,))[0]
@@ -174,8 +186,7 @@ def _send_email(address: str, title: str, body: str) -> None:
 
 def send_notice(*, channel: str, target: str, title: str, body: str, event_id: str) -> None:
     """使用绑定时的规范化目标。请求获受理即返回，无法确认用户手机是否实际收到。"""
-    if not network_enabled(channel):
-        raise DeliveryError("disabled", retryable=False)
+    _require_network(channel)
     if not all(isinstance(field, str) and field for field in (target, title, body, event_id)):
         raise DeliveryError("invalid_target", retryable=False)
     try:

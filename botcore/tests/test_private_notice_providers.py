@@ -10,6 +10,8 @@ from unittest.mock import Mock, patch
 from django.db import DatabaseError
 from django.test import TestCase
 
+from botcore import network_options
+from botcore.models import NetworkSwitch
 from botcore.private_notices import providers
 from botcore.private_notices.providers import DeliveryError, normalize_target, send_notice
 
@@ -60,6 +62,49 @@ class PrivateNoticeProviderTests(TestCase):
             bark.send_bark.assert_not_called()
         self.https.assert_not_called()
         self.ssl_smtp.assert_not_called()
+
+    def test_network_disabled_while_preparing_request_prevents_connection(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        for channel, owner, method, target in (
+            ("webhook", network_options, "notice_targets", normalize_target("webhook", ALIAS)),
+            ("email", network_options, "smtp_settings", normalize_target("email", ALIAS)),
+            ("pushplus", providers, "normalize_target", TOKEN),
+        ):
+            original = getattr(owner, method)
+
+            def disable_after_read(*args):
+                result = original(*args)
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False)
+                return result
+
+            with self.subTest(channel=channel), patch.object(owner, method, side_effect=disable_after_read) as read:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True)
+                self.assert_error(channel, target, "disabled")
+                read.assert_called_once()
+                self.https.assert_not_called()
+                self.ssl_smtp.assert_not_called()
+
+    def test_mail_rechecks_permission_after_connect_and_login(self):
+        bound = normalize_target("email", ALIAS)
+
+        def pause(*args, **kwargs):
+            NetworkSwitch.objects.create(pk="private_notice", enabled=False, version=1)
+            return self.smtp
+
+        self.ssl_smtp.side_effect = pause
+        self.assert_error("email", bound, "disabled")
+        self.smtp.login.assert_not_called()
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
+
+        NetworkSwitch.objects.filter(pk="private_notice").delete()
+        self.ssl_smtp.side_effect = None
+        self.smtp.reset_mock()
+        self.smtp.login.side_effect = pause
+        self.assert_error("email", bound, "disabled")
+        self.smtp.login.assert_called_once()
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
 
     def test_rejects_arbitrary_destinations_and_ciphertext(self):
         for channel, value in (

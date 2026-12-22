@@ -7,6 +7,7 @@ from django.utils import timezone
 from botcore.models import TronAlert, TronFreezeSettings
 from botcore.modules import module_enabled
 from botcore.network import network_enabled
+from botcore.network_health import generation
 from botcore.network_options import pending_connection
 from botcore.tron.contracts import DEFAULT_USDT_CONTRACT
 from botcore.tron.freeze_config import PENDING, SENTINEL_WARNING, source_since
@@ -89,12 +90,15 @@ class FreezeSource:
     def poll(self) -> tuple[int, int]:
         if not self._can_read():
             return 0, 0
+        pending = self.kind == PENDING
+        worker_name = "freeze_pending" if pending else "freeze_sentinel"
+        # 读取配置前记录来源版本，识别一次采集期间关闭又重新开启的开关。
+        revision = generation(worker_name)
         config = _config()
         since = source_since(config, self.kind)
         if not since:
             self.waiting_reason = "no_sources"
             return 0, 0
-        pending = self.kind == PENDING
         connection = pending_connection() if pending else None
         if connection is not None:
             # 地址和密钥来自同一份配置。只换密钥也要换客户端，原样保存则保留限流。
@@ -115,7 +119,7 @@ class FreezeSource:
             if source_since(_config(), self.kind) != since:
                 self.waiting_reason = "no_sources"
                 return False
-            return True
+            return generation(worker_name) == revision
 
         store = get_tron_store()
         previous = cursor = None
@@ -142,11 +146,11 @@ class FreezeSource:
         monitored, subscriptions, groups = prepare_freeze_delivery(
             list(candidates.values()), self._balance_provider() if candidates else None,
         )
-        # 慢请求期间可能停用来源或更换账号。旧轮次不得覆盖新基线。
-        if not still_current():
-            return 0, 0
 
         def commit(txn: TronRedisTransaction) -> tuple[int, int]:
+            # 余额查询或 Redis 事务冲突重试期间可能切换来源，每次提交前都重新核对。
+            if not still_current():
+                return 0, 0
             if cursor is not None:
                 if txn.get("freeze_source_cursor", "sentinel") != previous:
                     return 0, 0

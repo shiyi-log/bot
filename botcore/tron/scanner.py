@@ -315,7 +315,7 @@ def _prior_events(txn: TronRedisTransaction, tx_id: str) -> tuple[list[int], set
         if (
             not event or normalized_tx_id(event.get("tx_id")) != tx_id
             or type(event.get("event_index")) is not int or event["event_index"] < 0
-            or ("id" in event and (type(event["id"]) is not int or event["id"] != pk))
+            or type(event.get("id")) is not int or event["id"] != pk
         ):
             raise TronRedisUnavailable("TRON 交易索引与事件不符，请核对历史索引。")
         offsets.add(event["event_index"])
@@ -352,7 +352,7 @@ def _indexed_record_id(
         if found is not None and found != identifier:
             raise TronRedisUnavailable(f"TRON {collection} 指针冲突，请核对历史索引。")
         source = txn.get("events" if collection == "event_index" else "alerts", identifier)
-        if not isinstance(source, dict) or source.get("id") not in (None, identifier):
+        if not isinstance(source, dict) or type(source.get("id")) is not int or source["id"] != identifier:
             raise TronRedisUnavailable(f"TRON {collection} 指针与源记录不符，请核对历史索引。")
         if not _same_tx_id(source.get("tx_id"), tx_id) or source.get("event_index") != event_index:
             raise TronRedisUnavailable(f"TRON {collection} 指针与源记录不符，请核对历史索引。")

@@ -77,6 +77,10 @@ async def _read(client, account: TelegramLoginAccount, after_id: int | None, sin
     try:
         async with asyncio.timeout(telegram_accounts.OPERATION_TIMEOUT_SECONDS):
             await client.connect()
+            # 连接建立期间管理员可能已关闭个人账号网络。身份查询也是外部请求，
+            # 必须在发起前重新核对许可，避免旧轮次继续访问 Telegram。
+            if not await sync_to_async(_eligible)(account):
+                raise SentinelUnavailable()
             me = await client.get_me()
             if not me or me.id != account.telegram_id or me.bot or not await sync_to_async(_eligible)(account):
                 raise SentinelUnavailable()

@@ -104,19 +104,22 @@ def prepare_worker_start(*names: str) -> None:
         })
 
 
-def _record(name: str, state: str, reason: str, revision: str | None) -> None:
+def _record(
+    name: str, state: str, reason: str, revision: str | None, *, record_result: bool | None = None,
+) -> None:
     now = timezone.now()
     current = generation(name)
     if revision is not None and revision != current:
         return
     reason = reason if reason in REASONS else "worker_error"
     fields = dict(state=state, reason=reason, heartbeat_at=now)
-    if state == "running":
+    if record_result is not False and state == "running":
         fields["last_success_at"] = now
-    elif state == "error":
+    elif record_result is not False and state == "error":
         fields["last_error_at"] = now
     rows = NetworkHeartbeat.objects.filter(pk=name)
-    if name in WORKERS and rows.filter(
+    # 等待期的心跳可能紧挨下一次采样，显式上报的结果不能被心跳限频吞掉。
+    if record_result is not True and name in WORKERS and rows.filter(
         generation=current, state=state, reason=reason,
         heartbeat_at__gt=now - WRITE_INTERVAL, heartbeat_at__lte=now,
     ).exists():
@@ -131,14 +134,17 @@ def _record(name: str, state: str, reason: str, revision: str | None) -> None:
             rows.filter(heartbeat_at__lte=now).update(**fields, generation=current)
 
 
-def pulse(name: str, *, state: str = "running", reason: str = "", generation: str | None = None) -> None:
-    """观测失败不重试外部操作。只有新进度才延长存活时间，状态改变立即写入。"""
+def pulse(
+    name: str, *, state: str = "running", reason: str = "", generation: str | None = None,
+    record_result: bool | None = None,
+) -> None:
+    """默认按心跳频率记录进度。显式传 True 时立即写入结果，False 时仅续心跳。"""
     if name not in WORKERS and name not in NETWORKS:
         raise ValueError("未知的网络任务。")
     if state not in {"running", "waiting", "error", "stopped"}:
         raise ValueError("未知的任务状态。")
     try:
-        _record(name, state, reason, generation)
+        _record(name, state, reason, generation, record_result=record_result)
     except DatabaseError:
         # 已发出的请求不可因统计存储故障而重复。旧进度自然超时。
         return

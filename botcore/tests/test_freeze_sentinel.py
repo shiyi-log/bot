@@ -161,6 +161,18 @@ class SentinelTests(TestCase):
         self.client.get_messages.assert_not_awaited()
         self.client.disconnect.assert_awaited_once()
 
+    def test_switch_off_while_connecting_skips_identity_and_history_reads(self):
+        async def close_account_network():
+            await NetworkSwitch.objects.acreate(pk="telegram_account", enabled=False)
+
+        self.client.connect.side_effect = close_account_network
+        with self.assertRaises(SentinelUnavailable):
+            poll_sentinel(self.account, 10, self.since)
+        self.client.get_me.assert_not_awaited()
+        self.client.get_entity.assert_not_awaited()
+        self.client.get_messages.assert_not_awaited()
+        self.client.disconnect.assert_awaited_once()
+
     def test_invalid_cursor_or_naive_time_is_rejected_without_network(self):
         for cursor, since in [(-1, self.since), (True, self.since), (0, timezone.make_naive(self.since))]:
             with self.assertRaises(ValueError):

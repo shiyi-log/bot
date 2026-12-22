@@ -142,8 +142,13 @@ class Command(BaseCommand):
                             message, retry_in_s=interval,
                         )
                 # 采样间隔可长达数小时。等待期间保留上一轮结果，配置变化立即重载。
+                record_result = state in {"running", "error"}
                 while not stop.is_set() and interval > 0:
-                    pulse(MONITOR, state=state, reason=reason, generation=revision)
+                    pulse(
+                        MONITOR, state=state, reason=reason, generation=revision,
+                        record_result=record_result,
+                    )
+                    record_result = False
                     step = min(interval, 5)
                     stop.wait(step)
                     interval -= step
