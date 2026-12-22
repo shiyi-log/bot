@@ -185,9 +185,11 @@ class Command(BaseCommand):
                     reload_config = reload_config or revision != current
                     if reload_config:
                         if provider is None:
-                            configured_provider, _ = configure_tron_provider()
+                            configured_provider, _ = configure_tron_provider(strict_network=True)
                         else:
-                            configured_provider, _ = configure_tron_provider(previous=provider)
+                            configured_provider, _ = configure_tron_provider(
+                                previous=provider, strict_network=True,
+                            )
                         configured_store = get_tron_store()
                 except (TronConfigurationError, TronRedisUnavailable, DatabaseError) as error:
                     # 无法确认配置有效时，停止使用上次的节点和存储。

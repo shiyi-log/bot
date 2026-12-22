@@ -98,8 +98,13 @@ class Command(BaseCommand):
             for other, (previous, status) in tuple(self.source_states.items()):
                 if priority[status] <= priority[state]:
                     continue
+                # 读取代际失败时没有任何版本依据。这个错误不能永久压住
+                # 另一个来源已经确认的当前状态，下一次有效上报即可清除。
+                if previous is None:
+                    del self.source_states[other]
+                    continue
                 try:
-                    if previous is None or generation(other) == previous:
+                    if generation(other) == previous:
                         return
                 except DatabaseError:
                     return

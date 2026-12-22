@@ -23,6 +23,8 @@ _UNCREDITED = Q(
     expected_amount_sun__gt=0,
     status__in=(ShopRechargeRequest.Status.PENDING, ShopRechargeRequest.Status.EXPIRED),
 )
+_ERROR_INDEX_COLLECTION = "recharge_check_meta"
+_ERROR_INDEX_KEY = "unresolved_errors"
 
 
 @dataclass
@@ -155,25 +157,102 @@ def due_recharge_checks(store: TronRedisStore, *, now: datetime, limit: int) -> 
 
 def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
     """仅在确认已提交或已排除该事件时删除核对任务，保留原始事件及其索引。"""
-    store.atomic(lambda txn: txn.delete("recharge_checks", check_id))
+    def finish(txn: TronRedisTransaction) -> None:
+        txn.delete("recharge_checks", check_id)
+        _update_error_index(txn, check_id, False)
+
+    store.atomic(finish)
+
+
+def _error_index(record: dict[str, Any] | None) -> tuple[set[int], bool] | None:
+    if record is None:
+        return None
+    values = record.get("ids")
+    if not isinstance(values, list) or any(type(value) is not int or value < 1 for value in values):
+        return None
+    blocked = record.get("blocked", False)
+    if type(blocked) is not bool:
+        return None
+    return set(values), blocked
+
+
+def _error_ids(record: dict[str, Any] | None) -> set[int] | None:
+    state = _error_index(record)
+    return None if state is None else state[0]
+
+
+def _update_error_index(txn: TronRedisTransaction, check_id: int, failed: bool) -> None:
+    """在同一 Redis 事务中维护未解决查询错误的编号集合。"""
+    current = txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY)
+    state = _error_index(current)
+    if state is None:
+        # 旧数据没有索引时由 has_unresolved_recharge_check_errors() 负责初始化。
+        # 失败标记必须保守地恢复索引，成功清除则保持缺失，避免误报被覆盖。
+        if not failed:
+            return
+        ids = set()
+        blocked = False
+    else:
+        ids, blocked = state
+    if failed:
+        ids.add(check_id)
+    else:
+        ids.discard(check_id)
+    txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {"ids": sorted(ids), "blocked": blocked})
+
+
+def _legacy_error_state(store: TronRedisStore) -> tuple[set[int], bool]:
+    ids: set[int] = set()
+    blocked = False
+    for check in store.records("recharge_checks"):
+        status = check.get("check_path_error")
+        if status is True:
+            identifier = check.get("id")
+            unresolved = True
+        elif status is False:
+            continue
+        elif "check_path_error" in check:
+            identifier = check.get("id")
+            unresolved = True
+        else:
+            attempts = check.get("attempts")
+            unresolved = type(attempts) is not int or attempts != 0
+            identifier = check.get("id") if unresolved else None
+        if not unresolved:
+            continue
+        if type(identifier) is int and identifier > 0:
+            ids.add(identifier)
+        else:
+            # Preserve the historical fail-closed behavior for malformed records.
+            blocked = True
+    return ids, blocked
 
 
 def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
     """判断是否有回执查询路径错误尚未被成功的节点查询清除。"""
-    for check in store.records("recharge_checks"):
-        status = check.get("check_path_error")
-        if status is True:
-            return True
-        if status is False:
-            continue
-        if "check_path_error" in check:
-            # Malformed marker data cannot prove the provider path is healthy.
-            return True
-        attempts = check.get("attempts")
-        # 旧记录没有错误标记时，以曾发生重试作为查询失败的保守证据。
-        if type(attempts) is not int or attempts != 0:
-            return True
-    return False
+    indexed = _error_index(store.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY))
+    if indexed is not None:
+        ids, blocked = indexed
+        return bool(ids) or blocked
+    # 仅旧数据或损坏的索引需要一次全量兼容扫描。之后持久索引由下方原子事务维护。
+    ids, blocked = _legacy_error_state(store)
+
+    def initialize(txn: TronRedisTransaction) -> None:
+        # A concurrent worker may have created the index after the compatibility
+        # scan. Preserve that newer atomic result instead of overwriting it with
+        # the stale scan snapshot when Redis retries the transaction.
+        current = _error_index(txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY))
+        if current is None:
+            values, current_blocked = ids, blocked
+        else:
+            values, current_blocked = current
+        txn.put(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY, {
+            "ids": sorted(values), "blocked": current_blocked,
+        })
+
+    store.atomic(initialize)
+    state = _error_index(store.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY))
+    return bool(state and (state[0] or state[1]))
 
 
 def set_recharge_check_error(store: TronRedisStore, check_id: int, failed: bool) -> None:
@@ -184,6 +263,7 @@ def set_recharge_check_error(store: TronRedisStore, check_id: int, failed: bool)
             return
         check["check_path_error"] = failed
         txn.put("recharge_checks", check_id, check)
+        _update_error_index(txn, check_id, failed)
 
     store.atomic(update)
 
@@ -220,6 +300,7 @@ def retry_recharge_check(
             raise TronRedisUnavailable("充值核对任务重试记录无效。") from None
         if check_path_error is not None:
             check["check_path_error"] = check_path_error
+            _update_error_index(txn, check_id, check_path_error)
         if ready > now:
             if check_path_error is not None:
                 txn.put("recharge_checks", check_id, check)

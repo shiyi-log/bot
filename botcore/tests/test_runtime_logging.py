@@ -909,7 +909,7 @@ class TronCommandLoggingTests(DjangoTestCase):
             call_command("scan_tron_blocks", stdout=StringIO(), stderr=stderr)
 
         self.assertEqual(sleep.call_args_list, [call(3)] * 15)
-        configure.assert_called_once_with()
+        configure.assert_called_once_with(strict_network=True)
         self.assertEqual([entry.args[0] for entry in scan.call_args_list], [provider, provider])
         self.assertIn("tron.scan_rate_limited retry_in_s=42", stderr.getvalue())
         self.assertIn("http_status=429", stderr.getvalue())
@@ -928,7 +928,7 @@ class TronCommandLoggingTests(DjangoTestCase):
                 call_command("scan_tron_blocks", stdout=StringIO(), stderr=stderr)
 
         self.assertEqual(sleep.call_args_list, [call(3)] * 21)
-        configure.assert_called_once_with()
+        configure.assert_called_once_with(strict_network=True)
         self.assertIn("tron.scan_rate_limited retry_in_s=60", stderr.getvalue())
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "1"})

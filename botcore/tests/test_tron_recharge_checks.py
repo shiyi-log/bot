@@ -1,8 +1,9 @@
 """验证自动充值的区块筛选、待核对队列和重启恢复。"""
 
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from django.db import DatabaseError
 from django.test import TestCase
 from django.utils import timezone
 
@@ -126,14 +127,45 @@ class RechargeCheckTests(TestCase):
         self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
             "id": 1, "attempts": 1, "next_attempt_at": now.isoformat(),
         }))
-        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
-
-        set_recharge_check_error(self.store, 1, False)
-        self.assertFalse(has_unresolved_recharge_check_errors(self.store))
-
         self.store.atomic(lambda txn: txn.put("recharge_checks", 2, {
             "id": 2, "attempts": 0, "check_path_error": "false", "next_attempt_at": now.isoformat(),
         }))
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        set_recharge_check_error(self.store, 1, False)
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_error_index_is_used_after_legacy_initialization(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 1, "next_attempt_at": now.isoformat(),
+        }))
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        with patch.object(self.store, "records", side_effect=AssertionError("unexpected full scan")):
+            self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_malformed_legacy_record_without_valid_id_remains_fail_closed(self):
+        now = timezone.now()
+        for value in ({"attempts": 1}, {"id": None, "attempts": 1}, {"id": "1", "attempts": 1}):
+            with self.subTest(value=value):
+                self.store = MemoryTronStore()
+                self.store.atomic(lambda txn, value=value: txn.put(
+                    "recharge_checks", 1, {**value, "next_attempt_at": now.isoformat()},
+                ))
+                self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_database_lookup_failure_invalidates_readiness_before_retry(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        on_lookup_error = Mock()
+        with patch(
+            "botcore.commerce.recharge_checks.verify_confirmed_receipt",
+            side_effect=DatabaseError("database offline"),
+        ):
+            counts = process_recharge_checks(self.block, self.store, on_lookup_error=on_lookup_error)
+        self.assertEqual(counts["failed"], 1)
+        on_lookup_error.assert_called_once()
+        self.assertTrue(self.store.get("recharge_checks", event["id"])["check_path_error"])
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
     def test_lookup_marker_survives_process_interrupt_before_provider_returns(self):

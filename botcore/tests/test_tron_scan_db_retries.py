@@ -38,7 +38,7 @@ class ScannerConnectionTests(TransactionTestCase):
             })
 
         self.assertEqual(network_enabled.call_args_list, [call("tron"), call("tron")])
-        configure.assert_called_once_with()
+        configure.assert_called_once_with(strict_network=True)
         scan.assert_called_once()
         wait.assert_called_once_with(15)
 
@@ -89,10 +89,11 @@ class ScannerConnectionTests(TransactionTestCase):
             nonlocal broken
             broken = False
 
-        def configure(*, previous=None):
+        def configure(*, previous=None, strict_network=False):
             nonlocal attempts, broken
             attempts += 1
             self.assertIs(previous, provider if attempts == 3 else None)
+            self.assertTrue(strict_network)
             # 首次读取配置和并行取块后查询地址时各断连一次，未回收时重试仍会失败。
             if attempts == 1 or broken:
                 broken = True
@@ -139,3 +140,34 @@ class ScannerConnectionTests(TransactionTestCase):
         self.assertEqual(store.get("cursor", "mainnet")["next_block"], 153)
         self.assertIn("first_skipped_block=102 last_skipped_block=151 skipped=50", stderr.getvalue())
         self.assertNotIn("synthetic broken connection", stderr.getvalue())
+
+    def test_continuous_scanner_retries_database_error_from_strict_provider_configuration(self):
+        command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
+        provider = Mock(spec=TronBlockProvider)
+        with (
+            patch.object(scan_tron_blocks, "network_enabled_strict", return_value=True),
+            patch.object(scan_tron_blocks, "generation", return_value="revision-1"),
+            patch.object(
+                scan_tron_blocks,
+                "configure_tron_provider",
+                side_effect=[OperationalError("temporary network switch read failure"), (provider, None)],
+            ) as configure,
+            patch.object(scan_tron_blocks, "get_tron_store", return_value=MemoryTronStore()),
+            patch.object(scan_tron_blocks, "disabled_modules", return_value=frozenset()),
+            patch.object(scan_tron_blocks, "refresh_monitored_addresses"),
+            patch.object(scan_tron_blocks, "scan_blocks", side_effect=KeyboardInterrupt) as scan,
+            patch.object(scan_tron_blocks, "RechargeWorker"),
+            patch.object(scan_tron_blocks, "pulse"),
+            patch.object(scan_tron_blocks.time, "sleep", return_value=None) as wait,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            command._run({
+                "once": False, "confirmations": 0, "fetch_workers": 1, "batch_size": 1, "verbosity": 0,
+            })
+
+        self.assertEqual(
+            configure.call_args_list,
+            [call(strict_network=True), call(strict_network=True)],
+        )
+        scan.assert_called_once()
+        wait.assert_called_once_with(15)

@@ -390,6 +390,21 @@ class SourceTests(TestCase):
         self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
         self.assertFalse(self.store.records("alerts"))
 
+    def test_reenabled_sentinel_after_queue_prevents_old_transaction_commit(self):
+        def stale_queue(*args):
+            NetworkSwitch.objects.update_or_create(
+                pk="telegram_account", defaults={"enabled": False, "version": 1},
+            )
+            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=3)
+            return 2
+
+        self.sentinel.return_value = (10, [self.signal(10)])
+        with patch("botcore.tron.freeze_sources.queue_freeze_delivery", side_effect=stale_queue):
+            self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+        for collection in ("alerts", "freeze_signal_index", "notifications", "freeze_group_notices"):
+            self.assertFalse(self.store.records(collection), collection)
+
     @patch.dict(os.environ, ENABLE_TRON_NETWORK="0")
     def test_pending_reloads_url_and_key_without_restarting_or_resetting_unchanged_client(self):
         operator = get_user_model().objects.create_superuser("freeze-admin")
@@ -468,6 +483,20 @@ class SourceTests(TestCase):
             ("waiting", "network_disabled"), ("error", "upstream_error"), ("running", ""), ("stopped", ""),
         ])
         self.assertEqual(sum(waits), 2 + 15 + 1)
+
+    def test_generationless_source_error_does_not_stall_healthy_source(self):
+        command = Command()
+        command.output_lock = threading.Lock()
+        command.source_states = {}
+        overall, stream, pool = "monitor_freeze_sources", "freeze_sentinel", "freeze_pending"
+
+        # 版本读取失败时不能确认这个错误属于哪一轮配置。
+        command._report(stream, (None, None), "error", "database_error")
+        command._report(pool, (generation(overall), generation(pool)), "running", "")
+
+        heartbeat = NetworkHeartbeat.objects.get(pk=overall)
+        self.assertEqual((heartbeat.state, heartbeat.reason), ("running", ""))
+        self.assertNotIn(stream, command.source_states)
 
     def test_pending_retry_wakes_for_new_connection_but_preserves_old_node_delay(self):
         stop = Mock()

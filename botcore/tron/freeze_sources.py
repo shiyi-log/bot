@@ -113,6 +113,10 @@ def _remember_sentinel_retry(store, key: str, now: datetime, retry_after: int) -
     store.atomic(save)
 
 
+class _StaleSource(RuntimeError):
+    """在 Redis 事务真正执行前中止已失效的采集轮次。"""
+
+
 class FreezeSource:
     """单个来源持有独立的客户端、限流和轮询周期，每次读取前复核配置。"""
 
@@ -247,6 +251,14 @@ class FreezeSource:
                 if record["tx_id"]:
                     txn.put("alert_index", alert_index_keys(address.pk, record)[0], {"id": pk})
                 identifiers.append(pk)
-            return len(identifiers), queue_freeze_delivery(txn, identifiers, subscriptions, groups)
+            queued = queue_freeze_delivery(txn, identifiers, subscriptions, groups)
+            # queue_freeze_delivery 会继续修改同一事务。若期间切换了网络或来源，
+            # 直接抛出让 Redis 事务放弃执行，避免旧轮次的告警、通知和游标落盘。
+            if not still_current():
+                raise _StaleSource()
+            return len(identifiers), queued
 
-        return store.atomic(commit)
+        try:
+            return store.atomic(commit)
+        except _StaleSource:
+            return 0, 0

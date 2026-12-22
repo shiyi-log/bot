@@ -44,7 +44,7 @@ def process_recharge_checks(
             except UnmatchedReceipt:
                 clear_recharge_check_error(store, identifier)
                 raise
-            except (HTTPException, OSError, ValueError) as error:
+            except (DatabaseError, HTTPException, OSError, ValueError) as error:
                 # 先撤销上一轮的可用状态，避免退避落库和同批后续查询期间继续开单。
                 if on_lookup_error is not None:
                     on_lookup_error(error)
