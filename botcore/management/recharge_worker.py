@@ -149,7 +149,15 @@ class RechargeWorker:
                 pulse("recharge", state="waiting", reason="module_disabled", generation=self.revision)
             return False
         failure = None
+        lookup_failure = None
         report_failure = self._failed if not once and self.revision is not None else None
+
+        def report_lookup_failure(error: Exception) -> None:
+            nonlocal lookup_failure
+            if lookup_failure is None or isinstance(error, (TronRateLimited, DatabaseError)):
+                lookup_failure = error
+            self._failed(lookup_failure)
+
         progress = 0
         sweep_observation = None
         if self.revision is not None:
@@ -187,7 +195,8 @@ class RechargeWorker:
             return False
         try:
             checks = process_recharge_checks(
-                provider, store, should_stop=self._paused, on_lookup_error=report_failure,
+                provider, store, should_stop=self._paused,
+                on_lookup_error=report_lookup_failure if report_failure is not None else None,
             )
             if checks["credited"] or checks["skipped"]:
                 self.event("INFO", "tron.recharge_checked", "充值核对完成。", **checks)
@@ -207,6 +216,11 @@ class RechargeWorker:
             raise CommandError("充值固化区块补扫失败，已保留扫块进度。") from None
         if not once and self.revision is not None and not self._paused():
             if failure is not None or checks["failed"]:
+                # 存储故障仍优先报告，普通补扫失败不覆盖回执的明确分类。
+                if lookup_failure is not None and not isinstance(
+                    failure, (TronRedisUnavailable, DatabaseError, TronRateLimited),
+                ):
+                    failure = lookup_failure
                 self._failed(failure)
             else:
                 self._ready(

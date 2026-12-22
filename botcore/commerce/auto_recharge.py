@@ -2,13 +2,14 @@
 
 import re
 import secrets
+from collections.abc import Callable
 from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
 
 from botcore import network_health
-from botcore.commerce.chain_receipts import is_shop_receipt
+from botcore.commerce.chain_receipts import begin_recharge_check, is_shop_receipt, recharge_check_claim_has_expired
 from botcore.commerce.models import ShopCurrency
 from botcore.commerce.recharge_notifications import enqueue_recharge_notification
 from botcore.commerce.recharges import MAX_PENDING_RECHARGES, RechargeError, ShopRechargeRequest, get_receiving_address
@@ -16,6 +17,7 @@ from botcore.commerce.services import BALANCE_FIELDS, MAX_AMOUNT_SUN, ShopOwner,
 from botcore.models import TelegramBot
 from botcore.tron.confirmed_receipts import ConfirmedReceipt
 from botcore.tron.persistence import reserve_sqlite_write
+from botcore.tron.redis_store import TronRedisStore
 from botcore.tron.transaction_indexes import normalized_tx_id
 
 ORDER_LIFETIME = timedelta(minutes=30)
@@ -89,8 +91,36 @@ def expire_recharge_orders() -> int:
     ).update(status=Status.EXPIRED)
 
 
+def _recharge_order_for_amount(address: str, currency: str, amount_sun: int):
+    return ShopRechargeRequest.objects.filter(
+        receiving_address=address, currency=currency, expected_amount_sun=amount_sun,
+    )
+
+
+def claim_recharge_check(store: TronRedisStore, event: dict) -> str | None:
+    """接管与入账按订单串行，常规领取和节点查询无需锁订单。"""
+    check_id = event["id"]
+    token = begin_recharge_check(store, check_id, allow_takeover=False)
+    if token is not None or not recharge_check_claim_has_expired(store, check_id):
+        return token
+    address, currency, amount = event.get("to_address"), event.get("currency"), event.get("amount_sun")
+    if (
+        isinstance(address, str) and currency in ShopCurrency.values
+        and type(amount) is int and 0 < amount <= MAX_AMOUNT_SUN
+    ):
+        with transaction.atomic():
+            order = _recharge_order_for_amount(address, currency, amount)
+            reserve_sqlite_write(order.filter(pk__isnull=True), "status")
+            # 接管时还没有固化区块时间。同一收款地址、币种和金额永久对应同一订单。
+            order.select_for_update().values_list("pk", flat=True).first()
+            return begin_recharge_check(store, check_id)
+    return begin_recharge_check(store, check_id)
+
+
 @transaction.atomic(durable=True)
-def credit_confirmed_recharge(receipt: ConfirmedReceipt) -> ShopRechargeRequest | None:
+def credit_confirmed_recharge(
+    receipt: ConfirmedReceipt, *, before_commit: Callable[[], None] | None = None,
+) -> ShopRechargeRequest | None:
     """返回本次新入账的订单。并发重放、已结束的订单和无匹配的凭证均不改余额。"""
     tx_id = normalized_tx_id(receipt.tx_id)
     if (
@@ -99,8 +129,7 @@ def credit_confirmed_recharge(receipt: ConfirmedReceipt) -> ShopRechargeRequest 
                                receipt.from_address, receipt.to_address)
     ):
         return None
-    candidates = ShopRechargeRequest.objects.filter(
-        receiving_address=receipt.to_address, currency=receipt.currency, expected_amount_sun=receipt.amount_sun,
+    candidates = _recharge_order_for_amount(receipt.to_address, receipt.currency, receipt.amount_sun).filter(
         created_at__lte=receipt.block_timestamp, expires_at__gt=receipt.block_timestamp,
         status__in=(Status.PENDING, Status.EXPIRED),
     )
@@ -127,4 +156,6 @@ def credit_confirmed_recharge(receipt: ConfirmedReceipt) -> ShopRechargeRequest 
         "status", "tx_id", "redis_event_index", "amount_sun", "block_number", "block_timestamp", "credited_at",
     ])
     enqueue_recharge_notification(order, balance_sun=getattr(entry.account, BALANCE_FIELDS[receipt.currency]))
+    if before_commit is not None:
+        before_commit()
     return order

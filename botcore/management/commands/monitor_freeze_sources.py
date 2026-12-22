@@ -190,6 +190,9 @@ class Command(BaseCommand):
                         close_old_connections()
                         revisions = generation("monitor_freeze_sources"), generation(name)
                     alerts, notices = lane.poll()
+                    if not once and lane.waiting_reason == "configuration":
+                        # 当前配置尚未完成采集。等待心跳登记在当前代际，采集结果仍归原代际。
+                        revisions = generation("monitor_freeze_sources"), generation(name)
                 except (SentinelUnavailable, HTTPException, OSError, ValueError, DatabaseError, TronRedisUnavailable) as exc:
                     if name == "freeze_sentinel":
                         identity = getattr(lane, "identity", None)

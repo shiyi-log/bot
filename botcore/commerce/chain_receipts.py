@@ -2,12 +2,13 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 from django.db import connection
 from django.db.models import Q
+from django.utils import timezone
 
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.tron.providers import DEFAULT_USDT_CONTRACT
@@ -175,11 +176,48 @@ def _release_recharge_check(check: dict[str, Any]) -> None:
     check.pop("check_path_token", None)
 
 
+def _recharge_check_time(check: dict[str, Any], key: str, error: str) -> datetime:
+    try:
+        value = datetime.fromisoformat(check[key])
+        if value.utcoffset() is not None:
+            return value
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise TronRedisUnavailable(error)
+
+
+def _active_inflight(check: dict[str, Any], now: datetime) -> bool:
+    if not check.get("check_path_inflight"):
+        return False
+    started = _recharge_check_time(
+        check, "check_path_started_at", "充值核验任务在途时间无效，请核对持久 Redis。",
+    )
+    return now - started < _INFLIGHT_TIMEOUT
+
+
+def recharge_check_claim_is_active(store: TronRedisStore, check_id: int, token: str) -> bool:
+    """入账前重新读取领取令牌和有效期。"""
+    check = store.get("recharge_checks", check_id)
+    return (
+        check is not None and _owns_recharge_check(check, token)
+        and _active_inflight(check, timezone.now())
+    )
+
+
+def recharge_check_claim_has_expired(store: TronRedisStore, check_id: int) -> bool:
+    check = store.get("recharge_checks", check_id)
+    return bool(
+        check and check.get("check_path_inflight") and not _active_inflight(check, timezone.now())
+    )
+
+
 def finish_recharge_check(store: TronRedisStore, check_id: int, token: str | None = None) -> None:
     """仅在确认已提交或已排除该事件时删除核对任务，保留原始事件及其索引。"""
     def finish(txn: TronRedisTransaction) -> None:
         check = txn.get("recharge_checks", check_id)
         if check is None or not _owns_recharge_check(check, token):
+            return
+        if token is not None and not _active_inflight(check, timezone.now()):
             return
         txn.delete("recharge_checks", check_id)
         # 首次索引迁移扫描读取提交后的任务集合，因此先暂存删除。
@@ -248,7 +286,7 @@ def _inflight_blocked_record(record: dict[str, Any] | None, *, now: datetime | N
     entries = _inflight_entries(record)
     if entries is None:
         return True
-    current = now or datetime.now(UTC)
+    current = now or timezone.now()
     for entry in entries:
         started = datetime.fromisoformat(entry["started_at"])
         if current - started >= _INFLIGHT_TIMEOUT:
@@ -268,10 +306,9 @@ def _remove_inflight(txn: TronRedisTransaction, check_id: int) -> None:
 
 
 def begin_recharge_check(
-    store: TronRedisStore, check_id: int, *, started_at: datetime | None = None,
+    store: TronRedisStore, check_id: int, *, started_at: datetime | None = None, allow_takeover: bool = True,
 ) -> str | None:
     """领取核验任务并返回唯一令牌，短暂正常查询不阻断开单，超时后允许接管。"""
-    requested_started = (started_at or datetime.now(UTC)).isoformat()
     token = uuid4().hex
 
     def begin(txn: TronRedisTransaction) -> str | None:
@@ -281,23 +318,14 @@ def begin_recharge_check(
         check = txn.get("recharge_checks", check_id)
         if check is None:
             return None
-        existing_started = check.get("check_path_started_at")
-        if check.get("check_path_inflight"):
-            if not isinstance(existing_started, str):
-                raise TronRedisUnavailable("充值核验任务在途时间无效，请核对持久 Redis。")
-            try:
-                parsed = datetime.fromisoformat(existing_started)
-            except ValueError:
-                raise TronRedisUnavailable("充值核验任务在途时间无效，请核对持久 Redis。") from None
-            if parsed.utcoffset() is None:
-                raise TronRedisUnavailable("充值核验任务在途时间无效，请核对持久 Redis。")
-            # 未超时的任务仍由原消费者持有，其他消费者不能重复查询或写回状态。
-            if datetime.now(UTC) - parsed < _INFLIGHT_TIMEOUT:
-                return None
-            # 超时接管时必须生成新的起始时间，旧消费者的写回会因令牌失效而失效。
-            started = requested_started
-        else:
-            started = requested_started
+        now = timezone.now()
+        # 到期集合是候选快照，领取事务需复核最新退避时间。
+        ready = _recharge_check_time(check, "next_attempt_at", "充值核对任务重试记录无效。")
+        if ready > now or _active_inflight(check, now):
+            return None
+        if check.get("check_path_inflight") and not allow_takeover:
+            return None
+        started = (started_at or now).isoformat()
         check["check_path_inflight"] = True
         check["check_path_started_at"] = started
         check["check_path_token"] = token
@@ -365,7 +393,7 @@ def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
     """判断是否有回执查询路径错误尚未被成功的节点查询清除。"""
     def inspect(txn: TronRedisTransaction) -> bool:
         # WATCH 冲突重放可能跨过在途超时边界，每次事务尝试都必须重新取当前时间。
-        now = datetime.now(UTC)
+        now = timezone.now()
         record = txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY)
         indexed = _error_index(record)
         if indexed is not None:
@@ -546,10 +574,10 @@ def retry_recharge_check(
         check = txn.get("recharge_checks", check_id)
         if check is None or not _owns_recharge_check(check, token):
             return
+        if token is not None and check_path_error is False and not _active_inflight(check, timezone.now()):
+            return
+        ready = _recharge_check_time(check, "next_attempt_at", "充值核对任务重试记录无效。")
         try:
-            ready = datetime.fromisoformat(check["next_attempt_at"])
-            if ready.utcoffset() is None:
-                raise ValueError
             for key in ("attempts", "pending_attempts"):
                 check.setdefault(key, 0)
                 value = check[key]

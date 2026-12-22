@@ -1,7 +1,7 @@
 """验证自动充值的区块筛选、待核对队列和重启恢复。"""
 
 from copy import deepcopy
-from datetime import datetime as RealDateTime, timedelta
+from datetime import timedelta
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
@@ -627,6 +627,61 @@ class RechargeCheckTests(TestCase):
         self.assertNotIn("check_path_token", current)
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
+    def test_stale_due_snapshot_cannot_bypass_a_new_retry_delay(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        snapshot = self.due()
+        identifier = snapshot[0]["id"]
+        token = begin_recharge_check(self.store, identifier)
+        retry_recharge_check(self.store, identifier, now=timezone.now(), token=token, check_path_error=True)
+        delayed = self.store.get("recharge_checks", identifier)
+        with (
+            patch("botcore.commerce.recharge_checks.due_recharge_checks", return_value=snapshot),
+            patch("botcore.commerce.recharge_checks.verify_confirmed_receipt") as lookup,
+        ):
+            counts = process_recharge_checks(self.block, self.store)
+        lookup.assert_not_called()
+        self.assertEqual(counts["skipped"], 1)
+        self.assertEqual(self.store.get("recharge_checks", identifier), delayed)
+
+    def test_stale_receipt_cannot_start_credit_after_takeover(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        now = timezone.now()
+
+        def takeover(*args, **kwargs):
+            with patch("django.utils.timezone.now", return_value=now + timedelta(seconds=31)):
+                token = begin_recharge_check(self.store, 1)
+                self.assertIsNotNone(token)
+                set_recharge_check_error(self.store, 1, True, token)
+            return object()
+
+        with (
+            patch("botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=takeover),
+            patch("botcore.commerce.recharge_checks.credit_confirmed_recharge") as credit,
+        ):
+            counts = process_recharge_checks(self.block, self.store)
+        credit.assert_not_called()
+        self.assertEqual(counts["skipped"], 1)
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_failed_completion_keeps_prior_lookup_error_until_replay(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        set_recharge_check_error(self.store, 1, True)
+        with (
+            patch("botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=UnmatchedReceipt()),
+            patch("botcore.commerce.recharge_checks.finish_recharge_check", side_effect=TronRedisUnavailable),
+            self.assertRaises(TronRedisUnavailable),
+        ):
+            process_recharge_checks(self.block, self.store)
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        self.assertNotIn("check_path_token", self.store.get("recharge_checks", 1))
+        with patch("botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=UnmatchedReceipt()):
+            process_recharge_checks(self.block, self.store)
+        self.assertFalse(has_unresolved_recharge_check_errors(self.store))
+        self.assertIsNone(self.store.get("recharge_checks", 1))
+
     def test_recharge_worker_skips_claimed_task_without_querying_provider(self):
         load_scan_cursor(self.store, 100)
         scan_blocks(self.block, store=self.store)
@@ -714,12 +769,6 @@ class RechargeCheckTests(TestCase):
 
         clock = [started + timedelta(seconds=29)]
 
-        class ControlledDateTime(RealDateTime):
-            @classmethod
-            def now(cls, tz=None):
-                current = clock.pop(0)
-                return current if tz is None else current.astimezone(tz)
-
         original_atomic = self.store.atomic
         stale_results = []
 
@@ -730,7 +779,7 @@ class RechargeCheckTests(TestCase):
             return original_atomic(callback)
 
         with (
-            patch("botcore.commerce.chain_receipts.datetime", ControlledDateTime),
+            patch("django.utils.timezone.now", side_effect=lambda: clock.pop(0)),
             patch.object(self.store, "atomic", side_effect=replay),
         ):
             self.assertTrue(has_unresolved_recharge_check_errors(self.store))
