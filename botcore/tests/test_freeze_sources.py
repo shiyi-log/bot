@@ -751,6 +751,17 @@ class SourceTests(TestCase):
         self.assertEqual(restarted.poll(), (0, 0))
         self.assertEqual(self.sentinel.call_count, 2)
 
+    def test_sentinel_stops_if_source_disappears_during_cursor_read(self):
+        def remove_source(collection, key):
+            if key == "sentinel":
+                TronFreezeSettings.objects.filter(pk=1).delete()
+            return None
+
+        with patch.object(self.store, "get", side_effect=remove_source):
+            self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertEqual(self.stream.waiting_reason, "no_sources")
+        self.sentinel.assert_not_called()
+
     def test_sentinel_checks_persisted_wait_after_reading_a_stale_configuration(self):
         get = self.store.get
         concurrent = False

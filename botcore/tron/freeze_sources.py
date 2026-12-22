@@ -141,6 +141,16 @@ class FreezeSource:
             signals = poll_pending(self.pending)
         else:
             previous = store.get("freeze_source_cursor", "sentinel")
+            # 读取游标期间可能已经换号、停用来源，或有其他进程暂存了限流期限。
+            current = _config()
+            if (
+                source_since(current, self.kind) != since
+                or current.sentinel_account_id != config.sentinel_account_id
+                or current.sentinel_telegram_id != config.sentinel_telegram_id
+            ):
+                self.waiting_reason = "no_sources"
+                return 0, 0
+            config = current
             if sentinel_retry_active(store, config, timezone.now()):
                 self.waiting_reason = "rate_limited"
                 return 0, 0
