@@ -6,6 +6,7 @@ from threading import Event, current_thread
 from unittest.mock import Mock, call, patch
 
 from django.core.management import CommandError, call_command
+from django.db import DatabaseError
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
@@ -149,42 +150,60 @@ class WorkerLifecycleTests(TestCase):
         address = ShopReceivingAddress.objects.get()
         user = TelegramUser.objects.create(telegram_id=201)
         owner = ShopOwner(address.bot_id, address.telegram_bot_id, user.telegram_id)
-        pulse("scan_tron_blocks")
-        pulse("recharge")
-        self.assertTrue(recharge_ready())
-        # 第一笔查询失败，第二笔尚在查询时就必须禁止新单，不能等本轮结束。
-        check = store.get("recharge_checks", 1)
-        event = store.get("events", 9)
-        store.atomic(lambda txn: txn.put("events", 10, {**event, "id": 10, "tx_id": "cd" * 32}))
-        store.atomic(lambda txn: txn.put("recharge_checks", 2, {**check, "id": 2, "event_id": 10}))
+        with patch("botcore.tron.redis_store.get_tron_store", return_value=store):
+            pulse("scan_tron_blocks")
+            pulse("recharge")
+            self.assertTrue(recharge_ready())
+            # 第一笔查询失败，第二笔尚在查询时就必须禁止新单，不能等本轮结束。
+            check = store.get("recharge_checks", 1)
+            event = store.get("events", 9)
+            store.atomic(lambda txn: txn.put("events", 10, {**event, "id": 10, "tx_id": "cd" * 32}))
+            store.atomic(lambda txn: txn.put("recharge_checks", 2, {**check, "id": 2, "event_id": 10}))
 
-        def lookup(tx_id, *, deadline):
-            if tx_id == event["tx_id"]:
-                raise OSError("回执查询失败")
-            self.assertTrue(store.get("recharge_checks", 1)["check_path_error"])
-            with self.assertRaisesMessage(RechargeError, "请勿转账"):
-                create_recharge_order(owner, currency="TRX", amount_text="1", expected_address=address.address)
-            self.assertFalse(recharge_ready())
-            self.assertFalse(ShopAccount.objects.exists())
-            self.assertFalse(ShopRechargeRequest.objects.exists())
-            return {}
+            def lookup(tx_id, *, deadline):
+                if tx_id == event["tx_id"]:
+                    raise OSError("回执查询失败")
+                self.assertTrue(store.get("recharge_checks", 1)["check_path_error"])
+                with self.assertRaisesMessage(RechargeError, "请勿转账"):
+                    create_recharge_order(owner, currency="TRX", amount_text="1", expected_address=address.address)
+                self.assertFalse(recharge_ready())
+                self.assertFalse(ShopAccount.objects.exists())
+                self.assertFalse(ShopRechargeRequest.objects.exists())
+                return {}
 
-        with patch(f"{WORKER}.sweep_recharge_blocks", return_value=0):
-            provider.get_confirmed_transaction_receipt.side_effect = lookup
-            worker.tick(provider, store)
-            self.assertEqual(provider.get_confirmed_transaction_receipt.call_count, 2)
-            self.assertFalse(recharge_ready())
-            worker.tick(provider, store)
-            self.assertFalse(recharge_ready())
-            failed = store.get("recharge_checks", 1)
-            failed["next_attempt_at"] = check["next_attempt_at"]
-            store.atomic(lambda txn: txn.put("recharge_checks", 1, failed))
-            provider.get_confirmed_transaction_receipt.side_effect = None
-            provider.get_confirmed_transaction_receipt.return_value = {}
-            worker.tick(provider, store)
-        self.assertTrue(recharge_ready())
-        create_recharge_order(owner, currency="TRX", amount_text="1", expected_address=address.address)
+            with patch(f"{WORKER}.sweep_recharge_blocks", return_value=0):
+                provider.get_confirmed_transaction_receipt.side_effect = lookup
+                worker.tick(provider, store)
+                self.assertEqual(provider.get_confirmed_transaction_receipt.call_count, 2)
+                self.assertFalse(recharge_ready())
+                worker.tick(provider, store)
+                self.assertFalse(recharge_ready())
+                failed = store.get("recharge_checks", 1)
+                failed["next_attempt_at"] = check["next_attempt_at"]
+                store.atomic(lambda txn: txn.put("recharge_checks", 1, failed))
+                provider.get_confirmed_transaction_receipt.side_effect = None
+                provider.get_confirmed_transaction_receipt.return_value = {}
+                worker.tick(provider, store)
+            self.assertTrue(recharge_ready())
+            create_recharge_order(owner, currency="TRX", amount_text="1", expected_address=address.address)
         self.assertEqual(ShopRechargeRequest.objects.count(), 1)
+
+    @override_settings(TRON_REDIS_URL="redis://example.test/0")
+    def test_persistent_check_error_blocks_when_error_heartbeat_write_fails(self):
+        BotSettings.objects.create(tron_api_key="synthetic")
+        worker, store, provider = self._recharge_worker_case()
+        with patch("botcore.tron.redis_store.get_tron_store", return_value=store):
+            pulse("scan_tron_blocks")
+            pulse("recharge")
+            self.assertTrue(recharge_ready())
+            with (
+                patch(f"{WORKER}.sweep_recharge_blocks", return_value=0),
+                patch("botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=OSError("节点离线")),
+                patch("botcore.network_health._record", side_effect=DatabaseError("心跳数据库暂不可用")),
+            ):
+                worker.tick(provider, store)
+            self.assertTrue(store.get("recharge_checks", 1)["check_path_error"])
+            self.assertFalse(recharge_ready())
 
     def test_sweep_failure_invalidates_heartbeat_before_verifying_already_queued_receipts(self):
         worker, store, provider = self._recharge_worker_case()

@@ -118,11 +118,20 @@ class Command(BaseCommand):
         pending = name == "freeze_pending"
         interval = 2 if pending else refresh
         elapsed = 0
-        while delay > interval:
-            if stop.wait(interval):
+        # Keep the process stoppable while preserving the upstream retry deadline.
+        # The supervisor only gives children a short shutdown window, so a single
+        # long Event.wait() could otherwise leave this worker alive past reaping.
+        probe_elapsed = 0
+        while delay > 0:
+            step = min(delay, 2)
+            if stop.wait(step):
                 return
-            delay -= interval
-            elapsed += interval
+            delay -= step
+            elapsed += step
+            probe_elapsed += step
+            if delay <= 0 or probe_elapsed < interval:
+                continue
+            probe_elapsed = 0
             try:
                 current = generation(name)
                 # 交易池换节点后允许提前检查新配置，同节点仍由客户端执行限流。

@@ -11,6 +11,7 @@ from django.utils import timezone
 from botcore.models import BotSettings, ModuleSwitch, NetworkHeartbeat, NetworkOption
 from botcore.modules import module_enabled
 from botcore.network import NETWORKS, lock_network, network_enabled, network_snapshot
+from botcore.tron.redis_store import TronRedisUnavailable
 
 
 TTL = timedelta(seconds=60)
@@ -171,8 +172,17 @@ def broadcast_ready() -> bool:
 
 
 def recharge_ready(*, lock: bool = False) -> bool:
-    """只读取本地状态。节点和持久 Redis 的实际连通由两条独立工作循环验证。"""
+    """确认充值闸门。未解决的持久回执错误始终优先保持关闭。"""
     try:
+        # 回执查询错误会先写入持久 Redis，再尝试更新本地心跳。即使错误
+        # 心跳因数据库短暂故障未能覆盖旧的 running 记录，开单边界也必须
+        # 看到这个持久阻断标记。该读取放在 lock_network 之前，避免外部
+        # Redis 访问发生在网络开关行锁持有期间。
+        from botcore.commerce.chain_receipts import has_unresolved_recharge_check_errors
+        from botcore.tron.redis_store import get_tron_store
+
+        if has_unresolved_recharge_check_errors(get_tron_store()):
+            return False
         if not (lock_network("tron") if lock else network_enabled("tron")):
             return False
         # 一次 Telegram 更新会冻结菜单开关，真正开单时仍须复核此刻的业务开关。
@@ -184,7 +194,7 @@ def recharge_ready(*, lock: bool = False) -> bool:
         if not settings.TRON_REDIS_URL or not parse_tron_api_keys(resolve_tron_api_key(config)):
             return False
         return _ready(["scan_tron_blocks", "recharge"], generation("recharge"))
-    except DatabaseError:
+    except (DatabaseError, TronRedisUnavailable):
         return False
 
 

@@ -129,7 +129,10 @@ def _post(url: str, payload: dict[str, str], *, pushplus: bool = False) -> None:
     parsed = urlsplit(url)
     path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
     data = json.dumps(payload, ensure_ascii=False).encode()
-    _require_network("pushplus" if pushplus else "webhook")
+    # PushPlus is part of the private-notice network budget. Keep the mapping
+    # explicit so a future channel-specific network switch cannot accidentally
+    # bypass the secretary-notice gate.
+    _require_network("private_notice" if pushplus else "webhook")
     with closing(HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=_TIMEOUT)) as client:
         client.request(
             "POST", path, body=data,

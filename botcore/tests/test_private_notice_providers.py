@@ -232,6 +232,12 @@ class PrivateNoticeProviderTests(TestCase):
             self.response.read.return_value = json.dumps({"code": code, "msg": TOKEN}).encode()
             self.assert_error("pushplus", TOKEN, "unavailable" if code == 500 else "rejected", retry=code == 500)
 
+    def test_pushplus_uses_private_notice_network_gate(self):
+        self.response.read.return_value = b'{"code":200,"data":"message-id"}'
+        with patch.object(providers, "network_enabled", return_value=True) as enabled:
+            send_notice(channel="pushplus", target=normalize_target("pushplus", TOKEN), **NOTICE)
+        enabled.assert_any_call("private_notice")
+
     def test_https_does_not_follow_redirects_or_leak_remote_errors(self):
         for status, code, retry in (
             (302, "rejected", False), (400, "rejected", False), (429, "rate_limited", True),

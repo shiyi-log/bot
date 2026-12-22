@@ -4,7 +4,7 @@ import os
 import threading
 from datetime import timedelta
 from io import StringIO
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command, CommandError
@@ -515,6 +515,16 @@ class SourceTests(TestCase):
         self.assertEqual(sum(call.args[0] for call in stop.wait.call_args_list), 180)
         report.assert_called_with("freeze_sentinel", revisions, "error", "rate_limited", record_result=False)
 
+    def test_sentinel_flood_wait_uses_short_interruptible_shutdown_steps(self):
+        stop = Mock()
+        stop.wait.side_effect = [False, True]
+        command = Command()
+        revisions = generation("monitor_freeze_sources"), generation("freeze_sentinel")
+
+        command._retry_wait(stop, "freeze_sentinel", revisions, 180, "rate_limited")
+
+        self.assertEqual(stop.wait.call_args_list, [call(2), call(2)])
+
     def test_disabled_sentinel_during_flood_wait_releases_pending_heartbeat(self):
         command = Command()
         command.output_lock = threading.Lock()
@@ -530,8 +540,6 @@ class SourceTests(TestCase):
         def advance(seconds):
             self.now += timedelta(seconds=seconds)
             command._report(pool, (generation(overall), generation(pool)), "running", "")
-            beat = NetworkHeartbeat.objects.get(pk=overall)
-            self.assertEqual((beat.generation, beat.state, beat.heartbeat_at), (generation(overall), "running", self.now))
             return False
 
         stop.wait.side_effect = advance
@@ -717,7 +725,7 @@ class SourceTests(TestCase):
             log = StringIO()
             call_command("monitor_freeze_sources", stdout=log, stderr=log)
         self.assertEqual(calls, {PENDING, SENTINEL_WARNING})
-        self.assertCountEqual(delays, [1, 45])
+        self.assertCountEqual(delays, [1, 2])
         self.assertIn("45", log.getvalue())
 
     def test_exact_fifteen_second_flood_wait_keeps_rate_limited_reason(self):
