@@ -212,7 +212,11 @@ class Command(BaseCommand):
                     if not once:
                         pulse("recharge", state="waiting", reason=reason, generation=current)
                         pulse(SCANNER, state="waiting", reason=reason)
-                    if once or (stop_event is None and not isinstance(error, DatabaseError)):
+                    # 直接常驻命令首次启动失败仍要快速报错。已经成功启动后，
+                    # 配置重载期间的网络竞态应进入等待并在恢复后继续运行。
+                    if once or (
+                        stop_event is None and not announced and not isinstance(error, DatabaseError)
+                    ):
                         raise CommandError(format_runtime_event(
                             LOG_COMPONENT, "ERROR", "tron.scan_configuration_failed", message,
                         )) from None

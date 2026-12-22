@@ -11,9 +11,9 @@ from django.db.models import F
 from botcore.commerce.auto_recharge import expire_recharge_orders
 from botcore.commerce.chain_receipts import (
     clear_recharge_sweep_failure,
-    has_recharge_sweep_failure,
     has_unresolved_recharge_check_errors,
     mark_recharge_sweep_failure,
+    recharge_sweep_failure_state,
 )
 from botcore.commerce.recharge_checks import process_recharge_checks
 from botcore.commerce.recharges import ShopReceivingAddress
@@ -107,7 +107,7 @@ class RechargeWorker:
             return
         # 补扫历史区块时也要验证当前固化链头，不能让旧链头把新充值误报为可用。
         now = monotonic()
-        sweep_failed = has_recharge_sweep_failure(store, self.revision)
+        sweep_failed, sweep_token = recharge_sweep_failure_state(store, self.revision)
         if now >= self.probe_at or sweep_failed:
             head = provider.get_solid_block(None, deadline=now + 5)
             solid_block_number(head)
@@ -121,8 +121,8 @@ class RechargeWorker:
                 pulse("recharge", state="error", reason="upstream_error", generation=self.revision)
                 return
             self.probe_at = now + 30
-            if sweep_failed:
-                clear_recharge_sweep_failure(store, self.revision)
+            if sweep_failed and sweep_token is not None:
+                clear_recharge_sweep_failure(store, self.revision, sweep_token)
         pulse("recharge", generation=self.revision)
 
     def tick(self, provider: TronGridProvider, store: TronRedisStore, *, once: bool = False) -> bool:

@@ -2,8 +2,9 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 from django.db import connection
 from django.db.models import Q
@@ -25,7 +26,10 @@ _UNCREDITED = Q(
 )
 _ERROR_INDEX_COLLECTION = "recharge_check_meta"
 _ERROR_INDEX_KEY = "unresolved_errors"
-_SWEEP_FAILURE_KEY = "sweep_failure"
+_INFLIGHT_INDEX_KEY = "inflight_checks"
+_INFLIGHT_TIMEOUT = timedelta(seconds=30)
+_LEGACY_SWEEP_FAILURE_KEY = "sweep_failure"
+_SWEEP_FAILURE_COLLECTION = "recharge_sweep_failures"
 
 
 @dataclass
@@ -160,6 +164,7 @@ def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
     """仅在确认已提交或已排除该事件时删除核对任务，保留原始事件及其索引。"""
     def finish(txn: TronRedisTransaction) -> None:
         txn.delete("recharge_checks", check_id)
+        _remove_inflight(txn, check_id)
         _update_error_index(txn, check_id, False)
 
     store.atomic(finish)
@@ -184,6 +189,72 @@ def _error_index(record: dict[str, Any] | None) -> tuple[set[int], bool] | None:
 def _error_ids(record: dict[str, Any] | None) -> set[int] | None:
     state = _error_index(record)
     return None if state is None else state[0]
+
+
+def _inflight_entries(record: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    if record is None:
+        return []
+    if not isinstance(record, dict) or not isinstance(record.get("items"), list):
+        return None
+    entries: list[dict[str, Any]] = []
+    for value in record["items"]:
+        if not isinstance(value, dict) or type(value.get("id")) is not int or value["id"] < 1:
+            return None
+        started_at = value.get("started_at")
+        if not isinstance(started_at, str):
+            return None
+        try:
+            parsed = datetime.fromisoformat(started_at)
+        except ValueError:
+            return None
+        if parsed.utcoffset() is None:
+            return None
+        entries.append({"id": value["id"], "started_at": started_at})
+    return entries
+
+
+def _inflight_blocked(store: TronRedisStore, *, now: datetime | None = None) -> bool:
+    entries = _inflight_entries(store.get(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY))
+    if entries is None:
+        return True
+    current = now or datetime.now(UTC)
+    for entry in entries:
+        started = datetime.fromisoformat(entry["started_at"])
+        if current - started >= _INFLIGHT_TIMEOUT:
+            return True
+    return False
+
+
+def _remove_inflight(txn: TronRedisTransaction, check_id: int) -> None:
+    entries = _inflight_entries(txn.get(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY))
+    if entries is None:
+        return
+    remaining = [entry for entry in entries if entry["id"] != check_id]
+    if remaining:
+        txn.put(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY, {"items": remaining})
+    else:
+        txn.delete(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY)
+
+
+def begin_recharge_check(store: TronRedisStore, check_id: int, *, started_at: datetime | None = None) -> None:
+    """记录核验在途状态，短暂正常查询不阻断开单，超时后按异常退出处理。"""
+    started = (started_at or datetime.now(UTC)).isoformat()
+
+    def begin(txn: TronRedisTransaction) -> None:
+        entries = _inflight_entries(txn.get(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY))
+        if entries is None:
+            raise TronRedisUnavailable("充值核验在途索引损坏，请核对持久 Redis。")
+        check = txn.get("recharge_checks", check_id)
+        if check is None:
+            return
+        check["check_path_inflight"] = True
+        check["check_path_started_at"] = started
+        txn.put("recharge_checks", check_id, check)
+        entries = [entry for entry in entries if entry["id"] != check_id]
+        entries.append({"id": check_id, "started_at": started})
+        txn.put(_ERROR_INDEX_COLLECTION, _INFLIGHT_INDEX_KEY, {"items": entries})
+
+    store.atomic(begin)
 
 
 def _update_error_index(txn: TronRedisTransaction, check_id: int, failed: bool) -> None:
@@ -238,7 +309,10 @@ def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
     indexed = _error_index(store.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY))
     if indexed is not None:
         ids, blocked = indexed
-        return bool(ids) or blocked
+        if ids or blocked:
+            return True
+        # 正常查询的短暂在途状态不阻断开单，进程异常退出后才由超时标记恢复阻断。
+        return _inflight_blocked(store)
     # 仅旧数据或损坏的索引需要一次全量兼容扫描。扫描必须在同一
     # watched transaction 中进行，避免扫描快照与并发 set/clear 操作交错。
     def initialize(txn: TronRedisTransaction) -> None:
@@ -258,47 +332,85 @@ def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
     store.atomic(initialize)
     state = _error_index(store.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY))
     # 初始化事务已提交但复读仍不可用时，无法证明没有未解决错误。
-    return state is None or bool(state[0]) or state[1]
+    return state is None or bool(state[0]) or state[1] or _inflight_blocked(store)
 
 
-def _sweep_failure(record: dict[str, Any] | None) -> str | None:
+def _sweep_failure(record: dict[str, Any] | None) -> tuple[str, str | None] | None:
     if not isinstance(record, dict):
         return None
     revision = record.get("revision")
     reason = record.get("reason")
-    if not isinstance(revision, str) or not revision or not isinstance(reason, str) or not reason:
+    token = record.get("token")
+    if (
+        not isinstance(revision, str) or not revision
+        or not isinstance(reason, str) or not reason
+        or (token is not None and (not isinstance(token, str) or not token))
+    ):
         return None
-    return revision
+    return revision, token
 
 
-def mark_recharge_sweep_failure(store: TronRedisStore, revision: str, reason: str) -> None:
+def mark_recharge_sweep_failure(store: TronRedisStore, revision: str, reason: str) -> str:
     """持久记录同一网络配置下的固化补扫故障，避免心跳写入失败时放行开单。"""
     if not revision or not reason:
         raise ValueError("充值固化补扫故障标记缺少配置版本或原因。")
+    token = uuid4().hex
 
     def mark(txn: TronRedisTransaction) -> None:
-        txn.put(_ERROR_INDEX_COLLECTION, _SWEEP_FAILURE_KEY, {
-            "revision": revision, "reason": reason,
+        # 以配置版本作为记录键，避免旧版本的在途补扫覆盖新版本故障。
+        txn.put(_SWEEP_FAILURE_COLLECTION, revision, {
+            "revision": revision, "reason": reason, "token": token,
         })
+        # 首次升级时把同版本的旧单键记录迁移掉，其他版本的旧记录继续保留。
+        legacy = txn.get(_ERROR_INDEX_COLLECTION, _LEGACY_SWEEP_FAILURE_KEY)
+        legacy_state = _sweep_failure(legacy)
+        if legacy_state is not None and legacy_state[0] == revision:
+            txn.delete(_ERROR_INDEX_COLLECTION, _LEGACY_SWEEP_FAILURE_KEY)
 
     store.atomic(mark)
+    return token
+
+
+def recharge_sweep_failure_state(store: TronRedisStore, revision: str) -> tuple[bool, str | None]:
+    """读取当前配置的故障及其版本令牌，供恢复探测后条件清除。"""
+    record = store.get(_SWEEP_FAILURE_COLLECTION, revision)
+    if record is None:
+        # 兼容迁移前的单键标记。新写入始终使用按版本隔离的集合。
+        record = store.get(_ERROR_INDEX_COLLECTION, _LEGACY_SWEEP_FAILURE_KEY)
+    if record is None:
+        return False, None
+    state = _sweep_failure(record)
+    if state is None:
+        return True, None
+    marker_revision, token = state
+    if marker_revision != revision:
+        return False, None
+    # 迁移前的单键记录没有 token。空字符串是可清除的兼容令牌，
+    # 损坏记录仍返回 None 并保持 fail-closed。
+    return True, token if token is not None else ""
 
 
 def has_recharge_sweep_failure(store: TronRedisStore, revision: str) -> bool:
     """只阻断当前配置版本的补扫故障，损坏标记保持关闭以便 fail-closed。"""
-    record = store.get(_ERROR_INDEX_COLLECTION, _SWEEP_FAILURE_KEY)
-    if record is None:
-        return False
-    marker_revision = _sweep_failure(record)
-    return marker_revision is None or marker_revision == revision
+    failed, _ = recharge_sweep_failure_state(store, revision)
+    return failed
 
 
-def clear_recharge_sweep_failure(store: TronRedisStore, revision: str) -> None:
-    """仅清除当前配置版本的补扫故障标记。"""
+def clear_recharge_sweep_failure(store: TronRedisStore, revision: str, token: str) -> None:
+    """仅清除观察到的同一条补扫故障，保留之后写入的新故障。"""
     def clear(txn: TronRedisTransaction) -> None:
-        record = txn.get(_ERROR_INDEX_COLLECTION, _SWEEP_FAILURE_KEY)
-        if _sweep_failure(record) == revision:
-            txn.delete(_ERROR_INDEX_COLLECTION, _SWEEP_FAILURE_KEY)
+        collection = _SWEEP_FAILURE_COLLECTION
+        key = revision
+        record = txn.get(collection, key)
+        if record is None:
+            collection = _ERROR_INDEX_COLLECTION
+            key = _LEGACY_SWEEP_FAILURE_KEY
+            record = txn.get(collection, key)
+        state = _sweep_failure(record)
+        if state is not None and state[0] == revision and (
+            state[1] == token or (token == "" and state[1] is None)
+        ):
+            txn.delete(collection, key)
 
     store.atomic(clear)
 
@@ -310,7 +422,10 @@ def set_recharge_check_error(store: TronRedisStore, check_id: int, failed: bool)
         if check is None:
             return
         check["check_path_error"] = failed
+        check.pop("check_path_inflight", None)
+        check.pop("check_path_started_at", None)
         txn.put("recharge_checks", check_id, check)
+        _remove_inflight(txn, check_id)
         _update_error_index(txn, check_id, failed)
 
     store.atomic(update)
@@ -346,6 +461,9 @@ def retry_recharge_check(
                     raise ValueError
         except (TypeError, ValueError, KeyError):
             raise TronRedisUnavailable("充值核对任务重试记录无效。") from None
+        check.pop("check_path_inflight", None)
+        check.pop("check_path_started_at", None)
+        _remove_inflight(txn, check_id)
         if check_path_error is not None:
             check["check_path_error"] = check_path_error
             _update_error_index(txn, check_id, check_path_error)

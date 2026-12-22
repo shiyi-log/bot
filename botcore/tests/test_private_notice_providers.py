@@ -285,28 +285,30 @@ class PrivateNoticeProviderTests(TestCase):
                 self.https.reset_mock()
                 self.client.reset_mock()
 
-                def replace_target_after_connect(*args, **kwargs):
+                def replace_target_during_connect(*args, **kwargs):
                     os.environ["PRIVATE_NOTICE_WEBHOOKS"] = json.dumps(target_map)
-                    return self.client
+                    return None
 
-                self.https.side_effect = replace_target_after_connect
+                self.client.connect.side_effect = replace_target_during_connect
                 self.assert_error("webhook", bound, "invalid_target")
                 self.https.assert_called_once_with("notify.example.org", 8443, timeout=5)
+                self.client.connect.assert_called_once()
                 self.client.request.assert_not_called()
                 self.client.close.assert_called_once()
-                self.https.side_effect = None
+                self.client.connect.side_effect = None
 
     def test_webhook_rechecks_permission_after_connect(self):
         switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
         bound = normalize_target("webhook", ALIAS)
 
-        def disable_after_connect(*args, **kwargs):
+        def disable_during_connect(*args, **kwargs):
             NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
-            return self.client
+            return None
 
-        self.https.side_effect = disable_after_connect
+        self.client.connect.side_effect = disable_during_connect
         self.assert_error("webhook", bound, "disabled")
         self.https.assert_called_once_with("notify.example.org", 8443, timeout=5)
+        self.client.connect.assert_called_once()
         self.client.request.assert_not_called()
         self.client.close.assert_called_once()
 

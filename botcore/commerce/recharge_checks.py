@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from botcore.commerce.auto_recharge import credit_confirmed_recharge
 from botcore.commerce.chain_receipts import (
+    begin_recharge_check,
     clear_recharge_check_error,
     due_recharge_checks,
     finish_recharge_check,
@@ -37,10 +38,14 @@ def process_recharge_checks(
             break
         identifier = event["id"]
         try:
-            # 先持久标记，核验中途退出时须等下一次成功查询才能恢复。
-            set_recharge_check_error(store, identifier, True)
+            # 记录短暂在途状态。正常查询不阻断开单，进程异常退出后由超时恢复阻断。
+            begin_recharge_check(store, identifier)
             try:
                 receipt = verify_confirmed_receipt(provider, event, deadline=deadline)
+            except (KeyboardInterrupt, SystemExit):
+                # KeyboardInterrupt/SystemExit 等异常退出必须立即固化为阻断状态。
+                set_recharge_check_error(store, identifier, True)
+                raise
             except UnmatchedReceipt:
                 clear_recharge_check_error(store, identifier)
                 raise

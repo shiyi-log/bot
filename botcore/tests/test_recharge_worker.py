@@ -131,14 +131,32 @@ class WorkerLifecycleTests(TestCase):
         }
         return worker, store, provider
 
+    @override_settings(TRON_REDIS_URL="redis://example.test/0")
     def test_ordinary_unconfirmed_check_does_not_block_recharge_readiness(self):
+        BotSettings.objects.create(tron_api_key="synthetic")
         worker, store, provider = self._recharge_worker_case()
+
+        observed = {}
+
+        def lookup(*args, **kwargs):
+            # 在节点调用仍未返回时检查完整开单闸门，覆盖 inflight 与
+            # 网络许可、模块状态、工作心跳的组合，而不是只检查 Redis 索引。
+            observed["inflight"] = store.get("recharge_checks", 1).get("check_path_inflight")
+            observed["ready_during_lookup"] = recharge_ready()
+            return None
+
         with (
+            patch("botcore.tron.redis_store.get_tron_store", return_value=store),
             patch(f"{WORKER}.sweep_recharge_blocks", return_value=0),
-            patch(f"botcore.commerce.recharge_checks.verify_confirmed_receipt", return_value=None),
+            patch(f"botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=lookup),
             patch(f"{WORKER}.expire_recharge_orders"),
         ):
+            pulse("scan_tron_blocks")
+            pulse("recharge")
+            self.assertTrue(recharge_ready())
             worker.tick(provider, store)
+        self.assertTrue(observed["inflight"])
+        self.assertTrue(observed["ready_during_lookup"])
         record = store.get("recharge_checks", 1)
         self.assertFalse(record["check_path_error"])
         self.assertEqual(record["pending_attempts"], 1)
@@ -160,23 +178,28 @@ class WorkerLifecycleTests(TestCase):
             event = store.get("events", 9)
             store.atomic(lambda txn: txn.put("events", 10, {**event, "id": 10, "tx_id": "cd" * 32}))
             store.atomic(lambda txn: txn.put("recharge_checks", 2, {**check, "id": 2, "event_id": 10}))
+            observed = {}
 
             def lookup(tx_id, *, deadline):
                 if tx_id == event["tx_id"]:
                     raise OSError("回执查询失败")
-                self.assertTrue(store.get("recharge_checks", 1)["check_path_error"])
-                with self.assertRaisesMessage(RechargeError, "请勿转账"):
-                    create_recharge_order(owner, currency="TRX", amount_text="1", expected_address=address.address)
-                self.assertFalse(recharge_ready())
-                self.assertFalse(ShopAccount.objects.exists())
-                self.assertFalse(ShopRechargeRequest.objects.exists())
+                observed["second_lookup"] = True
+                observed["error_marked_during_second"] = store.get("recharge_checks", 1)["check_path_error"]
+                observed["ready_during_second"] = recharge_ready()
                 return {}
 
             with patch(f"{WORKER}.sweep_recharge_blocks", return_value=0):
                 provider.get_confirmed_transaction_receipt.side_effect = lookup
                 worker.tick(provider, store)
                 self.assertEqual(provider.get_confirmed_transaction_receipt.call_count, 2)
+                self.assertTrue(observed["second_lookup"])
+                self.assertTrue(observed["error_marked_during_second"])
+                self.assertFalse(observed["ready_during_second"])
                 self.assertFalse(recharge_ready())
+                with self.assertRaisesMessage(RechargeError, "请勿转账"):
+                    create_recharge_order(owner, currency="TRX", amount_text="1", expected_address=address.address)
+                self.assertFalse(ShopAccount.objects.exists())
+                self.assertFalse(ShopRechargeRequest.objects.exists())
                 worker.tick(provider, store)
                 self.assertFalse(recharge_ready())
                 failed = store.get("recharge_checks", 1)

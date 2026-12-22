@@ -256,3 +256,47 @@ class ScannerConnectionTests(TransactionTestCase):
         )
         scan.assert_called_once()
         wait.assert_called_once_with(15)
+
+    def test_standalone_scanner_waits_for_configuration_reload_network_race(self):
+        command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
+        first_provider = Mock(spec=TronBlockProvider)
+        second_provider = Mock(spec=TronBlockProvider)
+        first_store = MemoryTronStore()
+        second_store = MemoryTronStore()
+        with (
+            patch.object(scan_tron_blocks, "network_enabled_strict", return_value=True),
+            patch.object(
+                scan_tron_blocks,
+                "generation",
+                side_effect=["revision-1", "revision-2", "revision-2"],
+            ),
+            patch.object(
+                scan_tron_blocks,
+                "configure_tron_provider",
+                side_effect=[
+                    (first_provider, None),
+                    scan_tron_blocks.TronConfigurationError("网络在配置重载期间关闭"),
+                    (second_provider, None),
+                ],
+            ) as configure,
+            patch.object(scan_tron_blocks, "get_tron_store", side_effect=[first_store, second_store]),
+            patch.object(scan_tron_blocks, "disabled_modules", return_value=frozenset()),
+            patch.object(scan_tron_blocks, "refresh_monitored_addresses"),
+            patch.object(scan_tron_blocks, "scan_blocks", side_effect=[{"scanned": 1}, KeyboardInterrupt]),
+            patch.object(scan_tron_blocks, "RechargeWorker"),
+            patch.object(scan_tron_blocks, "pulse"),
+            patch.object(command, "_event"),
+            patch.object(scan_tron_blocks.time, "sleep", return_value=None) as wait,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            command._run({
+                "once": False, "confirmations": 0, "fetch_workers": 1,
+                "batch_size": 1, "verbosity": 0,
+            })
+
+        self.assertEqual(configure.call_args_list, [
+            call(strict_network=True),
+            call(previous=first_provider, strict_network=True),
+            call(strict_network=True),
+        ])
+        self.assertEqual(wait.call_args_list, [call(15)])

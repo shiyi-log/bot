@@ -131,12 +131,12 @@ def _post(
     parsed = urlsplit(url)
     path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
     data = json.dumps(payload, ensure_ascii=False).encode()
-    # PushPlus is part of the private-notice network budget. Keep the mapping
-    # explicit so a future channel-specific network switch cannot accidentally
-    # bypass the secretary-notice gate.
+    # PushPlus 使用秘书通知网络预算，显式映射避免未来增加独立开关时绕过闸门。
     _require_network("private_notice" if pushplus else "webhook")
     with closing(HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=_TIMEOUT)) as client:
-        # 建连期间可能撤销或替换绑定目标，实际请求前重新核对授权和网络许可。
+        # HTTPSConnection 的实际 DNS、TCP 和 TLS 建连发生在 connect/request 阶段。
+        # 先显式完成建连，再在请求前复核授权和网络许可，避免握手期间沿用旧目标。
+        client.connect()
         _require_network("private_notice" if pushplus else "webhook")
         if not pushplus and target is not None:
             expected, current_address = _mapped_target("webhook", target.partition(":")[0])

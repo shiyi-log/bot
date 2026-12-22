@@ -1,6 +1,7 @@
 """验证自动充值的区块筛选、待核对队列和重启恢复。"""
 
 from datetime import timedelta
+from threading import Event, Thread
 from unittest.mock import Mock, patch
 
 from django.db import DatabaseError
@@ -8,9 +9,14 @@ from django.test import TestCase
 from django.utils import timezone
 
 from botcore.commerce.chain_receipts import (
+    begin_recharge_check,
+    clear_recharge_sweep_failure,
     due_recharge_checks,
     finish_recharge_check,
+    has_recharge_sweep_failure,
     has_unresolved_recharge_check_errors,
+    mark_recharge_sweep_failure,
+    recharge_sweep_failure_state,
     retry_recharge_check,
     set_recharge_check_error,
 )
@@ -52,6 +58,86 @@ class RechargeCheckTests(TestCase):
 
     def due(self, *, now=None, limit=10):
         return due_recharge_checks(self.store, now=now or timezone.now(), limit=limit)
+
+    def test_stale_sweep_failure_clear_preserves_a_new_marker(self):
+        revision = "network-generation-1"
+        mark_recharge_sweep_failure(self.store, revision, "TimeoutError")
+        failed, observed_token = recharge_sweep_failure_state(self.store, revision)
+        self.assertTrue(failed)
+        self.assertIsNotNone(observed_token)
+
+        new_token = mark_recharge_sweep_failure(self.store, revision, "ConnectionError")
+        clear_recharge_sweep_failure(self.store, revision, observed_token)
+
+        failed, current_token = recharge_sweep_failure_state(self.store, revision)
+        self.assertTrue(failed)
+        self.assertEqual(current_token, new_token)
+
+    def test_sweep_failure_markers_are_isolated_by_network_revision(self):
+        revision_a = "network-generation-a"
+        revision_b = "network-generation-b"
+
+        token_a = mark_recharge_sweep_failure(self.store, revision_a, "TimeoutError")
+        token_b = mark_recharge_sweep_failure(self.store, revision_b, "ConnectionError")
+        clear_recharge_sweep_failure(self.store, revision_a, token_a)
+
+        self.assertEqual(recharge_sweep_failure_state(self.store, revision_a), (False, None))
+        self.assertEqual(recharge_sweep_failure_state(self.store, revision_b), (True, token_b))
+
+    def test_old_revision_marker_cannot_hide_new_revision_failure(self):
+        revision_a = "network-generation-a"
+        revision_b = "network-generation-b"
+
+        token_b = mark_recharge_sweep_failure(self.store, revision_b, "ConnectionError")
+        token_a = mark_recharge_sweep_failure(self.store, revision_a, "TimeoutError")
+
+        self.assertTrue(has_recharge_sweep_failure(self.store, revision_b))
+        clear_recharge_sweep_failure(self.store, revision_a, token_a)
+        self.assertEqual(recharge_sweep_failure_state(self.store, revision_b), (True, token_b))
+
+    def test_legacy_sweep_failure_is_cleared_after_successful_probe(self):
+        revision = "legacy-network-generation"
+        self.store.atomic(lambda txn: txn.put(
+            "recharge_check_meta", "sweep_failure",
+            {"revision": revision, "reason": "TimeoutError"},
+        ))
+
+        failed, token = recharge_sweep_failure_state(self.store, revision)
+        self.assertTrue(failed)
+        self.assertEqual(token, "")
+        clear_recharge_sweep_failure(self.store, revision, token)
+        self.assertEqual(recharge_sweep_failure_state(self.store, revision), (False, None))
+
+    def test_legacy_sweep_failure_from_another_revision_is_ignored(self):
+        self.store.atomic(lambda txn: txn.put(
+            "recharge_check_meta", "sweep_failure",
+            {"revision": "old-network-generation", "reason": "TimeoutError"},
+        ))
+
+        self.assertEqual(
+            recharge_sweep_failure_state(self.store, "new-network-generation"),
+            (False, None),
+        )
+
+    def test_corrupt_inflight_index_cannot_be_overwritten_by_new_check(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put(
+            "recharge_checks", 1,
+            {"id": 1, "attempts": 0, "next_attempt_at": now.isoformat()},
+        ))
+        self.store.atomic(lambda txn: txn.put(
+            "recharge_check_meta", "inflight_checks",
+            {"items": [{"id": "bad", "started_at": now.isoformat()}]},
+        ))
+
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        with self.assertRaisesMessage(TronRedisUnavailable, "在途索引损坏"):
+            begin_recharge_check(self.store, 1, started_at=now)
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+        self.assertEqual(
+            self.store.get("recharge_check_meta", "inflight_checks"),
+            {"items": [{"id": "bad", "started_at": now.isoformat()}]},
+        )
 
     def test_scan_and_check_commit_together_and_do_not_requeue_after_completion(self):
         load_scan_cursor(self.store, 100)
@@ -256,6 +342,36 @@ class RechargeCheckTests(TestCase):
         self.assertEqual(counts["failed"], 1)
         on_lookup_error.assert_called_once()
         self.assertTrue(self.store.get("recharge_checks", event["id"])["check_path_error"])
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_normal_lookup_in_flight_does_not_block_readiness(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+        started = Event()
+        release = Event()
+
+        def lookup(*args, **kwargs):
+            started.set()
+            self.assertTrue(release.wait(timeout=2))
+            return None
+
+        with patch("botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=lookup):
+            thread = Thread(target=process_recharge_checks, args=(self.block, self.store))
+            thread.start()
+            self.assertTrue(started.wait(timeout=2))
+            self.assertFalse(has_unresolved_recharge_check_errors(self.store))
+            release.set()
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive())
+        self.assertFalse(has_unresolved_recharge_check_errors(self.store))
+
+    def test_expired_in_flight_lookup_blocks_readiness(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 0, "next_attempt_at": now.isoformat(),
+        }))
+        begin_recharge_check(self.store, 1, started_at=now - timedelta(seconds=31))
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
     def test_lookup_marker_survives_process_interrupt_before_provider_returns(self):

@@ -171,7 +171,6 @@ class Command(BaseCommand):
             except DatabaseError:
                 # 读取配置失败时仍须遵守上游要求的等待时长。
                 continue
-        stop.wait(delay)
 
     def _loop(self, lane, stop, once=False):
         name = "freeze_pending" if lane.kind == PENDING else "freeze_sentinel"
