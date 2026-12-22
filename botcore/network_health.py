@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from botcore.models import BotSettings, ModuleSwitch, NetworkHeartbeat, NetworkOption
 from botcore.network import NETWORKS, lock_network, network_enabled, network_snapshot
+from botcore.tron.redis_store import TronRedisUnavailable
 
 
 TTL = timedelta(seconds=60)
@@ -173,9 +174,25 @@ def broadcast_ready() -> bool:
 
 
 def recharge_ready(*, lock: bool = False) -> bool:
-    """只读取本地状态。节点和持久 Redis 的实际连通由两条独立工作循环验证。"""
+    """确认充值闸门。未解决的持久回执错误始终优先保持关闭。"""
     try:
+        # 网络已关闭时直接拒绝，不能为了读取持久错误索引而连接 Redis。
+        # 写入边界由同一事务中的网络行锁确认，避免等待期间开关被切换。
         if not (lock_network("tron") if lock else network_enabled("tron")):
+            return False
+        # 回执查询错误会先写入持久 Redis，再尝试更新本地心跳。即使错误
+        # 心跳因数据库短暂故障未能覆盖旧的 running 记录，开单边界也必须
+        # 看到这个持久阻断标记。取得网络许可后再读取 Redis，避免停网时
+        # 触发不必要的连接和超时。锁等待期间新写入的阻断标记仍会在后续
+        # 复核中被发现。
+        from botcore.commerce.chain_receipts import (
+            has_recharge_sweep_failure,
+            has_unresolved_recharge_check_errors,
+        )
+        from botcore.tron.redis_store import get_tron_store
+
+        store = get_tron_store()
+        if has_unresolved_recharge_check_errors(store):
             return False
         # 一次 Telegram 更新会冻结菜单开关，真正开单时仍须复核此刻的业务开关。
         if ModuleSwitch.objects.filter(pk__in=("tron", "commerce", "recharge"), enabled=False).exists():
@@ -185,8 +202,15 @@ def recharge_ready(*, lock: bool = False) -> bool:
         config = BotSettings.objects.filter(singleton_key=1).first() or BotSettings()
         if not settings.TRON_REDIS_URL or not parse_tron_api_keys(resolve_tron_api_key(config)):
             return False
-        return _ready(["scan_tron_blocks", "recharge"], generation("recharge"))
-    except DatabaseError:
+        revision = generation("recharge")
+        if has_recharge_sweep_failure(store, revision):
+            return False
+        if not _ready(["scan_tron_blocks", "recharge"], revision):
+            return False
+        # 持久错误标记是开单边界的最终依据。网络锁和心跳检查完成后必须复读，
+        # 因为工作线程可能在等待网络锁期间记录新的核验失败。
+        return not has_unresolved_recharge_check_errors(store) and not has_recharge_sweep_failure(store, revision)
+    except (DatabaseError, TronRedisUnavailable):
         return False
 
 

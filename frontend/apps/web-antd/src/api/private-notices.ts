@@ -18,6 +18,8 @@ export interface PrivateNoticeOverview {
   subscribers: number;
 }
 
-export function getPrivateNoticeOverviewApi() {
-  return requestBotApi<PrivateNoticeOverview>('/private-notices/overview/');
+export function getPrivateNoticeOverviewApi(signal?: AbortSignal) {
+  return requestBotApi<PrivateNoticeOverview>('/private-notices/overview/', {
+    signal,
+  });
 }

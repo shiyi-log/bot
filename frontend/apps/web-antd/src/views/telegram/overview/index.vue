@@ -20,6 +20,7 @@ import { Alert, Button } from 'ant-design-vue';
 import { getBotDashboardSummaryApi } from '#/api/bot-dashboard';
 import { useAuthStore } from '#/store';
 
+import NetworkSettingsLink from '../components/network-settings-link.vue';
 import { formatTronBalance } from '../format-tron-balance';
 
 const headingId = useId();
@@ -258,11 +259,9 @@ onMounted(loadSummary);
           <h2 :id="settingsHeadingId" class="panel-title">运行配置</h2>
           <p class="settings-description">
             <CircleAlert aria-hidden="true" />
-            {{
-              auth.can('logs.read') && auth.moduleEnabled('logs')
-                ? '此处显示配置开关。进程状态请查看运行日志。'
-                : '此处显示配置开关。'
-            }}
+            <span
+              >此处显示配置开关。进程状态请查看 <NetworkSettingsLink />。</span
+            >
           </p>
         </header>
         <ul class="settings-list">

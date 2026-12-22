@@ -1,7 +1,7 @@
 import os
 from datetime import UTC, datetime, timedelta
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from botocore.exceptions import ReadTimeoutError
 from botocore.stub import Stubber
@@ -33,7 +33,8 @@ class LightsailClientTests(TestCase):
             "AWS_PROFILE": "missing-test-profile",
             "AWS_EC2_METADATA_DISABLED": "true",
         }))
-        self.client = LightsailClient("synthetic-access", "synthetic-secret", REGION)
+        self.before_read = Mock()
+        self.client = LightsailClient("synthetic-access", "synthetic-secret", REGION, before_read=self.before_read)
         self.stub = Stubber(self.client._client)
         self.addCleanup(self.stub.assert_no_pending_responses)
 
@@ -46,7 +47,7 @@ class LightsailClientTests(TestCase):
         self.assertEqual((meta.config.connect_timeout, meta.config.read_timeout), (3, 8))
         for args in (("", "secret", REGION), ("access", "", REGION), ("key", "secret", "bad.example")):
             with self.subTest(args=args), self.assertRaises(LightsailError) as caught:
-                LightsailClient(*args)
+                LightsailClient(*args, before_read=self.before_read)
             self.assertEqual(caught.exception.status, 400)
         self.transport.assert_not_called()
 
@@ -70,6 +71,18 @@ class LightsailClientTests(TestCase):
             "bundle_id": "nano_3_0", "public_ip": "192.0.2.1", "private_ip": "10.0.0.1",
             "created_at": "2026-01-01T00:00:00+00:00",
         })
+
+    def test_network_close_stops_pagination_and_remaining_catalog_calls(self):
+        closed = LightsailError("AWS 网络已关闭。", 503)
+        self.before_read.side_effect = [None, closed, None, closed]
+        self.stub.add_response("get_instances", {"instances": [INSTANCE], "nextPageToken": "next"})
+        self.stub.add_response("get_regions", {"regions": []}, {"includeAvailabilityZones": True})
+        with self.stub:
+            for query in (self.client.instances, self.client.catalog):
+                with self.subTest(query=query), self.assertRaises(LightsailError) as caught:
+                    query()
+                self.assertEqual(caught.exception.status, 503)
+        self.transport.assert_not_called()
 
     def test_unusable_instance_identity_and_invalid_second_page_reject_the_whole_response(self):
         with self.stub:

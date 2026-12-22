@@ -7,6 +7,7 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 
+from botcore import network_health
 from botcore.commerce.chain_receipts import is_shop_receipt
 from botcore.commerce.models import ShopCurrency
 from botcore.commerce.recharge_notifications import enqueue_recharge_notification
@@ -52,6 +53,9 @@ def create_recharge_order(
     owner: ShopOwner, *, currency: str, amount_text: str, expected_address: str,
 ) -> ShopRechargeRequest:
     """从已验证的私聊草稿创建订单，调用方与 Telegram 更新回执共同提交。"""
+    # 付款前置条件只约束新单。和停网操作共用事务锁，不在持锁期间访问外部服务。
+    if not network_health.recharge_ready(lock=True):
+        raise RechargeError("链上到账核验暂不可用，请勿转账。", code="verification_unavailable")
     if currency not in ShopCurrency.values:
         raise RechargeError("请选择 TRX 或 USDT。")
     requested = _requested_sun(amount_text)

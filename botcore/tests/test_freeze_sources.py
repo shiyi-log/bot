@@ -4,9 +4,11 @@ import os
 import threading
 from datetime import timedelta
 from io import StringIO
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
+from django.contrib.auth import get_user_model
 from django.core.management import call_command, CommandError
+from django.db import DatabaseError
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -15,10 +17,14 @@ from botcore.bot.freeze_groups import FreezeGroupDelivery
 from botcore.bot.transport import TelegramBotIdentity
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
+from botcore.management.commands.monitor_freeze_sources import Command, _failure_reason
+from botcore.management.commands import supervise_network_workers
 from botcore.models import (
-    BarkBinding, ModuleSwitch, TelegramBot, TelegramBotGroup, TelegramGroup, TelegramLoginAccount, TelegramUser,
-    TronAddress, TronFreezeBroadcast, TronFreezeSettings, TronSubscription,
+    BarkBinding, ModuleSwitch, NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramBotGroup, TelegramGroup,
+    TelegramLoginAccount, TelegramUser, TronAddress, TronFreezeBroadcast, TronFreezeSettings, TronSubscription,
 )
+from botcore.network_health import generation
+from botcore.network_options import save_option
 from botcore.tests.test_freeze_pending import GENESIS, MEMBER, pending
 from botcore.tests.test_tron_notification_events import FakeTransferBlockProvider
 from botcore.tests.test_tron_usdt_freeze import (
@@ -27,7 +33,7 @@ from botcore.tests.test_tron_usdt_freeze import (
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.contracts import DEFAULT_USDT_CONTRACT
-from botcore.tron.freeze_config import PENDING, SENTINEL_RESULT, SENTINEL_WARNING, pending_url
+from botcore.tron.freeze_config import PENDING, SENTINEL_RESULT, SENTINEL_WARNING, availability, pending_url
 from botcore.tron.freeze_sentinel import SentinelUnavailable
 from botcore.tron.freeze_sources import FreezeSource
 from botcore.tron.providers import TronGridProvider
@@ -152,6 +158,29 @@ class SourceTests(TestCase):
         self.sentinel.side_effect = concurrent
         self.assertEqual(self.stream.poll(), (0, 0))
         self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 17)
+
+    def test_sentinel_rechecks_network_generation_on_redis_retry(self):
+        self.sentinel.return_value = (10, [])
+        self.stream.poll()
+        self.sentinel.return_value = (11, [self.signal(11)])
+        atomic = self.store.atomic
+
+        def replay(callback):
+            # 模拟 WATCH 冲突，丢弃第一笔写入，在重试同一回调前关网再恢复。
+            with patch.object(self.store, "_commit"):
+                self.assertEqual(atomic(callback), (1, 2))
+            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            return atomic(callback)
+
+        with patch.object(self.store, "atomic", side_effect=replay):
+            self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 10)
+        for collection in ("alerts", "freeze_signal_index", "notifications", "bark_notifications", "freeze_group_notices"):
+            self.assertFalse(self.store.records(collection), collection)
+        self.balance.get_freeze_balances.assert_called_once()
+        self.assertEqual(self.stream.poll(), (1, 2))
+        self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 11)
 
     def test_claimed_result_is_separate_from_onchain_and_becomes_stale(self):
         self.sentinel.side_effect = [(10, []), (12, [self.signal(11), self.signal(12, SENTINEL_RESULT)])]
@@ -282,6 +311,421 @@ class SourceTests(TestCase):
             with patch.dict(os.environ, TRON_PENDING_API_URL=url, TRON_PENDING_API_ALLOWED_HOSTS=""):
                 self.assertEqual(pending_url(), url)
 
+    def test_switch_while_polling_discards_old_result_before_balance_lookup_and_commit(self):
+        def stop_reading(*args):
+            NetworkSwitch.objects.create(pk="telegram_account", enabled=False)
+            return 10, [self.signal(10)]
+
+        self.sentinel.side_effect = stop_reading
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+        self.balance.get_freeze_balances.assert_not_called()
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.sentinel.assert_called_once()
+        self.assertFalse(availability()["sentinel_available"])
+        NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+        self.sentinel.side_effect = None
+        self.sentinel.return_value = (12, [])
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 12)
+
+    def test_reenabled_switch_during_read_discards_old_result(self):
+        def pause_and_resume(*args):
+            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            return 10, [self.signal(10)]
+
+        self.sentinel.side_effect = pause_and_resume
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+        self.balance.get_freeze_balances.assert_not_called()
+
+    def test_reenabled_tron_during_pending_read_allows_only_new_round(self):
+        tx = pending()
+        ids = {"txId": [tx["txID"]]}
+
+        def pause_and_resume(*args):
+            NetworkSwitch.objects.create(pk="tron", enabled=False, version=1)
+            NetworkSwitch.objects.filter(pk="tron").update(enabled=True, version=2)
+            return True
+
+        self.pending.side_effect = [GENESIS, ids, tx, ids, tx, MEMBER, ids, tx, MEMBER]
+        with patch("botcore.tron.freeze_pending.PendingProvider._is_wallet_owner", side_effect=pause_and_resume):
+            self.assertEqual(self.pool.poll(), (0, 0))
+        self.balance.get_freeze_balances.assert_not_called()
+        self.assertFalse(self.store.records("alerts"))
+        self.assertFalse(self.store.records("freeze_signal_index"))
+        self.assertEqual(self.pool.poll(), (1, 2))
+        self.assertEqual(self.pool.poll(), (0, 0))
+        self.balance.get_freeze_balances.assert_called_once()
+
+    def test_reenabled_sentinel_during_balance_query_does_not_commit_old_result(self):
+        def pause_and_resume(*args, **kwargs):
+            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            return {"USDT": 1}
+
+        self.sentinel.return_value = (10, [self.signal(10)])
+        self.balance.get_freeze_balances.side_effect = pause_and_resume
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.balance.get_freeze_balances.assert_called_once()
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+        for collection in ("alerts", "freeze_signal_index", "notifications", "freeze_group_notices"):
+            self.assertFalse(self.store.records(collection), collection)
+        self.balance.get_freeze_balances.side_effect = None
+        self.assertEqual(self.stream.poll(), (1, 2))
+        self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 10)
+
+    def test_reenabled_sentinel_before_redis_commit_discards_old_result(self):
+        atomic = self.store.atomic
+
+        def pause_and_resume(callback):
+            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            return atomic(callback)
+
+        self.sentinel.return_value = (10, [self.signal(10)])
+        with patch.object(self.store, "atomic", side_effect=pause_and_resume):
+            self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+        self.assertFalse(self.store.records("alerts"))
+
+    def test_reenabled_sentinel_after_queue_prevents_old_transaction_commit(self):
+        def stale_queue(*args):
+            NetworkSwitch.objects.update_or_create(
+                pk="telegram_account", defaults={"enabled": False, "version": 1},
+            )
+            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=3)
+            return 2
+
+        self.sentinel.return_value = (10, [self.signal(10)])
+        with patch("botcore.tron.freeze_sources.queue_freeze_delivery", side_effect=stale_queue):
+            self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+        for collection in ("alerts", "freeze_signal_index", "notifications", "freeze_group_notices"):
+            self.assertFalse(self.store.records(collection), collection)
+
+    @patch.dict(os.environ, ENABLE_TRON_NETWORK="0")
+    def test_pending_reloads_url_and_key_without_restarting_or_resetting_unchanged_client(self):
+        operator = get_user_model().objects.create_superuser("freeze-admin")
+        self.assertFalse(availability()["pending_available"])
+        NetworkSwitch.objects.create(pk="tron", enabled=True)
+        self.assertTrue(availability()["pending_available"])
+        with patch("botcore.tron.freeze_sources.poll_pending", return_value=[]) as poll:
+            self.pool.poll()
+            initial = self.pool.pending
+            self.pool.poll()
+            self.assertIs(self.pool.pending, initial)
+            save_option("pending", 0, {"api_key": "synthetic"}, operator_id=operator.pk)
+            self.pool.poll()
+            self.assertIsNot(self.pool.pending, initial)
+            self.assertEqual(self.pool.pending.api_keys, ["synthetic"])
+            save_option("pending", 1, {
+                "url": "https://new.example.test", "allowed_hosts": "new.example.test", "api_key": "",
+            }, operator_id=operator.pk)
+            self.pool.poll()
+            self.assertEqual(self.pool.pending.api_url, "https://new.example.test")
+            self.assertEqual(self.pool.pending.api_keys, [])
+            save_option("pending", 2, {"clear": True}, operator_id=operator.pk)
+            self.assertEqual(self.pool.poll(), (0, 0))
+            self.assertFalse(availability()["pending_available"])
+            self.assertEqual(poll.call_count, 4)
+            self.assertIsNone(self.pool.pending)
+
+    def test_continuous_sources_can_be_activated_after_start(self):
+        # 启动时只有交易池可用。常驻命令也必须准备好未启用来源的本地检查循环。
+        with (
+            patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="0"),
+            patch("botcore.local_process_lock.fcntl", None),
+            patch.object(Command, "_loop") as loop,
+            patch("botcore.management.commands.monitor_freeze_sources.pulse"),
+        ):
+            call_command("monitor_freeze_sources")
+            self.assertCountEqual([call.args[0].kind for call in loop.call_args_list], [PENDING, SENTINEL_WARNING])
+            loop.reset_mock()
+            call_command("monitor_freeze_sources", "--once")
+            self.assertEqual([call.args[0].kind for call in loop.call_args_list], [PENDING])
+
+    def test_continuous_command_waits_when_all_sources_start_disabled(self):
+        # 两类来源都暂不可用时，常驻进程仍需保留循环等待动态恢复。
+        kinds = []
+
+        def run_once(lane, stop, once=False):
+            kinds.append(lane.kind)
+            stop.set()
+
+        with (
+            patch(
+                "botcore.management.commands.monitor_freeze_sources.availability",
+                return_value={"pending_available": False, "sentinel_available": False},
+            ),
+            patch("botcore.local_process_lock.fcntl", None),
+            patch.object(Command, "_loop", side_effect=run_once),
+            patch("botcore.management.commands.monitor_freeze_sources.pulse"),
+        ):
+            call_command("monitor_freeze_sources")
+
+        self.assertCountEqual(kinds, [PENDING, SENTINEL_WARNING])
+
+    def test_idle_error_success_and_shutdown_heartbeats_follow_actual_collection(self):
+        # 同一线程依次遇到后台关闭、读节点失败、成功恢复。停用时不能发出网络请求。
+        command = Command(stderr=StringIO())
+        command.output_lock = threading.Lock()
+        command.source_states = {}
+        stop = threading.Event()
+        switch = NetworkSwitch.objects.create(pk="tron", enabled=False)
+        self.pending.side_effect = [TimeoutError(), GENESIS, {"txId": []}]
+        waits = []
+
+        def advance(delay):
+            waits.append(delay)
+            if len(waits) == 1:
+                self.pending.assert_not_called()
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
+            if self.pending.call_count >= 3 or len(waits) > 10:
+                stop.set()
+
+        # 在 TestCase 主线程内模拟工作循环，不能关闭承载测试事务的 MySQL 连接。
+        worker = "botcore.management.commands.monitor_freeze_sources"
+        with (
+            patch.object(stop, "wait", advance),
+            patch(f"{worker}.close_old_connections") as recycle,
+            patch(f"{worker}.connections") as worker_connections,
+            patch(f"{worker}.pulse") as pulse,
+        ):
+            command._loop(self.pool, stop)
+        self.assertEqual(recycle.call_count, 3)
+        worker_connections.close_all.assert_called_once_with()
+        reports = [
+            (call.kwargs.get("state", "running"), call.kwargs.get("reason", ""))
+            for call in pulse.call_args_list if call.args[0] == "freeze_pending"
+        ]
+        self.assertEqual(reports, [
+            ("waiting", "network_disabled"), ("error", "upstream_error"), ("running", ""), ("stopped", ""),
+        ])
+        self.assertEqual(sum(waits), 2 + 15 + 1)
+
+    def test_generationless_source_error_does_not_stall_healthy_source(self):
+        command = Command()
+        command.output_lock = threading.Lock()
+        command.source_states = {}
+        overall, stream, pool = "monitor_freeze_sources", "freeze_sentinel", "freeze_pending"
+
+        # 版本读取失败时不能确认这个错误属于哪一轮配置。
+        command._report(stream, (None, None), "error", "database_error")
+        command._report(pool, (generation(overall), generation(pool)), "running", "")
+
+        heartbeat = NetworkHeartbeat.objects.get(pk=overall)
+        self.assertEqual((heartbeat.state, heartbeat.reason), ("running", ""))
+        self.assertNotIn(stream, command.source_states)
+
+    def test_pending_retry_wakes_for_new_connection_but_preserves_old_node_delay(self):
+        stop = Mock()
+        stop.wait.return_value = False
+        with patch("botcore.management.commands.monitor_freeze_sources.generation", side_effect=["first", "second"]):
+            Command()._retry_wait(stop, "freeze_pending", ("all", "first"), 3600, "rate_limited")
+        self.assertEqual([call.args[0] for call in stop.wait.call_args_list], [2, 2])
+
+    def test_sentinel_long_flood_wait_reports_error_without_shortening_delay(self):
+        stop = Mock()
+        stop.wait.return_value = False
+        command = Command()
+        revisions = generation("monitor_freeze_sources"), generation("freeze_sentinel")
+        with patch.object(command, "_report") as report:
+            command._retry_wait(stop, "freeze_sentinel", revisions, 180, "rate_limited")
+        self.assertEqual(sum(call.args[0] for call in stop.wait.call_args_list), 180)
+        report.assert_called_with("freeze_sentinel", revisions, "error", "rate_limited", record_result=False)
+
+    def test_sentinel_flood_wait_uses_short_interruptible_shutdown_steps(self):
+        stop = Mock()
+        stop.wait.side_effect = [False, True]
+        command = Command()
+        revisions = generation("monitor_freeze_sources"), generation("freeze_sentinel")
+
+        command._retry_wait(stop, "freeze_sentinel", revisions, 180, "rate_limited")
+
+        self.assertEqual(stop.wait.call_args_list, [call(2), call(2)])
+
+    def test_sentinel_flood_wait_returns_when_bound_account_changes(self):
+        stop = Mock()
+        stop.wait.return_value = False
+        command = Command()
+        revisions = generation("monitor_freeze_sources"), generation("freeze_sentinel")
+        with (
+            patch("botcore.management.commands.monitor_freeze_sources._sentinel_identity", side_effect=[
+                (self.reader.pk, 302, 302, "logged_in"),
+            ]),
+            patch.object(command, "_report") as report,
+        ):
+            command._retry_wait(
+                stop, "freeze_sentinel", revisions, 180, "rate_limited",
+                identity=(self.reader.pk, 301, 301, "logged_in"),
+            )
+        self.assertEqual(stop.wait.call_args_list, [call(2)])
+        report.assert_not_called()
+
+    def test_disabled_sentinel_during_flood_wait_releases_pending_heartbeat(self):
+        command = Command()
+        command.output_lock = threading.Lock()
+        command.source_states = {}
+        overall, stream, pool = "monitor_freeze_sources", "freeze_sentinel", "freeze_pending"
+        revisions = generation(overall), generation(stream)
+        command._report(stream, revisions, "error", "rate_limited")
+        command._report(pool, (generation(overall), generation(pool)), "running", "")
+        self.assertEqual(NetworkHeartbeat.objects.get(pk=overall).state, "error")
+        switch = NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+        stop = Mock()
+
+        def advance(seconds):
+            self.now += timedelta(seconds=seconds)
+            command._report(pool, (generation(overall), generation(pool)), "running", "")
+            return False
+
+        stop.wait.side_effect = advance
+        command._retry_wait(stop, stream, revisions, 180, "rate_limited")
+        self.assertEqual(sum(call.args[0] for call in stop.wait.call_args_list), 180)
+        paused = NetworkHeartbeat.objects.get(pk=stream)
+        self.assertEqual((paused.state, paused.reason, paused.last_error_at), ("waiting", "network_disabled", None))
+        NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
+        command._report(stream, (generation(overall), generation(stream)), "running", "")
+        self.assertEqual(NetworkHeartbeat.objects.get(pk=stream).state, "running")
+
+    def test_reenabled_sentinel_keeps_flood_wait_without_refreshing_stalled_pool(self):
+        command = Command()
+        command.output_lock = threading.Lock()
+        command.source_states = {}
+        overall, stream, pool = "monitor_freeze_sources", "freeze_sentinel", "freeze_pending"
+        revisions = generation(overall), generation(stream)
+        command._report(stream, revisions, "error", "rate_limited")
+        NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+        NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+        command._report(pool, (generation(overall), generation(pool)), "running", "")
+        last_poll = self.now
+        stop = Mock()
+
+        def advance(seconds):
+            self.now += timedelta(seconds=seconds)
+            return False
+
+        def read_revision(name):
+            if stop.wait.call_count == 1:
+                raise DatabaseError
+            return generation(name)
+
+        stop.wait.side_effect = advance
+        with patch("botcore.management.commands.monitor_freeze_sources.generation", side_effect=read_revision):
+            command._retry_wait(stop, stream, revisions, 180, "rate_limited")
+        self.assertEqual(self.now - last_poll, timedelta(seconds=180))
+        waiting = NetworkHeartbeat.objects.get(pk=stream)
+        self.assertEqual((waiting.state, waiting.reason, waiting.last_error_at), ("waiting", "rate_limited", None))
+        self.assertEqual(NetworkHeartbeat.objects.get(pk=overall).heartbeat_at, last_poll)
+
+    @override_settings(TRON_REDIS_URL="redis://fake.test/0")
+    def test_supervisor_restart_keeps_sentinel_flood_wait_until_original_deadline(self):
+        spawned = []
+        sources = []
+
+        cursor = {"message_id": 7, "since": self.config.sentinel_since.isoformat()}
+        self.store.atomic(lambda txn: txn.put("freeze_source_cursor", "sentinel", cursor))
+        self.sentinel.side_effect = [SentinelUnavailable(180, rate_limited=True), (10, [])]
+
+        def spawn(_name, **_kwargs):
+            source = FreezeSource(SENTINEL_WARNING)
+            sources.append(source)
+            try:
+                source.poll()
+            except SentinelUnavailable:
+                pass
+            child = Mock()
+            child.poll.return_value = None
+            spawned.append(child)
+            return child
+
+        worker = "botcore.management.commands.supervise_network_workers"
+        with (
+            patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="1", ENABLE_TRON_NETWORK="0", ENABLE_BARK_NETWORK="0"),
+            patch(f"{worker}.pending_url", return_value=""),
+            patch(f"{worker}.prepare_worker_start"),
+            patch(f"{worker}.pulse"),
+            patch(f"{worker}.NetworkWorkerGroup", side_effect=spawn),
+            patch(f"{worker}.monotonic", return_value=100),
+        ):
+            pool = supervise_network_workers.WorkerPool(Mock(), local_launcher=False, verbosity=0)
+            desired = supervise_network_workers.worker_commands()
+            self.assertEqual(desired, {"monitor_freeze_sources"})
+            pool.reconcile(desired)
+            self.assertEqual(set(pool.children), desired)
+            self.assertEqual(self.sentinel.call_count, 1)
+            self.assertEqual(self.sentinel.call_args.args[1], 7)
+            self.assertEqual(self.store.get("freeze_source_cursor", "sentinel"), cursor)
+            deadline = self.store.get("freeze_source_cursor", "sentinel_retry:301")["retry_at"]
+
+            # Model the supervisor observing the disabled permission and reaping the stopped child.
+            os.environ["ENABLE_TELEGRAM_ACCOUNT_NETWORK"] = "0"
+            self.assertEqual(supervise_network_workers.worker_commands(), set())
+            pool.reconcile(set())
+            spawned[0].terminate.assert_called_once_with()
+            spawned[0].poll.return_value = 0
+            pool.reconcile(set())
+            self.assertNotIn("monitor_freeze_sources", pool.children)
+
+            os.environ["ENABLE_TELEGRAM_ACCOUNT_NETWORK"] = "1"
+            self.now += timedelta(seconds=5)
+            pool.reconcile(supervise_network_workers.worker_commands())
+            self.assertEqual(len(spawned), 2)
+            restarted = sources[1]
+            self.assertEqual(restarted.waiting_reason, "rate_limited")
+            self.assertEqual(self.sentinel.call_count, 1)
+            self.assertEqual(self.store.get("freeze_source_cursor", "sentinel_retry:301")["retry_at"], deadline)
+
+            self.now += timedelta(seconds=175)
+            self.assertEqual(restarted.poll(), (0, 0))
+            self.assertEqual(
+                self.sentinel.call_args_list[-1].args,
+                (self.reader, 7, self.config.sentinel_since),
+            )
+            self.assertEqual(self.sentinel.call_count, 2)
+
+    @override_settings(TRON_REDIS_URL="redis://fake.test/0")
+    def test_sentinel_retry_deadline_is_scoped_to_telegram_identity(self):
+        retry_key = "sentinel_retry:301"
+        self.store.atomic(lambda txn: txn.put(
+            "freeze_source_cursor", retry_key, {"retry_at": (self.now + timedelta(seconds=180)).isoformat()},
+        ))
+        other_account = TelegramLoginAccount.objects.create(
+            status="logged_in", telegram_id=302, phone="+12025550198", session_string="offline-two",
+        )
+        TronFreezeSettings.objects.filter(pk=1).update(sentinel_account=other_account, sentinel_telegram_id=302)
+        self.sentinel.return_value = (20, [])
+        self.assertEqual(FreezeSource(SENTINEL_WARNING).poll(), (0, 0))
+        self.sentinel.assert_called_once_with(other_account, None, self.now - timedelta(minutes=1))
+
+    @override_settings(TRON_REDIS_URL="redis://fake.test/0")
+    def test_expired_sentinel_retry_is_cleared_before_poll(self):
+        retry_key = "sentinel_retry:301"
+        self.store.atomic(lambda txn: txn.put(
+            "freeze_source_cursor", retry_key, {"retry_at": (self.now - timedelta(seconds=1)).isoformat()},
+        ))
+        self.sentinel.return_value = (10, [])
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertIsNone(self.store.get("freeze_source_cursor", retry_key))
+        self.sentinel.assert_called_once()
+
+    def test_pending_changed_during_request_discards_old_signals(self):
+        tx = pending()
+        operator = get_user_model().objects.create_superuser("freeze-replace")
+
+        def changed(*args, **kwargs):
+            save_option("pending", 0, {"clear": True}, operator_id=operator.pk)
+            return True
+
+        self.pending.side_effect = [GENESIS, {"txId": [tx["txID"]]}, tx]
+        with patch("botcore.tron.freeze_pending.PendingProvider._is_wallet_owner", side_effect=changed):
+            self.assertEqual(self.pool.poll(), (0, 0))
+        self.assertFalse(pending_url())
+        self.assertFalse(self.store.records("alerts"))
+        self.balance.get_freeze_balances.assert_not_called()
+
     def test_once_runs_other_lane_on_failure_and_redacts(self):
         self.pending.side_effect = TimeoutError("secret-key")
         self.sentinel.return_value = (10, [])
@@ -290,6 +734,33 @@ class SourceTests(TestCase):
             call_command("monitor_freeze_sources", "--once", stdout=log, stderr=log)
         self.assertNotIn("secret-key", log.getvalue())
         self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 10)
+
+    @override_settings(TRON_REDIS_URL="redis://fake.test/0")
+    def test_once_reports_persisted_sentinel_rate_limit_as_incomplete_without_polling(self):
+        self.pending.side_effect = [GENESIS, {"txId": []}]
+        retry_key = "sentinel_retry:301"
+        retry = {"retry_at": (self.now + timedelta(seconds=180)).isoformat()}
+        self.store.atomic(lambda txn: txn.put("freeze_source_cursor", retry_key, retry))
+        log = StringIO()
+
+        with self.assertRaisesMessage(CommandError, "部分冻结预警来源核验失败"):
+            call_command("monitor_freeze_sources", "--once", stdout=log, stderr=log)
+
+        self.assertEqual(self.pending.call_count, 2)
+        self.sentinel.assert_not_called()
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+        self.assertEqual(self.store.get("freeze_source_cursor", retry_key), retry)
+        self.assertIn("尚未完成本轮核验", log.getvalue())
+
+    @override_settings(TRON_REDIS_URL="redis://fake.test/0")
+    def test_malformed_sentinel_retry_record_fails_as_redis_unavailable(self):
+        retry_key = "sentinel_retry:301"
+        self.store.atomic(lambda txn: txn.put("freeze_source_cursor", retry_key, []))
+
+        with self.assertRaisesMessage(TronRedisUnavailable, "TRONSentinel 限流记录无效"):
+            self.stream.poll()
+
+        self.sentinel.assert_not_called()
 
     def test_continuous_sources_are_independent_and_respect_floodwait(self):
         gate = threading.Barrier(2)
@@ -320,8 +791,14 @@ class SourceTests(TestCase):
             log = StringIO()
             call_command("monitor_freeze_sources", stdout=log, stderr=log)
         self.assertEqual(calls, {PENDING, SENTINEL_WARNING})
-        self.assertCountEqual(delays, [1, 45])
+        self.assertCountEqual(delays, [1, 2])
         self.assertIn("45", log.getvalue())
+
+    def test_exact_fifteen_second_flood_wait_keeps_rate_limited_reason(self):
+        self.assertEqual(_failure_reason(SentinelUnavailable(15, rate_limited=True)), "rate_limited")
+
+    def test_explicit_non_rate_limited_error_does_not_use_retry_after_heuristic(self):
+        self.assertEqual(_failure_reason(SentinelUnavailable(60, rate_limited=False)), "upstream_error")
 
     def test_fixed_usdt_contract_and_wrong_account(self):
         provider = TronGridProvider("https://node.example.test", "offline", self.address.address)

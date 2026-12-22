@@ -9,10 +9,12 @@ from unittest.mock import AsyncMock, patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from telethon import errors, functions, types
 
-from botcore.models import TelegramLoginAccount
+from botcore.models import ModuleSwitch, NetworkSwitch, TelegramLoginAccount
 from botcore.services import telegram_accounts, testnet_faucet
 
 
@@ -67,9 +69,12 @@ class TestnetFaucetCommandTests(TestCase):
 
     def test_cooldown_key_preview_uses_only_account_identity(self):
         expected = {"status": "ready", "cooldown_key": EXPECTED_COOLDOWN_DIGEST}
-        with self.assertNumQueries(1) as queries:
+        with CaptureQueriesContext(connection) as queries:
             self.assertEqual(self.request("--cooldown-key"), expected)
-        self.assertNotIn("session_string", queries[0]["sql"])
+        # 模块和网络开关另行读取，预检只对账号表查询一次，且不取会话。
+        statements = [row["sql"] for row in queries if TelegramLoginAccount._meta.db_table in row["sql"]]
+        self.assertEqual(len(statements), 1)
+        self.assertNotIn("session_string", statements[0])
         other = TelegramLoginAccount.objects.create(
             label="另一条测试记录", phone="+12025550124", telegram_id=self.account.telegram_id,
             status=TelegramLoginAccount.Status.LOGGED_IN,
@@ -118,6 +123,64 @@ class TestnetFaucetCommandTests(TestCase):
             self.assertEqual(self.request(send=True)["status"], "blocked")
             self.assertEqual(self.request("--cooldown-key"), {"status": "blocked", "reason": "network_disabled"})
         self.client_stub.connect.assert_not_awaited()
+
+    def test_disabling_accounts_blocks_preflight_and_send_without_touching_client(self):
+        ModuleSwitch.objects.create(key="accounts", enabled=False)
+        blocked = {"status": "blocked", "reason": "network_disabled"}
+        self.assertEqual(self.request("--cooldown-key"), blocked)
+        self.assertEqual(self.request("--send"), blocked)
+        self.prepare.assert_not_called()
+
+    def test_disabling_accounts_in_flight_blocks_final_send(self):
+        async def disable(*args):
+            await ModuleSwitch.objects.acreate(key="accounts", enabled=False)
+            return self.group
+
+        self.client_stub.get_entity.side_effect = disable
+        self.assertEqual(self.request("--send"), {"status": "blocked", "reason": "network_disabled"})
+        self.client_stub.send_message.assert_not_awaited()
+        self.client_stub.disconnect.assert_awaited_once()
+
+    def test_runtime_network_overrides_environment_and_is_rechecked_before_send(self):
+        setting = NetworkSwitch.objects.create(key="telegram_account", enabled=True, version=1)
+        with patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="0"):
+            self.assertEqual(self.request(), {"status": "ready"})
+        self.prepare.assert_not_called()
+
+        async def disable(*args):
+            await NetworkSwitch.objects.filter(pk=setting.pk).aupdate(enabled=False, version=2)
+            return self.group
+
+        self.client_stub.get_entity.side_effect = disable
+        blocked = {"status": "blocked", "reason": "network_disabled"}
+        self.assertEqual(self.request("--send"), blocked)
+        self.assertEqual(self.request("--cooldown-key"), blocked)
+        self.assertEqual(self.request("--send"), blocked)
+        self.prepare.assert_called_once()
+        self.client_stub.send_message.assert_not_awaited()
+        self.client_stub.disconnect.assert_awaited_once()
+
+    def test_disabling_accounts_after_preparation_prevents_connection(self):
+        def disable(*args, **kwargs):
+            ModuleSwitch.objects.create(key="accounts", enabled=False)
+            return self.client_stub
+
+        self.prepare.side_effect = disable
+        self.assertEqual(self.request("--send"), {"status": "blocked", "reason": "network_disabled"})
+        self.client_stub.connect.assert_not_awaited()
+        self.client_stub.send_message.assert_not_awaited()
+
+    def test_network_off_during_connect_prevents_identity_and_group_requests(self):
+        async def disable():
+            await NetworkSwitch.objects.acreate(key="telegram_account", enabled=False)
+
+        self.client_stub.connect.side_effect = disable
+        self.assertEqual(self.request("--send"), {"status": "blocked", "reason": "network_disabled"})
+        self.client_stub.is_user_authorized.assert_not_awaited()
+        self.client_stub.get_me.assert_not_awaited()
+        self.client_stub.get_entity.assert_not_awaited()
+        self.client_stub.send_message.assert_not_awaited()
+        self.client_stub.disconnect.assert_awaited_once()
 
     def test_invalid_address(self):
         result = self.request(send=True, address=ADDRESS[:-1] + "n")

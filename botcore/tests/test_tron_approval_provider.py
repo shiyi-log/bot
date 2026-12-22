@@ -19,6 +19,7 @@ def _page(*timestamps, fingerprint=None):
     return {"data": [{"block_timestamp": timestamp, "blockNumber": timestamp} for timestamp in timestamps], "meta": meta}
 
 
+@patch("botcore.tron.providers.network_enabled_strict", new=lambda key: key == "tron")
 class PriorTransactionsTests(SimpleTestCase):
     def setUp(self):
         self.provider = TronGridProvider("https://example.test", "synthetic-key")

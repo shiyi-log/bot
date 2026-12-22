@@ -1,7 +1,7 @@
 """隔离云端客户端，验证后台权限、凭据保护、目标校验与写入重放。"""
 
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import ANY, call, patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
@@ -11,7 +11,8 @@ from rest_framework.test import APIClient
 
 from botcore.crypto import decrypt_text
 from botcore.lightsail.client import LightsailError
-from botcore.models import LightsailAccount, LightsailOperation, ModuleSwitch
+from botcore.models import LightsailAccount, LightsailOperation, ModuleSwitch, NetworkHeartbeat, NetworkSwitch
+from botcore.network_health import generation
 
 
 ACCOUNTS = "/api/lightsail/accounts/"
@@ -140,12 +141,52 @@ class LightsailAPITests(TestCase):
         self.assertEqual(LightsailAccount.objects.count(), 2)
         self.sdk.assert_not_called()
 
+    def test_live_switch_overrides_legacy_flags_and_keeps_local_account_management_available(self):
+        account = self.account()
+        url = self.url + "instances/"
+        switch = NetworkSwitch.objects.create(key="aws_lightsail", enabled=False)
+        self.assertFalse(self.client.get(ACCOUNTS).json()["network_enabled"])
+        self.assertEqual(self.client.get(url, self.scope).status_code, 503)
+        self.sdk.assert_not_called()
+        with override_settings(ENABLE_AWS_LIGHTSAIL_NETWORK=False):
+            switch.enabled = True
+            switch.version += 1
+            switch.save()
+            self.assertTrue(self.client.get(ACCOUNTS).json()["network_enabled"])
+            self.assertEqual(self.client.get(url, self.scope).json(), {"instances": [INSTANCE]})
+        switch.enabled = False
+        switch.version += 1
+        switch.save()
+        self.assertEqual(self.client.get(url, self.scope).status_code, 503)
+        self.assertEqual(self.client.get(ACCOUNTS).json()["accounts"], [account])
+        self.aws.instances.assert_called_once()
+
+    @patch("botcore.lightsail.service.pulse")
+    def test_only_cloud_calls_report_health_and_successful_replay_does_not_call_aws(self, pulse):
+        self.account()
+        self.client.get(ACCOUNTS)
+        pulse.assert_not_called()
+        self.aws.instances.side_effect = LightsailError("模拟超时", 504)
+        self.assertEqual(self.client.get(self.url + "instances/", self.scope).status_code, 504)
+        revision = generation("aws_lightsail")
+        pulse.assert_called_once_with("aws_lightsail", state="error", reason="request_failed", generation=revision)
+        pulse.reset_mock()
+        request_id = str(uuid4())
+        self.assertEqual(self.action(request_id=request_id).json(), RESULT)
+        self.assertEqual(pulse.call_args_list, [call("aws_lightsail", state="running", generation=revision)] * 2)
+        pulse.reset_mock()
+        NetworkSwitch.objects.update_or_create(key="aws_lightsail", defaults={"enabled": False, "version": 1})
+        self.assertEqual(self.action(request_id=request_id).json(), RESULT)
+        self.assertEqual(self.action().status_code, 503)
+        self.aws.act.assert_called_once()
+        pulse.assert_not_called()
+
     def test_list_uses_selected_account_and_region_and_never_falls_back_on_bad_ciphertext(self):
         self.account()
         second = self.account(name="第二账号", access_key_id="B" * 20, secret_access_key="C" * 40, region="us-west-2")
         response = self.client.get(self.url + "instances/", self.scope)
         self.assertEqual(response.json(), {"instances": [INSTANCE]})
-        self.sdk.assert_called_once_with("B" * 20, "C" * 40, REGION)
+        self.sdk.assert_called_once_with("B" * 20, "C" * 40, REGION, before_read=ANY)
         self.sdk.reset_mock()
         LightsailAccount.objects.filter(pk=second["id"]).update(secret_key_ciphertext="fernet:broken")
         self.assertEqual(self.action().status_code, 409)
@@ -188,6 +229,64 @@ class LightsailAPITests(TestCase):
 
         self.aws.instance.side_effect = disable_account
         self.assertEqual(self.action().status_code, 409)
+        self.aws.act.assert_not_called()
+
+    def test_disabling_network_during_preflight_prevents_cloud_mutation(self):
+        self.account()
+
+        def close_network():
+            NetworkSwitch.objects.create(key="aws_lightsail", enabled=False)
+            return CATALOG
+
+        self.aws.catalog.side_effect = close_network
+        response = self.create()
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("运行设置", response.json()["detail"])
+        self.assertFalse(LightsailOperation.objects.exists())
+        self.aws.create.assert_not_called()
+
+    def test_reopening_network_during_preflight_requires_a_new_check(self):
+        self.account()
+        switch = NetworkSwitch.objects.create(key="aws_lightsail", enabled=True)
+
+        def change_version(name):
+            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+            return INSTANCE
+
+        self.aws.instance.side_effect = change_version
+        self.assertEqual(self.action().status_code, 409)
+        self.aws.act.assert_not_called()
+        self.assertFalse(LightsailOperation.objects.exists())
+        self.assertFalse(NetworkHeartbeat.objects.filter(pk=switch.pk).exists())
+
+    def test_switch_change_after_dispatch_keeps_receipt_but_cannot_refresh_new_heartbeat(self):
+        self.account()
+        switch = NetworkSwitch.objects.create(key="aws_lightsail", enabled=True)
+        request_id = str(uuid4())
+
+        def close_network(action, name):
+            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            return RESULT
+
+        self.aws.act.side_effect = close_network
+        self.assertEqual(self.action(request_id=request_id).json(), RESULT)
+        self.assertEqual(self.action(request_id=request_id).json(), RESULT)
+        self.aws.act.assert_called_once()
+        observed = NetworkHeartbeat.objects.get(pk=switch.pk)
+        self.assertEqual(observed.state, "running")
+        self.assertNotEqual(observed.generation, generation(switch.pk))
+
+    def test_revoking_operator_during_preflight_prevents_cloud_mutation(self):
+        self.account()
+
+        def revoke_operator(name):
+            get_user_model().objects.filter(pk=self.admin.pk).update(is_staff=False)
+            return INSTANCE
+
+        self.aws.instance.side_effect = revoke_operator
+        self.assertEqual(self.action().status_code, 403)
+        self.assertFalse(LightsailOperation.objects.exists())
         self.aws.act.assert_not_called()
 
     def test_second_request_cannot_override_an_inflight_operation(self):

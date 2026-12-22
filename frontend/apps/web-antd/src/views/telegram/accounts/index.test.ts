@@ -92,6 +92,10 @@ afterEach(() => {
 it('开关关闭仍能搜索，连续点击只保存一次，复核生效后允许登录和会话检查', async () => {
   await mount();
   expectActionsDisabled(true);
+  expect(
+    document.querySelector('a[href="/admin/settings?tab=network"]'),
+  ).not.toBeNull();
+  expect(document.body.textContent).toContain('不启动后台监听');
   await input('搜索 Telegram 账号', '测试');
   await click('搜索');
   expect(request).toHaveBeenCalledWith(

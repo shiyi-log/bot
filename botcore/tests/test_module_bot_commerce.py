@@ -1,7 +1,7 @@
 """用假 Telegram 传输验证停用模块后的历史菜单、草稿和付款回执。"""
 
 from itertools import count
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.db import connection
 from django.test import TestCase
@@ -109,6 +109,7 @@ class CommerceModuleTests(TestCase):
             self.assertIn("停用", self.send(data)["text"])
 
     def test_wallet_cannot_bypass_disabled_recharges_or_expose_pending_amount_to_support(self):
+        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
         old = self.home()
         wallet = self.controls(self.send(old["我的钱包"]))
         start = self.controls(self.send(wallet["充值"]))["TRX"]
@@ -133,11 +134,12 @@ class CommerceModuleTests(TestCase):
             switch.delete()
 
     def test_pause_scan_after_send_timeout_suppresses_outstanding_payment_instructions(self):
-        guide = self.send(text="/shop_recharge")
-        self.send(self.controls(guide)["TRX"])
-        self.transport.send_message.side_effect = TimeoutError
-        with self.assertRaises(TimeoutError):
-            self.send(text="10")
+        with patch("botcore.network_health.recharge_ready", return_value=True):
+            guide = self.send(text="/shop_recharge")
+            self.send(self.controls(guide)["TRX"])
+            self.transport.send_message.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                self.send(text="10")
         self.transport.send_message.side_effect = None
         ModuleSwitch.objects.create(key="tron", enabled=False)
         self.assertEqual(handle_update(self.update, self.transport, self.bot).replies_sent, 1)

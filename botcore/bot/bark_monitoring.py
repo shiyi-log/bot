@@ -76,6 +76,11 @@ def _finish(txn: TronRedisTransaction, pk: int, lease: str, outcome: str) -> str
         due = timezone.now() + timedelta(seconds=RETRY_DELAYS[task["attempts"] - 1])
         task.update(lease_id=None, lease_until=None, next_attempt_at=due.isoformat())
         txn.put(_COLLECTION, pk, task)
+    elif outcome == "skipped":
+        # 关闭发生在领取后、真实请求前时归还本次预扣次数并保留任务正文。
+        task["attempts"] = max(task["attempts"] - 1, 0)
+        task.update(lease_id=None, lease_until=None, next_attempt_at=timezone.now().isoformat())
+        txn.put(_COLLECTION, pk, task)
     else:
         # 原始通知去重索引仍然存在，同一来源无法重新入队。
         txn.delete(_COLLECTION, pk)

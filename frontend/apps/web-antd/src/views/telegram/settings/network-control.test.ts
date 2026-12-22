@@ -5,9 +5,10 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { afterEach, expect, it, vi } from 'vitest';
 
-import Settings from './network-control.vue';
+import Settings from './index.vue';
 
-const { request } = vi.hoisted(() => ({
+const { general, request } = vi.hoisted(() => ({
+  general: vi.fn(),
   request: vi.fn(),
 }));
 const auth = reactive({
@@ -16,7 +17,9 @@ const auth = reactive({
   session: { authenticated: true, local_access: false, user: { id: 'operator' } },
 });
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
+vi.mock('#/api/bot-settings', () => ({ getBotSettingsApi: general }));
 vi.mock('#/store', () => ({ useAuthStore: () => auth }));
+vi.mock('./runtime-connections.vue', () => ({ default: () => null }));
 vi.mock('./NetworkOptions.vue', () => ({ default: () => '附属网络配置' }));
 
 const path = '/network-controls/';
@@ -105,20 +108,23 @@ async function ask(label: string, action = '开启') {
 afterEach(() => {
   unmount?.();
   unmount = undefined;
-  auth.session.user.id = 'operator';
   auth.session.local_access = false;
+  auth.session.user.id = 'operator';
   vi.restoreAllMocks();
   vi.useRealTimers();
   request.mockReset();
+  general.mockReset();
   auth.refreshSession.mockClear();
   document.body.replaceChildren();
 });
 
-it('网络面板区分权限、真实心跳和开单状态', async () => {
+it('网络直达独立加载，区分权限、真实心跳和开单状态，切回基础设置保留其他查询参数', async () => {
   request.mockResolvedValue(snapshot({ can_manage: false }));
-  await mount();
+  general.mockRejectedValue(new Error());
+  const router = await mount();
   await vi.waitFor(() => expect(text()).toContain('只读模式'));
   expect(request.mock.calls[0]?.[0].url).toBe(path);
+  expect(general).not.toHaveBeenCalled();
   expect(control(tron.label).disabled).toBe(true);
   expect(control(tron.label).getAttribute('aria-checked')).toBe('true');
   for (const phrase of [
@@ -134,6 +140,13 @@ it('网络面板区分权限、真实心跳和开单状态', async () => {
     expect(text()).toContain(phrase);
   }
   expect(text()).not.toContain('附属网络配置');
+  const generalTab = [...document.querySelectorAll('label')]
+    .find((row) => row.textContent?.trim() === '基础设置')
+    ?.querySelector('input');
+  expect(generalTab).toBeTruthy();
+  generalTab?.click();
+  await vi.waitFor(() => expect(general).toHaveBeenCalledTimes(1));
+  expect(router.currentRoute.value.query).toEqual({ context: 'keep' });
   expect(writes()).toHaveLength(0);
 });
 

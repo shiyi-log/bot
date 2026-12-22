@@ -316,6 +316,7 @@ class PendingPoll:
         return self.updates
 
 
+@patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1")
 class TelegramBotSupervisorTests(TransactionTestCase):
     def assert_poll_started(self, poll, stdout, stderr, phase):
         if not poll.started.wait(POLL_SYNC_TIMEOUT_SECONDS):

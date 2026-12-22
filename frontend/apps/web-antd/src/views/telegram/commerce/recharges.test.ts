@@ -14,11 +14,16 @@ import Recharges from './recharges.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const can = vi.hoisted(() => vi.fn());
+const network = vi.hoisted(() =>
+  vi.fn().mockResolvedValue({ recharge_ready: true }),
+);
+vi.mock('#/api/network-control', () => ({ getNetworkControlsApi: network }));
 const userId = shallowRef<string>();
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
     can,
+    moduleEnabled: () => true,
     get session() {
       return { user: userId.value ? { id: userId.value } : null };
     },
@@ -38,6 +43,7 @@ async function mountPage(query = '') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
+      { component: { template: '<div />' }, path: '/admin/settings' },
       {
         component: Recharges,
         name: 'CommerceRechargeReview',
@@ -434,8 +440,8 @@ it('登录的员工超管可以配置地址，核对后携带原状态和身份�
   });
   await mountPage('?bot=101');
   await click('收款设置');
-  expect(body()).toContain('初始化持久 Redis');
-  expect(body()).toContain('TRON 扫块和 Telegram 私聊任务');
+  expect(body()).toContain('链上充值核验已就绪');
+  expect(body()).toContain('仅在扫块与到账核验服务就绪后才接受新的链上充值单');
   await input('TRON 主网收款地址', 'T');
   expect(button('核对设置')?.disabled).toBe(true);
   await input('TRON 主网收款地址', ` ${next} `);
@@ -466,6 +472,25 @@ it('登录的员工超管可以配置地址，核对后携带原状态和身份�
   );
   expect(body()).toContain(next);
   expect(body()).not.toContain(address.address);
+});
+
+it('链上充值核验未就绪时仍可查历史、管理站内充值码和收款配置', async () => {
+  can.mockReturnValue(true);
+  network.mockResolvedValueOnce({ recharge_ready: false });
+  request.mockImplementation(({ url }) => {
+    if (url === botsPath) return page([bot]);
+    if (url === ordersPath) return page([pending]);
+    if (url === addressPath) return { data: address };
+    throw new Error('未知请求');
+  });
+  await mountPage('?bot=101');
+  await vi.waitFor(() => expect(body()).toContain('链上充值核验未就绪'));
+  await vi.waitFor(() => expect(table()).toContain(pending.order_number));
+  expect(button('收款设置')?.disabled).toBe(false);
+  expect(button('充值码管理')?.disabled).toBe(false);
+  expect(
+    document.querySelector('a[href="/admin/settings?tab=network"]'),
+  ).not.toBeNull();
 });
 
 it('停用地址遇到未知响应时先重新读取，不允许重复写入旧配置', async () => {

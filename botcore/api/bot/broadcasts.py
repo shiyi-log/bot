@@ -17,6 +17,7 @@ from botcore.bot.broadcasts import (
 )
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER
 from botcore.models import BroadcastDelivery, TelegramBot, TelegramBroadcast
+from botcore.tron.telegram_message import TELEGRAM_TEXT_LIMIT, telegram_text_length
 
 
 class BroadcastTarget(serializers.Serializer):
@@ -29,11 +30,15 @@ class BroadcastTarget(serializers.Serializer):
 
 
 class BroadcastPreview(BroadcastTarget):
-    text = serializers.CharField(max_length=4096, trim_whitespace=False)
+    text = serializers.CharField(max_length=TELEGRAM_TEXT_LIMIT, trim_whitespace=False)
 
     def validate_text(self, value):
         if not isinstance(self.initial_data["text"], str) or not value.strip():
             raise serializers.ValidationError("请输入非空的消息正文。")
+        if telegram_text_length(value) > TELEGRAM_TEXT_LIMIT:
+            raise serializers.ValidationError(
+                f"消息正文不能超过 {TELEGRAM_TEXT_LIMIT} 个 UTF-16 代码单元。",
+            )
         return value
 
 

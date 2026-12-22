@@ -30,6 +30,7 @@ import {
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
+import NetworkSettingsLink from '../components/network-settings-link.vue';
 import { useLatestList } from '../use-latest-list';
 import BotEditorModal from './bot-editor-modal.vue';
 import { tokenStatus } from './credential-status';
@@ -384,8 +385,8 @@ useBotListAutoRefresh(refresh, cancelRefresh);
     <details class="bot-runtime-note">
       <summary>机器人如何应用启停与令牌变更</summary>
       <p>
-        常驻轮询进程会应用这两项变更。首次使用时，在服务端运行
-        <code>ENABLE_TELEGRAM_NETWORK=1 uv run python manage.py run_bot</code>。
+        启停和令牌变更会由轮询进程自动应用。请在 <NetworkSettingsLink />
+        开启 Telegram Bot API，并确认轮询进程已运行。
       </p>
     </details>
 

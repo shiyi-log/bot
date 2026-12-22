@@ -1,6 +1,5 @@
 """光帆管理接口始终要求已登录的员工超管会话。"""
 
-from django.conf import settings
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_variables
@@ -43,7 +42,7 @@ class Accounts(LightsailView):
         return Response({
             "accounts": serializers.AccountOutput(accounts, many=True).data,
             "regions": available_regions(),
-            "network_enabled": settings.ENABLE_AWS_LIGHTSAIL_NETWORK,
+            "network_enabled": service.network_allowed(),
         })
 
     def post(self, request):
@@ -67,20 +66,20 @@ class Account(LightsailView):
 class Catalog(LightsailView):
     def get(self, request, account_id):
         scope = _validated(serializers.Scope(data=request.query_params))
-        return Response(service.client_for(account_id, **scope).catalog())
+        return Response(service.catalog(account_id, **scope))
 
 
 class Instances(LightsailView):
     def get(self, request, account_id):
         scope = _validated(serializers.Scope(data=request.query_params))
-        return Response({"instances": service.client_for(account_id, **scope).instances()})
+        return Response({"instances": service.instances(account_id, **scope)})
 
     def post(self, request, account_id):
         data = _validated(serializers.CreateInstance(data=request.data))
-        return Response(service.submit(account_id, data), status=202)
+        return Response(service.submit(account_id, data, operator_id=request.user.pk), status=202)
 
 
 class Actions(LightsailView):
     def post(self, request, account_id):
         data = _validated(serializers.InstanceAction(data=request.data))
-        return Response(service.submit(account_id, data), status=202)
+        return Response(service.submit(account_id, data, operator_id=request.user.pk), status=202)

@@ -16,6 +16,7 @@ from botcore.bot.transport import (
     DEFAULT_RATE_LIMIT_SECONDS,
     TelegramBotAPITransport,
     TelegramCredentialsRejected,
+    TelegramNetworkDisabled,
     TelegramRateLimited,
     TelegramReplyRejected,
     telegram_bot_id_from_token,
@@ -69,6 +70,11 @@ def _defer(
         if sending is not None:
             sending.update(status=Status.CANCELLED, sending_until=None)
         return "cancelled"
+    if isinstance(error, TelegramNetworkDisabled):
+        # 传输层核对许可时还没有出网，无须记为结果未知或对整批执行凭据退避。
+        if sending is not None:
+            sending.update(status=Status.PENDING, sending_until=None)
+        return "skipped"
     if current.retry_at is None or current.retry_at < retry:
         current.retry_at = retry
         current.save(update_fields=["retry_at"])
@@ -131,7 +137,7 @@ def _deliver(
         outcome = Status.SENT
     except NETWORK_ERRORS as error:
         code = error.code if isinstance(error, HTTPError) else None
-        if code in (429, 401) or isinstance(error, TelegramCredentialsRejected):
+        if code in (429, 401) or isinstance(error, (TelegramCredentialsRejected, TelegramNetworkDisabled)):
             return _defer(job, error, sending)
         if isinstance(error, TelegramReplyRejected) or code in (400, 403):
             outcome = Status.FAILED

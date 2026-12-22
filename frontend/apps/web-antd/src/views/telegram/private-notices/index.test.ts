@@ -149,6 +149,7 @@ it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   expect(request).toHaveBeenCalledWith({
     pageHandlesError: true,
     responseReturn: 'raw',
+    signal: expect.any(AbortSignal),
     url: '/private-notices/overview/',
   });
   resolve({ data: overview });
@@ -166,6 +167,10 @@ it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   ).toEqual(['Bark', '8', '1', '32', '2']);
   expect(host.textContent).toContain('邮件');
   expect(host.textContent).toContain('Webhook');
+  expect(
+    host.querySelector('details a[href="/admin/settings?tab=network"]'),
+  ).not.toBeNull();
+  expect(host.textContent).not.toContain('ENABLE_');
 });
 
 it('统计读取失败时可恢复，空记录与网络停用均有明确提示', async () => {

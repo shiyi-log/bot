@@ -1,6 +1,7 @@
 import type { LightsailAccount, LightsailInstance } from '#/api/lightsail';
 
 import { createApp, nextTick, shallowRef } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { afterEach, assert, expect, it, vi } from 'vitest';
 
@@ -16,11 +17,18 @@ import { pendingResponse } from './pending-response';
 const request = vi.hoisted(() => vi.fn());
 const allowed = shallowRef(true);
 const enabledModule = shallowRef(true);
+const settingsAccess = shallowRef(false);
+const live = vi.hoisted(() => vi.fn());
+vi.mock('#/api/network-control', () => ({ getNetworkControlsApi: live }));
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
-    can: (code: string) => allowed.value && code === 'lightsail.manage',
-    moduleEnabled: (key: string) => enabledModule.value && key === 'lightsail',
+    can: (code: string) =>
+      allowed.value &&
+      (code === 'lightsail.manage' ||
+        (settingsAccess.value && code === 'settings.manage')),
+    moduleEnabled: (key: string) =>
+      enabledModule.value && ['lightsail', 'settings'].includes(key),
     session: { user: { id: '3' } },
   }),
 }));
@@ -60,6 +68,14 @@ let unmount: () => void;
 function mount(enabled = true) {
   allowed.value = enabled;
   const app = createApp(Lightsail);
+  if (settingsAccess.value) {
+    app.use(
+      createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/', alias: '/admin/settings', component: Lightsail }],
+      }),
+    );
+  }
   const host = document.createElement('div');
   document.body.append(host);
   app.mount(host);
@@ -69,6 +85,8 @@ function mount(enabled = true) {
 afterEach(() => {
   unmount();
   enabledModule.value = true;
+  settingsAccess.value = false;
+  live.mockReset();
   request.mockReset();
   document.body.replaceChildren();
 });
@@ -100,6 +118,12 @@ it(
   async () => {
     request.mockResolvedValue(directory([], false));
     mount();
+    await vi.waitFor(() => expect(body()).toContain('AWS 网络调用已关闭'));
+    expect(body()).toContain('运行设置 → 网络调用');
+    expect(body()).not.toContain('ENABLE_AWS_LIGHTSAIL_NETWORK');
+    expect(
+      document.querySelector('a[href="/admin/settings?tab=network"]'),
+    ).toBeNull();
     await click('添加账号');
     await input('Secret Access Key', secretKey);
     enabledModule.value = false;
@@ -115,6 +139,40 @@ it(
     expect(request).toHaveBeenCalledTimes(2);
   },
 );
+
+it('网络许可变化时刷新当前实例入口，关闭后立即撤下实例操作', async () => {
+  settingsAccess.value = true;
+  request
+    .mockResolvedValueOnce(directory([account], false))
+    .mockResolvedValueOnce(list(instance));
+  live
+    .mockResolvedValueOnce({
+      networks: [{ key: 'aws_lightsail', enabled: true }],
+    })
+    .mockResolvedValue({
+      networks: [{ key: 'aws_lightsail', enabled: false }],
+    });
+  const visibility = vi
+    .spyOn(document, 'visibilityState', 'get')
+    .mockReturnValue('visible');
+  try {
+    mount();
+    await vi.waitFor(() => expect(body()).toContain(instance.name));
+    visibility.mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(body()).toContain('AWS 网络调用已关闭'));
+    expect(
+      document.querySelector('a[href="/admin/settings?tab=network"]'),
+    ).not.toBeNull();
+    expect(button('重启')).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(writes()).toHaveLength(0);
+  } finally {
+    visibility.mockRestore();
+  }
+});
 
 it(
   '禁网时也能添加账号，验证密钥对，保存后不再回显',

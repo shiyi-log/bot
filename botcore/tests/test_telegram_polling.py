@@ -14,6 +14,7 @@ from botcore.management.commands.run_bot import Command
 from botcore.models import TelegramBot, TelegramGroup, TelegramGroupMember, TelegramUpdateReceipt, TelegramUser
 
 
+@patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1")
 class TelegramPollingReplayTests(TransactionTestCase):
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_invalid_welcome_sends_literal_and_advances_past_next_command(self, transport_class):

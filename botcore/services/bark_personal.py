@@ -1,7 +1,6 @@
 """个人私聊与测试提醒。按本人授权延迟生成预览，仅在投递期内保留密文。"""
 
 import json
-import os
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from uuid import uuid4
@@ -13,6 +12,7 @@ from django.utils import timezone
 from botcore.crypto import decrypt_text, encrypt_text
 from botcore.models import BarkBinding, BarkPersonalNotice, TelegramLoginAccount
 from botcore.modules import disabled_modules, module_enabled
+from botcore.network import network_enabled
 from botcore.private_notices.models import NoticePreference
 from botcore.private_notices.switches import allows, is_allowed
 from botcore.services.bark import send_bark
@@ -20,6 +20,7 @@ from botcore.services.bark_content import content_owner, content_state
 from botcore.services.bark_delivery import (
     BATCH_SIZE, LEASE_TIME, MAX_ATTEMPTS, RETRY_DELAYS, active_bindings, deliver,
 )
+from botcore.services.telegram_accounts import background_network_enabled
 from botcore.tron.persistence import reserve_sqlite_write
 
 
@@ -45,10 +46,10 @@ def queue_private_notice(
 ) -> bool:
     now = timezone.now()
     if (
-        os.getenv("ENABLE_BARK_NETWORK") != "1" or os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") != "1"
+        not network_enabled("bark") or not background_network_enabled()
         or type(message_id) is not int or message_id <= 0 or timezone.is_naive(received_at)
         or not now - timedelta(minutes=5) < received_at <= now + timedelta(seconds=30)
-        or not module_enabled("bark", "accounts")
+        or not module_enabled("bark")
     ):
         return False
     # 与撤销和设置变更按相同顺序锁定。锁内只读取当前更新中的字段，不发起网络请求。
@@ -116,9 +117,11 @@ def _push(notice: BarkPersonalNotice, send: Callable) -> str:
     if notice.message_id is None:
         title, body = "🔔 Bark 测试通知", "个人设备推送正常。"
     else:
+        # 个人账号网络或模块也可能在领取后暂停，恢复时再核对原消息的授权和时效。
+        if not background_network_enabled():
+            return "skipped"
         if (
-            os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") != "1"
-            or not is_allowed(
+            not is_allowed(
                 bot_id=binding.bot_id, telegram_bot_id=binding.telegram_bot_id, owner_id=binding.user.telegram_id,
                 category="private", observed_at=notice.received_at,
             )
@@ -138,21 +141,21 @@ def _push(notice: BarkPersonalNotice, send: Callable) -> str:
 
 
 def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = send_bark) -> dict[str, int]:
-    results = dict.fromkeys(("sent", "retried", "cancelled", "failed"), 0)
+    results = dict.fromkeys(("sent", "retried", "cancelled", "failed", "skipped"), 0)
     disabled = disabled_modules()
-    if "bark" in disabled:
+    if "bark" in disabled or not network_enabled("bark"):
         return results
     due = BarkPersonalNotice.objects.filter(next_attempt_at__lte=timezone.now()).order_by("next_attempt_at", "pk")
     # 个人账号停用时只领取设备测试任务，保留私聊提醒及其剩余重试次数。
-    if "accounts" in disabled:
+    if "accounts" in disabled or not network_enabled("telegram_account"):
         due = due.filter(message_id__isnull=True)
     for pk, message_id in list(due.values_list("pk", "message_id")[:BATCH_SIZE]):
         if stopping():
             break
         disabled = disabled_modules()
-        if "bark" in disabled:
+        if "bark" in disabled or not network_enabled("bark"):
             break
-        if message_id is not None and "accounts" in disabled:
+        if message_id is not None and ("accounts" in disabled or not network_enabled("telegram_account")):
             continue
         lease = uuid4()
         # 领取与预扣次数由同一条条件更新完成。崩溃后到期可接管，旧持有人不能覆盖新结果。
@@ -170,6 +173,16 @@ def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = sen
             retry_at = timezone.now() + timedelta(seconds=RETRY_DELAYS[notice.attempts - 1])
             if notice.private_preview and retry_at >= notice.received_at + NOTICE_LIFETIME:
                 outcome, retry_at = "cancelled", None
+        elif outcome == "skipped":
+            # 关闭发生在领取后、真实请求前时归还本次预扣次数和租约，保留正文等待恢复。
+            changes = {
+                "attempts": max(notice.attempts - 1, 0),
+                "next_attempt_at": timezone.now(),
+                "lease_id": None,
+            }
+            if owned.update(**changes):
+                results["skipped"] += 1
+            continue
         # 只有仍需重试的任务保留短期密文，成功、撤销与永久失败都只留去重信息。
         changes = {"next_attempt_at": retry_at, "lease_id": None}
         if retry_at is None:
@@ -182,9 +195,11 @@ def deliver_personal_batch(*, stopping: Callable[[], bool], send: Callable = sen
 def prune_personal_notices() -> None:
     # 已完成的消息短期留存用于去重，超过接收窗口的旧消息不会再次入队。
     now = timezone.now()
-    BarkPersonalNotice.objects.filter(
+    leased = Q(lease_id__isnull=False, next_attempt_at__gt=now)
+    expired = BarkPersonalNotice.objects.filter(
         Q(received_at__lt=now - NOTICE_LIFETIME) | Q(next_attempt_at__isnull=True), private_preview__isnull=False,
-    ).update(private_preview=None, lease_id=None, next_attempt_at=None)
-    BarkPersonalNotice.objects.filter(received_at__lt=now - timedelta(days=1)).exclude(
-        lease_id__isnull=False, next_attempt_at__gt=now,
-    ).delete()
+    )
+    # 停用网络时监督进程也会做清理。擦除过期内容，但不抢占正在发送的任务。
+    expired.exclude(leased).update(private_preview=None, lease_id=None, next_attempt_at=None)
+    expired.filter(leased).update(private_preview=None)
+    BarkPersonalNotice.objects.filter(received_at__lt=now - timedelta(days=1)).exclude(leased).delete()

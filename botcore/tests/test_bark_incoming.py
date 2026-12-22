@@ -14,7 +14,8 @@ from telethon import events, types
 from telethon.extensions.binaryreader import BinaryReader
 
 from botcore.models import (
-    BarkBinding, BarkPersonalNotice, BotSettings, TelegramBot, TelegramLoginAccount, TelegramUser,
+    BarkBinding, BarkPersonalNotice, BotSettings, NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramLoginAccount,
+    TelegramUser,
 )
 from botcore.runtime_logging import RuntimeWarningLimiter
 from botcore.services import bark_incoming as incoming
@@ -132,9 +133,8 @@ class BarkIncomingTests(TransactionTestCase):
 
     def test_network_flags_account_states_and_device_opt_in(self):
         for flag in ["ENABLE_BARK_NETWORK", "ENABLE_TELEGRAM_ACCOUNT_NETWORK"]:
-            with patch.dict(os.environ, {flag: "0"}), patch.object(incoming, "_supervise") as supervise:
-                incoming.run_bark_incoming(Event(), self.emit)
-                supervise.assert_not_called()
+            with patch.dict(os.environ, {flag: "0"}):
+                self.assertEqual(async_to_sync(incoming._targets)(), (set(), "network_disabled"))
                 self.listen()
         for status in TelegramLoginAccount.Status:
             if status != TelegramLoginAccount.Status.LOGGED_IN:
@@ -164,6 +164,113 @@ class BarkIncomingTests(TransactionTestCase):
         self.client.add_event_handler.assert_not_called()
         self.client.set_receive_updates.assert_not_called()
         self.assertEqual(self.client.disconnect.await_count, 4)
+
+    def test_network_revoked_during_connect_prevents_the_next_call(self):
+        async def disable():
+            await NetworkSwitch.objects.acreate(key="telegram_account", enabled=False)
+
+        self.client.connect.side_effect = disable
+        self.listen()
+        self.client.get_me.assert_not_awaited()
+        self.client.set_receive_updates.assert_not_awaited()
+        self.client.disconnect.assert_awaited_once()
+
+    def test_reenabled_network_refuses_events_from_the_previous_connection(self):
+        targets, reason = async_to_sync(incoming._targets)()
+        self.assertFalse(reason)
+        old = targets.pop()
+
+        async def reenable(handler):
+            await NetworkSwitch.objects.acreate(key="telegram_account", enabled=False)
+            await NetworkSwitch.objects.filter(pk="telegram_account").aupdate(enabled=True, version=2)
+            await handler(_event(sender=None))
+            await handler(_event())
+
+        self.client.while_connected.side_effect = reenable
+        async_to_sync(incoming._listen)(old, self.emit, RuntimeWarningLimiter())
+        self.assertFalse(BarkPersonalNotice.objects.exists())
+        self.client.get_entity.assert_not_awaited()
+        targets, _ = async_to_sync(incoming._targets)()
+        self.assertNotIn(old, targets)
+        self.assertEqual(len(targets), 1)
+
+    def test_mixed_listener_results_report_partial_until_every_target_is_connected(self):
+        other = TelegramUser.objects.create(telegram_id=501)
+        failed_account = TelegramLoginAccount.objects.create(
+            label="离线", phone="+12025550101", telegram_id=other.telegram_id,
+            session_string="fake-session", status=TelegramLoginAccount.Status.LOGGED_IN,
+        )
+        binding = BarkBinding.objects.create(
+            user=other, bot=self.binding.bot, telegram_bot_id=777, device_key="second-synthetic-device",
+            private_account=failed_account, private_since=timezone.now(),
+        )
+        stop = Event()
+        failed = FakeClient()
+        failed.connect.side_effect = TimeoutError()
+
+        async def connected(handler):
+            await asyncio.Event().wait()
+
+        async def exercise():
+            task = asyncio.create_task(incoming._supervise(stop, self.emit))
+            rows = NetworkHeartbeat.objects.filter(key="bark_listener", state="running")
+            try:
+                while not await rows.filter(reason="partial").aexists():
+                    await asyncio.sleep(0.01)
+                failed.connect.assert_awaited()
+                self.client.set_receive_updates.assert_awaited_once_with(True)
+                await BarkBinding.objects.filter(pk=binding.pk).aupdate(enabled=False)
+                while not await rows.filter(reason="").aexists():
+                    await asyncio.sleep(0.01)
+                self.client.disconnect.assert_not_awaited()
+            finally:
+                stop.set()
+                await task
+
+        self.client.while_connected.side_effect = connected
+        with (
+            patch.object(incoming, "REFRESH_SECONDS", 0.05),
+            patch.object(incoming.telegram_accounts, "prepare_listener_client",
+                         side_effect=lambda account: failed if account.pk == failed_account.pk else self.client),
+        ):
+            async_to_sync(asyncio.wait_for)(exercise(), timeout=6)
+        self.client.disconnect.assert_awaited_once()
+
+    def test_listener_hot_start_pause_resume_and_actual_connected_heartbeat(self):
+        stop = Event()
+        switch = NetworkSwitch.objects.create(key="telegram_account", enabled=False)
+
+        async def connected(handler):
+            await asyncio.Event().wait()
+
+        async def until(state, reason=""):
+            while not await NetworkHeartbeat.objects.filter(key="bark_listener", state=state, reason=reason).aexists():
+                await asyncio.sleep(0.01)
+
+        async def exercise():
+            task = asyncio.create_task(incoming._supervise(stop, self.emit))
+            try:
+                await until("waiting", "network_disabled")
+                self.client.connect.assert_not_awaited()
+                await NetworkSwitch.objects.filter(pk=switch.pk).aupdate(enabled=True, version=2)
+                await until("running")
+                self.client.set_receive_updates.assert_awaited_once_with(True)
+                await NetworkSwitch.objects.filter(pk=switch.pk).aupdate(enabled=False, version=3)
+                await until("waiting", "network_disabled")
+                self.client.disconnect.assert_awaited_once()
+                await NetworkSwitch.objects.filter(pk=switch.pk).aupdate(enabled=True, version=4)
+                await until("running")
+            finally:
+                stop.set()
+                await task
+
+        self.client.while_connected.side_effect = connected
+        with patch.object(incoming, "REFRESH_SECONDS", 0.04), patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="0"):
+            async_to_sync(asyncio.wait_for)(exercise(), timeout=6)
+        self.assertEqual(self.client.connect.await_count, 2)
+        self.assertEqual(self.client.disconnect.await_count, 2)
+        self.assertEqual(NetworkHeartbeat.objects.get(key="bark_listener").state, "stopped")
+        self.emit.assert_not_called()
 
     def test_supervisor_reloads_and_stops_without_duplicate_connections(self):
         stop = Event()

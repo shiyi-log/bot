@@ -10,6 +10,7 @@ from botcore.bot.identity import save_bot_identity
 from botcore.bot.transport import (
     TelegramBotAPITransport,
     TelegramBotIdentity,
+    TelegramNetworkDisabled,
     TelegramTransport,
     telegram_bot_id_from_token,
 )
@@ -17,12 +18,16 @@ from botcore.bot.updates import handle_update
 from botcore.middleware.update import build_update_pipeline
 from botcore.models import TelegramBot
 from botcore.modules import module_enabled, module_snapshot
+from botcore.network import network_enabled
+from botcore.network_health import generation, pulse
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, elapsed_ms, runtime_error_fields
 
 BOT_REFRESH_INTERVAL = 2
 BOT_RETRY_INTERVAL = 5
 BOT_IDENTITY_REFRESH_INTERVAL = 300
 BOT_IDENTITY_RETRY_INTERVAL = 60
+# 长轮询的 HTTP 超时为 60 秒。线程仍存活但超过此窗口没有进展时也要报告异常。
+POLL_PROGRESS_TIMEOUT = 65
 
 
 @dataclass(repr=False)
@@ -34,6 +39,9 @@ class BotPoller:
     stop_event: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread = field(init=False)
     username: str = field(init=False, default="")
+    started_at: float = field(init=False, default_factory=time.monotonic)
+    last_poll: float | None = field(init=False, default=None)
+    failed: bool = field(init=False, default=False)
 
     def bot_for_update(self) -> TelegramBot:
         """沿用最新配置，命令目标优先使用本线程已确认的公开身份。"""
@@ -44,9 +52,13 @@ class BotPoller:
         return bot
 
 
+def _polling_enabled() -> bool:
+    return network_enabled("telegram") and module_enabled("telegram")
+
+
 def enabled_bots(bot_ids: list[int] | None) -> list[TelegramBot]:
     """关闭轮询时保留每台机器人的启用配置，由监督循环等待恢复。"""
-    if not module_enabled("telegram"):
+    if not _polling_enabled():
         return []
     queryset = TelegramBot.objects.filter(enabled=True)
     if bot_ids:
@@ -60,12 +72,14 @@ class BotPolling:
     def __init__(self, *, emit: RuntimeEventSink) -> None:
         self.debug_logs = False
         self.warnings = RuntimeWarningLimiter()
+        self._unconfigured = False
+        self._generation: str | None = None
         self._event = emit
         self._handle_update = build_update_pipeline(handle_update, emit=emit)
 
     def poll_once(self, bot: TelegramBot, token: str, timeout: int) -> None:
         """Fetch and process one batch for a configured bot."""
-        if not module_enabled("telegram"):
+        if not _polling_enabled():
             return
         transport = TelegramBotAPITransport(token)
         updates = self._get_updates(transport, bot.id, offset=None, timeout=timeout)
@@ -83,7 +97,7 @@ class BotPolling:
         self, update: dict[str, Any], transport: TelegramTransport, bot: TelegramBot,
     ) -> int | None:
         # 长轮询在暂停后才返回时，未处理的更新不能计作零回复并推进 offset。
-        if not module_enabled("telegram"):
+        if not _polling_enabled():
             return None
         return self._handle_update(update, transport, bot=bot).replies_sent
 
@@ -150,7 +164,7 @@ class BotPolling:
                 started = time.monotonic()
                 try:
                     close_old_connections()
-                    if not module_enabled("telegram"):
+                    if not _polling_enabled():
                         return
                     if identity is None:
                         bot = poller.bot
@@ -160,7 +174,7 @@ class BotPolling:
                     elif time.monotonic() >= next_identity_sync:
                         sync_interval = self._sync_identity(poller, transport)
                         next_identity_sync = time.monotonic() + sync_interval
-                    if stop_event.is_set():
+                    if stop_event.is_set() or not _polling_enabled():
                         return
                     # An immediate first request confirms polling before the normal long polls.
                     phase = "poll"
@@ -191,8 +205,16 @@ class BotPolling:
                             return
                         replies += sent
                         offset = int(update["update_id"]) + 1
+                        poller.last_poll = time.monotonic()
+                    if not updates:
+                        poller.last_poll = time.monotonic()
+                    poller.failed = False
                     self._log_batch_result(poller.bot.id, len(updates), replies, started)
+                except TelegramNetworkDisabled:
+                    # 发送回复前关网时不推进 offset，下一次启动依托已提交的回执继续。
+                    return
                 except Exception as exc:
+                    poller.failed = True
                     fields = runtime_error_fields(exc)
                     if self.warnings.permits("poll", poller.bot.id, phase, *fields.values()):
                         self._event(
@@ -209,17 +231,21 @@ class BotPolling:
     ) -> bool | None:
         close_old_connections()
         try:
+            revision = generation("run_bot")
             desired: dict[int, tuple[TelegramBot, str, int]] = {}
             claimed_ids: set[int] = set()
+            self._unconfigured = False
             # 部署环境变量可以绕过后台校验。身份冲突时优先保留原机器人，再按配置编号选择。
             for bot in sorted(enabled_bots(bot_ids), key=lambda item: item.cloned_from_id is not None):
                 token = bot.resolve_token()
                 if not token:
+                    self._unconfigured = True
                     if self.warnings.permits("credential_unavailable", bot.id):
                         self._event("WARNING", "bot.credential_unavailable", "没有可用令牌，已跳过。", bot_id=bot.id)
                     continue
                 telegram_id = telegram_bot_id_from_token(token)
                 if telegram_id in claimed_ids or (bot.cloned_from_id and not telegram_id):
+                    self._unconfigured = True
                     if self.warnings.permits("identity_conflict", bot.id):
                         self._event(
                             "WARNING", "bot.identity_conflict", "机器人身份无效或重复，已跳过轮询，请检查令牌。",
@@ -240,6 +266,11 @@ class BotPolling:
                 )
             return None
 
+        # 短时间内关网再开启时，即使监督器没有采样到中间的关闭状态，也要重新核验轮询。
+        if self._generation is not None and self._generation != revision:
+            for poller in pollers.values():
+                poller.stop_event.set()
+        self._generation = revision
         for bot_id, poller in list(pollers.items()):
             if not poller.thread.is_alive():
                 del pollers[bot_id]
@@ -276,6 +307,25 @@ class BotPolling:
             pollers[bot_id] = poller
         return not pollers
 
+    def _report_health(self, pollers: dict[int, BotPoller], idle: bool | None) -> None:
+        if idle is None:
+            pulse("run_bot", state="error", reason="database")
+            return
+        active = [p for p in pollers.values() if not p.stop_event.is_set() and p.thread.is_alive()]
+        if not active:
+            pulse("run_bot", state="waiting", reason="starting" if pollers else "no_bots")
+            return
+        cutoff = time.monotonic() - POLL_PROGRESS_TIMEOUT
+        ready = sum(not p.failed and p.last_poll is not None and p.last_poll >= cutoff for p in active)
+        if ready == len(active) and not self._unconfigured:
+            pulse("run_bot", generation=self._generation)
+        elif ready:
+            pulse("run_bot", state="waiting", reason="partial")
+        elif any(p.failed or p.last_poll is not None or p.started_at < cutoff for p in active):
+            pulse("run_bot", state="error", reason="poll_failed")
+        else:
+            pulse("run_bot", state="waiting", reason="starting")
+
     def supervise(
         self, bot_ids: list[int] | None, timeout: int, stop_event: threading.Event, *, local_launcher: bool = False,
     ) -> None:
@@ -285,6 +335,7 @@ class BotPolling:
         try:
             while not stop_event.is_set():
                 idle = self._reconcile_pollers(pollers, bot_ids, timeout)
+                self._report_health(pollers, idle)
                 if idle and not was_idle:
                     self._event("WARNING", "bot.config_waiting", "当前没有可轮询的机器人，正在等待配置。")
                 if idle is not None:
@@ -297,3 +348,4 @@ class BotPolling:
             join_timeout = None if local_launcher else timeout + 2
             for poller in pollers.values():
                 poller.thread.join(timeout=join_timeout)
+            pulse("run_bot", state="stopped")

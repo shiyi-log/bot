@@ -42,11 +42,11 @@ pnpm --filter @vben/web-antd build
 
 ## Runtime Boundaries
 
-- Run the Telegram polling supervisor only with `ENABLE_TELEGRAM_NETWORK=1`. It stays alive when idle and polls enabled bots with available tokens as their configuration changes. Use the stored token when configured and resolve the legacy environment fallback only when no stored token exists.
-- Require the effective `telegram_account_network` module and valid API ID/API Hash for manual login and session checks. The module inherits `ENABLE_TELEGRAM_ACCOUNT_NETWORK=1` until its first explicit save. Background listeners and network commands still require the environment flag. Use fake Telethon clients in tests.
+- Run the Telegram polling supervisor from the saved network permission in 「运行设置 → 网络调用」. Before the first save it inherits the legacy environment default, then the database choice takes precedence and changes apply without restarting the container. It stays alive when idle and polls enabled bots with available tokens as their configuration changes. Use the stored token when configured and resolve the legacy environment fallback only when no stored token exists.
+- Require the effective `telegram_account_network` module and valid API ID/API Hash for manual login and session checks. The module keeps its legacy environment default until its first explicit save. Background listeners use the separate `telegram_account` permission and require user consent. Manual login alone does not authorize listening. Use fake Telethon clients in tests.
 - Keep account login state resumable across `code_sent` and `password_required`, but do not run session checks against those temporary states.
 - Keep welcome messages and URL inline buttons scoped per bot. Attach buttons only to `/start` and welcome messages.
-- Start TRON polling only with `ENABLE_TRON_NETWORK=1`, a configured API key, and `tron_monitor_enabled=true`.
+- TRON scanning requires the TRON permission in 「运行设置 → 网络调用」, a configured API key and persistent Redis. Only periodic resource sampling additionally requires `tron_monitor_enabled=true`. Before the first save it inherits the legacy environment default. Changes apply to the supervisor without editing environment variables or restarting the container.
 - Treat the first resource snapshot as a silent baseline. Keep chain alerts idempotent and expose them through the read-only `/api/tron/alerts/` contract. No Telegram alert recipient is configured by default.
 - Distinguish fake/local validation from real Telegram or TRON verification in every report.
 - Replace DRF `AllowAny` before any production deployment.

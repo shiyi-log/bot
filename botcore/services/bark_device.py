@@ -1,6 +1,5 @@
 """按当前机器人的私聊关系管理个人 Bark 设备。管理员不能代替本人授权外发。"""
 
-import os
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -15,6 +14,7 @@ from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
 from botcore.crypto import decrypt_text
 from botcore.models import BarkBinding, BarkPersonalNotice, BarkSetupDraft, TelegramBot, TelegramUser
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
 from botcore.private_notices.models import NoticePreference
 from botcore.services.bark import parse_device_key
 from botcore.services.bark_content import content_owner, content_state
@@ -69,7 +69,8 @@ class DeviceSettings:
     def public_data(self, *, can_edit: bool) -> dict:
         binding = self.binding
         return {
-            "bot": self.bot.pk, "user": self.user.pk, "revision": self.revision, "can_edit": can_edit,
+            "bot": self.bot.pk, "user": self.user.pk, "revision": self.revision,
+            "can_edit": can_edit and network_enabled("bark"),
             "bound": binding is not None, "enabled": bool(binding and binding.enabled),
             "masked_key": masked_device_key(binding),
             "private_enabled": bool(binding and binding.private_account_id and binding.private_since),
@@ -104,7 +105,7 @@ def change_device(bot_id: int, user_id: int, *, operator_id: int, revision: str,
         pk=operator_id, is_active=True, is_staff=True, is_superuser=True,
     ).exists() or not module_enabled("directory", "bark"):
         raise PermissionDenied("当前账号或模块不允许修改 Bark 设备。")
-    if os.getenv("ENABLE_BARK_NETWORK") != "1":
+    if not network_enabled("bark"):
         raise BarkNetworkDisabled
 
     current = read_device(bot_id, user_id, lock=True)

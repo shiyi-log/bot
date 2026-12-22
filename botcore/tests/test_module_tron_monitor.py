@@ -40,7 +40,7 @@ class MonitorModuleTests(TestCase):
             return TronSnapshot(balance_sun=1)
 
         def wait(seconds):
-            if seconds == 60:
+            if seconds == 5:
                 raise KeyboardInterrupt
             self.assertEqual(seconds, 3)
             self.assertLessEqual(self.fetch.call_count, 1)
@@ -54,7 +54,7 @@ class MonitorModuleTests(TestCase):
         self.fetch.side_effect = fetch
         with patch.object(threading.Event, "wait", side_effect=wait) as sleep:
             call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
-        self.assertEqual(sleep.call_args_list, [call(3), call(3), call(60)])
+        self.assertEqual(sleep.call_args_list, [call(3), call(3), call(5)])
         self.assertEqual(self.fetch.call_args_list, [
             call(self.address.address), call(second.address), call(self.address.address),
         ])

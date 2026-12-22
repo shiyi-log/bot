@@ -1,6 +1,6 @@
 import type { CommerceOrder } from '#/api/commerce-orders';
 
-import { createApp, nextTick, shallowRef } from 'vue';
+import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -19,6 +19,25 @@ vi.mock('#/store', () => ({
     },
   }),
 }));
+
+// 关闭测试中的弹窗动画，避免组件卸载后仍有过渡回调访问已清理的文档。
+vi.mock('ant-design-vue', async (importOriginal) => {
+  const ant = await importOriginal<typeof import('ant-design-vue')>();
+  return {
+    ...ant,
+    Modal: defineComponent({
+      inheritAttrs: false,
+      setup(_, { attrs, slots }) {
+        return () =>
+          h(
+            ant.Modal,
+            { ...attrs, maskTransitionName: '', transitionName: '' },
+            slots,
+          );
+      },
+    }),
+  };
+});
 
 const order: CommerceOrder = {
   bot: 42,

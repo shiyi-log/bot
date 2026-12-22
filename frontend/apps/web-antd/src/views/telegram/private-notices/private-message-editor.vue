@@ -7,7 +7,7 @@ import type {
 } from '#/api/private-message';
 import type { TelegramBot } from '#/api/telegram-bots';
 
-import { computed, onBeforeUnmount, shallowRef } from 'vue';
+import { computed, onBeforeUnmount, shallowRef, watch } from 'vue';
 
 import { Alert, Button, Input, message, Modal } from 'ant-design-vue';
 
@@ -17,13 +17,20 @@ import {
   sendPrivateMessageApi,
 } from '#/api/private-message';
 
+import NetworkReadiness from '../components/network-readiness.vue';
+import {
+  TELEGRAM_TEXT_LIMIT,
+  telegramTextLength,
+} from '../telegram-text';
+
 const props = defineProps<{ bot: TelegramBot; recipient: EntityOption }>();
 const emit = defineEmits<{ locked: [state: boolean]; refresh: [] }>();
 const text = shallowRef('');
-const count = computed(() => Array.from(text.value).length);
+const count = computed(() => telegramTextLength(text.value));
 const preview = shallowRef<PrivateMessagePreview>();
 const warning = shallowRef('');
 const preparing = shallowRef(false);
+const blocked = shallowRef(false);
 const submitting = shallowRef(false);
 const uncertain = shallowRef(false);
 const locked = computed(() => submitting.value || uncertain.value);
@@ -49,14 +56,19 @@ function matches(data: PrivateMessage | PrivateMessagePreview) {
   );
 }
 
+watch(blocked, (unavailable) => {
+  if (unavailable && !locked.value) edit(text.value);
+});
+
 async function prepare() {
   if (
     disposed ||
+    blocked.value ||
     locked.value ||
     preparing.value ||
     preview.value ||
     !text.value.trim() ||
-    count.value > 4096
+    count.value > TELEGRAM_TEXT_LIMIT
   )
     return;
   const controller = new AbortController();
@@ -95,7 +107,13 @@ function finish() {
 
 async function submit() {
   const data = preview.value;
-  if (disposed || submitting.value || !data?.confirmation || !matches(data))
+  if (
+    disposed ||
+    submitting.value ||
+    (blocked.value && !uncertain.value) ||
+    !data?.confirmation ||
+    !matches(data)
+  )
     return;
   submitting.value = true;
   emit('locked', true);
@@ -140,13 +158,22 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mt-5">
+    <NetworkReadiness
+      class="mb-3"
+      service="broadcast"
+      @blocked="blocked = $event"
+    />
     <div class="management-toolbar mb-2">
       <label for="private-message-text" class="font-medium">消息正文</label>
       <span
         class="text-sm tabular-nums"
-        :class="count > 4096 ? 'text-destructive' : 'text-muted-foreground'"
+        :class="
+          count > TELEGRAM_TEXT_LIMIT
+            ? 'text-destructive'
+            : 'text-muted-foreground'
+        "
       >
-        {{ count }} / 4096
+        {{ count }} / {{ TELEGRAM_TEXT_LIMIT }}
       </span>
     </div>
     <Input.TextArea
@@ -187,7 +214,13 @@ onBeforeUnmount(() => {
       <Button
         type="primary"
         :loading="preparing"
-        :disabled="!text.trim() || count > 4096 || !!preview || locked"
+        :disabled="
+          blocked ||
+          !text.trim() ||
+          count > TELEGRAM_TEXT_LIMIT ||
+          !!preview ||
+          locked
+        "
         @click="prepare"
         >预览消息</Button
       >

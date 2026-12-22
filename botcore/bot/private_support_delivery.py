@@ -15,6 +15,7 @@ from botcore.bot.transport import (
     TelegramBotAPITransport,
     TelegramBotIdentity,
     TelegramCredentialsRejected,
+    TelegramNetworkDisabled,
     TelegramRateLimited,
     TelegramReplyRejected,
     is_valid_update_id,
@@ -180,6 +181,10 @@ def _retry_or_finish(
 
 
 def _telegram_failure(owned: QuerySet[PrivateSupportTask], task: PrivateSupportTask, error: Exception) -> str:
+    if isinstance(error, TelegramNetworkDisabled):
+        # 停用发生在实际请求前，保留已发的客服消息头并退还未使用的尝试次数。
+        owned.filter(attempts__gt=0).update(attempts=F("attempts") - 1)
+        return "skipped"
     if isinstance(error, TelegramRateLimited):
         return _defer_bot(owned, task, error.retry_after)
     status = error.code if isinstance(error, HTTPError) else None
@@ -376,6 +381,8 @@ class PrivateSupportDelivery:
         new_attempt: bool = False,
     ) -> PrivateSupportTask | str:
         if stopping():
+            if not new_attempt:
+                owned.filter(attempts__gt=0).update(attempts=F("attempts") - 1)
             return "skipped"
         context = _context(owned, token, identity)
         if isinstance(context, str):

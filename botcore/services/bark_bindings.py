@@ -1,6 +1,5 @@
 """在 Telegram 更新回执的事务内管理本人的 Bark 设备，不进行网络调用。"""
 
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from uuid import uuid4
@@ -13,6 +12,7 @@ from django.utils.crypto import constant_time_compare
 from botcore.crypto import decrypt_text
 from botcore.models import BarkBinding, BarkPersonalNotice, TelegramBot, TelegramLoginAccount, TelegramUser
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
 from botcore.private_notices.models import NoticePreference
 from botcore.private_notices.switches import is_allowed
 from botcore.services.bark import parse_device_key
@@ -21,6 +21,7 @@ from botcore.services.bark_content import (
     content_owner, content_state,
 )
 from botcore.services.bark_device import masked_device_key
+from botcore.services.telegram_accounts import background_network_enabled
 
 
 PRIVATE_TOGGLES = frozenset({"private_on", "private_off"})
@@ -45,7 +46,7 @@ def _state(binding: BarkBinding | None, message: str = "", *, content: ContentSt
         return BarkState(message=message)
     opted_in = bool(binding.private_account_id and binding.private_since)
     available = (
-        opted_in and os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1"
+        opted_in and network_enabled("bark") and background_network_enabled()
         and TelegramLoginAccount.objects.filter(
             pk=binding.private_account_id, telegram_id=binding.user.telegram_id,
             status=TelegramLoginAccount.Status.LOGGED_IN,
@@ -98,7 +99,7 @@ def _disable_private(binding: BarkBinding) -> None:
 
 
 def _enable_private(binding: BarkBinding) -> str:
-    if os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") != "1":
+    if not background_network_enabled():
         return "服务端尚未开启 Telegram 账号网络。"
     account = TelegramLoginAccount.objects.select_for_update().filter(
         telegram_id=binding.user.telegram_id, status=TelegramLoginAccount.Status.LOGGED_IN,
@@ -179,7 +180,7 @@ def perform_bark_action(
             binding.version = uuid4()
             binding.save(update_fields=["enabled", "version"])
         return _state(binding, "已暂停 Bark 推送。")
-    if os.getenv("ENABLE_BARK_NETWORK") != "1":
+    if not network_enabled("bark"):
         return _state(binding, "服务端尚未启用 Bark 推送。")
     if action == "bind":
         try:

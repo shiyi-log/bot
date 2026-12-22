@@ -19,6 +19,12 @@ class _MemoryTransaction:
     def get(self, collection: str, key: int | str) -> _Record | None:
         return deepcopy(self.rows.get(collection, {}).get(str(key)))
 
+    def records(self, collection: str) -> list[_Record]:
+        return deepcopy(list(self.rows.get(collection, {}).values()))
+
+    def count(self, collection: str) -> int:
+        return len(self.rows.get(collection, {}))
+
     def put(self, collection: str, key: int | str, record: _Record) -> None:
         self.rows.setdefault(collection, {})[str(key)] = deepcopy(record)
 
@@ -47,6 +53,10 @@ class MemoryTronStore:
     def records(self, collection: str) -> list[_Record]:
         with self._lock:
             return deepcopy(list(self._rows.get(collection, {}).values()))
+
+    def count(self, collection: str) -> int:
+        with self._lock:
+            return len(self._rows.get(collection, {}))
 
     def scan_records(self, collection: str, *, count: int) -> Iterator[tuple[str, _Record]]:
         with self._lock:

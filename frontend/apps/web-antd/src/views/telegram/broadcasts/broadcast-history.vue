@@ -20,6 +20,8 @@ import dayjs from 'dayjs';
 import { botApiErrorMessage } from '#/api/bot-api-error';
 import { cancelBroadcastApi, getBroadcastsApi } from '#/api/broadcasts';
 
+import NetworkSettingsLink from '../components/network-settings-link.vue';
+
 import { useBotListAutoRefresh } from '../bots/use-bot-list-auto-refresh';
 import { useLatestList } from '../use-latest-list';
 
@@ -207,8 +209,8 @@ defineExpose({ showLatest });
     </p>
     <details class="mt-2 text-sm text-muted-foreground">
       <summary class="cursor-pointer">任务一直排队？</summary>
-      请确认机器人已启用，并检查服务端是否已开启 Telegram 网络并运行
-      <code>process_private_messages</code>。机器人停用时队列会暂停。
+      请确认机器人已启用，并在 <NetworkSettingsLink /> 检查 Telegram
+      网络和消息投递进程。 恢复投递前，请核对积压消息并取消已过时的内容。
     </details>
   </Card>
 </template>

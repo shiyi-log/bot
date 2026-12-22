@@ -74,6 +74,54 @@ class TronRedisStoreTests(SimpleTestCase):
             call(key, mapping={"mainnet": '{"next_block":12}'}),
         ])
 
+    def test_read_only_transaction_retries_when_a_watched_collection_changes(self):
+        self.pipeline.hget.side_effect = [
+            '{"count":0,"blocked":false}',
+            '{"count":1,"blocked":false}',
+        ]
+        self.pipeline.execute.side_effect = [WatchError(), []]
+        observations = []
+
+        def inspect(transaction):
+            record = transaction.get("recharge_check_meta", "unresolved_errors")
+            observations.append(record)
+            return record
+
+        result = self.store.atomic(inspect)
+
+        key = f"{self.prefix}:records:recharge_check_meta"
+        self.assertEqual(result, {"count": 1, "blocked": False})
+        self.assertEqual(observations, [
+            {"count": 0, "blocked": False}, {"count": 1, "blocked": False},
+        ])
+        self.pipeline.watch.assert_any_call(key)
+        self.assertEqual(self.pipeline.execute.call_count, 2)
+
+    def test_constant_time_count_retries_when_watched_members_change(self):
+        self.pipeline.hget.side_effect = [
+            '{"version":2,"blocked":false}',
+            '{"version":2,"blocked":false}',
+        ]
+        self.pipeline.hlen.side_effect = [0, 1]
+        self.pipeline.execute.side_effect = [WatchError(), []]
+        observations = []
+
+        def inspect(transaction):
+            index = transaction.get("recharge_check_meta", "unresolved_errors")
+            count = transaction.count("recharge_check_errors")
+            observations.append((index, count))
+            return bool(index["blocked"] or count)
+
+        self.assertTrue(self.store.atomic(inspect))
+
+        members_key = f"{self.prefix}:records:recharge_check_errors"
+        self.assertEqual(observations, [
+            ({"version": 2, "blocked": False}, 0),
+            ({"version": 2, "blocked": False}, 1),
+        ])
+        self.pipeline.watch.assert_any_call(members_key)
+        self.assertEqual(self.pipeline.execute.call_count, 2)
+
     def test_lost_exec_ack_returns_original_result_if_its_revision_is_visible(self):
         def lose_ack():
             _, revision = self.pipeline.set.call_args.args

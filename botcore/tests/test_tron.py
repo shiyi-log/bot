@@ -357,6 +357,7 @@ class TronConfigurationTests(APITestCase):
         self.assertEqual(address.balance_sun, 0)
 
 
+@patch("botcore.tron.providers.network_enabled_strict", new=lambda key: key == "tron")
 class TronProviderTests(SimpleTestCase):
     def test_parse_api_keys_accepts_common_separators_and_deduplicates(self):
         self.assertEqual(

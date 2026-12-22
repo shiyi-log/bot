@@ -3,13 +3,12 @@
 import asyncio
 import hashlib
 import hmac
-import os
 import re
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
 
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
 from telethon import errors, functions, types
 
 from botcore.models import TelegramLoginAccount
@@ -80,7 +79,7 @@ def request_tokens(
         or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_account_key)
     ):
         return {"status": "blocked", "reason": "invalid_input"}
-    if os.environ.get("ENABLE_TELEGRAM_ACCOUNT_NETWORK") != "1":
+    if not telegram_accounts.background_network_enabled():
         return {"status": "blocked", "reason": "network_disabled"}
     accounts = TelegramLoginAccount.objects.filter(
         pk=account_id, status=TelegramLoginAccount.Status.LOGGED_IN, telegram_id__gt=0,
@@ -102,23 +101,36 @@ def request_tokens(
         return {"status": "blocked", "reason": "account"}
     try:
         client = telegram_accounts.prepare_logged_in_client(account, request_retries=0)
-    except (telegram_accounts.TelegramAccountError, ValueError):
+    except telegram_accounts.TelegramAccountError as error:
+        reason = "network_disabled" if error.code == "network_disabled" else "configuration"
+        return {"status": "blocked", "reason": reason}
+    except ValueError:
         return {"status": "blocked", "reason": "configuration"}
     return async_to_sync(_send)(client, account, f"{command} {address}", group)
 
 
 async def _send(client, account: TelegramLoginAccount, command: str, group_id: str) -> dict:
     sending = False
+    allowed = sync_to_async(telegram_accounts.background_network_enabled)
+    disabled = {"status": "blocked", "reason": "network_disabled"}
     try:
         async with asyncio.timeout(30):
+            if not await allowed():
+                return disabled
             await client.connect()
+            if not await allowed():
+                return disabled
             if not await client.is_user_authorized():
                 return {"status": "blocked", "reason": "account"}
+            if not await allowed():
+                return disabled
             user = await client.get_me()
             if not user or user.bot or user.id != account.telegram_id:
                 return {"status": "blocked", "reason": "account"}
             if not _has_username(user):
                 return {"status": "blocked", "reason": "username_required"}
+            if not await allowed():
+                return disabled
             if group_id == "en":
                 group = await client.get_entity(ENGLISH_GROUP)
                 if (getattr(group, "username", None) or "").casefold() != ENGLISH_GROUP.casefold():
@@ -144,6 +156,9 @@ async def _send(client, account: TelegramLoginAccount, command: str, group_id: s
                 updated_at=account.updated_at,
             ).aexists():
                 return {"status": "blocked", "reason": "account"}
+            # 核对账号和群组期间可能已停用，发送前再读取一次当前许可。
+            if not await allowed():
+                return disabled
         sending = True
         async with asyncio.timeout(30):
             result = await client.send_message(group, command, parse_mode=None, link_preview=False)

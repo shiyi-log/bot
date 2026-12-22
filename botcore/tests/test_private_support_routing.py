@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 from itertools import count
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.test import TestCase
 from django.utils import timezone
@@ -241,6 +241,7 @@ class PrivateSupportRoutingTests(TestCase):
         self.assertEqual(PrivateSupportTask.objects.get().kind, PrivateSupportTask.Kind.LOOKUP)
 
     def test_support_quote_wins_and_reply_button_replaces_recharge_input(self):
+        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
         link = self.support_link()
         button = self.bot.buttons.create(module="recharge", text="充值")
         ShopReceivingAddress.objects.create(bot=self.bot, telegram_bot_id=self.bot.telegram_id, address=self.ADDRESS)

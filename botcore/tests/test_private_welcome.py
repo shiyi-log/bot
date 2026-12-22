@@ -52,10 +52,29 @@ class PrivateWelcomeTests(TestCase):
             [call.kwargs["text"] for call in self.transport.send_message.call_args_list],
             ["欢迎 小明", "欢迎 小红"],
         )
-        self.assertEqual(dict(TelegramUser.objects.values_list("telegram_id", "message_count")), {42: 1, 55: 1})
-        self.assertEqual(dict(self.bot.users.values_list("user__telegram_id", "message_count")), {42: 1, 55: 1})
+        self.assertEqual(dict(TelegramUser.objects.values_list("telegram_id", "message_count")), {42: 1, 55: 0})
+        self.assertEqual(dict(self.bot.users.values_list("user__telegram_id", "message_count")), {42: 1, 55: 0})
         self.assertFalse(TelegramGroupMember.objects.exists())
         self.assertEqual(handle_update(message(2), self.transport, self.bot).replies_sent, 1)
+
+    def test_new_member_message_count_starts_at_zero_until_the_member_speaks(self):
+        update = message(1, private=False)
+        del update["message"]["text"]
+        update["message"]["new_chat_members"] = [{"id": 55, "first_name": "小红"}]
+
+        handle_update(update, self.transport, self.bot)
+        member = TelegramUser.objects.get(telegram_id=55)
+        relation = TelegramBotUser.objects.get(bot=self.bot, user=member)
+        self.assertEqual(member.message_count, 0)
+        self.assertEqual(relation.message_count, 0)
+
+        speaking_update = message(2, private=False)
+        speaking_update["message"]["from"] = {"id": 55, "first_name": "小红"}
+        handle_update(speaking_update, self.transport, self.bot)
+        member.refresh_from_db()
+        relation.refresh_from_db()
+        self.assertEqual(member.message_count, 1)
+        self.assertEqual(relation.message_count, 1)
 
     def test_invalid_private_chat_neither_welcomes_nor_consumes_first_interaction(self):
         mismatch = message(1)

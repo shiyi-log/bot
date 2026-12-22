@@ -10,8 +10,9 @@ from threading import Event
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
+from botcore.models import NetworkHeartbeat, NetworkSwitch
 from botcore.services import okx_c2c as c2c
 
 
@@ -33,7 +34,8 @@ def response(rows, *, side="sell", compressed=False):
 class OkxC2CTests(SimpleTestCase):
     def setUp(self):
         self.open = self.enterContext(patch.object(c2c, "urlopen"))
-        self.enterContext(patch.dict(os.environ, ENABLE_USDT_PRICE_NETWORK="1"))
+        self.permission = self.enterContext(patch.object(c2c, "request_generation", return_value="first"))
+        self.pulse = self.enterContext(patch.object(c2c, "pulse"))
         # 每个用例保留实际买卖映射，隔离进程缓存。
         markets = {name: c2c._Market(market.side) for name, market in c2c._markets.items()}
         self.enterContext(patch.object(c2c, "_markets", markets))
@@ -69,11 +71,12 @@ class OkxC2CTests(SimpleTestCase):
     def test_disabled_switch_skips_cached_and_new_quotes(self):
         self.open.return_value = response([offer()])
         c2c.get_book("buy")
-        with patch.dict(os.environ, ENABLE_USDT_PRICE_NETWORK="0"):
-            for direction in ("buy", "sell"):
-                with self.assertRaises(c2c.PriceDisabled):
-                    c2c.get_book(direction)
+        self.permission.return_value = None
+        for direction in ("buy", "sell"):
+            with self.assertRaises(c2c.PriceDisabled):
+                c2c.get_book(direction)
         self.open.assert_called_once()
+        self.pulse.assert_called_once_with("usdt_price", generation="first")
 
     def test_expiry_timeout_cooldown_and_recovery_never_serve_stale_prices(self):
         self.open.side_effect = [response([offer()]), TimeoutError(), response([offer("6.71")])]
@@ -82,13 +85,17 @@ class OkxC2CTests(SimpleTestCase):
         original = c2c.get_book("buy")
         clock.monotonic.return_value = 100 + c2c.CACHE_SECONDS - 1
         self.assertIs(c2c.get_book("buy"), original)
+        self.pulse.assert_called_once_with("usdt_price", generation="first")
         clock.monotonic.return_value += 1
         for _ in range(2):
             with self.assertRaises(c2c.PriceUnavailable):
                 c2c.get_book("buy")
         self.assertEqual(self.open.call_count, 2)
+        self.assertEqual(self.pulse.call_count, 2)
+        self.pulse.assert_called_with("usdt_price", state="error", reason="request_failed", generation="first")
         clock.monotonic.return_value += c2c.RETRY_SECONDS
         self.assertEqual(c2c.get_book("buy").offers[0].price, Decimal("6.71"))
+        self.pulse.assert_called_with("usdt_price", generation="first")
 
     def test_simultaneous_requests_share_one_fetch(self):
         started, waiting = Event(), Event()
@@ -114,3 +121,45 @@ class OkxC2CTests(SimpleTestCase):
             second = pool.submit(c2c.get_book, "buy")
             self.assertIs(first.result(), second.result())
         self.open.assert_called_once()
+
+
+class OkxNetworkSwitchTests(TestCase):
+    def test_disabled_override_beats_environment_and_rechecks_cached_books(self):
+        with (
+            patch.dict(os.environ, ENABLE_USDT_PRICE_NETWORK="1"),
+            patch.object(c2c, "_markets", {"buy": c2c._Market("sell")}),
+            patch.object(c2c, "urlopen", return_value=response([offer()])) as fetch,
+        ):
+            switch = NetworkSwitch.objects.create(key="usdt_price", enabled=False)
+            with self.assertRaises(c2c.PriceDisabled):
+                c2c.get_book("buy")
+            fetch.assert_not_called()
+            switch.enabled = True
+            switch.save()
+            self.assertEqual(c2c.get_book("buy").offers[0].price, Decimal("6.62"))
+            switch.enabled = False
+            switch.save()
+            with self.assertRaises(c2c.PriceDisabled):
+                c2c.get_book("buy")
+            fetch.assert_called_once()
+
+    def test_late_failure_cannot_block_the_new_generation(self):
+        switch = NetworkSwitch.objects.create(key="usdt_price", enabled=True)
+
+        def reply(*args, **kwargs):
+            if fetch.call_count == 1:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+                raise TimeoutError
+            return response([offer()])
+
+        with (
+            patch.object(c2c, "_markets", {"buy": c2c._Market("sell")}),
+            patch.object(c2c, "urlopen", side_effect=reply) as fetch,
+        ):
+            with self.assertRaises(c2c.PriceUnavailable):
+                c2c.get_book("buy")
+            self.assertFalse(NetworkHeartbeat.objects.filter(pk=switch.pk).exists())
+            self.assertEqual(c2c.get_book("buy").offers[0].price, Decimal("6.62"))
+            self.assertEqual(NetworkHeartbeat.objects.get(pk=switch.pk).state, "running")
+            self.assertEqual(fetch.call_count, 2)

@@ -39,15 +39,27 @@ def network_snapshot() -> dict[str, tuple[bool, int]]:
     }
 
 
-def network_enabled(key: str) -> bool:
+def _network_enabled(key: str, *, strict: bool) -> bool:
     if key not in NETWORKS:
         return False
     try:
         value = NetworkSwitch.objects.filter(pk=key, version__gt=0).values_list("enabled", flat=True).first()
     except DatabaseError:
         # 不能确认是否已有明确关闭时，不回退到可能仍为 1 的旧环境。
+        if strict:
+            raise
         return False
     return _default(key) if value is None else value
+
+
+def network_enabled(key: str) -> bool:
+    """读取网络许可，数据库暂时不可用时对普通调用方保持失败关闭。"""
+    return _network_enabled(key, strict=False)
+
+
+def network_enabled_strict(key: str) -> bool:
+    """读取网络许可并保留数据库错误，让可恢复的常驻任务进入重试路径。"""
+    return _network_enabled(key, strict=True)
 
 
 def locked_switch(key: str) -> NetworkSwitch:

@@ -30,6 +30,7 @@ class TelegramCommandTests(TestCase):
     def process(self, update):
         return handle_update(update, self.transport, self.bot)
 
+    @patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1")
     def test_once_uses_saved_username_and_only_logs_matched_commands(self):
         emit = Mock()
         with patch("botcore.bot.polling.TelegramBotAPITransport") as factory:
@@ -69,6 +70,7 @@ class TelegramCommandTests(TestCase):
         self.assertEqual(self.transport.send_message.call_args.kwargs["text"], "https://example.test/")
 
     def test_monitor_and_recharge_preserve_arguments_and_skip_other_targets(self):
+        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
         address = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
         tx_id = "aB" * 32
         self.bot.buttons.create(text="监听", module="tron_monitor")
