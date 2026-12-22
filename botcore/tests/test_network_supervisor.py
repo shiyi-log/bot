@@ -1,7 +1,7 @@
 """动态网络任务调度。子命令一律用替身，进程接管测试也只读写临时目录。"""
 
-import fcntl
 import os
+import select
 import signal
 import sqlite3
 import subprocess
@@ -13,13 +13,17 @@ from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import skipUnless
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import OperationalError
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.utils import timezone
 
+from botcore import local_process_lock
 from botcore.crypto import encrypt_text
 from botcore.management.commands import supervise_network_workers as supervisor
 from botcore.models import (
@@ -28,6 +32,7 @@ from botcore.models import (
 )
 from botcore.modules import module_snapshot, set_module
 from botcore.network_health import TTL, broadcast_ready, generation, pulse
+from botcore.network_worker_group import worker_groups_supported
 from botcore.private_notices.models import NoticeChannel, PrivateConnection, PrivateDelivery
 
 
@@ -103,6 +108,25 @@ class WorkerPlanTests(TestCase):
             self.assertFalse(pool.retry_at)
 
 
+class SupervisorPlatformTests(SimpleTestCase):
+    def test_missing_unix_support_rejected_before_lock_or_launch(self):
+        for module, name in ((local_process_lock, "fcntl"), (select, "poll"), (os, "killpg")):
+            with (
+                self.subTest(missing=name),
+                patch.object(module, name, None, create=True),
+                patch.object(local_process_lock, "local_database_process_lock") as lock,
+                patch.object(subprocess, "Popen") as launch,
+            ):
+                lock.return_value.__enter__.return_value = False
+                with self.assertRaisesRegex(CommandError, "Unix"):
+                    call_command("supervise_network_workers")
+                lock.assert_not_called()
+                if module is not local_process_lock:
+                    with self.assertRaisesRegex(OSError, "Unix"):
+                        supervisor.NetworkWorkerGroup([sys.executable], cwd=Path.cwd())
+                launch.assert_not_called()
+
+
 class WorkerPoolTests(SimpleTestCase):
     def setUp(self):
         self.pulse = self.enterContext(patch.object(supervisor, "pulse"))
@@ -122,7 +146,7 @@ class WorkerPoolTests(SimpleTestCase):
         self.pool.reconcile({BARK, "scan_tron_blocks"})
         bark.kill.assert_called_once()
         self.assertEqual(self.spawn.call_count, 2)
-        bark.poll.return_value = -signal.SIGKILL
+        bark.poll.return_value = 1
         self.pool.reconcile({BARK, "scan_tron_blocks"})
         self.assertIs(self.pool.children[BARK], replacement)
         scanner.terminate.assert_not_called()
@@ -322,6 +346,7 @@ for _ in range(900):
 """
 
 
+@skipUnless(worker_groups_supported(), "进程树回收需要 Unix 进程组和 select.poll。")
 class NetworkProcessTests(SimpleTestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
@@ -386,6 +411,7 @@ class NetworkProcessTests(SimpleTestCase):
             return False
         with marker.open() as stream:
             try:
+                fcntl = local_process_lock.fcntl
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return True
@@ -458,6 +484,7 @@ class NetworkProcessTests(SimpleTestCase):
         self.assertEqual(group.worker.returncode, -signal.SIGKILL)
         self.assertTrue(group.guard.stdout.closed)
 
+    @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
     def test_command_exit_and_live_disable_reap_only_the_affected_trees(self):
         first = self.launch_trees()
         (self.directory / "run_bot.exit").touch()
@@ -468,6 +495,7 @@ class NetworkProcessTests(SimpleTestCase):
         self.wait_for_exit(TELEGRAM)
         self.assertIsNone(first.poll())
 
+    @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
     def test_shutdown_reaps_workers_and_descendants_ignoring_termination(self):
         (self.directory / "ignore-term").touch()
         first = self.launch_trees()
@@ -475,12 +503,14 @@ class NetworkProcessTests(SimpleTestCase):
         self.assertEqual(first.returncode, 0)
         self.wait_for_exit(TELEGRAM)
 
+    @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
     def test_supervisor_killed_without_finally_leaves_no_live_workers_or_descendants(self):
         first = self.launch_trees()
         first.kill()
         first.wait(timeout=5)
         self.wait_for_exit(TELEGRAM)
 
+    @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
     def test_live_toggle_single_owner_hand_off_and_final_signal_reap(self):
         first = self.launch("first")
         self.wait_for(self.supervisor_active)
