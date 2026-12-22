@@ -1001,6 +1001,36 @@ class ModuleSwitch(models.Model):
     version = models.PositiveBigIntegerField(default=1)
 
 
+class NetworkSwitch(models.Model):
+    """网络许可。版本零仅用作并发锁，读操作继续继承原部署的默认值。"""
+
+    key = models.CharField(max_length=40, primary_key=True)
+    enabled = models.BooleanField()
+    version = models.PositiveBigIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class NetworkOption(models.Model):
+    """一组加密连接参数和一个并发版本，空配置也可显式覆盖旧环境。"""
+
+    key = models.CharField(max_length=40, primary_key=True)
+    ciphertext = models.TextField(editable=False)
+    version = models.PositiveBigIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class NetworkHeartbeat(models.Model):
+    """每个工作循环的最近观测。仅存固定状态码和时间，不保存响应、密钥或地址。"""
+
+    key = models.CharField(max_length=40, primary_key=True)
+    generation = models.CharField(max_length=64)
+    state = models.CharField(max_length=16)
+    reason = models.CharField(max_length=40, blank=True)
+    heartbeat_at = models.DateTimeField()
+    last_success_at = models.DateTimeField(null=True)
+    last_error_at = models.DateTimeField(null=True)
+
+
 class LightsailAccount(models.Model):
     name = models.CharField(max_length=80, unique=True)
     region = models.CharField(max_length=40)
