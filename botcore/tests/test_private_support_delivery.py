@@ -1,6 +1,7 @@
 import json
 from datetime import timedelta
 from io import StringIO
+import threading
 from threading import Event
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
@@ -23,6 +24,7 @@ from botcore.bot.transport import (
 from botcore.crypto import encrypt_text
 from botcore.management.commands.process_private_messages import Command
 from botcore.models import BotSupportSettings, PrivateSupportTask, SupportReplyLink, TelegramBot
+from botcore import network_health
 
 
 Kind = PrivateSupportTask.Kind
@@ -394,6 +396,52 @@ class PrivateSupportCommandTests(TransactionTestCase):
             command._supervise(stop, show_empty=False)
         self.assertTrue(relay_finished.is_set())
         self.assertTrue(stop.is_set())
+
+    def test_final_stop_heartbeat_wins_over_a_late_broadcast_progress_pulse(self):
+        stop = Event()
+        broadcast_started = Event()
+        release_broadcast = Event()
+        stopped_reported = Event()
+        pulse_states = []
+
+        def tick(delivery, lane, current_stop, **options):
+            if lane != "broadcast":
+                current_stop.wait(1)
+                return
+            broadcast_started.set()
+            if not release_broadcast.wait(2):
+                raise AssertionError("广播队列未收到释放信号")
+            # 模拟群发批次已经通过 stop 检查，随后才完成最后一次进度上报。
+            network_health.pulse("process_private_messages")
+
+        original_pulse = network_health.pulse
+
+        def observe_pulse(worker, **kwargs):
+            if worker == "process_private_messages":
+                pulse_states.append(kwargs.get("state", "running"))
+            original_pulse(worker, **kwargs)
+            if worker == "process_private_messages" and kwargs.get("state") == "stopped":
+                stopped_reported.set()
+
+        command = Command()
+        with (
+            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}),
+            patch.object(command, "_tick", side_effect=tick),
+            patch("botcore.management.commands.process_private_messages.network_health.pulse", side_effect=observe_pulse),
+        ):
+            supervisor = threading.Thread(target=command._supervise, args=(stop,), kwargs={"show_empty": False})
+            supervisor.start()
+            self.assertTrue(broadcast_started.wait(2))
+            stop.set()
+            self.assertTrue(stopped_reported.wait(2))
+            release_broadcast.set()
+            supervisor.join(3)
+
+        self.assertFalse(supervisor.is_alive())
+        self.assertEqual(pulse_states, ["stopped", "running", "stopped"])
+        heartbeat = network_health.NetworkHeartbeat.objects.get(pk="process_private_messages")
+        self.assertEqual(heartbeat.state, "stopped")
+        self.assertFalse(network_health.broadcast_ready())
 
 
 class PrivateSupportTransportTests(TestCase):

@@ -344,9 +344,9 @@ def _legacy_error_state(records: Iterable[dict[str, Any]]) -> tuple[set[int], bo
 
 def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
     """判断是否有回执查询路径错误尚未被成功的节点查询清除。"""
-    now = datetime.now(UTC)
-
     def inspect(txn: TronRedisTransaction) -> bool:
+        # WATCH 冲突重放可能跨过在途超时边界，每次事务尝试都必须重新取当前时间。
+        now = datetime.now(UTC)
         record = txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY)
         indexed = _error_index(record)
         if indexed is not None:

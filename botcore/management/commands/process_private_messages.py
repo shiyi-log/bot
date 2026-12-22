@@ -131,6 +131,9 @@ class Command(BaseCommand):
             network_health.pulse(WORKER, state="stopped")
             for worker in workers:
                 worker.join()
+            # 最后一个在途批次可能在上一次 stopped 心跳之后完成，退出前再次
+            # 写入最终状态，避免已结束的投递进程短暂保留 running 心跳。
+            network_health.pulse(WORKER, state="stopped")
         try:
             failure = errors.get_nowait()
         except Empty:

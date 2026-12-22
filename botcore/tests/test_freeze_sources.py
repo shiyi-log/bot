@@ -714,6 +714,23 @@ class SourceTests(TestCase):
         self.assertNotIn("secret-key", log.getvalue())
         self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 10)
 
+    @override_settings(TRON_REDIS_URL="redis://fake.test/0")
+    def test_once_reports_persisted_sentinel_rate_limit_as_incomplete_without_polling(self):
+        self.pending.side_effect = [GENESIS, {"txId": []}]
+        retry_key = "sentinel_retry:301"
+        retry = {"retry_at": (self.now + timedelta(seconds=180)).isoformat()}
+        self.store.atomic(lambda txn: txn.put("freeze_source_cursor", retry_key, retry))
+        log = StringIO()
+
+        with self.assertRaisesMessage(CommandError, "部分冻结预警来源核验失败"):
+            call_command("monitor_freeze_sources", "--once", stdout=log, stderr=log)
+
+        self.assertEqual(self.pending.call_count, 2)
+        self.sentinel.assert_not_called()
+        self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+        self.assertEqual(self.store.get("freeze_source_cursor", retry_key), retry)
+        self.assertIn("尚未完成本轮核验", log.getvalue())
+
     def test_continuous_sources_are_independent_and_respect_floodwait(self):
         gate = threading.Barrier(2)
         calls = set()
@@ -748,6 +765,9 @@ class SourceTests(TestCase):
 
     def test_exact_fifteen_second_flood_wait_keeps_rate_limited_reason(self):
         self.assertEqual(_failure_reason(SentinelUnavailable(15, rate_limited=True)), "rate_limited")
+
+    def test_explicit_non_rate_limited_error_does_not_use_retry_after_heuristic(self):
+        self.assertEqual(_failure_reason(SentinelUnavailable(60, rate_limited=False)), "upstream_error")
 
     def test_fixed_usdt_contract_and_wrong_account(self):
         provider = TronGridProvider("https://node.example.test", "offline", self.address.address)

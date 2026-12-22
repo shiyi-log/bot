@@ -26,7 +26,10 @@ def _failure_reason(error):
         return "redis_unavailable"
     if isinstance(error, DatabaseError):
         return "database_error"
-    if getattr(error, "rate_limited", False) or getattr(error, "retry_after", 0) > 15 or getattr(error, "code", None) == 429:
+    limited = getattr(error, "rate_limited", None)
+    if limited is True or getattr(error, "code", None) == 429 or (
+        limited is None and getattr(error, "retry_after", 0) > 15
+    ):
         return "rate_limited"
     return "upstream_error"
 
@@ -202,6 +205,14 @@ class Command(BaseCommand):
                     self._report(name, revisions, "error", reason, record_result=True)
                     self._retry_wait(stop, name, revisions, delay, reason, identity=identity)
                 else:
+                    if once and lane.waiting_reason:
+                        with self.output_lock:
+                            write_runtime_event(
+                                self.stderr, "botcore.tron", "WARNING", "tron.freeze_source_incomplete",
+                                "冻结预警来源尚未完成本轮核验。", source=lane.kind,
+                                reason=lane.waiting_reason,
+                            )
+                        return False
                     if once or alerts:
                         with self.output_lock:
                             write_runtime_event(

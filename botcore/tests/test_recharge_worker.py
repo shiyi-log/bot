@@ -11,7 +11,11 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from botcore.commerce.auto_recharge import create_recharge_order
-from botcore.commerce.chain_receipts import has_recharge_sweep_failure, set_recharge_check_error
+from botcore.commerce.chain_receipts import (
+    has_recharge_sweep_failure,
+    mark_recharge_sweep_failure,
+    set_recharge_check_error,
+)
 from botcore.commerce.models import ShopAccount
 from botcore.commerce.recharges import RechargeError, ShopReceivingAddress, ShopRechargeRequest
 from botcore.commerce.services import ShopOwner
@@ -257,6 +261,28 @@ class WorkerLifecycleTests(TestCase):
                 worker.tick(provider, store)
             self.assertFalse(has_recharge_sweep_failure(store, revision))
             self.assertTrue(recharge_ready())
+
+    @override_settings(TRON_REDIS_URL="redis://example.test/0")
+    def test_successful_sweep_does_not_clear_failure_created_during_that_sweep(self):
+        BotSettings.objects.create(tron_api_key="synthetic")
+        worker, store, provider = self._recharge_worker_case()
+        revision = worker.revision
+
+        def sweep_then_fail(*args, **kwargs):
+            mark_recharge_sweep_failure(store, revision, "concurrent_failure")
+            return 0
+
+        with (
+            patch(f"{WORKER}.sweep_recharge_blocks", side_effect=sweep_then_fail),
+            patch(f"{WORKER}.process_recharge_checks", return_value={
+                "credited": 0, "failed": 0, "skipped": 0,
+            }),
+            patch(f"{WORKER}.expire_recharge_orders"),
+        ):
+            worker.tick(provider, store)
+
+        self.assertTrue(has_recharge_sweep_failure(store, revision))
+        self.assertEqual(NetworkHeartbeat.objects.get(pk="recharge").state, "error")
 
     def test_sweep_marker_failure_does_not_skip_queued_receipt_checks(self):
         worker, store, provider = self._recharge_worker_case()

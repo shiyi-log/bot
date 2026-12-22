@@ -1,7 +1,7 @@
 """验证自动充值的区块筛选、待核对队列和重启恢复。"""
 
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime as RealDateTime, timedelta
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
@@ -444,6 +444,26 @@ class RechargeCheckTests(TestCase):
         self.assertTrue(self.store.get("recharge_checks", event["id"])["check_path_error"])
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
+    def test_lookup_error_is_persisted_when_heartbeat_callback_fails(self):
+        load_scan_cursor(self.store, 100)
+        scan_blocks(self.block, store=self.store)
+        event, = self.due()
+
+        def failed_heartbeat(_error):
+            raise DatabaseError("心跳数据库暂不可用")
+
+        with patch(
+            "botcore.commerce.recharge_checks.verify_confirmed_receipt",
+            side_effect=OSError("节点离线"),
+        ):
+            counts = process_recharge_checks(
+                self.block, self.store, on_lookup_error=failed_heartbeat,
+            )
+
+        self.assertEqual(counts["failed"], 1)
+        self.assertTrue(self.store.get("recharge_checks", event["id"])["check_path_error"])
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
     def test_normal_lookup_in_flight_does_not_block_readiness(self):
         load_scan_cursor(self.store, 100)
         scan_blocks(self.block, store=self.store)
@@ -551,6 +571,40 @@ class RechargeCheckTests(TestCase):
         with patch.object(self.store, "atomic", side_effect=transition_then_recheck):
             self.assertTrue(has_unresolved_recharge_check_errors(self.store))
         self.assertEqual(observations, [False])
+
+    def test_replayed_readiness_rechecks_inflight_timeout_clock(self):
+        started = timezone.now().replace(microsecond=0)
+        self.store.atomic(lambda txn: (
+            txn.put("recharge_check_meta", "unresolved_errors", {"version": 2, "blocked": False}),
+            txn.put("recharge_check_meta", "inflight_checks", {
+                "items": [{"id": 1, "started_at": started.isoformat()}],
+            }),
+        ))
+
+        clock = [started + timedelta(seconds=29)]
+
+        class ControlledDateTime(RealDateTime):
+            @classmethod
+            def now(cls, tz=None):
+                current = clock.pop(0)
+                return current if tz is None else current.astimezone(tz)
+
+        original_atomic = self.store.atomic
+        stale_results = []
+
+        def replay(callback):
+            stale_txn = _MemoryTransaction(deepcopy(self.store._rows), self.store._sequences.copy())
+            stale_results.append(callback(stale_txn))
+            clock.append(started + timedelta(seconds=31))
+            return original_atomic(callback)
+
+        with (
+            patch("botcore.commerce.chain_receipts.datetime", ControlledDateTime),
+            patch.object(self.store, "atomic", side_effect=replay),
+        ):
+            self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+        self.assertEqual(stale_results, [False])
 
     def test_lookup_marker_survives_process_interrupt_before_provider_returns(self):
         load_scan_cursor(self.store, 100)

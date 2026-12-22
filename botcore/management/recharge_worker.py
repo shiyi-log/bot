@@ -91,7 +91,14 @@ class RechargeWorker:
             reason = "upstream_error"
         pulse("recharge", state="error", reason=reason, generation=self.revision)
 
-    def _ready(self, provider: TronGridProvider, store: TronRedisStore, progress: int) -> None:
+    def _ready(
+        self,
+        provider: TronGridProvider,
+        store: TronRedisStore,
+        progress: int,
+        *,
+        sweep_observation: tuple[bool, str | None] | None = None,
+    ) -> None:
         # 没有待到账订单时补扫会跳过取块。此时用低频只读探测确认固化接口及主网，
         # 不能让一个只响应普通区块请求的节点通过首次开单检查。
         # 有明确失败且尚未成功重试的回执查询时，区块头可读不足以恢复充值。
@@ -107,8 +114,13 @@ class RechargeWorker:
             return
         # 补扫历史区块时也要验证当前固化链头，不能让旧链头把新充值误报为可用。
         now = monotonic()
-        sweep_failed, sweep_token = recharge_sweep_failure_state(store, self.revision)
-        if now >= self.probe_at or sweep_failed:
+        current_sweep_failed, _ = recharge_sweep_failure_state(store, self.revision)
+        observed_sweep_failed, observed_sweep_token = (
+            sweep_observation
+            if sweep_observation is not None
+            else (current_sweep_failed, None)
+        )
+        if now >= self.probe_at or current_sweep_failed:
             head = provider.get_solid_block(None, deadline=now + 5)
             solid_block_number(head)
             timestamp = head["block_header"]["raw_data"]["timestamp"]
@@ -121,8 +133,14 @@ class RechargeWorker:
                 pulse("recharge", state="error", reason="upstream_error", generation=self.revision)
                 return
             self.probe_at = now + 30
-            if sweep_failed and sweep_token is not None:
-                clear_recharge_sweep_failure(store, self.revision, sweep_token)
+            if observed_sweep_failed and observed_sweep_token is not None:
+                # 只清除补扫开始前观察到的故障。补扫期间新写入的标记不能
+                # 被本轮成功探测误清除，避免历史补扫仍未完成时恢复开单。
+                clear_recharge_sweep_failure(store, self.revision, observed_sweep_token)
+        remaining_sweep_failed, _ = recharge_sweep_failure_state(store, self.revision)
+        if remaining_sweep_failed:
+            pulse("recharge", state="error", reason="upstream_error", generation=self.revision)
+            return
         pulse("recharge", generation=self.revision)
 
     def tick(self, provider: TronGridProvider, store: TronRedisStore, *, once: bool = False) -> bool:
@@ -133,6 +151,9 @@ class RechargeWorker:
         failure = None
         report_failure = self._failed if not once and self.revision is not None else None
         progress = 0
+        sweep_observation = None
+        if self.revision is not None:
+            sweep_observation = recharge_sweep_failure_state(store, self.revision)
         if hasattr(provider, "get_solid_block"):
             try:
                 progress = sweep_recharge_blocks(provider, store, should_stop=self._paused)
@@ -188,5 +209,7 @@ class RechargeWorker:
             if failure is not None or checks["failed"]:
                 self._failed(failure)
             else:
-                self._ready(provider, store, progress)
+                self._ready(
+                    provider, store, progress, sweep_observation=sweep_observation,
+                )
         return bool(progress)

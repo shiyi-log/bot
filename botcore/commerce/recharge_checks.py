@@ -51,9 +51,11 @@ def process_recharge_checks(
                 raise
             except (DatabaseError, HTTPException, OSError, ValueError) as error:
                 # 先撤销上一轮的可用状态，避免退避落库和同批后续查询期间继续开单。
+                retry_recharge_check(store, identifier, now=timezone.now(), check_path_error=True)
+                # 查询故障必须先持久化，再上报心跳。即使心跳数据库暂时不可用，
+                # 重启后的充值闸门仍能从 Redis 读取阻断标记。
                 if on_lookup_error is not None:
                     on_lookup_error(error)
-                retry_recharge_check(store, identifier, now=timezone.now(), check_path_error=True)
                 counts["failed"] += 1
                 if isinstance(error, TronRateLimited):
                     # 同一节点的其他请求也会被限流，保留尚未尝试的任务。
