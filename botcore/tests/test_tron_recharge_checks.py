@@ -622,7 +622,9 @@ class RechargeCheckTests(TestCase):
         clear_recharge_check_error(self.store, 1, first)
         finish_recharge_check(self.store, 1, first)
 
-        self.assertTrue(self.store.get("recharge_checks", 1)["check_path_error"])
+        current = self.store.get("recharge_checks", 1)
+        self.assertTrue(current["check_path_error"])
+        self.assertNotIn("check_path_token", current)
         self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
     def test_recharge_worker_skips_claimed_task_without_querying_provider(self):
