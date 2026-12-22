@@ -89,12 +89,16 @@ class RollbackMigrationTests(TestCase):
 
 
 @skipUnless(connection.vendor == "sqlite", "托管版本切换仅支持 SQLite。")
-class CommerceMigrationTests(TransactionTestCase):
-    def test_cdk_and_adjustment_each_require_maintenance_and_prevent_legacy_rollback(self):
+class MaintenanceMigrationTests(TransactionTestCase):
+    def test_each_maintenance_migration_prevents_legacy_rollback(self):
         self.enterContext(patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])))
         migrate_bot_schema(self, "0057_single_recipient")
 
-        for migration, next_number in (("0058_shop_cdks", "0059"), ("0059_shop_balance_adjustments", "0060")):
+        for migration, next_number in (
+            ("0058_shop_cdks", "0059"),
+            ("0059_shop_balance_adjustments", "0060"),
+            ("0060_network_controls", "0061"),
+        ):
             with self.subTest(migration=migration):
                 # 单独验证每步的维护要求，避免后续迁移掩盖前一步意外放行。
                 with bot_graph_before(next_number):
