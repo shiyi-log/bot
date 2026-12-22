@@ -37,9 +37,11 @@ interface BotSettingsForm extends BotSettings {
 const auth = useAuthStore();
 const route = useRoute();
 const router = useRouter();
-const tab = computed(() =>
-  route.query.tab === 'network' ? 'network' : 'general',
-);
+// KeepAlive 缓存的页面仍会收到全局路由变化，离开运行设置后不激活任一标签。
+const tab = computed(() => {
+  if (route.name !== 'TelegramBotSettings') return;
+  return route.query.tab === 'network' ? 'network' : 'general';
+});
 const visitedGeneral = ref(false);
 
 function changeTab(value: number | string) {
