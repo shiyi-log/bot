@@ -156,6 +156,29 @@ class SourceTests(TestCase):
         self.assertEqual(self.stream.poll(), (0, 0))
         self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 17)
 
+    def test_sentinel_rechecks_network_generation_on_redis_retry(self):
+        self.sentinel.return_value = (10, [])
+        self.stream.poll()
+        self.sentinel.return_value = (11, [self.signal(11)])
+        atomic = self.store.atomic
+
+        def replay(callback):
+            # 模拟 WATCH 冲突，丢弃第一笔写入，在重试同一回调前关网再恢复。
+            with patch.object(self.store, "_commit"):
+                self.assertEqual(atomic(callback), (1, 2))
+            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            return atomic(callback)
+
+        with patch.object(self.store, "atomic", side_effect=replay):
+            self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 10)
+        for collection in ("alerts", "freeze_signal_index", "notifications", "bark_notifications", "freeze_group_notices"):
+            self.assertFalse(self.store.records(collection), collection)
+        self.balance.get_freeze_balances.assert_called_once()
+        self.assertEqual(self.stream.poll(), (1, 2))
+        self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 11)
+
     def test_claimed_result_is_separate_from_onchain_and_becomes_stale(self):
         self.sentinel.side_effect = [(10, []), (12, [self.signal(11), self.signal(12, SENTINEL_RESULT)])]
         self.stream.poll()

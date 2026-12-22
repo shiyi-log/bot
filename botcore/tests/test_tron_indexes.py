@@ -332,6 +332,29 @@ class TronIndexTests(TestCase):
         self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
         self.assertFalse(self.store.records("alerts"))
 
+    def test_scanner_rolls_back_null_and_boolean_source_ids(self):
+        # True 与整数 1 比较相等，用编号 1 确保实际校验了源记录的类型。
+        for collection, index, key, source in (
+            ("events", "event_index", f"{TX.lower()}:0", self.event),
+            ("alerts", "alert_index", f"{self.address.pk}:authorization_changed:{TX.lower()}:2",
+             {**self.alert, "alert_type": "authorization_changed"}),
+        ):
+            for invalid in (None, True):
+                with self.subTest(index=index, invalid=invalid):
+                    self.store = MemoryTronStore()
+
+                    def seed(txn):
+                        txn.put(collection, 1, {**source, "id": invalid})
+                        txn.put(index, key, {"id": 1})
+                        txn.put("meta", "initialized", {"version": 1, "mainnet_cursor_established": True})
+                        txn.put("cursor", "mainnet", {"next_block": 100, "last_scanned_block": 99})
+
+                    self.store.atomic(seed)
+                    before = deepcopy(self.store._rows)
+                    with self.assertRaisesRegex(TronRedisUnavailable, index):
+                        self.replay(TX)
+                    self.assertEqual(self.store._rows, before)
+
     def test_scanner_accepts_pointer_to_the_same_source_record_as_idempotent(self):
         def seed(txn):
             txn.put("events", 7, {**self.event, "id": 7})
