@@ -59,7 +59,7 @@ class Command(BaseCommand):
         try:
             enabled = network_enabled_strict("tron")
         except DatabaseError:
-            if not local_launcher:
+            if once:
                 raise CommandError(format_runtime_event(
                     LOG_COMPONENT, "ERROR", "tron.monitor_database_failed",
                     "TRON 资源监控暂时无法读写数据库。",

@@ -602,6 +602,39 @@ class MonitorCommandTests(TestCase):
         self.assertEqual(poll.call_count, 2)
         self.assertEqual(waits, [5, 5])
 
+    def test_direct_monitor_enters_retry_loop_after_initial_network_read_error(self):
+        original_filter = NetworkSwitch.objects.filter
+        switch_reads = 0
+
+        def filter_switches(*args, **kwargs):
+            nonlocal switch_reads
+            if kwargs.get("pk") == "tron":
+                switch_reads += 1
+                if switch_reads == 1:
+                    raise OperationalError("temporary network switch read failure")
+            return original_filter(*args, **kwargs)
+
+        waits = []
+
+        def wait(seconds):
+            waits.append(seconds)
+            if len(waits) == 2:
+                raise KeyboardInterrupt
+
+        with (
+            patch.object(local_process_lock, "fcntl", None),
+            patch.object(NetworkSwitch.objects, "filter", side_effect=filter_switches),
+            patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
+                "checked": 1, "updated": 1, "errors": 0,
+            }) as poll,
+            patch.object(threading.Event, "wait", side_effect=wait),
+        ):
+            call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
+
+        self.assertGreaterEqual(switch_reads, 2)
+        self.assertEqual(poll.call_count, 2)
+        self.assertEqual(waits, [5, 5])
+
     @skipUnless(local_process_lock.fcntl, "仅 Unix 使用本机进程锁。")
     def test_direct_and_local_monitors_share_lock_and_stop_before_next_address(self):
         TronAddress.objects.create(address=DEFAULT_USDT_CONTRACT)
