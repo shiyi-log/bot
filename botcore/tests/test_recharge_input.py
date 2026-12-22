@@ -32,6 +32,7 @@ from botcore.models import (
 )
 from botcore.modules import module_snapshot
 from botcore.network_health import TTL, pulse
+from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.confirmed_receipts import ConfirmedReceipt
 
@@ -91,6 +92,9 @@ class RechargeReadinessTests(RechargeInputFixture, TestCase):
     def setUp(self):
         super().setUp()
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("出单不得访问网络")))
+        # 开单闸门会查询持久回执错误索引，使用内存仓库隔离这项读取。
+        self.tron_store = MemoryTronStore()
+        self.enterContext(patch("botcore.tron.redis_store.get_tron_store", return_value=self.tron_store))
         self.permission = NetworkSwitch.objects.create(key="tron", enabled=True)
         self.config, _ = BotSettings.objects.update_or_create(
             singleton_key=1, defaults={"tron_api_key": "synthetic", "tron_api_key_env_var": "SYNTHETIC_EMPTY"},

@@ -15,6 +15,88 @@ from botcore.tron.subscriptions import eligible_addresses
 
 
 class ScannerConnectionTests(TransactionTestCase):
+    def test_continuous_scanner_rejects_network_when_disabled_before_start(self):
+        command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
+        with (
+            patch.object(scan_tron_blocks, "network_enabled_strict", return_value=False),
+            patch.object(scan_tron_blocks, "generation", return_value="revision-1"),
+            patch.object(scan_tron_blocks, "configure_tron_provider") as configure,
+            self.assertRaisesMessage(CommandError, "TRON network is disabled"),
+        ):
+            command._run({
+                "once": False, "confirmations": 0, "fetch_workers": 1, "batch_size": 1, "verbosity": 0,
+            })
+
+        configure.assert_not_called()
+
+    def test_continuous_scanner_waits_for_network_recovery_and_reloads_provider(self):
+        class StopEvent:
+            def __init__(self):
+                self.stopped = False
+                self.waits = []
+
+            def is_set(self):
+                return self.stopped
+
+            def wait(self, seconds):
+                self.waits.append(seconds)
+                if len(self.waits) == 2:
+                    self.stopped = True
+                return self.stopped
+
+        command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
+        stop_event = StopEvent()
+        first_provider = Mock(spec=TronBlockProvider)
+        second_provider = Mock(spec=TronBlockProvider)
+        first_store = MemoryTronStore()
+        second_store = MemoryTronStore()
+        network_states = iter((True, False, True))
+        network_checks = []
+
+        def network_enabled(_key):
+            network_checks.append(scan.call_count)
+            return next(network_states)
+
+        with (
+            patch.object(scan_tron_blocks, "network_enabled_strict", side_effect=network_enabled) as network,
+            patch.object(scan_tron_blocks, "generation", return_value="revision-1"),
+            patch.object(
+                scan_tron_blocks,
+                "configure_tron_provider",
+                side_effect=[(first_provider, None), (second_provider, None)],
+            ) as configure,
+            patch.object(scan_tron_blocks, "get_tron_store", side_effect=[first_store, second_store]),
+            patch.object(scan_tron_blocks, "disabled_modules", return_value=frozenset()),
+            patch.object(scan_tron_blocks, "refresh_monitored_addresses"),
+            patch.object(scan_tron_blocks, "scan_blocks", side_effect=[{"scanned": 1}, {"scanned": 0}]) as scan,
+            patch.object(scan_tron_blocks, "RechargeWorker") as recharge_worker,
+            patch.object(scan_tron_blocks, "pulse") as heartbeat,
+            patch.object(command, "_event"),
+        ):
+            command._run({
+                "once": False, "confirmations": 0, "fetch_workers": 1, "batch_size": 1, "verbosity": 0,
+            }, stop_event=stop_event)
+
+        self.assertEqual(stop_event.waits, [3, 3])
+        self.assertEqual(network.call_count, 3)
+        self.assertEqual(network_checks, [0, 1, 1])
+        self.assertEqual(configure.call_args_list, [
+            call(strict_network=True), call(strict_network=True),
+        ])
+        self.assertEqual([item.args[0] for item in scan.call_args_list], [first_provider, second_provider])
+        self.assertEqual(recharge_worker.return_value.method_calls, [
+            call.start(first_provider, first_store, revision="revision-1"),
+            call.close(),
+            call.start(second_provider, second_store, revision="revision-1"),
+            call.close(),
+        ])
+        heartbeat.assert_any_call(
+            "scan_tron_blocks", state="waiting", reason="network_disabled", generation="revision-1",
+        )
+        heartbeat.assert_any_call(
+            "recharge", state="waiting", reason="network_disabled", generation="revision-1",
+        )
+
     def test_continuous_scanner_retries_temporary_network_switch_error(self):
         command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
         provider = Mock(spec=TronBlockProvider)

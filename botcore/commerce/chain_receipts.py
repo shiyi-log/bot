@@ -165,7 +165,7 @@ def finish_recharge_check(store: TronRedisStore, check_id: int) -> None:
 
 
 def _error_index(record: dict[str, Any] | None) -> tuple[set[int], bool] | None:
-    if record is None:
+    if record is None or not isinstance(record, dict):
         return None
     values = record.get("ids")
     if not isinstance(values, list) or any(type(value) is not int or value < 1 for value in values):
@@ -190,12 +190,12 @@ def _update_error_index(txn: TronRedisTransaction, check_id: int, failed: bool) 
     current = txn.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY)
     state = _error_index(current)
     if state is None:
-        # 旧数据没有索引时由 has_unresolved_recharge_check_errors() 负责初始化。
-        # 失败标记必须保守地恢复索引，成功清除则保持缺失，避免误报被覆盖。
-        if not failed:
-            return
-        ids = set()
-        blocked = False
+        # 增量更新可能早于 readiness 检查。先在同一事务内重建旧记录，
+        # 避免另一个任务的标记或清除覆盖旧的 attempts=1 错误。
+        ids, blocked = _legacy_error_state(txn.records("recharge_checks"))
+        if current is not None:
+            # 损坏的持久索引无法恢复可信状态，保持 fail-closed。
+            blocked = True
     else:
         ids, blocked = state
     if failed:
@@ -253,7 +253,8 @@ def has_unresolved_recharge_check_errors(store: TronRedisStore) -> bool:
 
     store.atomic(initialize)
     state = _error_index(store.get(_ERROR_INDEX_COLLECTION, _ERROR_INDEX_KEY))
-    return bool(state and (state[0] or state[1]))
+    # 初始化事务已提交但复读仍不可用时，无法证明没有未解决错误。
+    return state is None or bool(state[0]) or state[1]
 
 
 def set_recharge_check_error(store: TronRedisStore, check_id: int, failed: bool) -> None:

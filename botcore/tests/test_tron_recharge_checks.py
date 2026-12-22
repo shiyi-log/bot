@@ -143,6 +143,60 @@ class RechargeCheckTests(TestCase):
         with patch.object(self.store, "records", side_effect=AssertionError("unexpected full scan")):
             self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
+    def test_first_incremental_error_index_update_preserves_legacy_attempts(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 1, "next_attempt_at": now.isoformat(),
+        }))
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 2, {
+            "id": 2, "attempts": 0, "next_attempt_at": now.isoformat(),
+        }))
+
+        set_recharge_check_error(self.store, 2, True)
+        self.assertEqual(
+            self.store.get("recharge_check_meta", "unresolved_errors"),
+            {"ids": [1, 2], "blocked": False},
+        )
+        set_recharge_check_error(self.store, 2, False)
+        self.assertEqual(
+            self.store.get("recharge_check_meta", "unresolved_errors"),
+            {"ids": [1], "blocked": False},
+        )
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_first_incremental_finish_preserves_legacy_attempts(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 1, "next_attempt_at": now.isoformat(),
+        }))
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 2, {
+            "id": 2, "attempts": 0, "next_attempt_at": now.isoformat(),
+        }))
+
+        finish_recharge_check(self.store, 2)
+
+        self.assertEqual(
+            self.store.get("recharge_check_meta", "unresolved_errors"),
+            {"ids": [1], "blocked": False},
+        )
+        self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
+    def test_initialization_readback_failure_remains_fail_closed(self):
+        now = timezone.now()
+        self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
+            "id": 1, "attempts": 1, "next_attempt_at": now.isoformat(),
+        }))
+        original_get = self.store.get
+        reads = iter((None, None))
+
+        def read_once(collection, key):
+            if collection == "recharge_check_meta" and key == "unresolved_errors":
+                return next(reads)
+            return original_get(collection, key)
+
+        with patch.object(self.store, "get", side_effect=read_once):
+            self.assertTrue(has_unresolved_recharge_check_errors(self.store))
+
     def test_legacy_initialization_reads_records_inside_atomic_transaction(self):
         now = timezone.now()
         self.store.atomic(lambda txn: txn.put("recharge_checks", 1, {
@@ -166,7 +220,7 @@ class RechargeCheckTests(TestCase):
                 self.assertTrue(has_unresolved_recharge_check_errors(self.store))
 
     def test_malformed_error_index_remains_fail_closed(self):
-        for index in ({"ids": []}, {"ids": ["bad"], "blocked": False}, {"ids": [], "blocked": "false"}):
+        for index in ([], {"ids": []}, {"ids": ["bad"], "blocked": False}, {"ids": [], "blocked": "false"}):
             with self.subTest(index=index):
                 self.store = MemoryTronStore()
                 self.store.atomic(lambda txn, index=index: txn.put(

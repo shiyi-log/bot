@@ -167,7 +167,15 @@ class Command(BaseCommand):
                     if not network_enabled_strict("tron"):
                         if once or provider is None:
                             raise CommandError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
-                        return
+                        recharges.close()
+                        provider = store = None
+                        reload_config = True
+                        pulse(SCANNER, state="waiting", reason="network_disabled", generation=current)
+                        pulse("recharge", state="waiting", reason="network_disabled", generation=current)
+                        if warnings.permits("network_disabled"):
+                            self._event("INFO", "tron.scan_paused", "TRON 网络已关闭，等待恢复。")
+                        wait(IDLE_POLL_SECONDS)
+                        continue
                     disabled = disabled_modules()
                     if "tron" in disabled:
                         if once:

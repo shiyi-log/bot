@@ -17,6 +17,11 @@ import { useAuthStore } from '#/store';
 import ModulePage from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
+vi.mock(import('@vben/utils'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  startProgress: vi.fn().mockResolvedValue(undefined),
+  stopProgress: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('#/api/request', () => ({
   requestClient: { instance: { request }, addResponseInterceptor: vi.fn() },
 }));

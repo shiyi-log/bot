@@ -147,6 +147,47 @@ class PrivateNoticeProviderTests(TestCase):
                 self.smtp.send_message.assert_not_called()
                 self.smtp.close.assert_called_once()
 
+    def test_mail_rechecks_bound_target_after_final_configuration_read(self):
+        bound = normalize_target("email", ALIAS)
+        original = network_options.smtp_settings
+        calls = 0
+
+        def replace_target_after_final_read():
+            nonlocal calls
+            calls += 1
+            config = original()
+            if calls == 3:
+                os.environ["PRIVATE_NOTICE_EMAILS"] = json.dumps({ALIAS: "new@example.org"})
+            return config
+
+        with patch.object(network_options, "smtp_settings", side_effect=replace_target_after_final_read):
+            self.assert_error("email", bound, "invalid_target")
+        self.assertEqual(calls, 3)
+        self.smtp.login.assert_called_once_with("sender", TOKEN)
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
+
+    def test_mail_does_not_login_when_permission_closes_during_post_connect_config_read(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        bound = normalize_target("email", ALIAS)
+        original = network_options.smtp_settings
+        calls = 0
+
+        def disable_after_post_connect_read():
+            nonlocal calls
+            calls += 1
+            config = original()
+            if calls == 2:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            return config
+
+        with patch.object(network_options, "smtp_settings", side_effect=disable_after_post_connect_read):
+            self.assert_error("email", bound, "disabled")
+        self.assertEqual(calls, 2)
+        self.smtp.login.assert_not_called()
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
+
     def test_mail_rechecks_permission_after_final_configuration_read(self):
         switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
         bound = normalize_target("email", ALIAS)

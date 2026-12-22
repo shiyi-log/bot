@@ -11,6 +11,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from botcore.commerce.auto_recharge import create_recharge_order
+from botcore.commerce.chain_receipts import set_recharge_check_error
 from botcore.commerce.models import ShopAccount
 from botcore.commerce.recharges import RechargeError, ShopReceivingAddress, ShopRechargeRequest
 from botcore.commerce.services import ShopOwner
@@ -204,6 +205,38 @@ class WorkerLifecycleTests(TestCase):
                 worker.tick(provider, store)
             self.assertTrue(store.get("recharge_checks", 1)["check_path_error"])
             self.assertFalse(recharge_ready())
+
+    @override_settings(TRON_REDIS_URL="redis://example.test/0")
+    def test_lock_rechecks_persistent_error_after_late_failure_and_heartbeat_write_error(self):
+        BotSettings.objects.create(tron_api_key="synthetic")
+        _, store, _ = self._recharge_worker_case()
+        address = ShopReceivingAddress.objects.get()
+        user = TelegramUser.objects.create(telegram_id=302)
+        owner = ShopOwner(address.bot_id, address.telegram_bot_id, user.telegram_id)
+        pulse("scan_tron_blocks")
+        pulse("recharge")
+
+        from botcore.network import lock_network as real_lock_network
+
+        def lock_and_record_failure(key):
+            self.assertTrue(real_lock_network(key))
+            # 回执工作线程可能先持久化错误，再报告对应的心跳失败。
+            # 保留旧的 running 心跳，模拟心跳数据库写入失败。
+            set_recharge_check_error(store, 1, True)
+            with patch("botcore.network_health._record", side_effect=DatabaseError("心跳数据库暂不可用")):
+                pulse("recharge", state="error", reason="upstream_error")
+            return True
+
+        with (
+            patch("botcore.tron.redis_store.get_tron_store", return_value=store),
+            patch("botcore.network_health.lock_network", side_effect=lock_and_record_failure) as acquire,
+        ):
+            with self.assertRaisesMessage(RechargeError, "请勿转账"):
+                create_recharge_order(owner, currency="TRX", amount_text="1", expected_address=address.address)
+        acquire.assert_called_once_with("tron")
+        self.assertEqual(NetworkHeartbeat.objects.get(pk="recharge").state, "running")
+        self.assertTrue(store.get("recharge_checks", 1)["check_path_error"])
+        self.assertFalse(ShopRechargeRequest.objects.exists())
 
     def test_sweep_failure_invalidates_heartbeat_before_verifying_already_queued_receipts(self):
         worker, store, provider = self._recharge_worker_case()

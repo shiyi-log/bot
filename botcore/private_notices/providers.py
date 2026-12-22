@@ -165,6 +165,14 @@ def _smtp_config() -> dict[str, str | int]:
     return config
 
 
+def _verify_email_target(target: str | None, address: str) -> None:
+    if target is None:
+        return
+    expected, current_address = _mapped_target("email", target.partition(":")[0])
+    if expected != target or current_address != address:
+        raise DeliveryError("invalid_target", retryable=False)
+
+
 def _send_email(address: str, title: str, body: str, *, target: str | None = None) -> None:
     config = _smtp_config()
     host, port = config["host"], config["port"]
@@ -182,16 +190,17 @@ def _send_email(address: str, title: str, body: str, *, target: str | None = Non
             _require_network("email")
             if _smtp_config() != config:
                 raise DeliveryError("unavailable", retryable=True)
+            # 配置复核可能在读取期间观察到网络关闭，登录前再次确认许可状态。
+            _require_network("email")
             smtp.login(user, password)
             _require_network("email")
-            if target is not None:
-                expected, current_address = _mapped_target("email", target.partition(":")[0])
-                if expected != target or current_address != address:
-                    raise DeliveryError("invalid_target", retryable=False)
+            _verify_email_target(target, address)
             if _smtp_config() != config:
                 raise DeliveryError("unavailable", retryable=True)
             # 目标和 SMTP 配置核对完成后仍需紧贴实际发送复核许可，避免复核期间关网后继续外发。
             _require_network("email")
+            # 配置读取和网络复核期间都可能替换绑定目标，发送边界再次确认摘要和地址一致。
+            _verify_email_target(target, address)
             smtp.send_message(message, from_addr=sender, to_addrs=[address])
     except smtplib.SMTPRecipientsRefused as exc:
         code = exc.recipients.get(address, (0,))[0]

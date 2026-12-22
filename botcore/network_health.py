@@ -176,12 +176,14 @@ def recharge_ready(*, lock: bool = False) -> bool:
     try:
         # 回执查询错误会先写入持久 Redis，再尝试更新本地心跳。即使错误
         # 心跳因数据库短暂故障未能覆盖旧的 running 记录，开单边界也必须
-        # 看到这个持久阻断标记。该读取放在 lock_network 之前，避免外部
-        # Redis 访问发生在网络开关行锁持有期间。
+        # 看到这个持久阻断标记。该读取放在 lock_network 之前，先排除
+        # 已知的错误。取得网络行锁后仍须在心跳复核之后再次读取，避免
+        # 锁等待期间新写入的阻断标记被旧的 running 心跳掩盖。
         from botcore.commerce.chain_receipts import has_unresolved_recharge_check_errors
         from botcore.tron.redis_store import get_tron_store
 
-        if has_unresolved_recharge_check_errors(get_tron_store()):
+        store = get_tron_store()
+        if has_unresolved_recharge_check_errors(store):
             return False
         if not (lock_network("tron") if lock else network_enabled("tron")):
             return False
@@ -193,7 +195,11 @@ def recharge_ready(*, lock: bool = False) -> bool:
         config = BotSettings.objects.filter(singleton_key=1).first() or BotSettings()
         if not settings.TRON_REDIS_URL or not parse_tron_api_keys(resolve_tron_api_key(config)):
             return False
-        return _ready(["scan_tron_blocks", "recharge"], generation("recharge"))
+        if not _ready(["scan_tron_blocks", "recharge"], generation("recharge")):
+            return False
+        # 持久错误标记是开单边界的最终依据。网络锁和心跳检查完成后必须复读，
+        # 因为工作线程可能在等待网络锁期间记录新的核验失败。
+        return not has_unresolved_recharge_check_errors(store)
     except (DatabaseError, TronRedisUnavailable):
         return False
 
