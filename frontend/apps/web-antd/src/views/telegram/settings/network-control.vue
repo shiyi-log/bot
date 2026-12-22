@@ -240,12 +240,13 @@ const effect = computed(() => {
       />
     </Card>
     <NetworkOptions
-      v-if="snapshot?.can_manage"
+      v-if="canManage"
       :can-manage="canManage"
       @saved="refresh()"
     />
     <Modal
-      :open="!!pending"
+      v-if="pending"
+      :open="true"
       :title="`${pending?.change.enabled ? '开启' : '关闭'}「${pending?.label}」？`"
       :confirm-loading="saving"
       :ok-text="pending?.change.enabled ? '确认开启' : '确认关闭'"
