@@ -209,6 +209,27 @@ class PrivateNoticeProviderTests(TestCase):
         self.smtp.send_message.assert_not_called()
         self.smtp.close.assert_called_once()
 
+    def test_mail_rechecks_permission_after_final_target_read(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        bound = normalize_target("email", ALIAS)
+        original = providers._mapped_target
+        calls = 0
+
+        def disable_after_final_target_read(channel, alias):
+            nonlocal calls
+            calls += 1
+            result = original(channel, alias)
+            if calls == 3:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            return result
+
+        with patch.object(providers, "_mapped_target", side_effect=disable_after_final_target_read):
+            self.assert_error("email", bound, "disabled")
+        self.assertEqual(calls, 3)
+        self.smtp.login.assert_called_once_with("sender", TOKEN)
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
+
     def test_rejects_arbitrary_destinations_and_ciphertext(self):
         for channel, value in (
             ("unknown", TOKEN), ("pushplus", "bad"), ("pushplus", URL), ("email", EMAIL),

@@ -197,10 +197,10 @@ def _send_email(address: str, title: str, body: str, *, target: str | None = Non
             _verify_email_target(target, address)
             if _smtp_config() != config:
                 raise DeliveryError("unavailable", retryable=True)
-            # 目标和 SMTP 配置核对完成后仍需紧贴实际发送复核许可，避免复核期间关网后继续外发。
-            _require_network("email")
-            # 配置读取和网络复核期间都可能替换绑定目标，发送边界再次确认摘要和地址一致。
+            # 配置读取期间可能替换绑定目标，发送边界再次确认摘要和地址一致。
             _verify_email_target(target, address)
+            # 目标复核可能读取数据库，在实际发送前再次确认许可仍有效。
+            _require_network("email")
             smtp.send_message(message, from_addr=sender, to_addrs=[address])
     except smtplib.SMTPRecipientsRefused as exc:
         code = exc.recipients.get(address, (0,))[0]

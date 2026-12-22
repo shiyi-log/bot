@@ -40,8 +40,6 @@ class ScannerConnectionTests(TransactionTestCase):
 
             def wait(self, seconds):
                 self.waits.append(seconds)
-                if len(self.waits) == 2:
-                    self.stopped = True
                 return self.stopped
 
         command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
@@ -50,12 +48,17 @@ class ScannerConnectionTests(TransactionTestCase):
         second_provider = Mock(spec=TronBlockProvider)
         first_store = MemoryTronStore()
         second_store = MemoryTronStore()
-        network_states = iter((True, False, True))
+        network_states = iter((True, False, False, True))
         network_checks = []
 
         def network_enabled(_key):
             network_checks.append(scan.call_count)
             return next(network_states)
+
+        def scan_once(*args, **kwargs):
+            if scan.call_count == 2:
+                stop_event.stopped = True
+            return {"scanned": 1}
 
         with (
             patch.object(scan_tron_blocks, "network_enabled_strict", side_effect=network_enabled) as network,
@@ -68,7 +71,7 @@ class ScannerConnectionTests(TransactionTestCase):
             patch.object(scan_tron_blocks, "get_tron_store", side_effect=[first_store, second_store]),
             patch.object(scan_tron_blocks, "disabled_modules", return_value=frozenset()),
             patch.object(scan_tron_blocks, "refresh_monitored_addresses"),
-            patch.object(scan_tron_blocks, "scan_blocks", side_effect=[{"scanned": 1}, {"scanned": 0}]) as scan,
+            patch.object(scan_tron_blocks, "scan_blocks", side_effect=scan_once) as scan,
             patch.object(scan_tron_blocks, "RechargeWorker") as recharge_worker,
             patch.object(scan_tron_blocks, "pulse") as heartbeat,
             patch.object(command, "_event"),
@@ -78,8 +81,8 @@ class ScannerConnectionTests(TransactionTestCase):
             }, stop_event=stop_event)
 
         self.assertEqual(stop_event.waits, [3, 3])
-        self.assertEqual(network.call_count, 3)
-        self.assertEqual(network_checks, [0, 1, 1])
+        self.assertEqual(network.call_count, 4)
+        self.assertEqual(network_checks, [0, 1, 1, 1])
         self.assertEqual(configure.call_args_list, [
             call(strict_network=True), call(strict_network=True),
         ])
