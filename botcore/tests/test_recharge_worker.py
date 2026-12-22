@@ -234,6 +234,13 @@ class WorkerLifecycleTests(TestCase):
             self.assertTrue(store.get("recharge_checks", 1)["check_path_error"])
             self.assertFalse(recharge_ready())
 
+    @override_settings(TRON_REDIS_URL="redis://unreachable.example.test/0")
+    def test_disabled_tron_rejects_recharge_without_opening_redis(self):
+        NetworkSwitch.objects.create(pk="tron", enabled=False, version=1)
+        with patch("botcore.tron.redis_store.get_tron_store") as open_store:
+            self.assertFalse(recharge_ready())
+        open_store.assert_not_called()
+
     @override_settings(TRON_REDIS_URL="redis://example.test/0")
     def test_sweep_failure_blocks_when_error_heartbeat_write_fails_until_backfill_recovers(self):
         BotSettings.objects.create(tron_api_key="synthetic")

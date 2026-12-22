@@ -176,11 +176,15 @@ def broadcast_ready() -> bool:
 def recharge_ready(*, lock: bool = False) -> bool:
     """确认充值闸门。未解决的持久回执错误始终优先保持关闭。"""
     try:
+        # 网络已关闭时直接拒绝，不能为了读取持久错误索引而连接 Redis。
+        # 写入边界由同一事务中的网络行锁确认，避免等待期间开关被切换。
+        if not (lock_network("tron") if lock else network_enabled("tron")):
+            return False
         # 回执查询错误会先写入持久 Redis，再尝试更新本地心跳。即使错误
         # 心跳因数据库短暂故障未能覆盖旧的 running 记录，开单边界也必须
-        # 看到这个持久阻断标记。该读取放在 lock_network 之前，先排除
-        # 已知的错误。取得网络行锁后仍须在心跳复核之后再次读取，避免
-        # 锁等待期间新写入的阻断标记被旧的 running 心跳掩盖。
+        # 看到这个持久阻断标记。取得网络许可后再读取 Redis，避免停网时
+        # 触发不必要的连接和超时。锁等待期间新写入的阻断标记仍会在后续
+        # 复核中被发现。
         from botcore.commerce.chain_receipts import (
             has_recharge_sweep_failure,
             has_unresolved_recharge_check_errors,
@@ -189,8 +193,6 @@ def recharge_ready(*, lock: bool = False) -> bool:
 
         store = get_tron_store()
         if has_unresolved_recharge_check_errors(store):
-            return False
-        if not (lock_network("tron") if lock else network_enabled("tron")):
             return False
         # 一次 Telegram 更新会冻结菜单开关，真正开单时仍须复核此刻的业务开关。
         if ModuleSwitch.objects.filter(pk__in=("tron", "commerce", "recharge"), enabled=False).exists():
