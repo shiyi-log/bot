@@ -354,10 +354,14 @@ def _indexed_record_id(
         source = txn.get("events" if collection == "event_index" else "alerts", identifier)
         if not isinstance(source, dict) or type(source.get("id")) is not int or source["id"] != identifier:
             raise TronRedisUnavailable(f"TRON {collection} 指针与源记录不符，请核对历史索引。")
-        if not _same_tx_id(source.get("tx_id"), tx_id) or source.get("event_index") != event_index:
+        if (
+            not _same_tx_id(source.get("tx_id"), tx_id)
+            or type(source.get("event_index")) is not int or source["event_index"] != event_index
+        ):
             raise TronRedisUnavailable(f"TRON {collection} 指针与源记录不符，请核对历史索引。")
         if collection == "alert_index" and (
-            source.get("address") != address or source.get("alert_type") != alert_type
+            type(source.get("address")) is not int or source["address"] != address
+            or source.get("alert_type") != alert_type
         ):
             raise TronRedisUnavailable(f"TRON {collection} 指针与源记录不符，请核对历史索引。")
         found = identifier
