@@ -1,6 +1,6 @@
 """独立采集交易池及公开群线索，不修改链上提案状态、扫块游标或商城凭证。"""
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from django.utils import timezone
 
@@ -13,6 +13,7 @@ from botcore.tron.contracts import DEFAULT_USDT_CONTRACT
 from botcore.tron.freeze_config import PENDING, SENTINEL_WARNING, source_since
 from botcore.tron.freeze_events import prepare_freeze_delivery, queue_freeze_delivery, track_evidence
 from botcore.tron.freeze_pending import PendingProvider, poll_pending
+from botcore.tron.freeze_retry import remember_sentinel_retry, sentinel_retry_active
 from botcore.tron.freeze_sentinel import SentinelUnavailable, poll_sentinel
 from botcore.tron.providers import TronConfigurationError, configure_tron_provider, parse_tron_api_keys
 from botcore.tron.redis_store import TronRedisTransaction, TronRedisUnavailable, get_tron_store
@@ -55,64 +56,6 @@ def _already_mined(txn: TronRedisTransaction, record: dict) -> bool:
 
 def _config():
     return TronFreezeSettings.objects.select_related("sentinel_account").filter(pk=1).first()
-
-
-def _sentinel_retry_key(config: TronFreezeSettings) -> str:
-    return f"sentinel_retry:{config.sentinel_telegram_id}"
-
-
-def _retry_deadline(record: dict | None) -> datetime | None:
-    if record is None:
-        return None
-    if not isinstance(record, dict):
-        raise TronRedisUnavailable("TRONSentinel 限流记录无效。")
-    value = record.get("retry_at")
-    if not isinstance(value, str):
-        raise TronRedisUnavailable("TRONSentinel 限流记录无效。")
-    try:
-        deadline = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        raise TronRedisUnavailable("TRONSentinel 限流记录无效。") from None
-    if timezone.is_naive(deadline):
-        raise TronRedisUnavailable("TRONSentinel 限流记录无效。")
-    return deadline
-
-
-def _sentinel_retry_active(store, key: str, now: datetime) -> bool:
-    """读取限流期限，并在过期时原子清理，避免新进程在期限内访问 Telegram。"""
-
-    record = store.get("freeze_source_cursor", key)
-    deadline = _retry_deadline(record)
-    if deadline is None:
-        return False
-    if deadline > now:
-        return True
-
-    def check(txn: TronRedisTransaction) -> bool:
-        record = txn.get("freeze_source_cursor", key)
-        deadline = _retry_deadline(record)
-        if deadline is None:
-            return False
-        if deadline > now:
-            return True
-        txn.delete("freeze_source_cursor", key)
-        return False
-
-    return store.atomic(check)
-
-
-def _remember_sentinel_retry(store, key: str, now: datetime, retry_after: int) -> None:
-    deadline = now + timedelta(seconds=max(1, retry_after))
-
-    def save(txn: TronRedisTransaction) -> None:
-        previous = _retry_deadline(txn.get("freeze_source_cursor", key))
-        if previous and previous > deadline:
-            deadline_to_save = previous
-        else:
-            deadline_to_save = deadline
-        txn.put("freeze_source_cursor", key, {"retry_at": deadline_to_save.isoformat()})
-
-    store.atomic(save)
 
 
 class _StaleSource(RuntimeError):
@@ -197,11 +140,10 @@ class FreezeSource:
         if pending:
             signals = poll_pending(self.pending)
         else:
-            retry_key = _sentinel_retry_key(config)
-            if _sentinel_retry_active(store, retry_key, timezone.now()):
+            previous = store.get("freeze_source_cursor", "sentinel")
+            if sentinel_retry_active(store, config, timezone.now()):
                 self.waiting_reason = "rate_limited"
                 return 0, 0
-            previous = store.get("freeze_source_cursor", "sentinel")
             after = None
             if previous is not None and previous.get("since") == since.isoformat():
                 after = previous.get("message_id")
@@ -211,11 +153,7 @@ class FreezeSource:
                 last_id, signals = poll_sentinel(config.sentinel_account, after, since)
             except SentinelUnavailable as error:
                 if error.rate_limited:
-                    try:
-                        _remember_sentinel_retry(store, retry_key, timezone.now(), error.retry_after)
-                    except TronRedisUnavailable:
-                        # 保留当前轮次从 Telegram 得到的退避期限，避免存储故障把它缩短为普通重试。
-                        pass
+                    remember_sentinel_retry(store, config, timezone.now(), error.retry_after)
                 raise
             cursor = {"message_id": last_id, "since": since.isoformat()}
 

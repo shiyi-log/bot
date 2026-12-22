@@ -14,11 +14,12 @@ from uuid import uuid4
 from bot_deploy import online_migrations
 from bot_deploy.migrations import main as check
 from django.db import connection, migrations, models
+from django.db.migrations.exceptions import IrreversibleError
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
-from .migration_fixtures import migrate_bot_schema, use_0057_history
+from .migration_fixtures import bot_graph_before, migrate_bot_schema, use_0057_history
 
 MIGRATION = ("botcore", "0055_add_support_relay_index")
 PREVIEW = ("botcore", "0056_bark_personal_preview")
@@ -85,6 +86,46 @@ class OnlinePolicyTests(SimpleTestCase):
             with self.subTest(field=field):
                 migration.operations = [migrations.AddField("privatesupporttask", "new_field", field)]
                 self.assertFalse(online_migrations.is_online_migration(migration))
+
+
+@skipUnless(connection.vendor == "sqlite", "托管在线迁移只支持 SQLite。")
+class SentinelRetryMigrationTests(TransactionTestCase):
+    def setUp(self):
+        previous = migrate_bot_schema(self, "0060_network_controls")
+        self.config = previous.get_model("botcore", "TronFreezeSettings").objects.create(pending_enabled=True)
+        self.enterContext(bot_graph_before("0062"))
+        root = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(
+            os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"]), BOT_DEPLOY_ROOT=root,
+        ))
+
+    def test_failed_migration_record_rolls_back_column_and_preserves_source(self):
+        with patch.object(MigrationExecutor, "record_migration", return_value=None):
+            self.assertEqual(check("online"), 1)
+        self.assertEqual(check("plan"), 4)
+        self.config.refresh_from_db()
+        self.assertTrue(self.config.pending_enabled)
+        self.assertEqual(check("online"), 0)
+
+    def test_online_upgrade_preserves_existing_sources_and_replay_keeps_pending_waits(self):
+        self.assertEqual(check("plan"), 4)
+        self.assertEqual(check("online"), 0)
+        apps = MigrationExecutor(connection).loader.project_state([("botcore", "0061_sentinel_retry_pending")]).apps
+        settings = apps.get_model("botcore", "TronFreezeSettings").objects
+        row = settings.get(pk=1)
+        self.assertTrue(row.pending_enabled)
+        self.assertEqual(row.version, self.config.version)
+        self.assertIsNone(row.sentinel_retry_pending)
+        pending = '{"sentinel_retry:301":"2030-01-01T00:00:00+00:00"}'
+        settings.update(sentinel_retry_pending=pending)
+        self.assertEqual(check("online"), 0)
+        self.assertEqual(check("plan"), 0)
+        with bot_graph_before("0061"):
+            self.assertEqual(check("rollback-plan"), 2)
+            self.assertEqual(check("rollback"), 2)
+        with self.assertRaisesMessage(IrreversibleError, "待同步"):
+            MigrationExecutor(connection).migrate([("botcore", "0060_network_controls")])
+        self.assertEqual(settings.get(pk=1).sentinel_retry_pending, pending)
 
 
 @skipUnless(connection.vendor == "sqlite", "托管在线迁移只支持 SQLite。")

@@ -780,6 +780,8 @@ class TronFreezeSettings(models.Model):
     sentinel_account = models.ForeignKey(TelegramLoginAccount, null=True, on_delete=models.SET_NULL)
     sentinel_telegram_id = models.PositiveBigIntegerField(null=True)
     sentinel_since = models.DateTimeField(null=True)
+    # 仅记录 Redis 未确认的限流期限，换绑时保留各 Telegram 身份的独立等待时间。
+    sentinel_retry_pending = models.TextField(null=True, editable=False)
 
     class Meta:
         constraints = [

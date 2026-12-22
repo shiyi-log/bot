@@ -1,5 +1,6 @@
 """离线覆盖两种来源、账户余额及跨渠道投递的完整路径。"""
 
+import json
 import os
 import threading
 from datetime import timedelta
@@ -34,6 +35,7 @@ from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.contracts import DEFAULT_USDT_CONTRACT
 from botcore.tron.freeze_config import PENDING, SENTINEL_RESULT, SENTINEL_WARNING, availability, pending_url
+from botcore.tron.freeze_retry import remember_sentinel_retry
 from botcore.tron.freeze_sentinel import SentinelUnavailable
 from botcore.tron.freeze_sources import FreezeSource
 from botcore.tron.providers import TronGridProvider
@@ -699,6 +701,144 @@ class SourceTests(TestCase):
         self.sentinel.return_value = (20, [])
         self.assertEqual(FreezeSource(SENTINEL_WARNING).poll(), (0, 0))
         self.sentinel.assert_called_once_with(other_account, None, self.now - timedelta(minutes=1))
+
+        # 切回原身份即使创建了新的绑定，也要沿用该身份的等待期限。
+        self.now += timedelta(seconds=5)
+        TronFreezeSettings.objects.filter(pk=1).update(
+            sentinel_account=self.reader, sentinel_telegram_id=301, sentinel_since=self.now,
+        )
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertEqual(self.stream.waiting_reason, "rate_limited")
+        self.sentinel.assert_called_once()
+
+    def test_sentinel_failed_retry_write_survives_network_restart_and_failed_read(self):
+        start = self.now
+        failure = SentinelUnavailable(180, rate_limited=True)
+        self.sentinel.side_effect = [failure, (10, [])]
+        with patch.object(self.store, "_commit", side_effect=TronRedisUnavailable("sensitive")):
+            with self.assertRaises(SentinelUnavailable) as caught, self.assertLogs("botcore.tron.freeze_retry") as log:
+                self.stream.poll()
+            self.assertNotIn("sensitive", str(log.output))
+            self.assertIs(caught.exception, failure)
+            self.assertEqual(caught.exception.retry_after, 180)
+            self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
+            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+            self.now += timedelta(seconds=5)
+            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            # Redis 只恢复读取也不能放行，SQL 临时记录要继续保留。
+            with self.assertRaises(TronRedisUnavailable):
+                FreezeSource(SENTINEL_WARNING).poll()
+            self.config.refresh_from_db()
+            self.assertIsNotNone(self.config.sentinel_retry_pending)
+        with (
+            patch.object(self.store, "get", side_effect=[None, TronRedisUnavailable()]),
+            self.assertRaises(TronRedisUnavailable),
+        ):
+            FreezeSource(SENTINEL_WARNING).poll()
+        self.sentinel.assert_called_once()
+        self.config.refresh_from_db()
+        self.assertIsNone(self.config.sentinel_retry_pending)
+        self.assertEqual(self.store.get("freeze_source_cursor", "sentinel_retry:301"), {
+            "retry_at": (start + timedelta(seconds=180)).isoformat(),
+        })
+
+        restarted = FreezeSource(SENTINEL_WARNING)
+        self.now = start + timedelta(seconds=179)
+        self.assertEqual(restarted.poll(), (0, 0))
+        self.assertEqual(restarted.waiting_reason, "rate_limited")
+        self.sentinel.assert_called_once()
+        self.now += timedelta(seconds=1)
+        self.assertEqual(restarted.poll(), (0, 0))
+        self.assertEqual(self.sentinel.call_count, 2)
+
+    def test_sentinel_checks_persisted_wait_after_reading_a_stale_configuration(self):
+        get = self.store.get
+        concurrent = False
+
+        def read_cursor(collection, key):
+            nonlocal concurrent
+            if key == "sentinel" and not concurrent:
+                concurrent = True
+                with (
+                    patch.object(self.store, "_commit", side_effect=TronRedisUnavailable()),
+                    self.assertLogs("botcore.tron.freeze_retry"),
+                    self.assertRaises(SentinelUnavailable),
+                ):
+                    FreezeSource(SENTINEL_WARNING).poll()
+            return get(collection, key)
+
+        self.sentinel.side_effect = [SentinelUnavailable(180, rate_limited=True), (10, [])]
+        with patch.object(self.store, "get", side_effect=read_cursor):
+            self.assertEqual(self.stream.poll(), (0, 0))
+        self.sentinel.assert_called_once()
+        self.assertEqual(self.stream.waiting_reason, "rate_limited")
+
+    def test_sentinel_does_not_read_other_accounts_damaged_retry_during_recovery(self):
+        other_key = "sentinel_retry:302"
+        other_deadline = (self.now + timedelta(seconds=180)).isoformat()
+        settings = TronFreezeSettings.objects.filter(pk=1)
+        settings.update(sentinel_retry_pending=json.dumps({other_key: other_deadline}))
+        self.store.atomic(lambda txn: txn.put("freeze_source_cursor", other_key, {}))
+        self.sentinel.return_value = (10, [])
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.sentinel.assert_called_once()
+        self.assertEqual(json.loads(settings.get().sentinel_retry_pending), {other_key: other_deadline})
+        self.now += timedelta(seconds=180)
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertIsNone(settings.get().sentinel_retry_pending)
+
+    def test_sentinel_retry_preserves_longer_deadlines_during_replay_and_concurrent_cleanup(self):
+        key = "sentinel_retry:301"
+        later = (self.now + timedelta(seconds=240)).isoformat()
+        settings = TronFreezeSettings.objects.filter(pk=1)
+        settings.update(sentinel_retry_pending=json.dumps({key: later}))
+        atomic = self.store.atomic
+
+        def concurrent(callback):
+            result = atomic(callback)
+            settings.update(sentinel_retry_pending=json.dumps({key: (self.now + timedelta(seconds=300)).isoformat()}))
+            return result
+
+        with patch.object(self.store, "atomic", side_effect=concurrent):
+            remember_sentinel_retry(self.store, self.config, self.now, 15)
+        self.assertEqual(self.store.get("freeze_source_cursor", key), {"retry_at": later})
+        self.now += timedelta(seconds=241)
+        self.assertEqual(self.stream.poll(), (0, 0))
+        self.assertEqual(self.stream.waiting_reason, "rate_limited")
+        remember_sentinel_retry(self.store, self.config, self.now, 15)
+        self.assertEqual(self.store.get("freeze_source_cursor", key), {
+            "retry_at": (self.now + timedelta(seconds=59)).isoformat(),
+        })
+        self.sentinel.assert_not_called()
+
+    def test_sentinel_retry_double_storage_failure_preserves_floodwait_and_logs_fixed_diagnostic(self):
+        failure = SentinelUnavailable(180, rate_limited=True)
+        self.sentinel.side_effect = failure
+        with (
+            patch("botcore.tron.freeze_retry._stage_retry", side_effect=DatabaseError("sensitive-db")),
+            patch.object(self.store, "_commit", side_effect=TronRedisUnavailable("sensitive-redis")),
+            self.assertRaises(SentinelUnavailable) as caught,
+            self.assertLogs("botcore.tron.freeze_retry", level="ERROR") as log,
+        ):
+            self.stream.poll()
+        self.assertIs(caught.exception, failure)
+        self.assertIn("tron.sentinel_retry_lost", str(log.output))
+        self.assertNotIn("sensitive", str(log.output))
+
+    def test_sentinel_retry_sql_error_keeps_redis_protection_and_rejects_invalid_pending_records(self):
+        self.sentinel.side_effect = SentinelUnavailable(180, rate_limited=True)
+        with (
+            patch("botcore.tron.freeze_retry._stage_retry", side_effect=DatabaseError),
+            self.assertRaises(SentinelUnavailable),
+        ):
+            self.stream.poll()
+        self.assertEqual(FreezeSource(SENTINEL_WARNING).poll(), (0, 0))
+        self.now += timedelta(seconds=181)
+        for invalid in ('[]', '{}', '{"sentinel_retry:301":null}', '{"other":"2026-12-22T08:00:00+00:00"}'):
+            with self.subTest(invalid=invalid), self.assertRaises(DatabaseError):
+                TronFreezeSettings.objects.filter(pk=1).update(sentinel_retry_pending=invalid)
+                self.stream.poll()
+        self.sentinel.assert_called_once()
 
     @override_settings(TRON_REDIS_URL="redis://fake.test/0")
     def test_expired_sentinel_retry_is_cleared_before_poll(self):
