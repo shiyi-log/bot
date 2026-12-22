@@ -9,10 +9,17 @@ import sys
 from contextlib import suppress
 
 
-PROCESS_GROUPS_SUPPORTED = (
-    hasattr(os, "getpgrp") and hasattr(os, "killpg") and hasattr(signal, "SIGKILL")
-    and hasattr(select, "POLLIN") and hasattr(select, "poll")
-)
+def worker_groups_supported() -> bool:
+    """仅在能建立、监视和回收整组进程的平台启动。"""
+    return (
+        os.name == "posix"
+        and callable(getattr(os, "setpgid", None))
+        and callable(getattr(os, "getpgrp", None))
+        and callable(getattr(os, "killpg", None))
+        and hasattr(signal, "SIGKILL")
+        and callable(getattr(select, "poll", None))
+        and hasattr(select, "POLLIN")
+    )
 
 
 def _watch_supervisor():
@@ -28,7 +35,7 @@ def _watch_supervisor():
 
 class NetworkWorkerGroup:
     def __init__(self, argv, *, cwd):
-        if not PROCESS_GROUPS_SUPPORTED:
+        if not worker_groups_supported():
             raise OSError("网络任务需要 Unix 进程组和 select.poll 支持。")
         # 两个进程都由监督器直接回收。先建立独立进程组，再让业务命令加入，继承原有日志输出。
         self.guard = subprocess.Popen(
@@ -73,8 +80,13 @@ class NetworkWorkerGroup:
         if status is not None:
             self._finish()
         elif not self.killed and self.control.poll(0):
-            # 管道意外关闭说明组长已退出，停止失去保护的业务进程，交给监督器退避重启。
+            # 组长意外退出时立即清理整组，尽量在本轮报告退出码，让监督器安排退避重启。
             self.kill()
+            try:
+                return self.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                # 不阻塞其他命令。下轮继续回收，确认退出前不能启动替代进程。
+                return None
         return status
 
     def wait(self, timeout=None):

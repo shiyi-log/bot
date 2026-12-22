@@ -68,6 +68,32 @@ onBeforeUnmount(() => {
   forgetSecrets();
 });
 
+function localIPv4(first: number, second: number) {
+  return (
+    first === 10 ||
+    first === 127 ||
+    (first === 169 && second === 254) ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168)
+  );
+}
+
+function localHttpHost(host: string) {
+  if (host === 'localhost' || host === '[::1]') return true;
+  // URL.hostname 已校验并规范化地址，映射的 IPv4 会显示为两个十六进制段。
+  const mapped = /^\[::ffff:([\da-f]{1,4}):[\da-f]{1,4}\]$/u.exec(host);
+  if (mapped) {
+    const high = Number.parseInt(mapped[1]!, 16);
+    return localIPv4(high >> 8, high & 255);
+  }
+  if (host.startsWith('[')) {
+    return /^\[(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/u.test(host);
+  }
+  if (!/^\d+\.\d+\.\d+\.\d+$/u.test(host)) return false;
+  const [first, second] = host.split('.');
+  return localIPv4(Number(first), Number(second));
+}
+
 function pendingUpdate(current: PendingOption) {
   const url = pending.url.trim();
   const hosts = pending.hosts.trim();
@@ -96,6 +122,9 @@ function pendingUpdate(current: PendingOption) {
       endpoint.password
     ) {
       return '节点地址不能包含账号、密码、查询参数或片段。';
+    }
+    if (endpoint.protocol === 'http:' && !localHttpHost(endpoint.hostname)) {
+      return 'HTTP 节点仅允许 localhost 或私有 IP。公网节点请使用 HTTPS。';
     }
     if (
       endpoint.protocol === 'https:' &&

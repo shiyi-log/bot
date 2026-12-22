@@ -276,6 +276,26 @@ class PrivateNoticeProviderTests(TestCase):
         self.response.read.assert_not_called()
         self.client.close.assert_called_once()
 
+    def test_webhook_rechecks_bound_target_after_connect(self):
+        bound = normalize_target("webhook", ALIAS)
+
+        for target_map in ({}, {ALIAS: "https://new.example.org/hook"}):
+            with self.subTest(target_map=target_map):
+                os.environ["PRIVATE_NOTICE_WEBHOOKS"] = json.dumps({ALIAS: URL})
+                self.https.reset_mock()
+                self.client.reset_mock()
+
+                def replace_target_after_connect(*args, **kwargs):
+                    os.environ["PRIVATE_NOTICE_WEBHOOKS"] = json.dumps(target_map)
+                    return self.client
+
+                self.https.side_effect = replace_target_after_connect
+                self.assert_error("webhook", bound, "invalid_target")
+                self.https.assert_called_once_with("notify.example.org", 8443, timeout=5)
+                self.client.request.assert_not_called()
+                self.client.close.assert_called_once()
+                self.https.side_effect = None
+
     def test_pushplus_uses_personal_text_and_requires_acceptance_reference(self):
         self.response.read.return_value = b'{"code":200,"data":"message-id"}'
         send_notice(channel="pushplus", target=normalize_target("pushplus", TOKEN), **NOTICE)

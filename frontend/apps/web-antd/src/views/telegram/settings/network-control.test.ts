@@ -108,6 +108,7 @@ async function ask(label: string, action = '开启') {
 afterEach(() => {
   unmount?.();
   unmount = undefined;
+  auth.session.local_access = false;
   auth.session.user.id = 'operator';
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -197,6 +198,9 @@ it('恢复 Telegram 明确确认积压数量，重复点击只写一次，已提
     }),
   );
   await vi.waitFor(() => expect(text()).toContain('投递进程尚未就绪'));
+  expect(text()).toContain('已保存「TelegramBotAPI」的网络设置');
+  expect(text()).not.toContain('重新确认');
+  expect(text()).not.toContain('确认开启');
   expect(text()).toContain('暂停提交');
   expect(control(telegram.label).getAttribute('aria-checked')).toBe('true');
 });
@@ -360,6 +364,32 @@ it('切换操作员时清理旧确认，当前只读身份无法继续提交', a
   expect(text()).not.toContain('确认关闭');
   expect(control(tron.label).disabled).toBe(true);
   expect(writes()).toHaveLength(0);
+});
+
+it('切换账号后忽略前一位管理员的迟到写入结果', async () => {
+  let finish!: (result: ReturnType<typeof snapshot>) => void;
+  request
+    .mockResolvedValueOnce(snapshot())
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValue(snapshot({ can_manage: false, pending_messages: 3 }));
+  await mount();
+  await ask(telegram.label);
+  button('确认开启').click();
+  await vi.waitFor(() => expect(writes()).toHaveLength(1));
+  auth.session.user.id = 'readonly';
+  await vi.waitFor(() => expect(text()).toContain('待发3条'));
+  finish(snapshot({ networks: [{ ...telegram, enabled: true, version: 1 }] }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(text()).toContain('待发3条');
+  expect(text()).not.toContain('已保存');
+  expect(text()).not.toContain('附属网络配置');
+  expect(control(telegram.label).disabled).toBe(true);
+  expect(writes()).toHaveLength(1);
 });
 
 it('恢复标签页后不能用旧心跳显示可开单，读取失败时禁止操作并能重新加载', async () => {

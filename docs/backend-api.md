@@ -1,5 +1,9 @@
 # Backend API Contract
 
+## 待接入的网络管理接口
+
+本次仅提供客户端和独立组件，未注册 HTTP 路由，也未挂载管理入口。组件测试以模拟响应验证 `/api/network-controls/` 和 `/api/network-options/` 的读取、按键更新、版本冲突回读与权限展示。待业务进程接入后统一发布正式契约。
+
 Base path: `/api/`. JSON is used for request and response bodies. The router, domain views, serializers and pagination live in `botcore/api/`.
 
 Telegram IDs in bot, account, user, group, and member responses use JSON integers within the JavaScript safe integer range. IDs outside `[-9007199254740991, 9007199254740991]` are formatted as decimal strings. This also applies to `group_telegram_id` and `telegram_user_id`. Database record IDs and foreign-key IDs are unaffected. The bot write API accepts an integer or a decimal string for `telegram_id` and stores a signed 64-bit integer. Clients sending an ID outside the safe integer range should send it as a string. Null values remain null.

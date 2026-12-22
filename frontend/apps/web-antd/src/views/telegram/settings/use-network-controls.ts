@@ -54,15 +54,14 @@ export function useNetworkControls() {
   const warning = shallowRef('');
   const saved = shallowRef('');
   const refreshedAt = shallowRef('');
-  const viewer = auth.session?.user?.id;
-  const canManage = computed(
-    () =>
-      !!snapshot.value?.can_manage &&
-      !!viewer &&
-      auth.session?.authenticated === true &&
-      auth.session.user?.id === viewer &&
-      auth.can('settings.manage'),
+  const viewer = computed(() =>
+    auth.session?.authenticated ? auth.session.user?.id : undefined,
   );
+  const allowed = computed(() => auth.can('settings.manage'));
+  const canManage = computed(
+    () => !!snapshot.value?.can_manage && !!viewer.value && allowed.value,
+  );
+  let sessionVersion = 0;
   let reading: AbortController | undefined;
   let disposed = false;
 
@@ -160,11 +159,12 @@ export function useNetworkControls() {
     )
       return;
     stopReading();
+    const version = sessionVersion;
     saving.value = true;
     let reload = false;
     try {
       const data = await setNetworkControlApi(target.key, target.change);
-      if (disposed) return;
+      if (disposed || sessionVersion !== version) return;
       const updated = data.networks.find((row) => row.key === target.key);
       if (
         updated?.enabled !== target.change.enabled ||
@@ -172,21 +172,25 @@ export function useNetworkControls() {
       ) {
         throw new Error('未确认开关的新版本');
       }
+      // 已核对本次写入的回执，后续状态同步无需再检查旧确认。
+      pending.value = undefined;
       apply(data);
       saved.value = `已保存「${target.label}」的网络设置。`;
     } catch (error) {
-      if (disposed) return;
+      if (disposed || sessionVersion !== version) return;
       reload = true;
       warning.value =
         error instanceof BotApiError && error.status === 409
           ? '设置或任务数量已变化，请核对最新状态后重新确认。'
           : '无法确认本次修改结果。请核对最新状态，系统不会自动重新提交。';
     } finally {
-      pending.value = undefined;
-      saving.value = false;
-      if (!disposed) {
+      if (!disposed && sessionVersion === version) {
+        pending.value = undefined;
+        saving.value = false;
         if (reload) await refresh();
         if (
+          !disposed &&
+          sessionVersion === version &&
           target.key === 'telegram_account_network' &&
           auth.session?.authenticated
         ) {
@@ -197,6 +201,23 @@ export function useNetworkControls() {
   }
 
   const timer = useIntervalFn(() => refresh(true), 5000, { immediate: false });
+  watch(
+    [viewer, allowed],
+    () => {
+      // 身份或权限改变时，旧请求的结果和确认内容不能带入下一次操作。
+      sessionVersion++;
+      stopReading();
+      pending.value = undefined;
+      snapshot.value = undefined;
+      saving.value = false;
+      refreshedAt.value = '';
+      saved.value = '';
+      warning.value = '';
+      loadError.value = '';
+      void refresh();
+    },
+    { flush: 'sync' },
+  );
   watch(
     visible,
     (show) => {

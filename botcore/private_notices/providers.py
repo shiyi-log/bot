@@ -124,7 +124,9 @@ def _pushplus_result(raw: bytes) -> None:
     raise DeliveryError("rejected", retryable=False)
 
 
-def _post(url: str, payload: dict[str, str], *, pushplus: bool = False) -> None:
+def _post(
+    url: str, payload: dict[str, str], *, pushplus: bool = False, target: str | None = None,
+) -> None:
     # 单次直连，不跟随重定向。Webhook 地址仅来自服务端配置。
     parsed = urlsplit(url)
     path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
@@ -134,6 +136,13 @@ def _post(url: str, payload: dict[str, str], *, pushplus: bool = False) -> None:
     # bypass the secretary-notice gate.
     _require_network("private_notice" if pushplus else "webhook")
     with closing(HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=_TIMEOUT)) as client:
+        # 建连期间可能撤销或替换绑定目标，实际请求前重新核对授权和网络许可。
+        _require_network("private_notice" if pushplus else "webhook")
+        if not pushplus and target is not None:
+            expected, current_address = _mapped_target("webhook", target.partition(":")[0])
+            if expected != target or current_address != url:
+                raise DeliveryError("invalid_target", retryable=False)
+        _require_network("private_notice" if pushplus else "webhook")
         client.request(
             "POST", path, body=data,
             headers={"Content-Type": "application/json"},
@@ -224,7 +233,7 @@ def send_notice(*, channel: str, target: str, title: str, body: str, event_id: s
             if expected != target:
                 raise DeliveryError("invalid_target", retryable=False)
             if channel == "webhook":
-                _post(address, {"event_id": event_id, "title": title, "body": body})
+                _post(address, {"event_id": event_id, "title": title, "body": body}, target=target)
             else:
                 _send_email(address, title, body, target=target)
         elif channel == "bark":

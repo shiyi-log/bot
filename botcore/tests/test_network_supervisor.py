@@ -1,6 +1,7 @@
 """动态网络任务调度。子命令一律用替身，进程接管测试也只读写临时目录。"""
 
 import os
+import select
 import signal
 import sqlite3
 import subprocess
@@ -16,18 +17,22 @@ from unittest import skipUnless
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import OperationalError
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.utils import timezone
 
-from botcore import local_process_lock, network_worker_group
+from botcore import local_process_lock
 from botcore.crypto import encrypt_text
 from botcore.management.commands import supervise_network_workers as supervisor
 from botcore.models import (
     BarkBinding, BarkPersonalNotice, NetworkHeartbeat, NetworkSwitch,
     PrivateSupportTask, SupportReplyLink, TelegramBot, TelegramUser,
 )
-from botcore.network_health import pulse
+from botcore.modules import module_snapshot, set_module
+from botcore.network_health import TTL, broadcast_ready, generation, pulse
+from botcore.network_worker_group import worker_groups_supported
 from botcore.private_notices.models import NoticeChannel, PrivateConnection, PrivateDelivery
 
 
@@ -103,6 +108,25 @@ class WorkerPlanTests(TestCase):
             self.assertFalse(pool.retry_at)
 
 
+class SupervisorPlatformTests(SimpleTestCase):
+    def test_missing_unix_support_rejected_before_lock_or_launch(self):
+        for module, name in ((local_process_lock, "fcntl"), (select, "poll"), (os, "killpg")):
+            with (
+                self.subTest(missing=name),
+                patch.object(module, name, None, create=True),
+                patch.object(local_process_lock, "local_database_process_lock") as lock,
+                patch.object(subprocess, "Popen") as launch,
+            ):
+                lock.return_value.__enter__.return_value = False
+                with self.assertRaisesRegex(CommandError, "Unix"):
+                    call_command("supervise_network_workers")
+                lock.assert_not_called()
+                if module is not local_process_lock:
+                    with self.assertRaisesRegex(OSError, "Unix"):
+                        supervisor.NetworkWorkerGroup([sys.executable], cwd=Path.cwd())
+                launch.assert_not_called()
+
+
 class WorkerPoolTests(SimpleTestCase):
     def setUp(self):
         self.pulse = self.enterContext(patch.object(supervisor, "pulse"))
@@ -146,15 +170,6 @@ class WorkerPoolTests(SimpleTestCase):
         self.assertEqual(set(self.pool.children), desired)
         self.assertIs(self.pool.children[NOTICE], running)
         self.assertEqual(self.spawn.call_count, 5)
-
-    def test_network_worker_group_rejects_platform_without_process_groups(self):
-        with (
-            patch.object(network_worker_group, "PROCESS_GROUPS_SUPPORTED", False),
-            patch.object(subprocess, "Popen") as start,
-            self.assertRaisesRegex(OSError, "Unix 进程组"),
-        ):
-            network_worker_group.NetworkWorkerGroup([sys.executable], cwd=".")
-        start.assert_not_called()
 
     def test_all_workers_share_one_shutdown_deadline(self):
         stuck, other = Mock(), Mock()
@@ -331,10 +346,7 @@ for _ in range(900):
 """
 
 
-@skipUnless(
-    local_process_lock.fcntl is not None and network_worker_group.PROCESS_GROUPS_SUPPORTED,
-    "需要 Unix 文件锁、进程组和 select.poll 支持。",
-)
+@skipUnless(worker_groups_supported(), "进程树回收需要 Unix 进程组和 select.poll。")
 class NetworkProcessTests(SimpleTestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
@@ -398,8 +410,8 @@ class NetworkProcessTests(SimpleTestCase):
         if not marker.exists() or not marker.stat().st_size:
             return False
         with marker.open() as stream:
-            fcntl = local_process_lock.fcntl
             try:
+                fcntl = local_process_lock.fcntl
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return True
@@ -435,19 +447,44 @@ class NetworkProcessTests(SimpleTestCase):
         self.assertTrue(guards[0].stdin.closed)
         self.assertTrue(guards[0].stdout.closed)
 
-    def test_lost_guard_stops_worker_and_reaping_twice_never_signals_a_reused_pid(self):
+    def lose_guard(self):
         group = supervisor.NetworkWorkerGroup([sys.executable, "manage.py", "run_bot"], cwd=self.directory)
         self.addCleanup(group.wait, timeout=5)
         self.addCleanup(group.kill)
         self.wait_for(lambda: list(self.directory.glob("*.started")))
         group.guard.kill()
-        self.wait_for(lambda: group.poll() is not None)
+        self.assertTrue(group.control.poll(5000))
+        self.assertIsNone(group.worker.poll())
+        return group
+
+    def test_lost_guard_reaps_live_worker_and_schedules_retry_in_the_same_round(self):
+        group = self.lose_guard()
+        pool = supervisor.WorkerPool(Mock(), local_launcher=False, verbosity=1)
+        pool.children["run_bot"] = group
+        with patch.object(supervisor, "pulse") as pulse, patch.object(supervisor, "monotonic", return_value=100):
+            pool.reconcile({"run_bot"})
+        self.assertFalse(pool.children)
+        self.assertEqual(pool.retry_at, {"run_bot": 100 + supervisor.RETRY_SECONDS})
+        pulse.assert_called_once_with("run_bot", state="error", reason="start_failed")
         self.assertEqual(group.worker.returncode, -signal.SIGKILL)
+        self.assertEqual(group.guard.returncode, -signal.SIGKILL)
+        # 重复回收不得向可能已复用的进程组编号发送信号。
         with patch.object(os, "killpg") as send:
             group.wait()
             group.kill()
             send.assert_not_called()
 
+    def test_lost_guard_wait_is_bounded_and_reaping_continues_next_round(self):
+        group = self.lose_guard()
+        with patch.object(group.worker, "wait", side_effect=subprocess.TimeoutExpired("run_bot", 1)) as wait:
+            self.assertIsNone(group.poll())
+            wait.assert_called_once()
+            self.assertLess(wait.call_args.kwargs["timeout"], supervisor.POLL_SECONDS)
+        self.wait_for(lambda: group.poll() is not None)
+        self.assertEqual(group.worker.returncode, -signal.SIGKILL)
+        self.assertTrue(group.guard.stdout.closed)
+
+    @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
     def test_command_exit_and_live_disable_reap_only_the_affected_trees(self):
         first = self.launch_trees()
         (self.directory / "run_bot.exit").touch()
@@ -458,6 +495,7 @@ class NetworkProcessTests(SimpleTestCase):
         self.wait_for_exit(TELEGRAM)
         self.assertIsNone(first.poll())
 
+    @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
     def test_shutdown_reaps_workers_and_descendants_ignoring_termination(self):
         (self.directory / "ignore-term").touch()
         first = self.launch_trees()
@@ -465,12 +503,14 @@ class NetworkProcessTests(SimpleTestCase):
         self.assertEqual(first.returncode, 0)
         self.wait_for_exit(TELEGRAM)
 
+    @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
     def test_supervisor_killed_without_finally_leaves_no_live_workers_or_descendants(self):
         first = self.launch_trees()
         first.kill()
         first.wait(timeout=5)
         self.wait_for_exit(TELEGRAM)
 
+    @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
     def test_live_toggle_single_owner_hand_off_and_final_signal_reap(self):
         first = self.launch("first")
         self.wait_for(self.supervisor_active)
@@ -502,3 +542,48 @@ class NetworkProcessTests(SimpleTestCase):
         self.assertEqual(
             {p.stem for p in self.directory.glob("*.started")}, {p.stem for p in self.directory.glob("*.stopped")},
         )
+
+
+class WorkerHeartbeatTests(TestCase):
+    def test_broadcast_readiness_rechecks_live_modules_inside_a_menu_snapshot(self):
+        NetworkSwitch.objects.create(key="telegram", enabled=True)
+        name = "process_private_messages"
+        for key in ("broadcasts", "telegram"):
+            with self.subTest(module=key), module_snapshot():
+                pulse(name)
+                self.assertTrue(broadcast_ready())
+                self.assertTrue(set_module(key, enabled=False, version=0))
+                self.assertFalse(broadcast_ready())
+                # 共用的私聊进程可以继续上报心跳，不能据此恢复已被关闭的群发。
+                pulse(name)
+                self.assertFalse(broadcast_ready())
+                self.assertTrue(set_module(key, enabled=True, version=1))
+                self.assertFalse(broadcast_ready())
+                pulse(name)
+                self.assertTrue(broadcast_ready())
+
+    def test_reopened_network_does_not_accept_the_previous_round(self):
+        flag = NetworkSwitch.objects.create(key="telegram", enabled=True)
+        name = "process_private_messages"
+        previous = generation(name)
+        pulse(name, generation=previous)
+        self.assertTrue(broadcast_ready())
+        NetworkSwitch.objects.filter(pk=flag.pk).update(enabled=False, version=2)
+        self.assertFalse(broadcast_ready())
+        NetworkSwitch.objects.filter(pk=flag.pk).update(enabled=True, version=3)
+        pulse(name, generation=previous)
+        self.assertFalse(broadcast_ready())
+        pulse(name, generation=generation(name))
+        self.assertTrue(broadcast_ready())
+
+    def test_heartbeat_expiry_and_failed_database_reads_block_new_work(self):
+        NetworkSwitch.objects.create(key="telegram", enabled=True)
+        name = "process_private_messages"
+        now = timezone.now()
+        with patch("botcore.network_health.timezone.now", return_value=now):
+            pulse(name)
+            self.assertTrue(broadcast_ready())
+            with patch.object(NetworkHeartbeat.objects, "in_bulk", side_effect=OperationalError):
+                self.assertFalse(broadcast_ready())
+            NetworkHeartbeat.objects.filter(pk=name).update(heartbeat_at=now - TTL)
+            self.assertFalse(broadcast_ready())

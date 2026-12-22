@@ -212,6 +212,55 @@ it('节点地址和密钥只写，换节点时核对主机名单并要求明确�
   expect(document.body.textContent).toContain('未配置专用密钥');
 });
 
+it('公网 HTTP 节点即使在 HTTPS 名单中也不能提交', async () => {
+  mount();
+  await click('编辑TRON待打包交易池');
+  await check();
+  for (const host of [
+    'node.test',
+    'localhost.test',
+    '8.8.8.8',
+    '172.32.0.1',
+    '192.168.1.1.test',
+    '[2001:4860:4860::8888]',
+    '[::ffff:8.8.8.8]',
+  ]) {
+    await input('交易池节点地址', `http://${host}:2004`);
+    await click('保存参数');
+    expect(document.body.textContent).toContain('HTTP 节点仅允许');
+    expect(request).toHaveBeenCalledOnce();
+  }
+});
+
+it.each([
+  '127.0.0.1',
+  '10.8.0.1',
+  '172.16.0.1',
+  '192.168.1.2',
+  '169.254.2.1',
+  '[::1]',
+  '[fd00::1]',
+  '[fe80::1]',
+  '[::ffff:10.0.0.1]',
+])(
+  '允许本地 HTTP 节点 %s，保存时保留原地址',
+  async (host) => {
+    request.mockResolvedValueOnce(list).mockResolvedValueOnce(response(pending));
+    mount();
+    await click('编辑TRON待打包交易池');
+    const url = `http://${host}:2004/rpc`;
+    await input('交易池节点地址', url);
+    await check();
+    await click('保存参数');
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(request.mock.calls[1]?.[0].data).toEqual({
+      version: 0,
+      url,
+      api_key: '',
+    });
+  },
+);
+
 it('修改名单不提交原地址或密钥，保存期间不重复写入', async () => {
   request.mockResolvedValueOnce(list).mockResolvedValueOnce(response(pending));
   mount();

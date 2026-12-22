@@ -8,14 +8,14 @@ from argparse import SUPPRESS
 from time import monotonic
 
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connections
 
+from botcore import local_process_lock
 from botcore.bot.private_support_delivery import cleanup_expired_reply_links, cleanup_expired_support_tasks
-from botcore.local_process_lock import local_database_process_lock
 from botcore.network import network_snapshot
 from botcore.network_health import prepare_worker_start, pulse
-from botcore.network_worker_group import NetworkWorkerGroup
+from botcore.network_worker_group import NetworkWorkerGroup, worker_groups_supported
 from botcore.private_notices.delivery import prune_deliveries
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
 from botcore.services.bark_personal import prune_personal_notices
@@ -210,6 +210,8 @@ class Command(BaseCommand):
         write_runtime_event(stream, "launcher", level, event, message, **fields)
 
     def handle(self, *, local_launcher, loopback_web, with_bot, with_tron_notifications, verbosity, **options):
+        if local_process_lock.fcntl is None or not worker_groups_supported():
+            raise CommandError("网络监督器需要 Unix 文件锁、进程组和 select.poll 支持。")
         stop = threading.Event()
         handlers = {}
         if threading.current_thread() is threading.main_thread():
@@ -220,7 +222,7 @@ class Command(BaseCommand):
             self._event("WARNING", "network.waiting", "同一数据库已有网络监督进程，正在等待接管。")
 
         try:
-            with local_database_process_lock("network-supervisor", stop, waiting) as acquired:
+            with local_process_lock.local_database_process_lock("network-supervisor", stop, waiting) as acquired:
                 if acquired:
                     self._run(
                         stop, verbosity, local_launcher=local_launcher, loopback_web=loopback_web,
