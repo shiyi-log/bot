@@ -67,7 +67,7 @@ function mountPage() {
   document.body.append(host);
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: BarkPage }],
+    routes: [{ path: '/', alias: '/admin/settings', component: BarkPage }],
   });
   const app = createApp(BarkPage).use(router);
   app.mount(host);
@@ -85,7 +85,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('显示 Bark 私聊入口、Bot 链接和脱敏投递状态', async () => {
+it('旧目录开关不限制 Bark 私聊入口、Bot 链接和脱敏投递状态', async () => {
+  auth.moduleEnabled.mockImplementation((key) => key !== 'directory');
   request.mockImplementation((config) => {
     if (config.url === '/bark/runtime-status/') return { data: runtime };
     if (config.url === '/private-notices/overview/') {
@@ -116,6 +117,21 @@ it('显示 Bark 私聊入口、Bot 链接和脱敏投递状态', async () => {
   expect(host.textContent).toContain('已启用绑定2');
   expect(host.textContent).toContain('不会在后台展示或保存为可读文本');
   expect(host.querySelector('input[type="password"]')).toBeNull();
+});
+
+it('关闭机器人轮询时隐藏私聊命令和直达链接，保留后台管理和独立投递状态', async () => {
+  auth.moduleEnabled.mockImplementation((key) => key !== 'telegram');
+  request.mockImplementation(({ url }) => {
+    if (url === '/bark/runtime-status/') return { data: runtime };
+    if (url === '/private-notices/overview/') return { data: overview };
+    return { data: { count: 0, next: null, results: [] } };
+  });
+  const host = mountPage();
+  await vi.waitFor(() => expect(host.textContent).toContain('个人投递运行中'));
+  expect(host.textContent).toContain('机器人轮询与投递已关闭');
+  expect(host.querySelector('.bark-command')).toBeNull();
+  expect(host.querySelector('.bark-bot-list')).toBeNull();
+  expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
 });
 
 it('关闭秘书模式时仅查询个人 Bark 状态，仍可管理设备和检查账号网络', async () => {
@@ -169,7 +185,6 @@ it('秘书模式统计不能代替个人网络状态，读取失败后允许重�
 it.each([
   ['can', 'directory.read'],
   ['can', 'settings.manage'],
-  ['moduleEnabled', 'directory'],
   ['moduleEnabled', 'bark'],
 ] as const)('缺少 %s 的 %s 时隐藏后台推送设置入口', async (check, key) => {
   auth[check].mockImplementation((value) => value !== key);

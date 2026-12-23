@@ -12,9 +12,7 @@ import NetworkSettingsLink from './network-settings-link.vue';
 const props = defineProps<{ service: 'broadcast' | 'recharge' }>();
 const emit = defineEmits<{ blocked: [value: boolean] }>();
 const auth = useAuthStore();
-const allowed = computed(
-  () => auth.can('settings.manage') && auth.moduleEnabled('settings'),
-);
+const allowed = computed(() => auth.can('settings.manage'));
 const refresh = shallowRef(0);
 const status = useLiveStatus(
   () => allowed.value,
@@ -52,8 +50,9 @@ watch(
     <Tag
       :color="ready ? 'success' : status === undefined ? 'default' : 'warning'"
       role="status"
-      >{{ title }}</Tag
     >
+      {{ title }}
+    </Tag>
     <span v-if="ready !== true && status !== undefined">
       {{
         isMessage
@@ -67,7 +66,8 @@ watch(
       type="link"
       size="small"
       @click="refresh++"
-      >刷新运行状态</Button
     >
+      刷新运行状态
+    </Button>
   </div>
 </template>

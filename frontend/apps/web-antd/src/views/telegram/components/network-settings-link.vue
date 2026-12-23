@@ -8,7 +8,7 @@ const auth = useAuthStore();
 
 <template>
   <RouterLink
-    v-if="auth.can('settings.manage') && auth.moduleEnabled('settings')"
+    v-if="auth.can('settings.manage')"
     class="text-primary underline"
     to="/admin/settings?tab=network"
   >

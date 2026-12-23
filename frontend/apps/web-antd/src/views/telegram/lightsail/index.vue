@@ -44,11 +44,7 @@ const regions = computed(() => directory.value?.regions ?? []);
 
 // 仅查询后台许可，避免重复读取实例。切换网络时保留本地账号编辑和已选区域。
 const liveNetwork = useLiveStatus(
-  () =>
-    allowed.value &&
-    !!directory.value &&
-    auth.can('settings.manage') &&
-    auth.moduleEnabled('settings'),
+  () => allowed.value && !!directory.value && auth.can('settings.manage'),
   async (signal) => {
     const data = await getNetworkControlsApi(signal);
     return (
@@ -267,6 +263,7 @@ onDeactivated(() => {
 .account-filter {
   width: min(100%, 22rem);
 }
+
 .region-filter {
   width: min(100%, 14rem);
 }

@@ -110,7 +110,8 @@ try:
     )
 except RuntimeConnectionStorageError:
     raise ImproperlyConfigured(
-        f"无法读取连接设置文件 {_connections_path}。请检查格式和文件权限，或移走该文件后重启。"
+        "无法读取连接设置文件。请保持停服并保留原文件，核对格式和文件权限。"
+        "需要回滚时，请由部署者恢复已验证的启动配置并核对数据库和 Redis 配对后再重启。"
     ) from None
 DATABASES = {"default": database_settings(
     BASE_DIR, os.getenv("SQLITE_NAME", "db.sqlite3"), RUNTIME_CONNECTIONS.database_url,

@@ -206,7 +206,8 @@ class TelegramUpdateTests(TestCase):
             {1: 1, 2: 0, 3: 0, 4: 0},
         )
         self.assertEqual(TelegramGroup.objects.get(telegram_id=-42).message_count, 1)
-        self.assertEqual(TelegramGroupMember.objects.get(bot=bot).message_count, 1)
+        # 合成入群服务消息即使带有命令字段，也不能把邀请者计为发言成员。
+        self.assertFalse(TelegramGroupMember.objects.filter(bot=bot).exists())
         receipt = TelegramUpdateReceipt.objects.get(bot=bot)
         self.assertEqual(receipt.pending_replies, [])
         self.assertIsNone(receipt.send_lease_id)

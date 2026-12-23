@@ -27,7 +27,7 @@ from botcore.bot.usdt_price import resolve_price_reply
 from botcore.bot.wallet_menu import refresh_recharge_reply
 from botcore.middleware import MessageContext, plan_message_replies
 from botcore.middleware.commands import is_known_command
-from botcore.middleware.welcome import confirm_sent_keyboard
+from botcore.middleware.welcome import confirm_sent_keyboard, welcome_enabled
 from botcore.models import (
     TelegramBot,
     TelegramBotGroup,
@@ -175,7 +175,7 @@ def _persist_group_member(
 ) -> TelegramGroupMember | None:
     if not group or group.group_type not in {TelegramGroup.GroupType.GROUP, TelegramGroup.GroupType.SUPERGROUP}:
         return None
-    if message.get("sender_chat") or not MEMBER_MESSAGE_FIELDS.intersection(message):
+    if message.get("sender_chat") or "new_chat_members" in message or not MEMBER_MESSAGE_FIELDS.intersection(message):
         return None
 
     member, _ = TelegramGroupMember.objects.update_or_create(
@@ -212,21 +212,11 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
 
 def _capture_message(
     message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int,
-) -> tuple[UpdateResult, list[dict[str, Any]], TelegramUser | None]:
+) -> tuple[UpdateResult, list[dict[str, Any]], TelegramUser]:
     private = message.private_user_id is not None and not message.for_other_bot
-    directory = module_enabled("directory")
-    group = None
-    if directory:
-        user, first_private = _persist_user(message.sender, bot, private=private)
-        group = _persist_group(message.chat, bot)
-        _persist_group_member(message.message, bot, group, user, message.sender)
-    elif private:
-        # 私聊仍需按用户行串行处理草稿及去重首次欢迎，停用通讯录时仅记录必要编号。
-        user, _ = TelegramUser.objects.select_for_update().get_or_create(telegram_id=message.private_user_id)
-        link, _ = TelegramBotUser.objects.get_or_create(bot=bot, user=user)
-        first_private = bool(TelegramBotUser.objects.filter(pk=link.pk, private_seen=False).update(private_seen=True))
-    else:
-        user, first_private = None, False
+    user, first_private = _persist_user(message.sender, bot, private=private)
+    group = _persist_group(message.chat, bot)
+    _persist_group_member(message.message, bot, group, user, message.sender)
 
     if private and telegram_bot_id and MEMBER_MESSAGE_FIELDS.intersection(message.message):
         # 私聊证据与更新回执同事务记录，群聊活动和欢迎开关不影响已确认的身份。
@@ -234,29 +224,27 @@ def _capture_message(
             private_telegram_bot_id=telegram_bot_id,
         ).update(private_telegram_bot_id=telegram_bot_id)
 
+    welcome = welcome_enabled(bot)
     welcome_users = []
-    if bot.welcome_enabled:
-        welcome = module_enabled("welcome")
-        new_members = message.message.get("new_chat_members") or []
-        if message.chat.get("type") in TelegramGroup.GroupType.values and new_members:
-            welcomed_ids = set()
-            for member in new_members:
-                if member.get("is_bot"):
-                    continue
-                member_id = int(member["id"])
-                if member_id in welcomed_ids:
-                    continue
-                welcomed_ids.add(member_id)
-                # 自己入群时，发送者已经计数，仍需生成入群欢迎。
-                if directory and member_id != message.sender["id"]:
-                    _persist_user(member, bot, count_message=False)
-                if welcome:
-                    welcome_users.append(member)
-        elif welcome and first_private and not message.text.startswith("/"):
-            welcome_users.append(message.sender)
+    if group and group.group_type in {TelegramGroup.GroupType.GROUP, TelegramGroup.GroupType.SUPERGROUP}:
+        # 入群资料属于基础目录，既不依赖欢迎开关，也不构成发言或首次私聊。
+        seen = set()
+        for member in message.message.get("new_chat_members") or []:
+            if not isinstance(member, dict) or member.get("is_bot") or not is_valid_update_id(member.get("id")):
+                continue
+            member_id = member["id"]
+            if member_id in seen:
+                continue
+            seen.add(member_id)
+            if member_id != user.telegram_id:
+                _persist_user(member, bot, count_message=False)
+            if welcome:
+                welcome_users.append(member)
+    elif welcome and first_private and not message.text.startswith("/"):
+        welcome_users.append(message.sender)
 
     result = UpdateResult(
-        user_id=user.telegram_id if directory and user else None,
+        user_id=user.telegram_id,
         group_id=group.telegram_id if group else None,
         command=message.command,
     )
@@ -305,7 +293,7 @@ def _record_update(
         TelegramBot.objects.select_for_update().only("pk").get(pk=bot.pk)
     receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
     if not created:
-        if not receipt.pending_replies or not module_enabled("directory"):
+        if not receipt.pending_replies:
             return receipt, UpdateResult()
         group_id = message.chat_id if message.chat.get("type") in TelegramGroup.GroupType.values else None
         return receipt, UpdateResult(user_id=int(message.sender["id"]), group_id=group_id, command=message.command)
@@ -475,7 +463,7 @@ def handle_update(
             logger.debug("bot.callback_answer_failed bot_id=%d error_type=%s", bot.pk, type(exc).__name__)
         user_id = callback.admin_chat_id if isinstance(callback, SupportCallback) else callback.sender["id"]
         return UpdateResult(
-            user_id=user_id if module_enabled("directory") else None,
+            user_id=user_id,
             replies_sent=_send_pending_replies(receipt, transport),
         )
 

@@ -42,14 +42,16 @@ class BackofficeAdminConfig(AdminConfig):
 class ModuleModelAdmin(ModelAdmin):
     """仅业务模型受开关约束，账号和用户组沿用 Django 管理站权限。"""
 
-    module_key: str
+    module_key: str | None
 
     def module_available(self, request):
         # 本文件也是配置入口，需在 Django 完成应用加载后再导入业务模型。
         from botcore.api.module_middleware import request_disabled_modules
 
         try:
-            return self.module_key not in request_disabled_modules(request)
+            # 常驻模型仍须读取可选字段的状态，读取失败时不能提交含未知字段的表单。
+            disabled = request_disabled_modules(request)
+            return self.module_key is None or self.module_key not in disabled
         except DatabaseError:
             return False
 

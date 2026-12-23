@@ -8,6 +8,7 @@ from django.db import DatabaseError, transaction
 from django.db.models import Case, F, When
 from django.utils import timezone
 
+from botcore.bot.private_lanes import LANES
 from botcore.models import BotSettings, ModuleSwitch, NetworkHeartbeat, NetworkOption
 from botcore.network import NETWORKS, lock_network, network_enabled, network_snapshot
 from botcore.tron.redis_store import TronRedisUnavailable
@@ -15,6 +16,7 @@ from botcore.tron.redis_store import TronRedisUnavailable
 
 TTL = timedelta(seconds=60)
 WRITE_INTERVAL = timedelta(seconds=5)
+BOT_POLL_PREFIX = "bot_poll:"
 WORKERS = {
     "supervisor": ("任务监督", ()),
     "run_bot": ("机器人轮询", ("telegram",)),
@@ -37,9 +39,9 @@ OPTION_KEYS = {
     "monitor_freeze_sources": ("pending",),
     "deliver_private_notices": ("smtp", "email", "webhook"),
 }
-WORKER_MODULES = {
+REQUIRED_MODULES = {
     "run_bot": ("telegram",),
-    "process_private_messages": ("telegram", "broadcasts"),
+    "process_private_messages": ("telegram",),
     "deliver_tron_notifications": ("telegram", "tron"),
     "deliver_private_notices": ("private_notices",),
     "deliver_bark_notifications": ("bark",),
@@ -47,8 +49,25 @@ WORKER_MODULES = {
     "bark_listener": ("accounts", "bark"),
     "freeze_sentinel": ("accounts", "tron"),
     "freeze_pending": ("tron",),
+    "monitor_freeze_sources": ("tron",),
+    "scan_tron_blocks": ("tron",),
+    "monitor_tron": ("tron",),
+    "recharge": ("tron", "commerce", "recharge"),
+}
+# 共享任务也要在子功能变更时刷新心跳，但不要求所有子功能同时开启。
+WORKER_MODULES = {
+    **REQUIRED_MODULES,
+    "process_private_messages": ("telegram", "commerce", *dict.fromkeys(k for keys in LANES.values() for k in keys)),
+    "monitor_freeze_sources": ("accounts", "tron"),
     **{key: ("tron", "commerce", "recharge") for key in SCAN_WORKERS},
 }
+
+
+def freeze_source_enabled(flags, disabled, pending_url) -> bool:
+    return "tron" not in disabled and (
+        (flags["telegram_account"][0] and "accounts" not in disabled)
+        or (flags["tron"][0] and bool(pending_url()))
+    )
 
 
 def _revision(name, flags, settings_stamp, options, modules):
@@ -97,6 +116,11 @@ def revisions(flags) -> dict[str, str]:
 def prepare_worker_start(*names: str) -> None:
     """启动前一起撤销旧进程及其子任务的就绪状态。写入失败时由监督器退避。"""
     now = timezone.now()
+    if "run_bot" in names:
+        # 避免进程重启后、首次成功轮询前短暂展示上一进程的运行结果。
+        NetworkHeartbeat.objects.filter(key__startswith=BOT_POLL_PREFIX, state="running").update(
+            state="waiting", reason="awaiting_heartbeat", heartbeat_at=now,
+        )
     for name in names:
         NetworkHeartbeat.objects.update_or_create(pk=name, defaults={
             "generation": generation(name), "state": "waiting", "reason": "awaiting_heartbeat",
@@ -125,8 +149,16 @@ def _record(
     ).exists():
         return
     with transaction.atomic():
+        if name == "run_bot" and state == "error" and reason == "start_failed":
+            # 监督器已确认整组进程退出。单独指定 --bot-id 的进程停止时不能撤销其他轮询。
+            NetworkHeartbeat.objects.filter(
+                key__startswith=BOT_POLL_PREFIX, state__in=("running", "waiting"), heartbeat_at__lte=now,
+            ).update(state="stopped", reason="worker_stopped", heartbeat_at=now)
         _, created = rows.get_or_create(pk=name, defaults={**fields, "generation": current})
         if not created:
+            if name == "process_private_messages" and state == "waiting" and reason == "module_disabled":
+                # 群发退出时，客服等队列可能已在关闭后的同一版本报告进度。
+                rows = rows.exclude(generation=current, state="running", heartbeat_at__gt=now - TTL)
             # 新版本不得继承旧观测。MySQL 单表更新按赋值顺序计算，版本必须在时间之后写入。
             for field in ("last_success_at", "last_error_at"):
                 if field not in fields:
@@ -163,12 +195,14 @@ def _ready(names, revision):
 def broadcast_ready() -> bool:
     try:
         name = "process_private_messages"
+        # 在检查开关前固定版本，避免将群发关闭后新写入的客服心跳当作群发就绪。
+        revision = generation(name)
         if not network_enabled("telegram"):
             return False
         # 私聊进程仍可能为其他功能上报心跳，群发提交不能沿用菜单读取时的模块快照。
-        if ModuleSwitch.objects.filter(pk__in=WORKER_MODULES[name], enabled=False).exists():
+        if ModuleSwitch.objects.filter(pk__in=("telegram", "broadcasts"), enabled=False).exists():
             return False
-        return _ready([name], generation(name))
+        return _ready([name], revision)
     except DatabaseError:
         return False
 
@@ -179,6 +213,9 @@ def recharge_ready(*, lock: bool = False) -> bool:
         # 网络已关闭时直接拒绝，不能为了读取持久错误索引而连接 Redis。
         # 写入边界由同一事务中的网络行锁确认，避免等待期间开关被切换。
         if not (lock_network("tron") if lock else network_enabled("tron")):
+            return False
+        # 不沿用 Telegram 菜单快照。任一上级关闭时不应为就绪检查打开持久连接。
+        if ModuleSwitch.objects.filter(pk__in=REQUIRED_MODULES["recharge"], enabled=False).exists():
             return False
         # 回执查询错误会先写入持久 Redis，再尝试更新本地心跳。即使错误
         # 心跳因数据库短暂故障未能覆盖旧的 running 记录，开单边界也必须
@@ -193,9 +230,6 @@ def recharge_ready(*, lock: bool = False) -> bool:
 
         store = get_tron_store()
         if has_unresolved_recharge_check_errors(store):
-            return False
-        # 一次 Telegram 更新会冻结菜单开关，真正开单时仍须复核此刻的业务开关。
-        if ModuleSwitch.objects.filter(pk__in=("tron", "commerce", "recharge"), enabled=False).exists():
             return False
         from botcore.tron.providers import parse_tron_api_keys, resolve_tron_api_key
 

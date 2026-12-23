@@ -7,16 +7,19 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core import signing
 from django.db import connection
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from botcore.bot import broadcasts
 from botcore.bot.broadcast_delivery import deliver_broadcast_batch
 from botcore.bot.broadcasts import BroadcastConflict, enqueue_private_message, preview_private_message
 from botcore.bot.transport import TelegramBotIdentity, TelegramRateLimited
 from botcore.models import BroadcastDelivery, ModuleSwitch, TelegramBot, TelegramBroadcast, TelegramUser
+from botcore.modules import module_snapshot, set_module
 from botcore.tests.test_broadcasts import contact, create_bot, simulate_delivery_worker
 
 
@@ -231,7 +234,7 @@ class PrivateBroadcastTests(TestCase):
         payload = self.confirmation()
         job = self.enqueue()
         cancel = reverse("broadcast-cancel", args=[job["request_id"]])
-        for module in ("telegram", "broadcasts", "directory", "private_notices"):
+        for module in ("telegram", "broadcasts", "directory", "private_notices", "private_messages"):
             switch = ModuleSwitch.objects.create(key=module, enabled=False)
             self.get(self.contacts, self.query, 403)
             self.get(self.history, self.query, 403)
@@ -288,7 +291,7 @@ class PrivateBroadcastTests(TestCase):
         self.enqueue()
         self.batch()
         with patch("botcore.bot.broadcast_delivery.BATCH_SIZE", 1):
-            for module in ("private_notices", "directory"):
+            for module in ("private_notices", "directory", "private_messages"):
                 switch = ModuleSwitch.objects.create(key=module, enabled=False)
                 self.deliver()
                 private = BroadcastDelivery.objects.get(broadcast__private_user_id=self.user.pk)
@@ -297,6 +300,31 @@ class PrivateBroadcastTests(TestCase):
         self.telegram.assert_called_once()
         self.assertEqual(self.deliver()["sent"], 1)
         self.assertEqual(self.telegram.call_count, 2)
+
+    def test_legacy_directory_pause_is_retained_until_an_explicit_versioned_private_reopen(self):
+        self.enqueue()
+        ModuleSwitch.objects.create(key="directory", enabled=False, version=7)
+        rows = {item["key"]: item for item in self.get("/api/modules/", {})["modules"]}
+        self.assertTrue(rows["directory"]["effective"])
+        self.assertFalse(rows["private_messages"]["enabled"])
+        self.assertEqual(rows["private_messages"]["blocking_reason"]["code"], "legacy_directory_disabled")
+        self.assertEqual(rows["private_messages"]["version"], 0)
+        self.assertEqual(self.get("/api/users/", {"bot": self.bot.pk})["count"], 1)
+        self.assertFalse(ModuleSwitch.objects.filter(pk="private_messages").exists())
+        self.assertFalse(any(self.deliver().values()))
+        self.transport.assert_not_called()
+        url = "/api/modules/private_messages/"
+        self.assertEqual(self.client.patch(url, {"enabled": True, "version": 1}, format="json").status_code, 409)
+        self.assertFalse(any(self.deliver().values()))
+        self.transport.assert_not_called()
+        saved = self.client.patch(url, {"enabled": True, "version": 0}, format="json")
+        self.assertEqual(saved.status_code, 200)
+        row = next(item for item in saved.json()["modules"] if item["key"] == "private_messages")
+        self.assertEqual((row["enabled"], row["effective"], row["version"]), (True, True, 1))
+        self.assertTrue(ModuleSwitch.objects.filter(pk="directory", enabled=False, version=7).exists())
+        self.assertEqual(self.deliver()["sent"], 1)
+        self.assertFalse(any(self.deliver().values()))
+        self.telegram.assert_called_once_with(self.user.telegram_id, self.body["text"])
 
     def test_module_disabled_during_identity_check_keeps_pending_and_does_not_send(self):
         self.enqueue()
@@ -309,6 +337,93 @@ class PrivateBroadcastTests(TestCase):
         self.assertEqual(self.deliver()["skipped"], 1)
         self.telegram.assert_not_called()
         self.assertEqual(BroadcastDelivery.objects.get().status, "pending")
+
+    def test_private_pause_invalidates_only_unsubmitted_private_previews(self):
+        queued = self.confirmation()
+        job = self.post(self.send, queued, 201)
+        unsent = self.confirmation()
+        batch = {"bot": self.bot.pk, "text": self.body["text"]}
+        batch["confirmation"] = self.post(self.batch_preview, batch)["confirmation"]
+        self.assertTrue(set_module("private_messages", enabled=False, version=0))
+        self.assertTrue(set_module("private_messages", enabled=True, version=1))
+        self.assertIn("重新预览", self.post(self.send, unsent, 409)["detail"])
+        self.assertEqual(self.post(self.send, queued), job)
+        self.assertEqual(self.post(self.batch_send, batch, 201)["total"], 1)
+        self.assertEqual(TelegramBroadcast.objects.count(), 2)
+        self.transport.assert_not_called()
+
+    def test_pre_upgrade_previews_require_refresh_except_for_an_existing_request(self):
+        for user, preview, submit, salt in (
+            (self.user.pk, self.preview, self.send, broadcasts.PRIVATE_PREVIEW_SALT),
+            (None, self.batch_preview, self.batch_send, broadcasts.PREVIEW_SALT),
+        ):
+            with self.subTest(user=user):
+                body = {"bot": self.bot.pk, "text": self.body["text"]}
+                if user is not None:
+                    body["user"] = user
+                current = self.post(preview, body)["confirmation"]
+                old = signing.loads(current, salt=salt)
+                old.pop("modules")
+                legacy = {**body, "confirmation": signing.dumps(old, salt=salt)}
+                self.assertIn("重新预览", self.post(submit, legacy, 409)["detail"])
+                created = self.post(submit, {**body, "confirmation": current}, 201)
+                self.assertEqual(self.post(submit, legacy), created)
+        self.assertEqual(TelegramBroadcast.objects.count(), 2)
+        self.assertEqual(BroadcastDelivery.objects.count(), 2)
+        self.transport.assert_not_called()
+
+    def test_pause_while_snapshotting_recipients_rolls_back_the_entire_new_batch(self):
+        batch = {"bot": self.bot.pk, "text": self.body["text"]}
+        batch["confirmation"] = self.post(self.batch_preview, batch)["confirmation"]
+        snapshot = broadcasts._snapshot
+
+        def cycle(*args, **kwargs):
+            result = snapshot(*args, **kwargs)
+            self.assertTrue(BroadcastDelivery.objects.exists())
+            self.assertTrue(set_module("telegram", enabled=False, version=0))
+            self.assertTrue(set_module("telegram", enabled=True, version=1))
+            return result
+
+        with patch.object(broadcasts, "_snapshot", side_effect=cycle):
+            self.assertIn("重新预览", self.post(self.batch_send, batch, 409)["detail"])
+        self.assertFalse(TelegramBroadcast.objects.exists())
+        self.assertFalse(BroadcastDelivery.objects.exists())
+        self.transport.assert_not_called()
+
+    def test_private_fast_reopen_during_identity_check_waits_for_next_batch(self):
+        self.enqueue()
+        self.batch()
+
+        def cycle():
+            self.assertTrue(set_module("private_messages", enabled=False, version=0))
+            self.assertTrue(set_module("private_messages", enabled=True, version=1))
+            return TelegramBotIdentity(42, "测试", None)
+
+        self.transport.return_value.get_me.side_effect = cycle
+        with module_snapshot():
+            counts = self.deliver()
+        self.assertEqual((counts["skipped"], counts["sent"]), (1, 1))
+        self.assertEqual(BroadcastDelivery.objects.get(broadcast__private_user_id=self.user.pk).status, "pending")
+        self.telegram.assert_called_once()
+        self.transport.return_value.get_me.side_effect = None
+        self.assertEqual(self.deliver()["sent"], 1)
+        self.assertEqual(self.telegram.call_count, 2)
+
+    def test_pause_after_claim_before_network_releases_unsent_reservation(self):
+        self.enqueue()
+
+        def pause_after_claim():
+            if BroadcastDelivery.objects.filter(status="sending").exists():
+                self.assertTrue(set_module("private_messages", enabled=False, version=0))
+            return False
+
+        with module_snapshot():
+            self.assertEqual(deliver_broadcast_batch(stopping=pause_after_claim)["skipped"], 1)
+        delivery = BroadcastDelivery.objects.get()
+        self.assertEqual(delivery.status, "pending")
+        self.assertIsNone(delivery.sending_until)
+        self.assertIsNone(delivery.broadcast.retry_at)
+        self.telegram.assert_not_called()
 
     def test_cancel_while_sending_and_rate_limit_never_requeue(self):
         job = self.enqueue()

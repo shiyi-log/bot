@@ -75,6 +75,41 @@ class WorkerPlanTests(TestCase):
                 local_launcher=True, loopback_web=True, with_tron_notifications=True,
             ), {"deliver_tron_notifications"})
 
+    def test_shared_queues_stop_only_after_the_last_consumer_is_disabled(self):
+        NetworkSwitch.objects.create(key="telegram", enabled=True)
+        self.assertTrue(set_module("broadcasts", enabled=False, version=0))
+        self.assertEqual(supervisor.worker_commands(), TELEGRAM)
+        for key in ("support", "price_888", "tron"):
+            self.assertTrue(set_module(key, enabled=False, version=0))
+        self.assertEqual(supervisor.worker_commands(), {"run_bot"})
+        for key in ("support", "price_888", "broadcasts", "tron"):
+            with self.subTest(reopened=key):
+                self.assertTrue(set_module(key, enabled=True, version=1))
+                expected = TELEGRAM if key == "tron" else {"run_bot", "process_private_messages"}
+                self.assertEqual(supervisor.worker_commands(), expected)
+                self.assertTrue(set_module(key, enabled=False, version=2))
+                self.assertEqual(supervisor.worker_commands(), {"run_bot"})
+
+    def test_optional_workers_and_independent_freeze_sources_obey_module_switches(self):
+        NetworkSwitch.objects.bulk_create([
+            NetworkSwitch(key=key, enabled=True) for key in ("tron", "bark", "private_notice", "telegram_account")
+        ])
+        with patch.object(supervisor, "pending_url", return_value="") as pending:
+            expected = TRON | {BARK, NOTICE, FROZEN}
+            self.assertEqual(supervisor.worker_commands(), expected)
+            for key, removed in (("accounts", {FROZEN}), ("tron", TRON | {FROZEN}),
+                                 ("private_notices", {NOTICE}), ("bark", {BARK})):
+                with self.subTest(module=key):
+                    self.assertTrue(set_module(key, enabled=False, version=0))
+                    self.assertEqual(supervisor.worker_commands(), expected - removed)
+                    self.assertTrue(set_module(key, enabled=True, version=1))
+                    self.assertEqual(supervisor.worker_commands(), expected)
+            pending.return_value = "https://node.invalid"
+            self.assertTrue(set_module("accounts", enabled=False, version=2))
+            self.assertEqual(supervisor.worker_commands(), expected)
+            self.assertTrue(set_module("tron", enabled=False, version=2))
+            self.assertEqual(supervisor.worker_commands(), {BARK, NOTICE})
+
     def test_independent_workers_and_late_freeze_node_configuration(self):
         NetworkSwitch.objects.bulk_create([
             NetworkSwitch(key=key, enabled=True)
@@ -405,6 +440,14 @@ class NetworkProcessTests(SimpleTestCase):
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE botcore_networkswitch SET version=version+1, enabled=?", (value,))
 
+    def switch_modules(self, keys, enabled):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executemany(
+                "INSERT INTO botcore_moduleswitch (key, enabled, version) VALUES (?, ?, 1) "
+                "ON CONFLICT(key) DO UPDATE SET enabled=excluded.enabled, version=version+1",
+                [(key, enabled) for key in keys],
+            )
+
     def live(self, name, kind):
         marker = self.directory / f"{name}.{kind}"
         if not marker.exists() or not marker.stat().st_size:
@@ -509,6 +552,32 @@ class NetworkProcessTests(SimpleTestCase):
         first.kill()
         first.wait(timeout=5)
         self.wait_for_exit(TELEGRAM)
+
+    @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
+    def test_module_pause_releases_exclusive_workers_but_keeps_shared_lanes_and_polling(self):
+        process = self.launch("first")
+        self.wait_for(self.supervisor_active)
+
+        def counts(suffix):
+            return {name: len(list(self.directory.glob(f"{name}-*.{suffix}"))) for name in TELEGRAM}
+
+        self.permit(True)
+        self.wait_for(lambda: sum(counts("started").values()) == 3)
+        self.switch_modules(["tron"], False)
+        self.wait_for(lambda: counts("stopped")["deliver_tron_notifications"] == 1)
+        self.assertEqual(sum(counts("stopped").values()), 1)
+        self.switch_modules(["support", "price_888", "broadcasts"], False)
+        self.wait_for(lambda: counts("stopped")["process_private_messages"] == 1)
+        self.assertEqual(counts("stopped")["run_bot"], 0)
+        self.switch_modules(["support"], True)
+        self.wait_for(lambda: counts("started")["process_private_messages"] == 2)
+        self.assertEqual(counts("started")["run_bot"], 1)
+        self.switch_modules(["telegram"], False)
+        self.wait_for(lambda: counts("started") == counts("stopped"))
+        self.assertEqual(sum(counts("started").values()), 4)
+        self.assertIsNone(process.poll())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT enabled FROM botcore_networkswitch").fetchall(), [(1,)])
 
     @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
     def test_live_toggle_single_owner_hand_off_and_final_signal_reap(self):

@@ -37,7 +37,6 @@ const canEdit = computed(
     auth.session.user?.id &&
     auth.can('settings.manage') &&
     auth.can('directory.read') &&
-    auth.moduleEnabled('directory') &&
     auth.moduleEnabled('bark'),
 );
 
@@ -177,8 +176,9 @@ onBeforeUnmount(() => {
         <p class="mt-1 text-sm text-muted-foreground">
           在通知参数中设置通知类别和地址监听。<template
             v-if="auth.moduleEnabled('accounts')"
-            >已启用的设备还可设置私聊推送内容。</template
           >
+            已启用的设备还可设置私聊推送内容。
+          </template>
         </p>
       </div>
       <Button type="primary" :disabled="saving" @click="openSettings">

@@ -25,6 +25,32 @@ export function hasRouteAccess(
   });
 }
 
+// 角色对父子路由均有权时，才允许解释模块状态。订单中心还需校验可读来源。
+export function routeRestriction(
+  matched: readonly { meta: RouteMeta }[],
+  capabilities: readonly string[],
+  disabled: readonly string[],
+) {
+  if (!matched.every(({ meta }) => hasRouteAccess(meta, capabilities, [])))
+    return { type: 'permission' } as const;
+  const blocked = matched.find(
+    ({ meta }) => !hasRouteAccess(meta, capabilities, disabled),
+  );
+  if (!blocked) return;
+  const { moduleKey, title } = blocked.meta;
+  if (moduleKey === 'order_center' && !disabled.includes(moduleKey))
+    return {
+      type: 'module',
+      reason: '订单中心可读取的订单来源均已关闭',
+    } as const;
+  if (moduleKey === 'broadcasts' && disabled.includes('telegram'))
+    return {
+      type: 'module',
+      reason: '消息群发依赖的机器人轮询与投递已关闭',
+    } as const;
+  return { type: 'module', reason: `“${title}”模块已关闭` } as const;
+}
+
 function accessibleRoutes(
   routes: RouteRecordRaw[],
   capabilities: readonly string[],

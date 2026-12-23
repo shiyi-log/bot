@@ -5,9 +5,13 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+from django.contrib.admin.models import ADDITION, CHANGE, LogEntry
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
 
 from botcore.models import ModuleSwitch
+from botcore.tron.persistence import reserve_sqlite_write
 
 
 @dataclass(frozen=True)
@@ -17,24 +21,37 @@ class Module:
     description: str
     requires: tuple[str, ...] = ()
     default: bool = True
+    switchable: bool = True
 
 
 ACCOUNT_LOGIN_MODULE = "telegram_account_network"
 
 MODULES = {
-    "telegram": Module("机器人管理与轮询", "Telegram", "暂停所有机器人的消息收取与 Bot API 投递，保留每台机器人的启停设置。"),
+    "telegram": Module(
+        "机器人轮询与投递", "Telegram", "关闭后保留机器人编辑和启停设置。重开后还需在运行设置允许 Bot API、启用对应机器人并等待新心跳。",
+    ),
     "accounts": Module("Telegram 账号", "Telegram", "关闭个人账号管理及账号网络功能。"),
     ACCOUNT_LOGIN_MODULE: Module(
         "Telegram 账号登录与会话检查", "Telegram",
         "允许从后台手动发送验证码、提交登录步骤和检查会话，不会启动个人账号后台监听。",
         ("accounts",), default=False,
     ),
-    "buttons": Module("按钮设置", "Telegram", "停用自定义按钮和键盘入口，保留排版。", ("telegram",)),
-    "directory": Module("用户与群组", "Telegram", "停止用户资料、群组和发言统计采集。私聊业务仍保留必要的用户编号。"),
+    "buttons": Module(
+        "按钮设置", "Telegram", "机器人按钮和键盘设置常驻。按钮实际执行仍按所属可选业务模块判断。",
+        switchable=False,
+    ),
+    "directory": Module(
+        "用户与群组", "Telegram", "用户、群组和公开资料管理常驻。实时采集仍需网络许可和任务就绪。",
+        switchable=False,
+    ),
     "welcome": Module("欢迎消息", "Telegram", "暂停首次欢迎和 /start 欢迎消息。", ("telegram",)),
     "clone": Module("机器人克隆", "Telegram", "停止通过后台或机器人创建克隆。", ("telegram",)),
     "id_query": Module("ID 查询", "Telegram", "停用用户、群组和频道 ID 查询。", ("telegram",)),
     "broadcasts": Module("消息群发", "Telegram", "暂停后台群发和待发消息，保留已确认的私聊关系与进度。", ("telegram",)),
+    "private_messages": Module(
+        "单人私聊发送", "Telegram", "暂停新建与待发单人私聊，重开后将继续发送待发消息。普通群发和用户目录不受影响。",
+        ("broadcasts", "private_notices"),
+    ),
     "support": Module("私聊客服", "Telegram", "暂停私聊客服转发、回复和客服接收者配置。", ("telegram",)),
     "profile": Module("个人中心", "Telegram", "停用个人中心及余额明细入口。"),
     "private_notices": Module("私聊通知", "通知", "暂停秘书模式私聊消息的接收和第三方投递。"),
@@ -51,10 +68,12 @@ MODULES = {
     "order_center": Module("订单中心", "商城", "关闭跨订单类型的汇总页面和接口。", ("commerce",)),
     "lightsail": Module("AWS 光帆", "云服务", "关闭后保留加密凭据，云端实例继续运行和计费。仅登录的员工超级管理员可管理。", default=False),
     "dashboard": Module("运行总览", "系统", "关闭后台首页统计。"),
-    "settings": Module("运行设置", "系统", "关闭运行配置和数据库连接编辑，保留已有配置。"),
-    "logs": Module("日志管理", "系统", "暂停后台操作日志记录和常规扫块进度日志，保留异常报告及旧记录。"),
-    "releases": Module("版本管理", "系统", "停止查询或提交托管版本切换，已提交的任务仍会继续。"),
+    "settings": Module("运行设置", "系统", "运行配置、连接状态和安全设置常驻。", switchable=False),
+    "logs": Module("日志管理", "系统", "日志查询常驻。操作日志和扫块日志分别在日志设置中控制。", switchable=False),
+    "releases": Module("版本管理", "系统", "版本管理入口常驻。可用操作取决于托管环境和管理员权限。", switchable=False),
 }
+
+CORE_MODULES = frozenset(key for key, spec in MODULES.items() if not spec.switchable)
 
 
 def account_network_from_environment() -> bool:
@@ -62,8 +81,13 @@ def account_network_from_environment() -> bool:
 
 
 def _configured(rows, key):
+    if not MODULES[key].switchable:
+        return True
     if key in rows:
         return rows[key].enabled
+    # 原目录开关曾暂停单发。独立保存前继承原值，避免升级后自动发送积压消息。
+    if key == "private_messages" and "directory" in rows:
+        return rows["directory"].enabled
     # 兼容已有部署。管理员首次保存后，手动登录不再继承后台进程的网络设置。
     if key == ACCOUNT_LOGIN_MODULE:
         return account_network_from_environment()
@@ -71,7 +95,7 @@ def _configured(rows, key):
 
 
 def _disabled(rows):
-    off = {key for key in MODULES if not _configured(rows, key)}
+    off = {key for key, spec in MODULES.items() if spec.switchable and not _configured(rows, key)}
     while True:
         blocked = {key for key, spec in MODULES.items() if not off.isdisjoint(spec.requires)}
         if blocked <= off:
@@ -98,27 +122,79 @@ def module_snapshot():
 
 
 def module_enabled(*keys: str) -> bool:
+    if CORE_MODULES.issuperset(keys):
+        return True
     return all(key in MODULES for key in keys) and disabled_modules().isdisjoint(keys)
+
+
+def module_revision(*keys: str) -> tuple[tuple[str, int], ...] | None:
+    """任务按当前开关和所有上级版本复核，不沿用菜单快照或无关模块的版本。"""
+    rows = ModuleSwitch.objects.in_bulk()
+    versions = {}
+    pending = list(keys)
+    while pending:
+        key = pending.pop()
+        if key in versions:
+            continue
+        if key not in MODULES or not _configured(rows, key):
+            return None
+        versions[key] = rows[key].version if key in rows else 0
+        pending.extend(MODULES[key].requires)
+    return tuple(sorted(versions.items()))
+
+
+class ModuleNotSwitchable(ValueError):
+    """旧客户端仍可能尝试修改已常驻的模块。"""
 
 
 def module_states() -> list[dict]:
     rows = ModuleSwitch.objects.in_bulk()
     disabled = _disabled(rows)
-    return [
-        {
+    result = []
+    for key, spec in MODULES.items():
+        configured = _configured(rows, key)
+        effective = key not in disabled
+        missing = [required for required in spec.requires if required in disabled]
+        if not spec.switchable:
+            state = "core"
+            blocking_reason = None
+        elif key == "private_messages" and key not in rows and not configured:
+            state = "disabled"
+            blocking_reason = {
+                "code": "legacy_directory_disabled",
+                "message": "旧用户目录开关曾暂停单发。请先核对待发消息，再开启单人私聊发送。",
+            }
+        elif not configured:
+            state = "disabled"
+            blocking_reason = {"code": "operator_disabled", "message": "操作者已关闭此模块。"}
+        elif missing:
+            state = "waiting_dependency"
+            blocking_reason = {
+                "code": "dependency_disabled",
+                "message": "等待依赖模块开启。",
+                "requires": missing,
+            }
+        else:
+            state = "enabled"
+            blocking_reason = None
+        result.append({
             "key": key, "label": spec.label, "group": spec.group, "description": spec.description,
-            "requires": list(spec.requires), "effective": key not in disabled,
-            "enabled": _configured(rows, key),
+            "requires": list(spec.requires), "effective": effective,
+            "enabled": configured, "switchable": spec.switchable, "state": state,
+            "blocking_reason": blocking_reason,
+            # 旧行仅供核对升级前意图，缺行与显式关闭分别返回 null、false。
+            "legacy_enabled": rows[key].enabled if not spec.switchable and key in rows else None,
             "version": rows[key].version if key in rows else 0,
-        }
-        for key, spec in MODULES.items()
-    ]
+        })
+    return result
 
 
 def set_module(key: str, *, enabled: bool, version: int) -> bool:
     """按旧版本原子写入，两个管理员同时保存时只允许一方成功。"""
     if key not in MODULES:
         raise KeyError(key)
+    if not MODULES[key].switchable:
+        raise ModuleNotSwitchable(key)
     if version:
         return bool(ModuleSwitch.objects.filter(pk=key, version=version).update(enabled=enabled, version=version + 1))
     try:
@@ -126,4 +202,33 @@ def set_module(key: str, *, enabled: bool, version: int) -> bool:
             ModuleSwitch.objects.create(key=key, enabled=enabled)
     except IntegrityError:
         return False
+    return True
+
+
+@transaction.atomic
+def set_module_for_operator(key: str, *, enabled: bool, version: int, operator_id: int) -> bool:
+    """正式账号的变更和审计记录共同提交，权限撤销或审计失败均不生效。"""
+    if not MODULES[key].switchable:
+        raise ModuleNotSwitchable(key)
+    target = ModuleSwitch.objects.filter(pk=key)
+    reserve_sqlite_write(target, "version")
+    if not get_user_model().objects.select_for_update().filter(
+        pk=operator_id, is_active=True, is_staff=True, is_superuser=True,
+    ).exists():
+        raise PermissionDenied("模块管理需要已启用的员工超级管理员。")
+    previous = target.select_for_update().first()
+    prior = {key: previous} if previous else {}
+    if key == "private_messages" and previous is None:
+        prior = ModuleSwitch.objects.in_bulk(["directory"])
+    before = _configured(prior, key)
+    if not set_module(key, enabled=enabled, version=version):
+        return False
+    current = ModuleSwitch(pk=key, enabled=enabled, version=version + 1)
+    LogEntry.objects.log_actions(
+        user_id=operator_id, queryset=[current], action_flag=CHANGE if previous else ADDITION,
+        change_message=(
+            f"模块 {key} 从{'开启' if before else '关闭'}改为{'开启' if enabled else '关闭'}，"
+            f"版本 {version} → {current.version}"
+        ),
+    )
     return True

@@ -31,7 +31,14 @@ class ModuleAdminTests(TestCase):
         self.assertEqual(sum(ModuleSwitch._meta.db_table in query["sql"] for query in queries), 1)
         for model in (
             "telegrambot", "telegrambotbutton", "telegramuser", "telegrambotuser", "telegramgroup",
-            "telegramgroupmember", "botsettings", "tronaddress", "tronblockcursor", "tronalert",
+            "telegramgroupmember", "botsettings",
+        ):
+            with self.subTest(model=model):
+                url = reverse(f"admin:botcore_{model}_changelist")
+                self.assertContains(index, url)
+                self.assertEqual(self.client.get(url).status_code, 200)
+        for model in (
+            "tronaddress", "tronblockcursor", "tronalert",
             "trontransferevent", "shopproduct", "shopaccount", "shoporder", "shopledgerentry",
         ):
             with self.subTest(model=model):
@@ -44,7 +51,7 @@ class ModuleAdminTests(TestCase):
             self.assertEqual(self.client.get(url).status_code, 200)
         self.assertEqual(self.client.get("/api/modules/").status_code, 200)
         delete = reverse("admin:botcore_telegrambot_delete", args=[self.bot.pk])
-        self.assertEqual(self.client.post(delete, {"post": "yes"}).status_code, 403)
+        self.assertEqual(self.client.get(delete).status_code, 200)
         self.assertTrue(TelegramBot.objects.filter(pk=self.bot.pk).exists())
         self.assertEqual(self.client.post(reverse("admin:botcore_shopproduct_add"), {}).status_code, 403)
         with patch("botcore.commerce.admin.mark_order_delivered") as deliver:
@@ -58,10 +65,10 @@ class ModuleAdminTests(TestCase):
         self.disable("buttons", "welcome", "clone", "orders")
         change = reverse("admin:botcore_telegrambot_change", args=[self.bot.pk])
         page = self.client.get(change)
-        for field in (
-            "welcome_enabled", "welcome_message", "clone_enabled", "inline_buttons_visible", "reply_keyboard_visible",
-        ):
+        for field in ("welcome_enabled", "welcome_message", "clone_enabled"):
             self.assertNotContains(page, f'name="{field}"')
+        for field in ("inline_buttons_visible", "reply_keyboard_visible"):
+            self.assertContains(page, f'name="{field}"')
         self.assertEqual(self.client.post(change, {"name": "拒绝", "welcome_message": "拒绝"}).status_code, 403)
         self.bot.refresh_from_db()
         self.assertEqual(self.bot.name, "测试机器人")

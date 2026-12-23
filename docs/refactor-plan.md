@@ -1,5 +1,20 @@
 # 现有代码重构计划
 
+## 2026-12-23 · 开发底座与按需启停
+
+本轮以 `main` 的 `8295ed8` 和[初始工作树清单](refactor-inventory.md)为基线。各阶段本地结果与未完成的验收见[执行记录](refactor-execution.md)。以下为实施顺序和验收条件。文末 2026-12-06 的 P1、P2 表示当时的优先级，历史测试记录不能替代本轮验收。
+
+| 顺序与依赖 | 当前实现依据 | 仍需满足的验收条件 |
+| --- | --- | --- |
+| P0 盘点 → P1 基础能力 | [开关与历史选择](../botcore/modules.py)、[单机状态](../botcore/bot/polling_status.py)、[基础回归](../botcore/tests/test_core_module_contract.py) | 先核对旧关值与权限。先验机器人编辑、启动、停止，再验用户群组、公开资料更新和按钮。全关可选业务后应能管理历史资料和启停选择。断网零新外发，快速停启后旧请求不能继续处理下一条更新。 |
+| P1 → P2 管理入口 → P3 任务生命周期 | [连接契约](backend-api.md#runtime-connections)、[调度规则](../botcore/management/commands/supervise_network_workers.py)、[投递边界](../botcore/tests/test_delivery_module_boundary.py) | 逐项核对前端保存、冲突、权限、阻断和恢复。区分配置版本、当前 Web 检查和后台实况。按任务记录关停前后进程、请求、租约、连接关闭、超时和迟到心跳。未确定观察窗口和阈值时不判定资源释放达标。 |
+| P1 至 P3 → P4 入口与执行边界 → P5 欢迎试点 | [页面复查](../frontend/apps/web-antd/src/router/guard.test.ts)、[后端边界](../botcore/api/module_middleware.py)、[欢迎处理](../botcore/middleware/welcome.py) | 在隔离浏览器和假传输中比对菜单、直达、共享入口、旧标签页、旧回调和服务端拒绝。关闭欢迎后保留基础导航和公开资料更新。重开后不补发关闭期间的新欢迎。 |
+| P5 → P6 各可选业务 → P7 配对恢复 | [任务与数据归属](refactor-inventory.md)、[恢复演练](../botcore/tests/test_refactor_recovery.py)、[0062 回退边界](managed-deployment.md#单机轮询升级与回退) | 每项业务先单独验证关停、恢复、在途结果和历史策略。随后在隔离 SQL 和持久 Redis 上核对同一备份点的开关版本、游标、租约、事件、订单、通知和去重索引。演练回滚并核对停写后的管理操作增量。内存替身无法证明实际持久恢复。 |
+
+任一阶段缺少准入或运行证据时，记录缺口和受影响的下游，不以源码、测试用例或计划本身认定通过。先保留故障数据与回执，按[版本记录](version-record.md)处理兼容和回退。真实 Telegram 测试须由操作人使用专用测试机器人在隔离环境执行，凭证不得出现在验收记录中。
+
+## 历史审查基线
+
 审查基线为 2026-12-05（Asia/Shanghai）本地 `main` 的 `901fb7f`。范围包含 Django API、Telegram 两类运行路径、TRON 读操作和 Vben 管理页。审查时 117 项 Django 离线测试、系统检查和迁移漂移检查通过。2026-12-06 从 `9edba27` 实施本轮重构，起始工作树的 121 项 Django 离线测试通过。各项原始证据和验收要求保留在下方，完成记录见本页末尾。
 
 保留现有 Django 单应用、Vben、API 路由和数据约束。应继续使用假传输测试、独立网络开关、Telegram 登录尝试比对、TRON 每块原子写入，以及机器人列表现有的请求版本保护。优先级依据实际影响。P1 会影响状态、数据或操作对象，P2 降低下一次功能变更的复杂度。
@@ -41,7 +56,7 @@
 2. 完成对应 P1 后，再拆其业务流程与事务边界。新功能沿已明确的入口扩展，并用真实功能验证路由或分派拆分。日志统一可单独提交，避免与业务语义修复混在一起。
 3. 每个 PR 写明来源证据、当前行为、修改范围和验收结果。兼容性改动按 [开发规范](development-standards.md) 约定迁移及回退。完成后在本页或 [项目台账](project-ledger.md) 添加 PR 和验证证据。
 
-生产认证是公开部署前的独立前置事项。当前 Django 默认 `AllowAny` 与 Vben `local-starter` 仅供本地开发，具体角色、授权和迁移方案沿用 [版本记录中的待定事项](version-record.md)。
+历史审查时的 `AllowAny` 和 `local-starter` 仅用于开发。当前后台按[会话与权限契约](backend-api.md#backoffice-session-and-permissions)核对角色，公开部署前仍须独立验证匿名拒绝、CSRF、权限撤销和版本回退后的访问边界。
 
 机器人克隆的 `billing.status` 和 `billing.provider` 目前提供预留响应。引入真实计费时，由计费服务返回计划和状态，并为重复请求、扣费与失败恢复建立独立契约。
 

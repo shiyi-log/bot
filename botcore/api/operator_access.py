@@ -135,3 +135,7 @@ def can_review_commerce(user, *, lock: bool = False) -> bool:
 def has_superuser_session(request: HttpRequest) -> bool:
     user = request.user
     return user.is_authenticated and user.is_active and user.is_superuser
+
+
+def can_manage_network(request: HttpRequest) -> bool:
+    return bool(has_superuser_session(request) and request.user.is_staff and request.user.get_username().strip())

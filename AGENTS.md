@@ -1,3 +1,4 @@
+
 # Telegram TRON Bot Project Rules
 
 - Read `README.md`, `docs/backend-api.md`, and `skills/telegram-tron-bot/SKILL.md` before structural changes.

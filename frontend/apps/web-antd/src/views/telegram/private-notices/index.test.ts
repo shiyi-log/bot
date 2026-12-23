@@ -102,12 +102,22 @@ it.each(['broadcasts.manage', 'directory.read', 'bots.read'])(
   },
 );
 
-it.each(['directory', 'broadcasts', 'telegram', 'private_notices'])(
+it('单人私聊发送已独立启用时，旧目录开关不再限制发送入口', () => {
+  auth.moduleEnabled.mockImplementation((name) => name !== 'directory');
+  const host = mountPage();
+  expect(host.querySelector('.ant-select')).not.toBeNull();
+  expect(host.textContent).toContain('设置通知参数');
+});
+
+it.each(['telegram', 'broadcasts', 'private_notices', 'private_messages'])(
   '停用 %s 模块时隐藏发送控件',
   (disabled) => {
     auth.moduleEnabled.mockImplementation((key) => key !== disabled);
     const host = mountPage();
     expect(host.querySelector('.ant-select')).toBeNull();
+    expect(host.textContent).toContain('模块管理');
+    if (disabled === 'private_messages')
+      expect(host.textContent).toContain('先核对待发消息');
     expect(Boolean(host.querySelector('details'))).toBe(
       disabled !== 'private_notices',
     );

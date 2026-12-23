@@ -30,7 +30,8 @@ admin.site.register(BotSettings, ModuleModelAdmin, module_key="settings")
 
 @admin.register(TelegramBot)
 class TelegramBotAdmin(ModuleModelAdmin):
-    module_key = "telegram"
+    # 轮询和投递关闭时仍允许编辑机器人，欢迎和克隆字段分别校验。
+    module_key = None
 
     def get_exclude(self, request, obj=None):
         return tuple(disabled_bot_fields(request))

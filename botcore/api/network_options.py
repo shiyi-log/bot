@@ -1,44 +1,23 @@
 """仅具名员工超级管理员可管理网络连接，响应不返回任何输入凭据或目标映射。"""
 
-import json
-
-from django.core.exceptions import ImproperlyConfigured, RequestDataTooBig
+from django.core.exceptions import ImproperlyConfigured
 from django.db import DatabaseError
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_variables
 from rest_framework.exceptions import MethodNotAllowed, NotFound, ParseError
-from rest_framework.parsers import JSONParser
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from botcore.api.operator_access import has_superuser_session
+from botcore.api.configuration_json import SwitchParser
+from botcore.api.operator_access import can_manage_network
 from botcore.network_options import FIELDS, OptionConflict, OptionInputError, option_states, save_option
 
 
-# 覆盖 500 个最长 2048 字符的目标，并为绑定码和 JSON 结构留足空间。
-MAX_OPTION_BYTES = 1_200_000
-
-
-def _unique_fields(pairs):
-    # 重复绑定码不得静默选择最后一个地址。
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError
-    return result
-
-
-class OptionParser(JSONParser):
-    @sensitive_variables()
-    def parse(self, stream, media_type=None, parser_context=None):
-        try:
-            raw = stream.read(MAX_OPTION_BYTES + 1)
-            if len(raw) > MAX_OPTION_BYTES:
-                raise ParseError("网络配置过大。")
-            return json.loads(raw, object_pairs_hook=_unique_fields)
-        except (ValueError, RecursionError, RequestDataTooBig):
-            raise ParseError("请提交有效的 JSON，字段和绑定码不能重复。") from None
+class OptionParser(SwitchParser):
+    # 覆盖 500 个最长 2048 字符的目标，并为绑定码和 JSON 结构留足空间。
+    max_bytes = 1_200_000
 
 
 def _unavailable():
@@ -53,7 +32,7 @@ class NetworkOptionsView(APIView):
 
     def check_permissions(self, request):
         super().check_permissions(request)
-        if not (has_superuser_session(request._request) and request.user.is_staff and request.user.get_username().strip()):
+        if not can_manage_network(request._request):
             self.permission_denied(request, message="网络配置需要具名员工超级管理员。")
 
     def get(self, request, key=None):

@@ -19,7 +19,7 @@ const routes: RouteRecordRaw[] = [
             ...accessRoutes,
             {
               component: () => import('#/views/_core/fallback/forbidden.vue'),
-              meta: { hideInMenu: true, title: '无权访问' },
+              meta: { hideInMenu: true, title: '页面访问提示' },
               name: 'BackofficeForbidden',
               path: '/403',
             },

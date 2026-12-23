@@ -130,7 +130,7 @@ function mount() {
   const app = createApp(BarkPage).use(
     createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: '/', component: BarkPage }],
+      routes: [{ path: '/', alias: '/admin/settings', component: BarkPage }],
     }),
   );
   app.mount(host);

@@ -13,6 +13,7 @@ import {
   shallowRef,
   watch,
 } from 'vue';
+import { useRouter } from 'vue-router';
 
 import { useDocumentVisibility, useIntervalFn } from '@vueuse/core';
 
@@ -21,7 +22,9 @@ import {
   getNetworkControlsApi,
   setNetworkControlApi,
 } from '#/api/network-control';
+import { recheckAccess } from '#/router/guard';
 import { useAuthStore } from '#/store';
+import { notifyModuleChange } from '#/store/module-change';
 
 interface Confirmation {
   change: NetworkChange;
@@ -41,10 +44,12 @@ function affectedCountChanged(target: Confirmation, latest: NetworkControls) {
 
 export function useNetworkControls() {
   const auth = useAuthStore();
+  const router = useRouter();
   const active = shallowRef(false);
   const visibility = useDocumentVisibility();
+  const allowed = computed(() => auth.can('settings.manage'));
   const visible = computed(
-    () => active.value && visibility.value === 'visible',
+    () => active.value && visibility.value === 'visible' && allowed.value,
   );
   const snapshot = shallowRef<NetworkControls>();
   const pending = shallowRef<Confirmation>();
@@ -57,7 +62,6 @@ export function useNetworkControls() {
   const viewer = computed(() =>
     auth.session?.authenticated ? auth.session.user?.id : undefined,
   );
-  const allowed = computed(() => auth.can('settings.manage'));
   const canManage = computed(
     () => !!snapshot.value?.can_manage && !!viewer.value && allowed.value,
   );
@@ -163,12 +167,17 @@ export function useNetworkControls() {
     saving.value = true;
     let reload = false;
     try {
-      const data = await setNetworkControlApi(target.key, target.change);
+      const data = await setNetworkControlApi(
+        target.key,
+        target.change,
+      ).finally(() => {
+        if (target.key === 'telegram_account_network') notifyModuleChange();
+      });
       if (disposed || sessionVersion !== version) return;
       const updated = data.networks.find((row) => row.key === target.key);
       if (
         updated?.enabled !== target.change.enabled ||
-        updated.version <= target.change.version
+        updated.version !== target.change.version + 1
       ) {
         throw new Error('未确认开关的新版本');
       }
@@ -194,7 +203,9 @@ export function useNetworkControls() {
           target.key === 'telegram_account_network' &&
           auth.session?.authenticated
         ) {
-          await auth.refreshSession().catch(() => null);
+          await recheckAccess(router).catch(() => {
+            warning.value = '页面权限未能更新，请重新加载后核对状态。';
+          });
         }
       }
     }
@@ -202,8 +213,12 @@ export function useNetworkControls() {
 
   const timer = useIntervalFn(() => refresh(true), 5000, { immediate: false });
   watch(
+    () => auth.resumeRevision,
+    () => void refresh(),
+  );
+  watch(
     [viewer, allowed],
-    () => {
+    ([, canRead], [, wasAllowed]) => {
       // 身份或权限改变时，旧请求的结果和确认内容不能带入下一次操作。
       sessionVersion++;
       stopReading();
@@ -214,7 +229,8 @@ export function useNetworkControls() {
       saved.value = '';
       warning.value = '';
       loadError.value = '';
-      void refresh();
+      // 权限恢复会由 visible 统一重读，切换操作员但仍有权限时需要主动重读。
+      if (canRead && wasAllowed) void refresh();
     },
     { flush: 'sync' },
   );
@@ -250,6 +266,7 @@ export function useNetworkControls() {
   });
 
   return {
+    allowed,
     ask,
     canManage,
     loading,

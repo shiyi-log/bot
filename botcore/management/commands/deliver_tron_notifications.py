@@ -10,8 +10,8 @@ from django.db import DatabaseError, close_old_connections, connection, connecti
 
 from botcore.bot.freeze_groups import FreezeGroupDelivery
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
-from botcore.modules import module_enabled
-from botcore.network import network_enabled
+from botcore.modules import module_revision
+from botcore.network import network_enabled_strict
 from botcore.network_health import TTL, generation, pulse
 from botcore.runtime_logging import (
     RuntimeLogValue, RuntimeWarningLimiter, elapsed_ms, format_runtime_event, write_runtime_event,
@@ -24,9 +24,9 @@ WORKER = "deliver_tron_notifications"
 
 
 def _pause_reason() -> str:
-    if not network_enabled("telegram"):
+    if not network_enabled_strict("telegram"):
         return "network_disabled"
-    return "" if module_enabled("telegram", "tron") else "module_disabled"
+    return "module_disabled" if module_revision("telegram", "tron") is None else ""
 
 
 @dataclass(frozen=True)
@@ -77,13 +77,22 @@ class Command(BaseCommand):
             write_runtime_event(stream, LOG_COMPONENT, level, event, message, **fields)
 
     def handle(self, *args, once: bool, verbosity: int, **options) -> None:
-        if not network_enabled("telegram"):
-            raise CommandError(format_runtime_event(
-                LOG_COMPONENT, "ERROR", "tron.delivery_network_disabled",
-                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
-            ))
-
         self.output_lock = threading.Lock()
+        try:
+            paused = _pause_reason()
+            if paused == "network_disabled":
+                raise CommandError(format_runtime_event(
+                    LOG_COMPONENT, "ERROR", "tron.delivery_network_disabled",
+                    "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
+                ))
+            if paused:
+                self._event(
+                    "WARNING", "tron.delivery_paused",
+                    "本批投递已暂停。请在模块管理检查机器人轮询与投递和 TRON 地址监控。",
+                )
+                return
+        except DatabaseError:
+            raise CommandError("暂时无法读取网络或模块开关，请检查数据库连接并重试。") from None
         self.health = _DeliveryHealth()
         deliveries = (TronNotificationDelivery(emit=self._event), FreezeGroupDelivery(emit=self._event))
         stop = threading.Event()
@@ -122,12 +131,19 @@ class Command(BaseCommand):
 
     def _loop(self, delivery, stop: threading.Event, once: bool, verbosity: int, *, groups: bool) -> None:
         def stopping() -> bool:
-            return stop.is_set() or bool(_pause_reason())
+            nonlocal paused
+            if stop.is_set():
+                return True
+            paused = _pause_reason()
+            # 关停后快速重开也结束旧批次，不以旧租约继续领取下一条。
+            if not paused and generation(WORKER) != revision:
+                paused = "starting"
+            return bool(paused)
 
         def progress(counts: dict[str, int]) -> None:
             nonlocal last_update
             now = monotonic()
-            if now - last_update >= 15:
+            if now - last_update >= 15 and not paused and not stopping():
                 self.health.batch(groups, revision, counts)
                 last_update = now
 
@@ -139,22 +155,37 @@ class Command(BaseCommand):
                 try:
                     if not connection.in_atomic_block:
                         close_old_connections()
-                    if not once:
-                        revision = generation(WORKER)
-                    if reason := _pause_reason():
-                        if once:
-                            return
-                        self.health.report(groups, revision, "waiting", reason)
-                        stop.wait(POLL_INTERVAL)
-                        continue
-                    counts = delivery.deliver_batch(stopping=stopping, progress=None if once else progress)
+                    revision = generation(WORKER)
+                    paused = _pause_reason()
+                    counts = {} if paused else delivery.deliver_batch(
+                        stopping=stopping, progress=None if once else progress,
+                    )
                 except (DatabaseError, TronRedisUnavailable) as error:
                     self._handle_storage_error(error, once, warnings)
-                    if revision:
+                    if revision and not once and not stop.is_set():
                         reason = "redis_unavailable" if isinstance(error, TronRedisUnavailable) else "database_error"
                         self.health.report(groups, revision, "error", reason)
                 else:
-                    if not once:
+                    if paused and not stop.is_set():
+                        self._event(
+                            "WARNING", "tron.delivery_paused",
+                            "配置已更新，本批投递已暂停。请核对运行设置和模块管理后重试。"
+                            if paused == "starting" else
+                            "本批投递已暂停。请在运行设置检查 Telegram Bot API 许可。"
+                            if paused == "network_disabled" else
+                            "本批投递已暂停。请在模块管理检查机器人轮询与投递和 TRON 地址监控。",
+                            lane="冻结群广播" if groups else "私聊提醒", **counts,
+                        )
+                        if once:
+                            return
+                        self.health.report(groups, revision, "waiting", paused)
+                        if paused in {"network_disabled", "module_disabled"}:
+                            # 两路共用开关，任一路确认停用即唤醒另一条，退出线程池并交还连接。
+                            stop.set()
+                            return
+                        stop.wait(POLL_INTERVAL)
+                        continue
+                    if not once and not stop.is_set():
                         self.health.batch(groups, revision, counts)
                     has_results = any(counts.values())
                     if (once and not groups) or verbosity >= 2 or has_results:

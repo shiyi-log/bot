@@ -281,6 +281,7 @@ class NetworkSwitchTests(TestCase):
         worker.revision = generation("recharge")
         provider, _ = configure_tron_provider()
         store = MemoryTronStore()
+        self.enterContext(patch("botcore.tron.redis_store.get_tron_store", return_value=store))
         bot = TelegramBot.objects.create(name="时间检查", telegram_id=87654322, enabled=True)
         ShopReceivingAddress.objects.create(bot=bot, telegram_bot_id=bot.telegram_id, address=DEFAULT_USDT_CONTRACT)
         head = {"block_header": {"raw_data": {

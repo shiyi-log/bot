@@ -8,6 +8,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from botcore.bot.button_layout import build_keyboard_markup, build_reply_markup, current_keyboard
+from botcore.bot.id_query import is_id_share
 from botcore.middleware.base import Handler, MessageContext
 from botcore.models import TelegramBotUser, TelegramUser
 from botcore.modules import module_enabled
@@ -19,6 +20,11 @@ if TYPE_CHECKING:
 
 # 单独捕获其余花括号，保证遇到非法语法时整段回退。
 WELCOME_TOKEN = re.compile(r"\{\{|\}\}|\{[a-z_]+\}|[{}]")
+
+
+def welcome_enabled(bot: TelegramBot) -> bool:
+    """欢迎文案同时遵守单机设置与当前模块快照，菜单导航独立保留。"""
+    return bot.welcome_enabled and module_enabled("welcome")
 
 
 def render_welcome(template: str, user: dict[str, Any], chat: dict[str, Any]) -> str:
@@ -85,6 +91,9 @@ def _sync_private_keyboard(context: MessageContext) -> None:
     if context.welcome_users:
         reply = context.replies[-1]
     else:
+        # 分享或转发只返回查询结果，选择器的键盘由查询流程自行恢复。
+        if is_id_share(context.message.message):
+            return
         reply = next((
             item for item in reversed(context.replies)
             if item["chat_id"] == user_id and item["reply_markup"] is None
@@ -99,15 +108,13 @@ def _sync_private_keyboard(context: MessageContext) -> None:
     previous = link["keyboard_parent_id"]
     if context.welcome_users:
         parent_id, markup = None, reply["reply_markup"]
-    elif context.bot.welcome_enabled or previous:
-        parent_id, markup = current_keyboard(context.bot, previous)
     else:
-        return
+        parent_id, markup = current_keyboard(context.bot, previous)
     digest = _keyboard_digest(context.telegram_bot_id, markup)
     if link["keyboard_digest"] == digest and previous == parent_id:
         return
-    if previous and markup and "inline_keyboard" in markup:
-        # 从子键盘回到只有消息按钮的首页，不能让收起键盘的指令覆盖首页入口。
+    if markup and "inline_keyboard" in markup and (previous or not welcome_enabled(context.bot)):
+        # 从子键盘返回或只剩导航时，收起旧键盘不能覆盖首页入口。
         context.replies.append({"chat_id": user_id, "text": "已返回主菜单。", "reply_markup": {"remove_keyboard": True}})
         return
     reply["reply_markup"] = markup if digest else {"remove_keyboard": True}
@@ -123,14 +130,17 @@ def welcome_middleware(context: MessageContext, next_handler: Handler) -> None:
     if context.welcome_users and not has_keyboard:
         chat = context.message.chat
         reply_markup = build_welcome_markup(context.bot, private_chat=private_chat)
-        welcome = module_enabled("welcome")
-        for user in context.welcome_users:
-            # 单独停用欢迎语时，/start 仍应让用户进入其余启用的功能。
-            if not welcome and (context.message.command != "/start" or not reply_markup):
-                continue
+        if welcome_enabled(context.bot):
+            for user in context.welcome_users:
+                context.replies.append({
+                    "chat_id": context.message.chat_id,
+                    "text": render_welcome(context.bot.welcome_message, user, chat),
+                    "reply_markup": reply_markup,
+                })
+        elif context.message.command == "/start" and (private_chat or reply_markup):
             context.replies.append({
                 "chat_id": context.message.chat_id,
-                "text": render_welcome(context.bot.welcome_message, user, chat) if welcome else "主菜单",
+                "text": "主菜单" if reply_markup else "当前暂无可用按钮。",
                 "reply_markup": reply_markup,
             })
     _sync_private_keyboard(context)

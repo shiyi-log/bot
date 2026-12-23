@@ -12,9 +12,11 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connections
 
 from botcore import local_process_lock
+from botcore.bot.private_lanes import active_lanes
 from botcore.bot.private_support_delivery import cleanup_expired_reply_links, cleanup_expired_support_tasks
+from botcore.modules import disabled_modules
 from botcore.network import network_snapshot
-from botcore.network_health import prepare_worker_start, pulse
+from botcore.network_health import freeze_source_enabled, prepare_worker_start, pulse
 from botcore.network_worker_group import NetworkWorkerGroup, worker_groups_supported
 from botcore.private_notices.delivery import prune_deliveries
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
@@ -51,10 +53,11 @@ def _worker_state(name: str, state: str, reason: str = ""):
 def worker_commands(*, local_launcher=False, loopback_web=False, with_bot=False, with_tron_notifications=False):
     """一次读取同时决定默认值来源和许可。已有数据库开关始终优先于本地启动参数。"""
     networks = network_snapshot()
+    disabled = disabled_modules()
     telegram, version = networks["telegram"]
-    tron = networks["tron"][0]
+    tron = networks["tron"][0] and "tron" not in disabled
     commands = set()
-    if telegram:
+    if telegram and "telegram" not in disabled:
         if not local_launcher or version:
             commands.update(("run_bot", "process_private_messages", "deliver_tron_notifications"))
         else:
@@ -63,13 +66,18 @@ def worker_commands(*, local_launcher=False, loopback_web=False, with_bot=False,
                 commands.update(("run_bot", "process_private_messages"))
             if with_tron_notifications:
                 commands.add("deliver_tron_notifications")
+        # 私聊进程共用多条队列，最后一条停用后才交还进程资源。
+        if not active_lanes(disabled):
+            commands.discard("process_private_messages")
+        if "tron" in disabled:
+            commands.discard("deliver_tron_notifications")
     if tron:
         commands.update(("monitor_tron", "scan_tron_blocks"))
-    if networks["telegram_account"][0] or (tron and pending_url()):
+    if freeze_source_enabled(networks, disabled, pending_url):
         commands.add("monitor_freeze_sources")
-    if networks["private_notice"][0]:
+    if networks["private_notice"][0] and "private_notices" not in disabled:
         commands.add("deliver_private_notices")
-    if networks["bark"][0]:
+    if networks["bark"][0] and "bark" not in disabled:
         commands.add("deliver_bark_notifications")
     return commands
 

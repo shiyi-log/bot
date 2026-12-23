@@ -46,7 +46,7 @@ const bot: TelegramBot = {
   reply_keyboard_visible: true,
   telegram_id: '9007199254740993',
   token_env_var: null,
-  updated_at: '',
+  updated_at: '2026-01-13T05:00:00.000000Z',
   username: 'example_bot',
   welcome_enabled: true,
   welcome_message: '欢迎',
@@ -65,7 +65,11 @@ async function mountList(results = [bot]) {
   });
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ component: BotList, path }],
+    routes: [
+      { component: BotList, path },
+      { component: { render: () => null }, path: '/admin/settings' },
+      { component: { render: () => null }, path: '/admin/modules' },
+    ],
   });
   await router.push(path);
   const host = document.createElement('div');
@@ -99,7 +103,8 @@ function button(label: string, scope: ParentNode = document) {
 }
 
 async function openEditor(host: HTMLElement, action = '编辑') {
-  (await vi.waitFor(() => button(action, host))).click();
+  const trigger = await vi.waitFor(() => button(action, host));
+  trigger.click();
   return vi.waitFor(() => {
     const dialog = button('保存机器人').closest<HTMLElement>('[role="dialog"]');
     if (!dialog) throw new Error('未打开机器人表单');
@@ -230,9 +235,15 @@ it('编辑时按需打开客服和充值设置，独立保存收款并保留机�
   expect(router.currentRoute.value.fullPath).toBe(path);
   expect(api.updateTelegramBotApi).not.toHaveBeenCalled();
   expect(draft.value).toBe('未保存的名称');
+  api.updateTelegramBotApi.mockResolvedValueOnce({
+    ...bot,
+    name: '未保存的名称',
+    updated_at: '2026-01-13T05:01:00Z',
+  });
   button('保存机器人', editor).click();
   await vi.waitFor(() =>
     expect(api.updateTelegramBotApi).toHaveBeenCalledExactlyOnceWith(bot.id, {
+      expected_updated_at: bot.updated_at,
       name: '未保存的名称',
     }),
   );
@@ -243,6 +254,7 @@ it('新增机器人时没有客服和充值设置入口', async () => {
   const editor = await openEditor(host, '新增机器人');
   expect(labels(editor)).not.toContain('客服设置');
   expect(labels(editor)).not.toContain('充值设置');
+  expect(editor.querySelector('[aria-label="启动配置"]')).toBeNull();
   expect(fetcher).not.toHaveBeenCalled();
   expect(recharge.getRechargeAddressApi).not.toHaveBeenCalled();
 });
@@ -278,17 +290,21 @@ it('未绑定 Telegram 身份时禁用充值设置且不读取收款地址', asy
   ).toBeNull();
 });
 
-it('停用相关模块后仍可管理机器人，关闭按钮、克隆和客服入口', async () => {
+it('业务关闭时保留机器人管理和按钮计数，隐藏欢迎、克隆、客服和充值', async () => {
   auth.moduleEnabled.mockImplementation(
     (key) =>
-      !['buttons', 'support', 'clone', 'welcome', 'recharge'].includes(key),
+      !['buttons', 'clone', 'recharge', 'support', 'welcome'].includes(key),
   );
   const { host } = await mountList();
   const editor = await openEditor(host);
   const row = host.querySelector('tbody');
   if (!row) throw new Error('找不到机器人列表');
   expect(row.textContent).toContain('测试机器人');
-  expect(row.textContent).toContain('模块停用');
+  expect(host.querySelector('thead')?.textContent).toContain('按钮数');
+  expect(host.querySelector('thead')?.textContent).not.toContain('欢迎消息');
+  expect(host.querySelector('thead')?.textContent).not.toContain('克隆权限');
+  expect(editor.textContent).not.toContain('发送欢迎消息');
+  expect(editor.textContent).not.toContain('允许克隆');
   expect(labels(row)).toEqual(['停止', '编辑', '删除']);
   expect(labels(editor)).not.toContain('客服设置');
   expect(labels(editor)).not.toContain('充值设置');
@@ -314,4 +330,166 @@ it('首次加载失败时显示页内错误，通过刷新恢复列表', async (
     expect(host.querySelector('[role="alert"]')).toBeNull();
     expect(host.querySelector('table')).not.toBeNull();
   });
+});
+
+it('按单机显示轮询证据与阻断，缺少字段及异常回执均不冒报运行', async () => {
+  const { host } = await mountList([
+    {
+      ...bot,
+      runtime_state: 'running',
+      runtime_checked_at: new Date().toISOString(),
+      runtime_blocking_reason: null,
+    },
+    {
+      ...bot,
+      id: 4,
+      runtime_state: 'blocked',
+      runtime_blocking_reason: 'network_disabled',
+    },
+    {
+      ...bot,
+      id: 5,
+      runtime_state: 'blocked',
+      runtime_blocking_reason: 'module_disabled',
+    },
+    { ...bot, id: 6 },
+    {
+      ...bot,
+      id: 7,
+      runtime_state: 'running',
+      runtime_blocking_reason: 'synthetic-private-message',
+    },
+    {
+      ...bot,
+      id: 8,
+      runtime_state: 'stopping',
+      runtime_blocking_reason: 'stopping',
+      enabled: false,
+    },
+    {
+      ...bot,
+      id: 9,
+      runtime_state: 'error',
+      runtime_blocking_reason: 'credential_rejected',
+    },
+    {
+      ...bot,
+      id: 10,
+      runtime_state: 'unknown',
+      runtime_blocking_reason: 'heartbeat_stale',
+    },
+  ]);
+  const rows = await vi.waitFor(() => {
+    const result = [...host.querySelectorAll('tbody tr[data-row-key]')];
+    expect(result).toHaveLength(8);
+    return result;
+  });
+  expect(rows[0]?.textContent).toContain('配置启动');
+  expect(rows[0]?.textContent).toContain('轮询中');
+  expect(rows[0]?.textContent).toContain('身份校验与首次拉取已通过');
+  expect(rows[0]?.textContent).toContain('最近心跳');
+  expect(rows[1]?.textContent).toContain('配置启动');
+  expect(rows[1]?.textContent).toContain('网络已关闭');
+  expect(rows[1]?.querySelector('a')?.getAttribute('href')).toBe(
+    '/admin/settings?tab=network',
+  );
+  expect(rows[2]?.querySelector('a')?.getAttribute('href')).toBe(
+    '/admin/modules',
+  );
+  expect(rows[3]?.textContent).toContain('状态未知');
+  expect(rows[4]?.textContent).toContain('状态未知');
+  expect(host.textContent).not.toContain('synthetic-private-message');
+  expect(rows[5]?.textContent).toContain('配置停止');
+  expect(rows[5]?.textContent).toContain('停止中');
+  expect(rows[6]?.textContent).toContain('拒绝了令牌');
+  expect(rows[7]?.textContent).toContain('心跳已过期');
+  expect(
+    rows.filter((row) => row.textContent?.includes('轮询中')),
+  ).toHaveLength(1);
+});
+
+it('无管理权限时给出阻断处理路径，不暴露设置链接或令牌表单', async () => {
+  auth.can.mockImplementation((key) =>
+    ['bots.operate', 'bots.read'].includes(key),
+  );
+  const { host } = await mountList([
+    {
+      ...bot,
+      runtime_state: 'blocked',
+      runtime_blocking_reason: 'network_disabled',
+    },
+  ]);
+  const editor = await openEditor(host);
+  expect(host.querySelector('tbody')?.textContent).toContain('请联系管理员');
+  expect(host.querySelector('tbody a')).toBeNull();
+  expect(editor.querySelector('input[type="password"]')).toBeNull();
+});
+
+it('刷新失败后保留列表，旧单机状态失效，刷新成功再显示轮询中', async () => {
+  const { host } = await mountList([
+    {
+      ...bot,
+      runtime_state: 'running',
+      runtime_checked_at: new Date().toISOString(),
+    },
+    { ...bot, id: 4, enabled: false },
+  ]);
+  const text = () =>
+    host.querySelector('tbody tr[data-row-key="3"]')?.textContent;
+  await vi.waitFor(() => expect(text()).toContain('轮询中'));
+  api.getTelegramBotsApi.mockRejectedValueOnce(new Error('unavailable'));
+  button('刷新', host).click();
+  await vi.waitFor(() => expect(text()).toContain('状态未知'));
+  expect(text()).not.toContain('轮询中');
+  expect(text()).toContain('测试机器人');
+  expect(button('启动', host).disabled).toBe(true);
+  expect(button('停止', host).disabled).toBe(false);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    '仍可停止',
+  );
+  button('刷新', host).click();
+  await vi.waitFor(() => expect(text()).toContain('轮询中'));
+  expect(button('启动', host).disabled).toBe(false);
+});
+
+it('录入替换令牌时显示停止配置并锁定开关，清空草稿后恢复', async () => {
+  const { host } = await mountList();
+  const editor = await openEditor(host);
+  const token = editor.querySelector<HTMLInputElement>(
+    'input[type="password"]',
+  );
+  const start = editor.querySelector<HTMLButtonElement>(
+    'button[aria-label="启动配置"]',
+  );
+  if (!token || !start) throw new Error('未找到令牌或启停配置');
+  const setToken = async (value: string) => {
+    token.value = value;
+    token.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+  };
+  expect(token.value).toBe('');
+  expect(start.getAttribute('aria-checked')).toBe('true');
+  await setToken('synthetic-replacement');
+  expect(start.disabled).toBe(true);
+  expect(start.getAttribute('aria-checked')).toBe('false');
+  expect(editor.textContent).toContain('单独启动');
+  await setToken('');
+  expect(start.disabled).toBe(false);
+  expect(start.getAttribute('aria-checked')).toBe('true');
+  await setToken('synthetic-replacement');
+  api.updateTelegramBotApi.mockRejectedValueOnce(
+    new BotApiError(409, 'conflict'),
+  );
+  button('保存机器人', editor).click();
+  await vi.waitFor(() =>
+    expect(button('保存机器人', editor).disabled).toBe(true),
+  );
+  expect(token.value).toBe('');
+  expect(token.disabled).toBe(true);
+  expect(api.updateTelegramBotApi).toHaveBeenCalledExactlyOnceWith(bot.id, {
+    enabled: false,
+    expected_updated_at: bot.updated_at,
+    token: 'synthetic-replacement',
+  });
+  expect(editor.textContent).toContain('刷新列表核对');
 });

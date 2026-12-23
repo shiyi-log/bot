@@ -31,6 +31,11 @@ const settingsHeadingId = useId();
 const summary = shallowRef<BotDashboardSummary>();
 const loading = shallowRef(false);
 const loadError = shallowRef(false);
+const introduction = computed(() =>
+  auth.moduleEnabled('tron')
+    ? '查看 Telegram 采集和 TRON 地址监控的统计快照。'
+    : '查看 Telegram 采集的统计快照。',
+);
 
 const numberFormat = new Intl.NumberFormat('zh-CN');
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -46,21 +51,21 @@ const snapshotTime = computed(() => {
 
 const telegramMetrics = computed(() => [
   {
-    canOpen: auth.can('directory.read') && auth.moduleEnabled('directory'),
+    canOpen: auth.can('directory.read'),
     count: summary.value?.telegram_users,
     icon: Users,
     label: '已记录用户',
     route: 'TelegramUsers',
   },
   {
-    canOpen: auth.can('directory.read') && auth.moduleEnabled('directory'),
+    canOpen: auth.can('directory.read'),
     count: summary.value?.telegram_groups,
     icon: MessageCircle,
     label: '已记录群组',
     route: 'TelegramGroups',
   },
   {
-    canOpen: auth.can('bots.read') && auth.moduleEnabled('telegram'),
+    canOpen: auth.can('bots.read'),
     count: summary.value?.telegram_bots,
     icon: MessageSquareCode,
     label: '机器人',
@@ -68,24 +73,26 @@ const telegramMetrics = computed(() => [
   },
 ]);
 
-const runSettings = computed(() => [
-  {
-    canOpen: auth.can('bots.read') && auth.moduleEnabled('telegram'),
-    enabled: summary.value?.bot_enabled,
-    available: auth.moduleEnabled('telegram'),
-    icon: MessageSquareCode,
-    label: 'Telegram 机器人',
-    route: 'TelegramBots',
-  },
-  {
-    canOpen: auth.can('settings.manage') && auth.moduleEnabled('settings'),
-    enabled: summary.value?.tron_monitor_enabled,
-    available: auth.moduleEnabled('tron'),
-    icon: Settings2,
-    label: 'TRON 定时监控',
-    route: 'TelegramBotSettings',
-  },
-]);
+const runSettings = computed(() =>
+  [
+    {
+      canOpen: auth.can('bots.read'),
+      enabled: summary.value?.bot_enabled,
+      available: true,
+      icon: MessageSquareCode,
+      label: 'Telegram 机器人',
+      route: 'TelegramBots',
+    },
+    {
+      canOpen: auth.can('settings.manage'),
+      enabled: summary.value?.tron_monitor_enabled,
+      available: auth.moduleEnabled('tron'),
+      icon: Settings2,
+      label: 'TRON 定时监控',
+      route: 'TelegramBotSettings',
+    },
+  ].filter((item) => item.available),
+);
 
 const tronErrorShare = computed(() => {
   if (!summary.value?.active_tron_addresses) return 0;
@@ -128,9 +135,7 @@ onMounted(loadSummary);
       <header class="overview-header">
         <div class="overview-title-group">
           <h1 :id="headingId" class="overview-title">运行总览</h1>
-          <p class="overview-intro">
-            查看 Telegram 采集和 TRON 地址监控的统计快照。
-          </p>
+          <p class="overview-intro">{{ introduction }}</p>
         </div>
         <div class="overview-update">
           <p aria-live="polite" class="overview-timestamp">
@@ -201,6 +206,7 @@ onMounted(loadSummary);
         </section>
 
         <section
+          v-if="auth.moduleEnabled('tron')"
           :aria-labelledby="tronHeadingId"
           class="overview-panel tron-panel"
         >
@@ -241,7 +247,7 @@ onMounted(loadSummary);
             class="tron-meter"
           ></div>
           <RouterLink
-            v-if="auth.can('tron.read') && auth.moduleEnabled('tron')"
+            v-if="auth.can('tron.read')"
             :to="{ name: 'TronAddresses', query: { tab: 'alerts' } }"
             class="panel-link"
           >
@@ -259,9 +265,9 @@ onMounted(loadSummary);
           <h2 :id="settingsHeadingId" class="panel-title">运行配置</h2>
           <p class="settings-description">
             <CircleAlert aria-hidden="true" />
-            <span
-              >此处显示配置开关。进程状态请查看 <NetworkSettingsLink />。</span
-            >
+            <span>
+              此处显示配置开关。进程状态请查看 <NetworkSettingsLink />。
+            </span>
           </p>
         </header>
         <ul class="settings-list">
@@ -278,15 +284,11 @@ onMounted(loadSummary);
               <span class="setting-meta">
                 <span
                   :class="{
-                    'setting-enabled': setting.enabled && setting.available,
+                    'setting-enabled': setting.enabled,
                   }"
                   class="setting-status"
                 >
-                  {{
-                    setting.available
-                      ? formatSetting(setting.enabled)
-                      : '模块已关闭'
-                  }}
+                  {{ formatSetting(setting.enabled) }}
                 </span>
                 <ChevronRight v-if="setting.canOpen" aria-hidden="true" />
               </span>
@@ -390,6 +392,10 @@ onMounted(loadSummary);
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   gap: 1.25rem;
+}
+
+.overview-panels > :only-child {
+  grid-column: 1 / -1;
 }
 
 .overview-panel {

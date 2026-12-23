@@ -11,6 +11,7 @@ export function useLatestList<T, Summary = never>(
   options: {
     isInvalidPage?: (error: unknown) => boolean;
     onError?: (error: unknown) => void;
+    reportRefreshErrors?: boolean;
     retainOnError?: boolean;
   } = {},
 ) {
@@ -56,6 +57,14 @@ export function useLatestList<T, Summary = never>(
         pagination.total = result.count;
       }
     } catch (error) {
+      if (
+        request === latestRequest &&
+        background &&
+        !background.signal.aborted &&
+        options.reportRefreshErrors
+      ) {
+        failure.value = { cause: error };
+      }
       if (request === latestRequest && !background) {
         // 列表收缩后页码可能失效。沿用当前筛选，仅在前台回到第一页重查一次。
         if (params.page > 1 && options.isInvalidPage?.(error)) {

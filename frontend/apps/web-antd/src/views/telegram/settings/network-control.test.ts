@@ -15,16 +15,21 @@ const { connections, general, request } = vi.hoisted(() => ({
   request: vi.fn(),
 }));
 const auth = reactive({
-  can: () => true,
+  can: vi.fn((_key: string) => true),
+  moduleEnabled: vi.fn((_key: string) => true),
   refreshSession: vi.fn().mockResolvedValue(undefined),
   session: {
     authenticated: true,
     local_access: false,
     user: { id: 'operator' },
   },
+  settingsAllowed: true,
 });
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/api/bot-settings', () => ({ getBotSettingsApi: general }));
+vi.mock('#/router/guard', () => ({
+  recheckAccess: () => auth.refreshSession(),
+}));
 vi.mock('#/store', () => ({ useAuthStore: () => auth }));
 vi.mock('./runtime-connections.vue', () => ({
   default: { mounted: connections, render: () => h('div') },
@@ -42,7 +47,7 @@ const telegram: NetworkRow = {
   source: 'environment',
   state: 'off',
   version: 0,
-  workers: ['process_private_messages'],
+  workers: ['run_bot', 'process_private_messages'],
 };
 const tron: NetworkRow = {
   ...telegram,
@@ -77,6 +82,34 @@ function snapshot(changes: Partial<NetworkControls> = {}) {
   return { data };
 }
 
+function readySnapshot() {
+  return snapshot({
+    broadcast_ready: true,
+    recharge_ready: true,
+    networks: [
+      {
+        ...telegram,
+        enabled: true,
+        state: 'running',
+        detail: '轮询与投递正常',
+      },
+      { ...tron, state: 'running', detail: '扫块正常' },
+    ],
+    workers: [
+      'run_bot',
+      'process_private_messages',
+      'scan_tron_blocks',
+      'recharge',
+    ].map((key) => ({
+      key,
+      label: key,
+      detail: '任务正常',
+      state: 'running',
+      heartbeat_at: '2026-12-19T01:05:00Z',
+    })),
+  });
+}
+
 const writes = () =>
   request.mock.calls.filter(([config]) => config.method === 'PATCH');
 const text = () => document.body.textContent?.replaceAll(/\s+/gu, '');
@@ -106,6 +139,8 @@ async function mount() {
         path: '/admin/settings',
       },
       { component: { render: () => '其他页面' }, path: '/other' },
+      { component: { render: () => '模块管理' }, path: '/admin/modules' },
+      { component: { render: () => '管理员登录' }, path: '/auth/login' },
     ],
   });
   await router.push('/admin/settings?tab=network&context=keep');
@@ -115,7 +150,9 @@ async function mount() {
         h(KeepAlive, null, () => Component),
     }),
   ).use(router);
-  app.mount(document.body.appendChild(document.createElement('div')));
+  const host = document.createElement('div');
+  document.body.append(host);
+  app.mount(host);
   unmount = () => app.unmount();
   await vi.waitFor(() => expect(request).toHaveBeenCalled());
   await nextTick();
@@ -131,6 +168,9 @@ afterEach(() => {
   unmount = undefined;
   auth.session.local_access = false;
   auth.session.user.id = 'operator';
+  auth.settingsAllowed = true;
+  auth.can.mockReset();
+  auth.moduleEnabled.mockReset();
   vi.restoreAllMocks();
   vi.useRealTimers();
   request.mockReset();
@@ -142,7 +182,7 @@ afterEach(() => {
 
 it('网络直达独立加载，区分权限、真实心跳和开单状态，切回基础设置保留其他查询参数', async () => {
   request.mockResolvedValue(snapshot({ can_manage: false }));
-  general.mockRejectedValue(new Error());
+  general.mockRejectedValue(new Error('读取基础设置失败'));
   const router = await mount();
   await vi.waitFor(() => expect(text()).toContain('只读模式'));
   expect(request.mock.calls[0]?.[0].url).toBe(path);
@@ -321,23 +361,26 @@ it('手动登录独立于账号后台网络，保存后刷新会话并以真实�
   expect(writes()[0]?.[0].data).toEqual({ enabled: true, version: 0 });
 });
 
-it.each([null, snapshot()])(
-  '超时或回执未确认变更时仅回读一次，不提示保存成功',
-  async (response) => {
-    request.mockResolvedValueOnce(snapshot());
-    if (response) request.mockResolvedValueOnce(response);
-    else request.mockRejectedValueOnce(new Error('internal'));
-    request.mockResolvedValue(snapshot({ pending_messages: 8 }));
-    await mount();
-    await ask(telegram.label);
-    button('确认开启').click();
-    await vi.waitFor(() => expect(text()).toContain('待发8条'));
-    expect(text()).toContain('无法确认');
-    expect(text()).not.toContain('已保存');
-    expect(text()).not.toContain('internal');
-    expect(writes()).toHaveLength(1);
-  },
-);
+it.each([
+  null,
+  snapshot(),
+  snapshot({
+    networks: [{ ...telegram, enabled: true, state: 'waiting', version: 3 }],
+  }),
+])('超时或回执未确认变更时仅回读一次，不提示保存成功', async (response) => {
+  request.mockResolvedValueOnce(snapshot());
+  if (response) request.mockResolvedValueOnce(response);
+  else request.mockRejectedValueOnce(new Error('internal'));
+  request.mockResolvedValue(snapshot({ pending_messages: 8 }));
+  await mount();
+  await ask(telegram.label);
+  button('确认开启').click();
+  await vi.waitFor(() => expect(text()).toContain('待发8条'));
+  expect(text()).toContain('无法确认');
+  expect(text()).not.toContain('已保存');
+  expect(text()).not.toContain('internal');
+  expect(writes()).toHaveLength(1);
+});
 
 it('空数据及损坏响应不显示可操作开关，手动刷新能恢复', async () => {
   request
@@ -403,6 +446,7 @@ it('前一次轮询的迟到结果不会覆盖开关写回', async () => {
             detail: '投递已恢复',
           },
         ],
+        workers: readySnapshot().data.workers,
       }),
     );
   await mount();
@@ -415,6 +459,27 @@ it('前一次轮询的迟到结果不会覆盖开关写回', async () => {
   await nextTick();
   expect(text()).toContain('投递已恢复');
   expect(control(telegram.label).getAttribute('aria-checked')).toBe('true');
+});
+
+it('撤销运行设置权限后立即终止确认和轮询，恢复权限只重读一次', async () => {
+  vi.useFakeTimers();
+  auth.can.mockImplementation(
+    (key) => key !== 'settings.manage' || auth.settingsAllowed,
+  );
+  request.mockResolvedValue(snapshot());
+  await mount();
+  await ask(telegram.label);
+  auth.settingsAllowed = false;
+  await nextTick();
+  expect(text()).toContain('当前账号无运行设置权限');
+  expect(text()).not.toContain('确认开启');
+  expect(document.querySelector('[role="switch"]')).toBeNull();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(request).toHaveBeenCalledOnce();
+  auth.settingsAllowed = true;
+  await vi.waitFor(() => expect(control(telegram.label).disabled).toBe(false));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(writes()).toHaveLength(0);
 });
 
 it('切换操作员时清理旧确认，当前只读身份无法继续提交', async () => {
@@ -456,20 +521,94 @@ it('切换账号后忽略前一位管理员的迟到写入结果', async () => {
   expect(writes()).toHaveLength(1);
 });
 
+it('共享任务正常但单发已停时保留阻断说明和处理入口，不宣称单发可提交', async () => {
+  auth.moduleEnabled.mockImplementation((key) => key !== 'private_messages');
+  request.mockResolvedValue(readySnapshot());
+  await mount();
+  await vi.waitFor(() => expect(text()).toContain('任务已就绪'));
+  expect(text()).toContain('单人私聊发送已暂停');
+  expect(text()).toContain('先核对待发消息');
+  expect(text()).not.toContain('可提交');
+  expect(document.querySelector('a[href="/admin/modules"]')).not.toBeNull();
+  expect(writes()).toHaveLength(0);
+});
+
+it('无单发和模块管理权限时保留共享任务和权限提示，隐藏模块链接', async () => {
+  auth.can.mockImplementation(
+    (key) => !['broadcasts.manage', 'modules.manage'].includes(key),
+  );
+  request.mockResolvedValue(readySnapshot());
+  await mount();
+  await vi.waitFor(() => expect(text()).toContain('任务已就绪'));
+  expect(text()).toContain('没有通过机器人发送私聊消息的权限');
+  expect(document.querySelector('a[href="/admin/modules"]')).toBeNull();
+  expect(writes()).toHaveLength(0);
+});
+
+it('网络已关或心跳与就绪汇总矛盾时展示未知和复核路径，仍能查看开关', async () => {
+  request.mockResolvedValue(
+    snapshot({ broadcast_ready: true, recharge_ready: true }),
+  );
+  await mount();
+  await vi.waitFor(() =>
+    expect(text()).toContain('汇总状态与许可或任务心跳不一致'),
+  );
+  expect(text()).toContain('状态未知');
+  expect(text()).not.toContain('可开单');
+  expect(text()).not.toContain('任务已就绪');
+  expect(control(telegram.label).getAttribute('aria-checked')).toBe('false');
+  expect(writes()).toHaveLength(0);
+});
+
+it.each(['paused', 'false-ready', 'bad-beat', 'no-poll'] as const)(
+  '主动停用私聊队列时核对轮询和投递状态（%s）',
+  async (mode) => {
+    const first = readySnapshot();
+    const data = first.data;
+    const [network] = data.networks;
+    const [polling, delivery] = data.workers;
+    if (!network || !polling || !delivery) throw new Error('缺少测试任务');
+    data.broadcast_ready = mode === 'false-ready' || mode === 'bad-beat';
+    network.detail = '仅轮询运行中';
+    data.workers[1] = {
+      ...delivery,
+      required: false,
+      ...(mode === 'bad-beat' ? {} : { state: 'stopped', heartbeat_at: null }),
+      detail: '私聊队列已关闭',
+    };
+    if (mode === 'no-poll') polling.heartbeat_at = null;
+    request.mockResolvedValueOnce(first).mockResolvedValueOnce(readySnapshot());
+    await mount();
+    await vi.waitFor(() => expect(text()).toContain('待发7条'));
+    expect(text()).not.toContain('任务已就绪');
+    if (mode === 'paused') {
+      expect(text()).toContain('仅轮询运行中');
+      expect(text()).toContain('无需调度');
+      expect(text()).not.toContain('状态未知');
+    } else {
+      expect(text()).toContain('状态未知');
+      expect(text()).not.toContain('仅轮询运行中');
+    }
+    expect(control(telegram.label).disabled).toBe(false);
+    button('刷新状态').click();
+    await vi.waitFor(() => expect(text()).toContain('任务已就绪'));
+    expect(text()).not.toContain('无需调度');
+    expect(writes()).toHaveLength(0);
+  },
+);
+
 it('恢复标签页后不能用旧心跳显示可开单，读取失败时禁止操作并能重新加载', async () => {
   vi.useFakeTimers();
   const visibility = vi
     .spyOn(document, 'visibilityState', 'get')
     .mockReturnValue('visible');
   request
-    .mockResolvedValueOnce(
-      snapshot({ recharge_ready: true, broadcast_ready: true }),
-    )
+    .mockResolvedValueOnce(readySnapshot())
     .mockRejectedValueOnce(new Error('internal'))
     .mockResolvedValue(snapshot());
   await mount();
   await vi.waitFor(() => expect(text()).toContain('可开单'));
-  expect(text()).toContain('可提交');
+  expect(text()).toContain('任务已就绪');
   visibility.mockReturnValue('hidden');
   document.dispatchEvent(new Event('visibilitychange'));
   await nextTick();
@@ -477,7 +616,7 @@ it('恢复标签页后不能用旧心跳显示可开单，读取失败时禁止�
   visibility.mockReturnValue('visible');
   document.dispatchEvent(new Event('visibilitychange'));
   await vi.waitFor(() => expect(text()).toContain('无法读取运行状态'));
-  expect(text()).not.toContain('可提交');
+  expect(text()).not.toContain('任务已就绪');
   expect(document.querySelector('button[role="switch"]')).toBeNull();
   await vi.advanceTimersByTimeAsync(5000);
   expect(text()).toContain('暂停开单');
