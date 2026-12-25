@@ -8,6 +8,15 @@
 
 验证通过 184 项定向 Django 离线测试、系统检查、迁移漂移检查，以及 935 项前端单元测试、Vben 类型检查和生产构建。隔离 Chromium 在 280、320、390、768 和 1280 像素视口、浅色与深色偏好、鼠标与触控设置下完成 20 组工具栏布局及搜索交互检查，另有 4 组 120 像素窄容器对照，旧最小宽度规则会溢出，修复后可收缩。测试使用假传输与隔离数据库，未执行真实 Telegram、TRON 或生产验收。
 
+### 生产部署与上线核验
+
+- 生产站点 `https://bot.ylwg.me` 已由 `2.7.4` 平滑升级到 `2.7.5`。目标 revision 为 `361ab6e1379271ae8212d75d35d1a639ec0697fe`，Fuwu stable 制品为 `2.7.5`，manifest SHA256 为 `12f569139a7f68fac059f536ea4954332c0e5f4ef353a15153608b13c7e2b812`，Bot 归档 SHA256 为 `c4cd736836d434a008962d18f8cf1e59afcb7063ec30fbdfbbd56f8da088bcdd`。
+- 托管任务 `0cb77215e68d4222872c02cca6a48ef2` 状态为 `succeeded`，目标版本通过 HTTP 健康检查并完成平滑切换。当前发布指针为 `/var/lib/bot/releases/2.7.5`，上一版本 `2.7.4` 仍保留，生产 `.installed.json` 中的版本、revision 和 manifest SHA256 与 Fuwu stable 一致。
+- 任务生成的 SQLite 备份为 `/var/lib/bot/backups/0cb77215e68d4222872c02cca6a48ef2.sqlite3`，大小 `1,196,032` 字节、权限 `0600`、SHA256 为 `0eb30fc4214f5e44bf040cd9baa17643715fe45581069bed231d3a476a50ef2a`，备份与线上数据库 `quick_check` 均为 `ok`。本版本没有新增数据库迁移，已核验现有 `botcore.0062_telegrambot_polling_generation` 和 `polling_generation` 列，`makemigrations --check --dry-run` 返回 `No changes detected`。
+- `/deployment-health/` 连续 5 次返回 `200` 且版本为 `2.7.5`、状态为 `ok`，短时稳定性复查连续 3 次通过。生产容器为 `running/healthy`、重启次数为 `0`，`bot_deploy health` 退出码为 `0`。数据库与 Redis 连接正常，Redis PING 成功，AOF 已启用且最近写入为 `ok`，淘汰策略为 `noeviction`。两个机器人均为 `running`，监督器、Bot polling、私聊、TRON 只读监控、充值核验、通知和 Bark 任务按既有配置运行，freeze 相关任务为 `waiting/no_sources`，待发消息和活动充值均为 `0`。
+- HTTP 入口返回 `308` 并跳转 HTTPS，HTTPS 首页返回 `200`，HSTS 为 `max-age=86400`，静态入口和 JS 资源请求正常，注销后匿名 Bot API 返回预期 `401`。`manage.py check --deploy` 退出码为 `0`，仍报告既有 `security.W004` 和 `security.W008`，公网入口已实际核验 HTTP 308、HTTPS 与 HSTS。本次没有另外生成专属 Redis RDB 文件，已核验线上 Redis 持久化、AOF 和淘汰策略。
+- 本次完成公网 HTTP、静态资源、认证、关键只读 API 和后台任务核验，未执行完整逐页浏览器回归，也未执行真实 Telegram 消息发送、真实充值到账或链上写入验收。TRON 始终保持只读，没有签名、转账、支付或钱包授权。
+
 ## v2.7.4 — 2026-12-25 · 机器人启停、投递与后台会话
 
 - [投递进程](../botcore/bot/broadcast_delivery.py)在发送前复核遇到数据库错误时锁定批次，核对本次领取状态、租约期限和取消记录。归还成功的待发任务由后续轮次重新检查。失效租约、归还失败或已进入发送且结果不明的任务不自动重试。此修复无需迁移，升级和回退均不批量改写历史记录。
