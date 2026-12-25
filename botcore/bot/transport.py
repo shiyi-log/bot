@@ -1,6 +1,7 @@
 import json
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from http.client import HTTPException
 from typing import Any, Protocol
@@ -39,6 +40,20 @@ class TelegramCredentialsRejected(RuntimeError):
 
 class TelegramNetworkDisabled(RuntimeError):
     """网络开关已关闭，当前请求尚未发出。"""
+
+
+def check_telegram_runtime() -> None:
+    """检查轮询与投递的实时开关，不能复用处理更新时冻结的菜单快照。"""
+    from django.db import DatabaseError
+
+    from botcore.models import ModuleSwitch
+
+    try:
+        paused = ModuleSwitch.objects.filter(pk="telegram", enabled=False).exists()
+    except DatabaseError:
+        raise TelegramNetworkDisabled("暂时无法读取机器人轮询与投递开关，已暂停请求。") from None
+    if paused:
+        raise TelegramNetworkDisabled("机器人轮询与投递已暂停，请在模块管理检查开关。")
 
 
 class TelegramRateLimited(HTTPError):
@@ -103,6 +118,7 @@ class TelegramBotAPITransport:
         self.base_url = f"{api_base.rstrip('/')}/bot{token}"
         self.send_timeout = send_timeout
         self.telegram_bot_id = telegram_bot_id_from_token(token)
+        self.polling_permitted: Callable[[], bool] | None = None
 
     @staticmethod
     def _unchanged_edit(method: str, status: int, body: object) -> bool:
@@ -128,6 +144,11 @@ class TelegramBotAPITransport:
         # 已建立的传输对象也须遵守刚保存的开关。关网发生在请求前，可安全保留待发状态。
         if not network_enabled("telegram"):
             raise TelegramNetworkDisabled("Telegram 网络访问未启用。")
+        check_telegram_runtime()
+        if self.polling_permitted is not None and not self.polling_permitted():
+            raise TelegramNetworkDisabled(
+                "当前轮询已失效。请在机器人管理核对启停和凭证，在模块管理和运行设置核对开关是否变更。"
+            )
         try:
             with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=timeout) as response:
                 body = json.load(response)
@@ -148,11 +169,10 @@ class TelegramBotAPITransport:
         if not isinstance(body, dict):
             raise ValueError("Invalid Telegram API response")
         if body.get("ok") is not True:
-            if report_rate_limit:
-                if body.get("error_code") == 429:
-                    raise TelegramRateLimited.from_body(body)
-                if body.get("error_code") == 401:
-                    raise TelegramCredentialsRejected(f"Telegram API request failed: {method}")
+            if body.get("error_code") == 401:
+                raise TelegramCredentialsRejected(f"Telegram API request failed: {method}")
+            if report_rate_limit and body.get("error_code") == 429:
+                raise TelegramRateLimited.from_body(body)
             if outbound_message and body.get("error_code") in (400, 403):
                 if self._unchanged_edit(method, body["error_code"], body):
                     return None

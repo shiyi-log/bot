@@ -22,6 +22,7 @@ export const useAuthStore = defineStore('auth', () => {
   const loginLoading = shallowRef(false);
   const logoutLoading = shallowRef(false);
   const sessionError = shallowRef('');
+  const resumeRevision = shallowRef(0);
   const canEnter = computed(() =>
     Boolean(session.value?.authenticated || session.value?.local_access),
   );
@@ -83,6 +84,7 @@ export const useAuthStore = defineStore('auth', () => {
           sessionError.value = '';
           if (
             modulesAtStart !== moduleRevision &&
+            value.user?.id === session.value?.user?.id &&
             (value.authenticated || value.local_access)
           ) {
             value.disabled_modules = disabledModules.value;
@@ -148,6 +150,7 @@ export const useAuthStore = defineStore('auth', () => {
     logoutLoading,
     moduleEnabled,
     refreshSession,
+    resumeRevision,
     session,
     sessionError,
     setDisabledModules,

@@ -10,7 +10,6 @@ const routes: RouteRecordRaw[] = [
     meta: {
       authority: ['deployment.manage'],
       icon: PackageSearch,
-      moduleKey: 'releases',
       order: 50,
       title: '版本管理',
     },

@@ -13,7 +13,7 @@ from django.utils import timezone
 from botcore import network_health
 from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
 from botcore.models import BroadcastDelivery, TelegramBot, TelegramBotUser, TelegramBroadcast
-from botcore.modules import module_enabled
+from botcore.modules import module_enabled, module_revision
 from botcore.network import lock_network
 from botcore.services.managed_writes import managed_write
 from botcore.tron.persistence import reserve_sqlite_write
@@ -21,7 +21,7 @@ from botcore.tron.persistence import reserve_sqlite_write
 PREVIEW_TTL = 600
 PREVIEW_SALT = "botcore.telegram.broadcast"
 PRIVATE_PREVIEW_SALT = "botcore.telegram.private-message"
-PRIVATE_MODULES = ("broadcasts", "private_notices", "directory")
+PRIVATE_MODULE = "private_messages"
 SNAPSHOT_BATCH_SIZE = 500
 
 
@@ -49,9 +49,11 @@ def _require_ready(bot: TelegramBot) -> None:
         raise BroadcastConflict("请检查机器人令牌，等待轮询同步 Telegram 身份后再试。")
 
 
-def require_private_modules() -> None:
-    if not module_enabled(*PRIVATE_MODULES):
-        raise PermissionDenied("发送私聊消息需要同时开启消息群发、私聊通知和用户目录。")
+def require_private_modules() -> tuple[tuple[str, int], ...]:
+    revision = module_revision(PRIVATE_MODULE)
+    if revision is None:
+        raise PermissionDenied("请在模块管理中核对单人私聊发送、消息群发、私聊通知和机器人轮询与投递开关。")
+    return revision
 
 
 def eligible_private_recipients(bot: int) -> QuerySet[TelegramBotUser]:
@@ -88,13 +90,15 @@ def preview_broadcast(*, bot: int, text: str, operator_id: int) -> dict:
 
 
 def preview_private_message(*, bot: int, user: int, text: str, operator_id: int) -> dict:
-    require_private_modules()
     if not is_valid_update_id(user):
         raise BroadcastConflict("请先选择一位收件人。")
     return _preview(bot=bot, text=text, operator_id=operator_id, user=user)
 
 
 def _preview(*, bot: int, text: str, operator_id: int, user: int | None) -> dict:
+    revision = require_private_modules() if user is not None else module_revision("broadcasts")
+    if revision is None:
+        raise PermissionDenied("发送模块已停用，请在模块管理中核对。")
     owner = TelegramBot.objects.get(pk=bot)
     _require_ready(owner)
     _require_delivery()
@@ -104,6 +108,7 @@ def _preview(*, bot: int, text: str, operator_id: int, user: int | None) -> dict
     target = {"user": user} if user is not None else {}
     confirmation = signing.dumps({
         "request": uuid4().hex, "operator": operator_id, "bot": bot, "identity": owner.telegram_id,
+        "modules": dict(revision),
         "audience": digest, "text": sha256(text.encode()).hexdigest(), **target,
     }, salt=PRIVATE_PREVIEW_SALT if user is not None else PREVIEW_SALT)
     return {
@@ -173,6 +178,11 @@ def _enqueue(
         raise BroadcastConflict("机器人身份已变更，请重新预览。")
     # 已提交的确认始终可以核对原结果，只有首次入队需要投递进程健康。
     _require_delivery(submitting=True)
+    # 已入队的原请求允许核对。尚未提交的旧预览不能在关闭后又重开时触发新外发。
+    module = PRIVATE_MODULE if user is not None else "broadcasts"
+    revision = module_revision(module)
+    if revision is None or preview.get("modules") != dict(revision):
+        raise BroadcastConflict("发送模块已变更，请重新预览并确认。")
     job = TelegramBroadcast.objects.create(
         request_id=request_id, bot=owner, telegram_bot_id=owner.telegram_id, text=text, private_user_id=user,
     )
@@ -181,6 +191,9 @@ def _enqueue(
         raise BroadcastConflict("收件人已变化，请重新选择并预览。")
     if not total or digest != preview["audience"]:
         raise BroadcastConflict("接收名单已变化，请重新预览并确认人数。")
+    # 大批名单分段入库时其他管理员仍可操作开关。提交前再核对，变更则整批回滚。
+    if module_revision(module) != revision:
+        raise BroadcastConflict("发送模块已变更，请重新预览并确认。")
     return job, True
 
 

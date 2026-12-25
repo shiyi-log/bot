@@ -8,7 +8,9 @@ from django.test import TestCase, TransactionTestCase
 
 from botcore.bot.transport import TelegramBotAPITransport
 from botcore.bot.updates import handle_update
-from botcore.models import TelegramBot, TelegramBotUser, TelegramGroupMember, TelegramUpdateReceipt, TelegramUser
+from botcore.models import (
+    ModuleSwitch, TelegramBot, TelegramBotUser, TelegramGroupMember, TelegramUpdateReceipt, TelegramUser,
+)
 
 
 def message(update_id, *, private=True, text="你好"):
@@ -81,6 +83,108 @@ class PrivateWelcomeTests(TestCase):
         mismatch["message"]["chat"]["id"] = 55
         self.assertEqual(handle_update(mismatch, self.transport, self.bot).replies_sent, 0)
         self.assertEqual(handle_update(message(2), self.transport, self.bot).replies_sent, 1)
+
+    def test_per_bot_welcome_off_keeps_profiles_and_only_counts_real_speech(self):
+        self.bot.welcome_enabled = False
+        self.bot.save(update_fields=["welcome_enabled"])
+        update = message(1, private=False, text="")
+        guest = {"id": 55, "first_name": "来宾"}
+        update["message"]["new_chat_members"] = [guest, guest, {"id": 99, "is_bot": True}]
+        for _ in range(2):
+            self.assertEqual(handle_update(update, self.transport, self.bot).replies_sent, 0)
+        self.assertFalse(TelegramGroupMember.objects.exists())
+        self.assertEqual(dict(self.bot.users.values_list("user__telegram_id", "message_count")), {42: 1, 55: 0})
+        first = message(2, private=False)
+        first["message"]["from"] = {**guest, "first_name": "新名"}
+        handle_update(first, self.transport, self.bot)
+        member = TelegramGroupMember.objects.select_related("user").get()
+        self.assertEqual((member.user.telegram_id, member.user.first_name, member.message_count), (55, "新名", 1))
+        self.transport.send_message.assert_not_called()
+
+    def test_start_uses_remaining_navigation_when_bot_or_module_welcome_is_off(self):
+        self.bot.buttons.create(text="欢迎入口", module="welcome")
+        self.bot.buttons.create(text="说明", url="https://example.invalid/help", position=2)
+        switch = ModuleSwitch.objects.create(key="welcome", enabled=True)
+        for sequence, (per_bot, global_switch) in enumerate(((False, True), (True, False), (False, False)), 1):
+            self.bot.welcome_enabled = per_bot
+            self.bot.save(update_fields=["welcome_enabled"])
+            switch.enabled = global_switch
+            switch.save(update_fields=["enabled"])
+            self.transport.reset_mock()
+            update = message(sequence, text="/start referral")
+            self.assertEqual(handle_update(update, self.transport, self.bot).replies_sent, 1)
+            self.assertEqual(handle_update(update, self.transport, self.bot).replies_sent, 0)
+            self.transport.send_message.assert_called_once_with(chat_id=42, text="主菜单", reply_markup={
+                "inline_keyboard": [[{"text": "说明", "url": "https://example.invalid/help"}]],
+            })
+        self.bot.buttons.filter(module="").update(enabled=False)
+        self.assertEqual(handle_update(message(4, text="/start"), self.transport, self.bot).replies_sent, 1)
+        self.transport.send_message.assert_called_with(chat_id=42, text="当前暂无可用按钮。", reply_markup=None)
+        group_start = message(5, private=False, text="/start")
+        self.assertEqual(handle_update(group_start, self.transport, self.bot).replies_sent, 0)
+
+    def test_group_start_during_welcome_pause_only_shows_public_inline_actions(self):
+        ModuleSwitch.objects.create(key="welcome", enabled=False)
+        self.bot.buttons.create(text="欢迎入口", module="welcome")
+        self.bot.buttons.create(text="仅私聊", module="profile", position=2)
+        self.bot.buttons.create(text="说明", url="https://example.invalid/help", position=3)
+        self.bot.buttons.create(text="底部说明", url="https://example.invalid/key", placement="keyboard")
+        update = message(1, private=False, text="/start")
+        self.assertEqual(handle_update(update, self.transport, self.bot).replies_sent, 1)
+        self.assertEqual(handle_update(update, self.transport, self.bot).replies_sent, 0)
+        self.transport.send_message.assert_called_once_with(chat_id=-7, text="主菜单", reply_markup={
+            "inline_keyboard": [[{"text": "说明", "url": "https://example.invalid/help"}]],
+        })
+        self.assertFalse(self.bot.users.get().private_seen)
+
+    def test_welcome_pause_clears_old_keyboard_and_preserves_remaining_inline_menu(self):
+        self.bot.buttons.create(text="欢迎入口", module="welcome", placement="keyboard")
+        self.bot.buttons.create(text="说明", url="https://example.invalid/help")
+        self.assertEqual(handle_update(message(1, text="/start"), self.transport, self.bot).replies_sent, 1)
+        self.assertTrue(self.bot.users.get().keyboard_digest)
+        switch = ModuleSwitch.objects.create(key="welcome", enabled=False)
+        self.transport.reset_mock()
+        self.assertEqual(handle_update(message(2, text="/start"), self.transport, self.bot).replies_sent, 2)
+        menu, hide = [sent.kwargs for sent in self.transport.send_message.call_args_list]
+        self.assertEqual(menu["text"], "主菜单")
+        self.assertEqual(menu["reply_markup"]["inline_keyboard"][0][0]["text"], "说明")
+        self.assertEqual(hide["reply_markup"], {"remove_keyboard": True})
+        self.assertFalse(self.bot.users.get().keyboard_digest)
+        self.assertEqual(handle_update(message(3, text="/start"), self.transport, self.bot).replies_sent, 1)
+
+        switch.enabled = True
+        switch.save(update_fields=["enabled"])
+        self.assertEqual(handle_update(message(4, text="/start"), self.transport, self.bot).replies_sent, 1)
+        self.assertTrue(self.bot.users.get().keyboard_digest)
+        self.bot.welcome_enabled = self.bot.inline_buttons_visible = False
+        self.bot.save(update_fields=["welcome_enabled", "inline_buttons_visible"])
+        self.assertEqual(handle_update(message(5, text="/start"), self.transport, self.bot).replies_sent, 1)
+        self.assertEqual(self.transport.send_message.call_args.kwargs["reply_markup"], {"remove_keyboard": True})
+        self.assertFalse(self.bot.users.get().keyboard_digest)
+        self.assertEqual(handle_update(message(6, text="/start"), self.transport, self.bot).replies_sent, 1)
+        self.transport.send_message.assert_called_with(chat_id=42, text="当前暂无可用按钮。", reply_markup=None)
+
+    def test_welcome_pause_preserves_committed_retries_and_reopening_skips_completed_receipts(self):
+        update = message(1)
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            handle_update(update, self.transport, self.bot)
+        self.transport.reset_mock(side_effect=True)
+        switch = ModuleSwitch.objects.create(key="welcome", enabled=False)
+        self.bot.welcome_message = "新欢迎 {first_name}"
+        self.bot.save(update_fields=["welcome_message"])
+        self.assertEqual(handle_update(update, self.transport, self.bot).replies_sent, 1)
+        self.transport.send_message.assert_called_once_with(chat_id=42, text="欢迎 小明", reply_markup=None)
+        skipped = message(2)
+        skipped["message"]["from"]["id"] = skipped["message"]["chat"]["id"] = 43
+        self.assertEqual(handle_update(skipped, self.transport, self.bot).replies_sent, 0)
+        switch.enabled = True
+        switch.save(update_fields=["enabled"])
+        for replay in (update, skipped, {**skipped, "update_id": 3}):
+            self.assertEqual(handle_update(replay, self.transport, self.bot).replies_sent, 0)
+        self.assertEqual(dict(self.bot.users.values_list("user__telegram_id", "message_count")), {42: 1, 43: 2})
+        self.assertEqual(handle_update(message(4, text="/start"), self.transport, self.bot).replies_sent, 1)
+        self.transport.send_message.assert_called_with(chat_id=42, text="新欢迎 小明", reply_markup=None)
 
     def test_command_or_disabled_first_contact_does_not_trigger_a_later_welcome(self):
         for enabled, text, replies in ((True, "/id", 1), (False, "你好", 0)):

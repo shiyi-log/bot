@@ -12,6 +12,7 @@ from botcore.api.recharges import AmountField
 from botcore.api.telegram_ids import TelegramIdField
 from botcore.bot.admin_operations import lock_button_bots
 from botcore.bot.button_presets import clean_submenu, submenu_presets
+from botcore.bot.polling_status import polling_statuses
 from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
 from botcore.commerce.adjustments import wallet_version
 from botcore.commerce.services import ShopOwner
@@ -26,6 +27,20 @@ from botcore.models import (
 )
 
 
+class TelegramBotConflict(APIException):
+    status_code = 409
+    default_detail = "机器人配置已变更，请刷新后核对再保存。"
+    default_code = "bot_conflict"
+
+
+class TelegramBotListSerializer(serializers.ListSerializer):
+    def to_representation(self, data):
+        if "runtime_state" in self.child.fields:
+            data = list(data.all() if isinstance(data, models.Manager) else data)
+            self.child.load_observations(data)
+        return super().to_representation(data)
+
+
 class TelegramBotSerializer(serializers.ModelSerializer):
     _token_pattern = re.compile(r"[0-9]+:[A-Za-z0-9_-]+")
     serializer_field_mapping = {
@@ -36,30 +51,45 @@ class TelegramBotSerializer(serializers.ModelSerializer):
         source="token_ciphertext", write_only=True, required=False, allow_blank=True,
         max_length=256,
     )
+    expected_updated_at = serializers.DateTimeField(
+        write_only=True, required=False, input_formats=("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"),
+    )
     credential_configured = serializers.SerializerMethodField()
     credential_source = serializers.SerializerMethodField()
     button_count = serializers.SerializerMethodField()
     clone_count = serializers.SerializerMethodField()
     cloned_from = serializers.PrimaryKeyRelatedField(read_only=True)
+    runtime_state = serializers.SerializerMethodField()
+    runtime_blocking_reason = serializers.SerializerMethodField()
+    runtime_checked_at = serializers.SerializerMethodField()
 
     class Meta:
         model = TelegramBot
+        list_serializer_class = TelegramBotListSerializer
         fields = [
             "id", "name", "telegram_name", "username", "telegram_id", "token_env_var", "token", "enabled",
             "welcome_enabled", "welcome_message", "reply_keyboard_visible", "inline_buttons_visible",
             "clone_enabled", "credential_configured",
             "credential_source", "button_count",
-            "clone_count", "cloned_from", "created_at", "updated_at",
+            "clone_count", "cloned_from", "runtime_state", "runtime_blocking_reason",
+            "runtime_checked_at", "created_at", "updated_at", "expected_updated_at",
         ]
         read_only_fields = ["telegram_name", "created_at", "updated_at"]
 
+    def load_observations(self, bots):
+        # 同一条响应只解析一次，序列化器仅保留是否可用，绝不保留明文。
+        self.configured = {bot.pk: bool(bot.resolve_token()) for bot in bots}
+        self.observations = polling_statuses(bots, configured=self.configured)
+
     def get_credential_configured(self, obj):
-        return bool(obj.resolve_token())
+        if not hasattr(self, "configured"):
+            self.load_observations([obj])
+        return self.configured[obj.pk]
 
     def get_credential_source(self, obj):
         if obj.token_ciphertext:
             return "stored"
-        if obj.resolve_token():
+        if self.get_credential_configured(obj):
             return "environment"
         return None
 
@@ -69,10 +99,33 @@ class TelegramBotSerializer(serializers.ModelSerializer):
         return obj.buttons.count()
 
     def get_clone_count(self, obj):
+        if hasattr(obj, "clone_count"):
+            return obj.clone_count
         return obj.clones.count()
+
+    def _runtime_observation(self, obj):
+        if not hasattr(self, "observations"):
+            self.load_observations([obj])
+        return self.observations[obj.pk]
+
+    def get_runtime_state(self, obj):
+        return self._runtime_observation(obj).state
+
+    def get_runtime_blocking_reason(self, obj):
+        return self._runtime_observation(obj).reason
+
+    def get_runtime_checked_at(self, obj):
+        value = self._runtime_observation(obj).checked_at
+        return value.isoformat() if value else None
+
+    def validate_expected_updated_at(self, value):
+        if self.instance is None:
+            raise serializers.ValidationError("新增机器人无需提供旧版本。")
+        return value
 
     @transaction.atomic
     def update(self, instance, validated_data):
+        expected = validated_data.pop("expected_updated_at", None)
         other_bots = None
         if (
             instance.cloned_from_id
@@ -84,11 +137,21 @@ class TelegramBotSerializer(serializers.ModelSerializer):
             instance = other_bots.pop(instance.pk, None)
             if instance is None:
                 raise NotFound()
+        if expected is not None and expected != instance.updated_at:
+            raise TelegramBotConflict()
         for field, value in validated_data.items():
             setattr(instance, field, value)
         if other_bots is not None and instance.enabled:
             self._check_clone_identity(instance, other_bots.values())
-        instance.save(update_fields=[*validated_data, "updated_at"])
+        if expected is None:
+            instance.save(update_fields=[*validated_data, "updated_at"])
+        else:
+            # 将版本与写入放入同一条语句，避免校验后另一页已撤销令牌或停止机器人。
+            version = max(timezone.now(), instance.updated_at + timedelta(microseconds=1))
+            if not TelegramBot.objects.filter(pk=instance.pk, updated_at=expected).update(
+                **validated_data, updated_at=version,
+            ):
+                raise TelegramBotConflict()
         instance.refresh_from_db()
         return instance
 

@@ -14,6 +14,7 @@ const { apiURL } = useAppConfig(import.meta.env, import.meta.env.PROD);
 
 // 同源请求由 Axios 读取对应的 Django CSRF Cookie。
 const djangoSessionOptions = {
+  baseURL: apiURL?.trim() || '/api',
   withCredentials: true,
   xsrfCookieName: 'csrftoken',
   xsrfHeaderName: 'X-CSRFToken',
@@ -21,7 +22,6 @@ const djangoSessionOptions = {
 
 export const requestClient = new RequestClient({
   ...djangoSessionOptions,
-  baseURL: apiURL,
   responseReturn: 'body',
 });
 
@@ -53,7 +53,4 @@ requestClient.addResponseInterceptor(
   }),
 );
 
-export const baseRequestClient = new RequestClient({
-  ...djangoSessionOptions,
-  baseURL: apiURL,
-});
+export const baseRequestClient = new RequestClient(djangoSessionOptions);

@@ -20,7 +20,16 @@ from botcore.db_fields import ExactCharField, restrict_button_parent
 DEFAULT_WELCOME_MESSAGE = "欢迎 {first_name} 加入 {group_title}！"
 
 
+class TelegramBotQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        # 与停机在同一条 SQL 撤销旧轮询。普通热更新和重复开启保留原代际。
+        if kwargs.get("enabled") is False:
+            kwargs["polling_generation"] = uuid4()
+        return super().update(**kwargs)
+
+
 class TelegramBot(models.Model):
+    objects = TelegramBotQuerySet.as_manager()
     name = models.CharField(max_length=128)
     telegram_name = models.CharField(max_length=128, null=True, blank=True, editable=False)
     username = models.CharField(max_length=64, blank=True)
@@ -28,6 +37,7 @@ class TelegramBot(models.Model):
     token_env_var = models.CharField(max_length=64, unique=True, null=True, blank=True)
     token_ciphertext = models.TextField(blank=True, editable=False)
     enabled = models.BooleanField(default=False)
+    polling_generation = models.UUIDField(null=True, editable=False)
     welcome_enabled = models.BooleanField(default=True)
     welcome_message = models.TextField(default=DEFAULT_WELCOME_MESSAGE)
     reply_keyboard_visible = models.BooleanField(default=True, db_default=True)
@@ -47,6 +57,20 @@ class TelegramBot(models.Model):
 
     class Meta:
         ordering = ["name", "id"]
+
+    def save(self, *args, update_fields=None, **kwargs):
+        if not self._state.adding and (update_fields is None or "enabled" in update_fields):
+            if not self.enabled:
+                self.polling_generation = uuid4()
+                if update_fields is not None:
+                    update_fields = {*update_fields, "polling_generation"}
+            elif update_fields is None:
+                # 管理站整行保存旧表单时不能写回已撤销的代际。
+                update_fields = {
+                    field.attname for field in self._meta.concrete_fields
+                    if not field.primary_key and field.attname != "polling_generation" and field.attname in self.__dict__
+                }
+        return super().save(*args, update_fields=update_fields, **kwargs)
 
     @classmethod
     def load_default(cls):

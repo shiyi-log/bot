@@ -19,6 +19,7 @@ def save_bot_identity(bot: TelegramBot, token: str, identity: TelegramBotIdentit
         return bool(TelegramBot.objects.filter(
             pk=bot.pk,
             enabled=True,
+            polling_generation=bot.polling_generation,
             token_ciphertext=bot.token_ciphertext,
             token_env_var=bot.token_env_var,
             updated_at=bot.updated_at,

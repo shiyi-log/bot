@@ -7,6 +7,7 @@ import {
   onBeforeUnmount,
   onMounted,
   shallowRef,
+  watch,
 } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 
@@ -26,12 +27,20 @@ import {
 } from 'ant-design-vue';
 
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
-import { getModulesApi, setModuleApi } from '#/api/modules';
+import {
+  disabledAfterUpdate,
+  getModulesApi,
+  isCore,
+  setModuleApi,
+} from '#/api/modules';
+import { getNetworkControlsApi } from '#/api/network-control';
 import { updateMenus } from '#/router/guard';
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
 import NetworkSettingsLink from '../components/network-settings-link.vue';
+import { useLiveStatus } from '../use-live-status';
+import ModuleRuntime from './module-runtime.vue';
 
 const auth = useAuthStore();
 const router = useRouter();
@@ -43,16 +52,60 @@ const error = shallowRef('');
 const loading = shallowRef(false);
 const saving = shallowRef(false);
 let active = true;
-
+const allowed = computed(() => auth.can('modules.manage'));
+const canInspectNetwork = computed(
+  () => allowed.value && auth.can('settings.manage'),
+);
+const refresh = shallowRef(0);
+const network = useLiveStatus(
+  () => canInspectNetwork.value && !error.value && refresh.value > 0,
+  getNetworkControlsApi,
+  () => refresh.value,
+);
+const loginKey = 'telegram_account_network';
 const byKey = computed(() => new Map(items.value.map((m) => [m.key, m])));
+const loginRestriction = computed(() => {
+  if (
+    !canInspectNetwork.value ||
+    !auth.session?.authenticated ||
+    !auth.session.user?.id ||
+    network.value?.can_manage === false
+  )
+    return '此开关只读，修改网络许可需要具名员工超级管理员。';
+  if (network.value === undefined) return '正在核对网络许可和修改权限…';
+  const login = byKey.value.get(loginKey);
+  const row = network.value?.networks.find((item) => item.key === loginKey);
+  if (
+    !network.value?.can_manage ||
+    !row ||
+    row.version !== login?.version ||
+    row.enabled !== login.enabled
+  )
+    return '无法确认最新网络许可或修改权限，此开关只读，请刷新状态。';
+  return '';
+});
+let identity = 0;
+let refreshAfterSave = false;
+
 const effectiveCount = computed(
   () => items.value.filter((m) => m.effective).length,
+);
+const optionalCount = computed(
+  () => items.value.filter((m) => !isCore(m)).length,
+);
+const resumingDelivery = computed(
+  () =>
+    !!pending.value &&
+    !pending.value.enabled &&
+    ['broadcasts', 'private_messages', 'private_notices', 'telegram'].includes(
+      pending.value.key,
+    ),
 );
 const affected = computed(() =>
   items.value
     .filter(
       (item) =>
-        item.effective && item.requires.includes(pending.value?.key ?? ''),
+        item.effective && dependencies(item).has(pending.value?.key ?? ''),
     )
     .map((item) => item.label),
 );
@@ -72,67 +125,179 @@ const groups = computed(() => {
   return [...result];
 });
 
+// 单发可经群发间接依赖轮询。展示完整影响范围，并指向真正需要重开的上级开关。
+function dependencies(item: ModuleState) {
+  const result = new Set(item.requires);
+  for (const key of result) {
+    for (const parent of byKey.value.get(key)?.requires ?? [])
+      result.add(parent);
+  }
+  return result;
+}
+
 function missing(item: ModuleState) {
-  return item.requires
-    .filter((key) => !byKey.value.get(key)?.effective)
+  return [...dependencies(item)]
+    .filter((key) => !byKey.value.get(key)?.enabled)
     .map((key) => byKey.value.get(key)?.label ?? key)
     .join('、');
 }
 
+function stateLabel(item: ModuleState) {
+  if (isCore(item)) return '常驻';
+  if (error.value) return '当前状态未知';
+  if (!item.enabled) return '已关闭';
+  if (item.effective) return '模块条件已满足';
+  return missing(item) ? '等待依赖' : '待核对';
+}
+
+function dependencyLabels(item: ModuleState) {
+  return item.requires
+    .map((key) => byKey.value.get(key)?.label ?? key)
+    .join('、');
+}
+
+function actionText(item: ModuleState) {
+  if (item.key === loginKey && !item.enabled && loginRestriction.value)
+    return '';
+  if (!item.enabled) return '如需恢复，请打开此模块开关。';
+  const dependency = missing(item);
+  if (dependency) return `请在本页开启「${dependency}」，再核对状态。`;
+  return '请刷新核对模块依赖和运行设置。';
+}
+
 function apply(modules: ModuleState[]) {
+  const keys = new Set(modules.map((item) => item.key));
+  if (items.value.some((item) => !keys.has(item.key))) {
+    throw new Error('模块状态响应不完整');
+  }
   items.value = modules;
-  auth.setDisabledModules(
-    modules.filter((m) => !m.effective).map((m) => m.key),
-  );
+  auth.setDisabledModules(disabledAfterUpdate(auth.disabledModules, modules));
   updateMenus(router);
+  refresh.value++;
+  error.value = '';
 }
 
 async function load() {
-  if (loading.value || saving.value || pending.value) return;
+  if (!allowed.value || loading.value || saving.value || pending.value) return;
+  const viewer = identity;
   loading.value = true;
-  error.value = '';
   try {
     const result = await getModulesApi();
-    if (active) apply(result.modules);
-  } catch (cause) {
-    error.value = botApiErrorMessage(cause, '读取模块失败，请刷新重试。');
+    if (active && viewer === identity) apply(result.modules);
+  } catch (error_) {
+    if (viewer !== identity) return;
+    error.value = botApiErrorMessage(error_, '读取模块失败，请刷新重试。');
   } finally {
-    loading.value = false;
+    if (viewer === identity) loading.value = false;
   }
 }
 
 function toggle(item: ModuleState) {
-  if (loading.value || saving.value || pending.value || error.value) return;
+  if (
+    !allowed.value ||
+    (item.key === loginKey && loginRestriction.value) ||
+    isCore(item) ||
+    loading.value ||
+    saving.value ||
+    pending.value ||
+    error.value
+  )
+    return;
   pending.value = item;
-  if (item.enabled) confirming.value = true;
+  if (item.enabled || resumingDelivery.value) confirming.value = true;
   else void save();
 }
 
 async function save() {
   const target = pending.value;
-  if (!target || saving.value || (target.enabled && !confirming.value)) return;
+  const viewer = identity;
+  if (
+    !allowed.value ||
+    !target ||
+    (target.key === loginKey && loginRestriction.value) ||
+    saving.value ||
+    ((target.enabled || resumingDelivery.value) && !confirming.value)
+  )
+    return;
   saving.value = true;
   try {
     const result = await setModuleApi(target);
-    if (!active) return;
+    if (!active || viewer !== identity) return;
+    if (target.key === loginKey && loginRestriction.value) {
+      error.value = '网络许可或修改权限已变化，请刷新核对保存结果。';
+      return;
+    }
     apply(result.modules);
     const updated = byKey.value.get(target.key);
     if (updated?.enabled && !updated.effective) {
-      message.warning(`${target.label}已开启，仍需开启${missing(updated)}。`);
+      message.warning(
+        `${target.label}的配置已保存，但当前未生效。${actionText(updated)}`,
+      );
     } else {
-      message.success(`已${target.enabled ? '关闭' : '开启'}${target.label}`);
+      message.info(
+        `已保存${target.label}的模块配置（版本 ${updated?.version ?? '未知'}）`,
+      );
     }
-  } catch (cause) {
+  } catch (error_) {
+    if (viewer !== identity) return;
     error.value =
-      cause instanceof BotApiError && cause.status === 409
+      error_ instanceof BotApiError && error_.status === 409
         ? '模块状态已被其他管理员修改，请刷新后重新确认。'
-        : botApiErrorMessage(cause, '无法确认保存结果，请刷新核对后再操作。');
+        : botApiErrorMessage(error_, '无法确认保存结果，请刷新核对后再操作。');
   } finally {
-    if (target.enabled) confirming.value = false;
-    else pending.value = undefined;
-    saving.value = false;
+    if (viewer === identity) {
+      if (confirming.value) confirming.value = false;
+      else pending.value = undefined;
+      saving.value = false;
+      if (refreshAfterSave) {
+        refreshAfterSave = false;
+        pending.value = undefined;
+        if (!error.value && active) void load();
+      }
+    }
   }
 }
+
+watch(loginRestriction, (reason) => {
+  if (!reason || pending.value?.key !== loginKey || saving.value) return;
+  pending.value = undefined;
+  confirming.value = false;
+});
+
+watch(
+  () => auth.resumeRevision,
+  () => {
+    if (!active || !allowed.value) return;
+    if (saving.value) {
+      refreshAfterSave = true;
+      return;
+    }
+    if (pending.value)
+      message.warning('页面已恢复，请核对最新模块状态后重新确认。');
+    identity++;
+    pending.value = undefined;
+    confirming.value = false;
+    loading.value = false;
+    void load();
+  },
+);
+
+watch(
+  [allowed, () => auth.session?.user?.id],
+  () => {
+    identity++;
+    pending.value = undefined;
+    confirming.value = false;
+    saving.value = false;
+    refreshAfterSave = false;
+    loading.value = false;
+    refresh.value = 0;
+    items.value = [];
+    error.value = '';
+    void load();
+  },
+  { flush: 'sync' },
+);
 
 onMounted(load);
 onActivated(load);
@@ -145,13 +310,24 @@ onBeforeUnmount(() => {
   <ManagementPage title="模块管理">
     <template #description>
       <p>
-        业务模块控制所有账号和机器人的功能入口。关闭后保留配置和历史记录。
-        网络许可和后台进程状态请查看 <NetworkSettingsLink />。
+        机器人编辑、启动和停止始终保留。业务模块开关影响所有账号和机器人，关闭后保留配置和历史记录。
+        模块条件只反映开关与依赖。网络许可和任务心跳请查看
+        <NetworkSettingsLink />。
+        <template v-if="!auth.can('settings.manage')">
+          当前账号无运行设置权限，请联系管理员核对。
+        </template>
+        <template v-else>
+          任务心跳不能证明单个机器人已收到消息或连接已释放。
+        </template>
       </p>
     </template>
     <div class="management-toolbar mb-4">
-      <span aria-live="polite">
-        共 {{ items.length }} 个模块，{{ effectiveCount }} 个已开启且依赖满足
+      <span v-if="error && items.length > 0" aria-live="polite">
+        下方仅显示上次读取的配置，请刷新确认当前状态后再操作。
+      </span>
+      <span v-else-if="allowed && items.length > 0" aria-live="polite">
+        共 {{ items.length }} 个模块，其中 {{ optionalCount }} 个可选模块，
+        {{ effectiveCount }} 个满足模块条件
       </span>
       <div class="management-toolbar-actions">
         <Input
@@ -161,13 +337,29 @@ onBeforeUnmount(() => {
           class="management-search"
           placeholder="搜索模块或分组"
         />
-        <Button :loading="loading" :disabled="!!pending" @click="load">
+        <Button
+          :loading="loading"
+          :disabled="!allowed || !!pending"
+          @click="load"
+        >
           刷新状态
         </Button>
       </div>
     </div>
 
-    <Alert v-if="error" class="mb-4" show-icon type="error" :message="error" />
+    <Alert
+      v-if="!allowed"
+      show-icon
+      type="error"
+      message="当前账号无模块管理权限，请联系管理员核对。"
+    />
+    <Alert
+      v-else-if="error"
+      class="mb-4"
+      show-icon
+      type="error"
+      :message="error"
+    />
     <Spin :spinning="loading">
       <div class="grid gap-4">
         <Card v-for="[group, rows] in groups" :key="group" :title="group">
@@ -175,13 +367,67 @@ onBeforeUnmount(() => {
             <div>
               <h3 class="module-label">
                 {{ item.label }}
-                <Tag v-if="item.enabled && !item.effective" color="warning">
-                  等待依赖
+                <Tag :color="item.effective && !error ? 'blue' : 'warning'">
+                  {{ stateLabel(item) }}
                 </Tag>
               </h3>
               <p>{{ item.description }}</p>
-              <p v-if="missing(item)">需先开启{{ missing(item) }}。</p>
-              <template v-if="item.key === 'lightsail' && item.effective">
+              <p
+                v-if="isCore(item) && typeof item.legacy_enabled === 'boolean'"
+              >
+                旧开关记录为{{ item.legacy_enabled ? '开启' : '关闭' }}（版本
+                {{ item.version }}），仅供核对。
+              </p>
+              <p v-if="!isCore(item)">
+                {{ error ? '上次配置' : '配置'
+                }}{{ item.enabled ? '开启' : '关闭' }} · 版本
+                {{ item.version }} · 依赖{{ dependencyLabels(item) || '无' }}
+              </p>
+              <p
+                v-if="
+                  !error &&
+                  !isCore(item) &&
+                  !item.effective &&
+                  (item.blocking_reason || actionText(item))
+                "
+                class="module-blocking"
+              >
+                <template v-if="item.blocking_reason">
+                  {{ item.blocking_reason.message }}（{{
+                    item.blocking_reason.code
+                  }}）
+                </template>
+                {{ actionText(item) }}
+              </p>
+              <p
+                v-if="!error && item.key === loginKey && loginRestriction"
+                class="module-blocking"
+              >
+                {{ loginRestriction }}
+                <RouterLink
+                  v-if="auth.session?.local_access"
+                  :to="{
+                    path: LOGIN_PATH,
+                    query: { redirect: '/admin/modules' },
+                  }"
+                >
+                  登录员工超级管理员账号
+                </RouterLink>
+              </p>
+              <ModuleRuntime
+                v-if="!error && canInspectNetwork && !isCore(item)"
+                :item="item"
+                :network="network"
+              />
+              <RouterLink
+                v-if="item.key === 'telegram' && auth.can('bots.read')"
+                to="/admin/telegram-bots"
+              >
+                在机器人管理核对每台机器人的启停和轮询状态
+              </RouterLink>
+              <template
+                v-if="!error && item.key === 'lightsail' && item.effective"
+              >
                 <RouterLink
                   v-if="auth.can('lightsail.manage')"
                   to="/admin/lightsail"
@@ -200,10 +446,16 @@ onBeforeUnmount(() => {
               </template>
             </div>
             <Switch
+              v-if="!isCore(item)"
               :aria-label="item.label"
               :checked="item.enabled"
               checked-children="开"
-              :disabled="loading || !!pending || !!error"
+              :disabled="
+                loading ||
+                !!pending ||
+                !!error ||
+                (item.key === loginKey && !!loginRestriction)
+              "
               :loading="saving && pending?.key === item.key"
               un-checked-children="关"
               @change="toggle(item)"
@@ -211,17 +463,18 @@ onBeforeUnmount(() => {
           </section>
         </Card>
         <Empty
-          v-if="!loading && !error && !groups.length"
-          :description="items.length ? '未找到匹配的模块' : '暂无可管理的模块'"
+          v-if="allowed && !loading && !error && groups.length === 0"
+          description="未找到匹配的模块"
         />
       </div>
     </Spin>
     <Modal
+      v-if="pending"
       :open="confirming"
       :after-close="() => (pending = undefined)"
-      :title="`关闭「${pending?.label}」？`"
+      :title="`${resumingDelivery ? '开启' : '关闭'}「${pending?.label}」？`"
       :confirm-loading="saving"
-      ok-text="确认关闭"
+      :ok-text="resumingDelivery ? '确认开启' : '确认关闭'"
       ok-type="danger"
       cancel-text="取消"
       :closable="!saving"
@@ -231,10 +484,21 @@ onBeforeUnmount(() => {
       @ok="save"
     >
       <p>{{ pending?.description }}</p>
-      <p v-if="affected.length">
+      <template v-if="resumingDelivery">
+        <p>
+          条件满足后可能继续投递旧消息。请先核对待发记录。如需先检查再放行，请先在
+          <NetworkSettingsLink /> 暂停 Telegram Bot API。
+        </p>
+        <p v-if="network">
+          最近读取的全系统单发与群发待发合计
+          {{ network.pending_messages }} 条，数量可能变化。
+        </p>
+        <p v-else>当前无法确认待发数量，请联系具名员工超级管理员核对。</p>
+      </template>
+      <p v-else-if="affected.length > 0">
         同时暂停{{ affected.join('、') }}，保留各自的开关设置。
       </p>
-      <p>已发出的请求或正在处理的批次可能继续完成。</p>
+      <p v-if="!resumingDelivery">已发出的请求或正在处理的批次可能继续完成。</p>
       <Alert
         v-if="pending && ['commerce', 'recharge', 'tron'].includes(pending.key)"
         type="warning"
@@ -280,6 +544,19 @@ onBeforeUnmount(() => {
   margin: 0.25rem 0 0;
   line-height: 1.6;
   color: var(--management-secondary);
+}
+
+.module-row .module-blocking {
+  color: var(--ant-color-warning-text, var(--management-secondary));
+  overflow-wrap: anywhere;
+}
+
+.module-row > div {
+  min-width: 0;
+}
+
+.module-row :deep(.ant-switch) {
+  flex-shrink: 0;
 }
 
 .module-row a {

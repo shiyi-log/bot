@@ -10,10 +10,10 @@ export function useAppConfig(
   env: Record<string, any>,
   isProduction: boolean,
 ): ApplicationConfig {
-  // 生产环境下，直接使用 window._VBEN_ADMIN_PRO_APP_CONF_ 全局变量
-  const config = isProduction
-    ? window._VBEN_ADMIN_PRO_APP_CONF_
-    : (env as VbenAdminProAppConfigRaw);
+  // 运行配置未加载时，由应用选择默认地址，避免带入开发环境配置。
+  const config: Partial<VbenAdminProAppConfigRaw> = isProduction
+    ? (window._VBEN_ADMIN_PRO_APP_CONF_ ?? {})
+    : env;
 
   const {
     VITE_GLOB_API_URL,
@@ -22,7 +22,7 @@ export function useAppConfig(
   } = config;
 
   const applicationConfig: ApplicationConfig = {
-    apiURL: VITE_GLOB_API_URL,
+    apiURL: typeof VITE_GLOB_API_URL === 'string' ? VITE_GLOB_API_URL : '',
     auth: {},
   };
   if (VITE_GLOB_AUTH_DINGDING_CORP_ID && VITE_GLOB_AUTH_DINGDING_CLIENT_ID) {

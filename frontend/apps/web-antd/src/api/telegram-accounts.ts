@@ -78,11 +78,24 @@ export function getTelegramLoginAccountsApi(params: PaginatedQuery = {}) {
 export function getTelegramAccountLoginRuntimeStatusApi() {
   return requestBotApi<TelegramAccountLoginRuntimeStatus>(
     '/telegram-accounts/runtime-status/',
-  );
+  ).then((data) => {
+    if (
+      typeof data?.network_enabled !== 'boolean' ||
+      typeof data.credentials_configured !== 'boolean' ||
+      typeof data.ready !== 'boolean' ||
+      !Number.isSafeInteger(data.network_version) ||
+      data.network_version < 0 ||
+      (data.ready && (!data.network_enabled || !data.credentials_configured))
+    )
+      throw new Error('账号登录状态响应不完整');
+    return data;
+  });
 }
 
-export function deleteTelegramLoginAccountApi(id: number) {
-  return requestBotApi<void>(`/telegram-accounts/${id}/`, { method: 'DELETE' });
+export async function deleteTelegramLoginAccountApi(id: number): Promise<void> {
+  await requestBotApi<unknown>(`/telegram-accounts/${id}/`, {
+    method: 'DELETE',
+  });
 }
 
 export function startTelegramLoginApi(payload: TelegramLoginStartPayload) {

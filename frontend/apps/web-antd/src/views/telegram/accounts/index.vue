@@ -5,6 +5,7 @@ import type { TelegramLoginAccount } from '#/api/telegram-accounts';
 
 import { onMounted, reactive, shallowRef, useTemplateRef } from 'vue';
 
+import { LOGIN_PATH } from '@vben/constants';
 import { ChevronRight, MonitorSmartphone, RotateCw, User } from '@vben/icons';
 
 import {
@@ -43,6 +44,7 @@ const {
   canManage: canManageNetwork,
   ready: loginReady,
   refresh: refreshNetwork,
+  restriction: networkRestriction,
   saving: savingNetwork,
   status: network,
   toggle: toggleNetwork,
@@ -234,12 +236,45 @@ onMounted(loadAccounts);
           <p v-else-if="!network" role="alert">
             未能读取开关状态，请刷新重试。
           </p>
-          <p v-else-if="!canManageNetwork && !network.network_enabled">
-            如需登录，请联系有模块管理权限的管理员开启。
-          </p>
-          <p v-else>
-            开启后可手动发送验证码、继续登录和检查会话。对所有账号生效，不启动后台监听。
-          </p>
+          <template v-else>
+            <p>
+              版本 {{ network.network_version }} ·
+              {{ network.network_enabled ? '许可开启' : '许可关闭' }} · API
+              凭据{{ network.credentials_configured ? '已配置' : '未就绪' }}
+            </p>
+            <p v-if="!network.network_enabled">
+              如需登录，请{{
+                canManageNetwork
+                  ? '打开右侧开关'
+                  : '联系具名员工超级管理员开启许可'
+              }}。
+            </p>
+            <p v-else-if="!network.credentials_configured">
+              登录与会话检查未就绪，请{{
+                auth.can('settings.manage')
+                  ? '在运行设置核对 API 凭据'
+                  : '联系管理员核对 API 凭据'
+              }}。
+            </p>
+            <p v-else-if="!network.ready">
+              登录与会话检查未就绪，请刷新状态并核对账号模块和运行设置。
+            </p>
+            <p v-else>已满足手动登录与会话检查条件，实际结果以每次请求为准。</p>
+            <p v-if="networkRestriction" aria-live="polite">
+              {{ networkRestriction }}
+              <RouterLink
+                v-if="auth.session?.local_access"
+                class="account-settings-link"
+                :to="{
+                  path: LOGIN_PATH,
+                  query: { redirect: '/admin/telegram-accounts' },
+                }"
+              >
+                登录员工超级管理员账号
+              </RouterLink>
+            </p>
+            <p>此开关对所有账号生效，不启动后台监听。</p>
+          </template>
         </div>
         <Switch
           v-if="network"
@@ -263,10 +298,7 @@ onMounted(loadAccounts);
           <NetworkSettingsLink />
           开启个人账号后台网络，再分别完成授权或选择采集账号。
         </template>
-        <template
-          v-if="auth.can('settings.manage') && auth.moduleEnabled('settings')"
-          #action
-        >
+        <template v-if="auth.can('settings.manage')" #action>
           <RouterLink class="account-settings-link" to="/admin/settings">
             打开运行设置 <ChevronRight :size="15" aria-hidden="true" />
           </RouterLink>

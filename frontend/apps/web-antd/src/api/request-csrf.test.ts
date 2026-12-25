@@ -7,7 +7,8 @@ import {
   updateTelegramBotButtonApi,
 } from './telegram-bots';
 
-vi.mock('@vben/hooks', () => ({ useAppConfig: () => ({ apiURL: '/api' }) }));
+const appConfig = vi.hoisted(() => ({ apiURL: '/api' as string | undefined }));
+vi.mock('@vben/hooks', () => ({ useAppConfig: () => appConfig }));
 vi.mock('@vben/preferences', () => ({
   preferences: { app: { locale: 'zh-CN' } },
 }));
@@ -23,14 +24,14 @@ type SentRequest = {
 const requests: SentRequest[] = [];
 
 class RecordingRequest {
-  private readonly headers = new Headers();
-  private method = '';
-  private url = '';
   onloadend: (() => void) | null = null;
   readonly responseText = '{"id":19,"enabled":true}';
   readonly status = 200;
   readonly statusText = 'OK';
   withCredentials = false;
+  private readonly headers = new Headers();
+  private method = '';
+  private url = '';
 
   getAllResponseHeaders() {
     return 'Content-Type: application/json\r\n';
@@ -39,10 +40,6 @@ class RecordingRequest {
   open(method: string, url: string) {
     this.method = method;
     this.url = url;
-  }
-
-  setRequestHeader(name: string, value: string) {
-    this.headers.set(name, value);
   }
 
   send(body: string) {
@@ -55,23 +52,58 @@ class RecordingRequest {
     });
     queueMicrotask(() => this.onloadend?.());
   }
+
+  setRequestHeader(name: string, value: string) {
+    this.headers.set(name, value);
+  }
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   requests.length = 0;
-  document.cookie = 'csrftoken=synthetic-csrf; path=/';
-  document.cookie = 'sessionid=synthetic-admin-session; path=/';
+  await window.cookieStore.set('csrftoken', 'synthetic-csrf');
+  await window.cookieStore.set('sessionid', 'synthetic-admin-session');
   vi.stubGlobal('XMLHttpRequest', RecordingRequest);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  appConfig.apiURL = '/api';
   requestClient.instance.defaults.baseURL = '/api';
-  document.cookie = 'csrftoken=; path=/; Max-Age=0';
-  document.cookie = 'sessionid=; path=/; Max-Age=0';
   vi.unstubAllGlobals();
+  await window.cookieStore.delete('csrftoken');
+  await window.cookieStore.delete('sessionid');
 });
 
 describe('Vben 机器人请求的 Django CSRF', () => {
+  it.each([
+    [undefined, '/api'],
+    ['', '/api'],
+    ['  ', '/api'],
+    ['/gateway/api', '/gateway/api'],
+  ] as const)(
+    '运行配置为 %j 时两个客户端都使用 %s',
+    async (configured, expected) => {
+      vi.resetModules();
+      appConfig.apiURL = configured;
+      const { baseRequestClient } = await import('./request');
+      const bots = await import('./telegram-bots');
+      await bots.updateTelegramBotApi(19, { enabled: true });
+      await baseRequestClient.get('/bots/');
+
+      expect(requests.map(({ url }) => url.href)).toEqual([
+        `${window.location.origin}${expected}/bots/19/`,
+        `${window.location.origin}${expected}/bots/`,
+      ]);
+      expect(requests[0]?.headers.get('X-CSRFToken')).toBe('synthetic-csrf');
+    },
+  );
+
+  it('浏览器没有 Cookie Store 时从同源文档读取 CSRF', async () => {
+    vi.stubGlobal('cookieStore', undefined);
+    expect(window.cookieStore).toBeUndefined();
+    await updateTelegramBotApi(19, { enabled: false });
+    expect(requests[0]?.headers.get('X-CSRFToken')).toBe('synthetic-csrf');
+  });
+
   it('已登录时启动和编辑机器人都向同源 Django API 发送 CSRF 头', async () => {
     await updateTelegramBotApi(19, { enabled: true });
     await updateTelegramBotApi(19, { name: '测试机器人' });
@@ -99,7 +131,7 @@ describe('Vben 机器人请求的 Django CSRF', () => {
     await deleteTelegramBotButtonApi(23, params);
 
     expect(requests.map(({ method }) => method)).toEqual(['PATCH', 'DELETE']);
-    expect(JSON.parse(requests[0]!.body)).toEqual({ bot: 20 });
+    expect(JSON.parse(requests[0]?.body ?? 'null')).toEqual({ bot: 20 });
     for (const { headers, url } of requests) {
       expect(url.pathname).toBe('/api/bot-buttons/23/');
       expect(url.searchParams.get('bot')).toBe('19');

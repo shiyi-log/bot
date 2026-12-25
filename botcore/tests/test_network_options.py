@@ -179,12 +179,18 @@ class NetworkOptionsTests(TestCase):
         self.masked(list(NetworkOption.objects.values()))
         self.masked(list(LogEntry.objects.values()))
 
-    def test_module_disabled_and_no_arbitrary_config_keys(self):
-        self.update("unknown", {"version": 0, "clear": True}, 404)
+    def test_legacy_settings_off_keeps_only_authorized_known_options_editable(self):
         ModuleSwitch.objects.create(key="settings", enabled=False)
-        self.assertEqual(self.client.get(ROOT).status_code, 403)
-        self.update("smtp", {"version": 0, "clear": True}, 403)
+        self.update("unknown", {"version": 0, "clear": True}, 404)
+        self.assertTrue(self.read()["smtp"]["configured"])
         self.assertFalse(NetworkOption.objects.exists())
+        saved = self.update("smtp", {"version": 0, "clear": True})
+        self.assertFalse(saved["configured"])
+        self.assertEqual(self.read()["smtp"], saved)
+        self.assertFalse(ModuleSwitch.objects.get(pk="settings").enabled)
+        self.client.logout()
+        self.update("smtp", {"version": 1, **SMTP}, 401)
+        self.assertEqual(NetworkOption.objects.get(pk="smtp").version, 1)
 
     def test_clear_survives_environment_and_unreadable_rows_do_not_resurrect_old_targets(self):
         for key in ("pending", "webhook", "email", "smtp"):

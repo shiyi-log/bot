@@ -12,9 +12,9 @@
 
 ## 环境与执行入口
 
-- 使用干净的独立检出、临时 SQLite、独立 MySQL schema、专用 Redis 7.4 和独立 Compose 项目。使用合成凭据和独立 Redis 前缀。离线环境关闭 Telegram Bot、个人账号和 TRON 三个网络开关，需要故障和重放时使用假 Telegram、假 Telethon 和假节点。
+- 使用干净的独立检出、临时 SQLite、独立 MySQL schema、专用 Redis 7.4 和独立 Compose 项目。使用合成凭据和独立 Redis 前缀。离线环境默认关闭全部外部网络许可，核对数据库中已有的选择。测试开关、故障和重放时先接入假传输并阻断真实外发，再在隔离库中切换许可。
 - 数据包括空库、旧版数据库副本和当前合成数据。准备两个机器人和用户、第 101 个机器人和群组、负群组 ID、中文及 emoji、货币最小单位、`uint256` 授权值、两个商城币种、最后一件库存、已有账本和待审充值。故障场景使用可控回包顺序、断线和进程退出。
-- 浏览器离线验收分别启动 Django 和 Vite，优先使用 `2001` 和 `2000`，占用时使用 `2000–2020` 内不同的空闲端口，并用 `BOT_DEV_BACKEND_URL` 指向实际后端。双回环一键启动会主动打开 Bot 子进程网络，启动器专项使用假传输。连接设置的实际落盘测试在无真实 `.env` 的隔离检出运行，`PYTHON_DOTENV_DISABLED` 留空以启用连接设置文件。
+- 浏览器离线验收分别启动 Django 和 Vite，优先使用 `2001` 和 `2000`，占用时使用 `2000–2020` 内不同的空闲端口，并用 `BOT_DEV_BACKEND_URL` 指向实际后端。仅绑定回环地址不会授权 Bot 联网。后台首次保存前，旧环境变量和显式启动参数可能提供初始许可，保存后以数据库为准。对照[启动脚本](../scripts/start-dev.sh)和[任务监督器](../botcore/management/commands/supervise_network_workers.py)用假传输验证。连接设置的实际落盘测试在无真实 `.env` 和本机连接文件的隔离检出运行，`PYTHON_DOTENV_DISABLED` 留空以启用连接设置文件。
 
 在仓库根目录准备 SQLite 运行环境。所有测试命令须共享本轮生成的签名和加密密钥。
 
@@ -39,16 +39,12 @@ bash -n scripts/start-dev.sh
 
 MySQL 在隔离的 8.4 服务中设置 `DATABASE_URL`，为测试账号授予隔离业务库和临时 Django 测试库的权限。执行 `uv sync --locked --extra mysql`，再用 `uv run --no-sync python manage.py` 依次运行 `migrate --noinput`、`check --database default` 和 `test botcore.tests --noinput`。CI 使用 Python 3.12。 [CI 工作流](../.github/workflows/ci.yml) · [SQLite 到 MySQL 迁移](../README.md#将已有-sqlite-实例迁到-mysql)
 
-前端使用 Node `22.22.0`、pnpm `10.33.0`，在 `frontend/` 运行以下命令。
+前端使用 Node `22.22.0`、pnpm `10.33.0`，在 `frontend/` 运行以下命令。完整 Vitest 不加路径过滤。CI 中的定向测试仅覆盖其中一部分。[Vitest 配置](../frontend/vitest.config.ts)排除了 `e2e/`，浏览器验收另行记录。
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm --filter @vben/web-antd typecheck
-pnpm exec vitest run apps/web-antd/src/views/telegram \
-  apps/web-antd/src/api/bot-api-error.test.ts \
-  apps/web-antd/src/api/private-support.test.ts \
-  apps/web-antd/src/api/request-csrf.test.ts \
-  packages/@core/ui-kit/form-ui/__tests__
+pnpm exec vitest run
 pnpm --filter @vben/web-antd build
 ```
 
@@ -100,6 +96,8 @@ pnpm --filter @vben/web-antd build
 | REL-02 | Docker 升级、回退和恢复 | 从 `1.3.0` 升至 `2.3.0`，核对旧申请订单号与审核入账，再用合成固化凭证重复核对自动订单。用合成的 `2.3.1` 升级和回退，验证同迁移图保留 +888 直达按钮、三级预设、无 4 号码的美元阈值与已提醒状态、资源监听子按钮和上级、实时 U 价按钮、回调文案、二级菜单、键盘摘要、目录、新旧私聊标记、两笔独立入账和待发通知。验证拒绝回退至 `2.2.0`、`2.1.0`、`2.0.0`、`1.9.0`、`1.8.0`、`1.7.0`、`1.6.0`、`1.5.1`、`1.5.0`、`1.4.0`、`1.3.0`、`1.2.0`、`1.1.0`、`1.0.2`、`1.0.0`、`0.8.1`，覆盖损坏制品、迁移与健康失败以及切换中重启。验证 SQLite 健康检查、浏览器重连、会话和后台进程恢复。切回旧 SQL 版前停扫块与投递，保全已提交的 Redis 与账本。 |
 
 ## 对外发布实测
+
+本轮由本人按[专用测试 Bot 联网验收](test-bot-acceptance.md)独立操作。仅记录脱敏结论，身份匹配、首次轮询、本人收发和按钮回调分开核对。无凭证的 HTTPS 连通或模拟回包不能证明实发成功。该手册限独占的私聊测试 Bot，以下发布门槛涉及的测试群和其他服务须另行隔离验收。
 
 1. 在隔离 SQLite 卷执行 Docker 浏览器冒烟，使用实际候选归档验证最新发布到候选的升级。记录冒烟脚本输出的候选提交和归档 SHA256，与独立发行打包的结果核对。独立 MySQL 部署按数据库备份和迁移流程演练。保留健康检查和恢复证据。 [Docker 托管部署](managed-deployment.md)
 2. 用专用测试 Bot、私聊和测试群验证轮询、欢迎、按钮、客服媒体与回复及通知。用测试账号验证验证码、二级密码和会话检查。用 TRONGrid 读取测试地址、资源和已有区块，与独立只读来源核对高度、交易和金额。商城审批使用合成资金样本，真实链上验收限于读取。

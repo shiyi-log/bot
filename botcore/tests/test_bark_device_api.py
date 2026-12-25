@@ -216,11 +216,13 @@ class BarkDeviceAPITests(TestCase):
         with patch.dict(os.environ, ENABLE_BARK_NETWORK="0"):
             self.assertEqual(self.get(), {**state, "can_edit": False})
             self.change(state, FIRST, 503)
-        for module in ("directory", "bark"):
-            switch = ModuleSwitch.objects.create(key=module, enabled=False)
-            self.assertEqual(self.client.get(self.url).status_code, 403)
-            self.change(state, FIRST, 403)
-            switch.delete()
+        ModuleSwitch.objects.create(key="directory", enabled=False)
+        self.assertEqual(self.get(), state)
+        switch = ModuleSwitch.objects.create(key="bark", enabled=False)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.change(state, FIRST, 403)
+        switch.delete()
+        self.assertEqual(self.get(), state)
         self.client.logout()
         self.assertEqual(self.client.get(self.url).status_code, 401)
         self.change(state, FIRST, 401)

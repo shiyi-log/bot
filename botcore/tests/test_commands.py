@@ -466,7 +466,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
     @patch("botcore.bot.polling.handle_update")
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_continuous_polling_logs_processed_updates_at_default_verbosity(self, transport_class, handle_update):
-        bot = TelegramBot.objects.create(name="Runtime log bot")
+        bot = TelegramBot.objects.create(name="Runtime log bot", enabled=True)
         poller = BotPoller(bot, "fake-token-for-continuous-runtime-log-test")
         update = {"update_id": 17}
         handle_update.return_value = UpdateResult(user_id=54321, replies_sent=1, command="/id")
@@ -501,7 +501,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
 
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_startup_retries_until_identity_and_polling_are_confirmed(self, transport_class):
-        bot = TelegramBot.objects.create(name="Local config name")
+        bot = TelegramBot.objects.create(name="Local config name", enabled=True)
         token = "fake-token-for-startup-retry"
         poller = BotPoller(bot, token)
         transport = transport_class.return_value

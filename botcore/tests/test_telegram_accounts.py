@@ -618,6 +618,32 @@ class TelegramAccountNetworkTests(TestCase):
             "network_version": version,
         })
 
+    @override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=False, DEBUG=True)
+    def test_direct_local_access_cannot_grant_manual_network_through_either_route(self):
+        self.client.logout()
+        self.assertFalse(self.client.get("/api/network-controls/").json()["can_manage"])
+        for path in (self.network_url, "/api/network-controls/telegram_account_network/"):
+            response = self.client.patch(path, {"enabled": True, "version": 0}, format="json")
+            self.assertIn(response.status_code, (401, 403))
+        self.assertFalse(ModuleSwitch.objects.exists())
+        self.factory.assert_not_called()
+
+    def test_manual_network_rechecks_current_operator_after_initial_permission_check(self):
+        from botcore.network_control import change_network
+
+        def revoke_then_write(*args, **kwargs):
+            get_user_model().objects.filter(pk=self.admin.pk).update(is_staff=False)
+            return change_network(*args, **kwargs)
+
+        for view, path in (("modules", self.network_url), ("network_controls", "/api/network-controls/telegram_account_network/")):
+            get_user_model().objects.filter(pk=self.admin.pk).update(is_staff=True)
+            with patch(f"botcore.api.{view}.change_network", side_effect=revoke_then_write) as write:
+                response = self.client.patch(path, {"enabled": True, "version": 0}, format="json")
+            write.assert_called_once()
+            self.assertEqual(response.status_code, 403)
+            self.assertFalse(ModuleSwitch.objects.exists())
+        self.factory.assert_not_called()
+
     def test_status_uses_runtime_credentials_without_writes_or_telegram_calls(self):
         self.assert_runtime(enabled=False, configured=False, version=0)
         self.assertFalse(ModuleSwitch.objects.exists())

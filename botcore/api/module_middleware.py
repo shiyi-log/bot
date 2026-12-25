@@ -6,18 +6,12 @@ from django.utils.cache import add_never_cache_headers
 from django.utils.deprecation import MiddlewareMixin
 
 from botcore.api.operator_access import is_local_backoffice_request
-from botcore.modules import disabled_modules
+from botcore.modules import MODULES, disabled_modules
 
 
 # ViewSet 通过路由器的 basename 同时覆盖集合、详情、自定义动作和格式后缀。
 _RESOURCES = {
     "broadcast": "broadcasts",
-    "telegram-bot": "telegram",
-    "telegram-bot-button": "buttons",
-    "telegram-bot-button-preset": "buttons",
-    "telegram-user": "directory",
-    "telegram-group": "directory",
-    "telegram-group-member": "directory",
     "telegram-login-account": "accounts",
     "shop-recharge": "recharge",
     "shop-order": "orders",
@@ -29,6 +23,10 @@ _RESOURCES = {
 }
 _VIEWS = {
     "telegram-bot-clone": "clone",
+    "broadcast-private-recipients": "private_messages",
+    "broadcast-private-history": "private_messages",
+    "broadcast-private-preview": "private_messages",
+    "broadcast-private-send": "private_messages",
     "order-center": "order_center",
     "shop-balance-adjustment-list": "commerce",
     "shop-subscription-list": "subscriptions",
@@ -44,25 +42,13 @@ _VIEWS = {
     "tron-freeze-broadcast-list": "tron",
     "tron-freeze-broadcast-detail": "tron",
     "dashboard-summary": "dashboard",
-    "bot-settings": "settings",
-    "network-options": "settings",
-    "network-option-detail": "settings",
-    "network-controls": "settings",
-    "network-control-detail": "settings",
     "bark-runtime-status": "bark",
-    "runtime-connections": "settings",
-    "operation-log-list": "logs",
-    "operation-log-settings": "logs",
-    "private-support-session": "support",
+    # private-support-session 也供运行设置登录，只限制客服专属配置。
     "private-support-settings": "support",
-    "bot-deploy-state": "releases",
-    "bot-deploy-session": "releases",
-    "bot-deploy-jobs": "releases",
 }
 _BOT_FIELDS = {
     "clone": {"clone_enabled"},
     "welcome": {"welcome_enabled", "welcome_message"},
-    "buttons": {"reply_keyboard_visible", "inline_buttons_visible"},
 }
 
 
@@ -90,11 +76,14 @@ def disabled_bot_fields(request: HttpRequest) -> set[str]:
 class ModuleAccessMiddleware(MiddlewareMixin):
     def process_view(self, request, view_func, view_args, view_kwargs):
         name = request.resolver_match.view_name
-        if name in {"private-support-session", "bot-deploy-session"} and request.method == "DELETE":
-            return None
         resource = getattr(view_func, "initkwargs", {}).get("basename")
         module = _VIEWS.get(name) or _RESOURCES.get(resource)
-        if not module:
+        # 机器人写入含可选字段或级联删除，用户列表与可选业务共享数据源。
+        # 预读同一份快照，状态存储故障时拒绝操作，避免漏掉权限检查或返回 500。
+        needs_snapshot = resource == "telegram-user" or (
+            resource == "telegram-bot" and request.method not in {"GET", "HEAD", "OPTIONS"}
+        )
+        if not module and not needs_snapshot:
             return None
         # 未登录访客由 DRF 的既有会话认证返回 401，不向访客展示开关状态。
         if (
@@ -102,14 +91,22 @@ class ModuleAccessMiddleware(MiddlewareMixin):
             and not is_local_backoffice_request(request)
         ):
             return None
-        if resource == "telegram-bot" and is_directory_selection(request):
-            module = "directory"
         try:
-            if module not in request_disabled_modules(request):
+            disabled = request_disabled_modules(request)
+            if not module or module not in disabled:
                 return None
         except DatabaseError:
-            response = JsonResponse({"detail": "暂时无法读取模块设置。"}, status=503)
+            response = JsonResponse({
+                "detail": "暂时无法读取模块设置，请稍后刷新重试。", "code": "module_unavailable",
+            }, status=503)
         else:
-            response = JsonResponse({"detail": "此模块已关闭。", "code": "module_disabled"}, status=403)
+            spec = MODULES[module]
+            missing = [key for key in spec.requires if key in disabled]
+            detail = f"“{spec.label}”当前不可用，请联系管理员在模块管理中核对开关。"
+            if missing:
+                detail += "未生效的依赖为" + "、".join(MODULES[key].label for key in missing) + "。"
+            response = JsonResponse({
+                "detail": detail, "code": "module_disabled", "module": module, "requires": missing,
+            }, status=403)
         add_never_cache_headers(response)
         return response

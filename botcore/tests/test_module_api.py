@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 from botcore.api.operator_access import COMMERCE_REVIEWER_GROUP
 from botcore.commerce.models import ShopAccount, ShopProduct
 from botcore.models import ModuleSwitch, OperationLog, TelegramBot, TelegramBotUser, TelegramUser
-from botcore.services.operation_logs import get_tron_scan_log_enabled
+from botcore.services.operation_logs import get_tron_scan_log_enabled, update_log_settings
 
 
 @override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True)
@@ -35,8 +35,7 @@ class ModuleAccessTests(TestCase):
         endpoints = {
             "dashboard": ["dashboard/summary/"],
             "accounts": ["telegram-accounts/", "telegram-accounts/login/start/", "telegram-accounts/1/check/"],
-            "telegram": ["bots/", f"bots/{bot}.json", f"bots/{bot}/clone/", "bot-buttons/", "button-presets/"],
-            "directory": ["users/", "users/1/notification-settings/", "groups/", "members/", "bots/?directory=1"],
+            "clone": [f"bots/{bot}/clone/"],
             "private_notices": ["private-notices/overview/"],
             "tron": [
                 "tron/addresses/", "tron/addresses/1/check/", "tron/alerts/", "tron/events/",
@@ -47,9 +46,7 @@ class ModuleAccessTests(TestCase):
                 "commerce/subscriptions/", "commerce/order-center/", "commerce/recharge-bots/",
                 "commerce/recharges/", "commerce/recharges/DEMO/review/", "commerce/recharge-bots/1/address/",
             ],
-            "settings": ["settings/", "runtime-connections/"],
-            "logs": ["logs/", "logs/settings/"],
-            "support": ["private-support/session/", f"private-support/bots/{bot}/settings/"],
+            "support": [f"private-support/bots/{bot}/settings/"],
         }
         self.disable(*endpoints)
         for routes in endpoints.values():
@@ -59,30 +56,89 @@ class ModuleAccessTests(TestCase):
                     self.assertEqual(response.status_code, 403)
                     self.assertEqual(response.json()["code"], "module_disabled")
                     self.assertIn("no-store", response["Cache-Control"])
-        self.assertEqual(self.client.delete(f"/api/bots/{bot}/").status_code, 403)
+        self.assertEqual(self.client.delete("/api/telegram-accounts/1/").status_code, 403)
         self.assertEqual(self.client.post("/api/telegram-accounts/login/start/", {}).status_code, 403)
         self.assertEqual(self.client.post("/api/tron/addresses/1/check/", {}).status_code, 403)
         self.assertTrue(TelegramBot.objects.filter(pk=bot).exists())
+        self.assertTrue(self.client.get("/api/private-support/session/").json()["authenticated"])
         self.assertEqual(self.client.delete("/api/private-support/session/").status_code, 200)
         self.assertEqual(self.client.get("/api/bots/").status_code, 401)
 
-    def test_directory_keeps_minimal_bot_selector_without_bypassing_disabled_bot_management(self):
+    def test_shared_session_keeps_csrf_and_authentication_when_support_is_disabled(self):
+        self.disable("support")
+        client = APIClient(enforce_csrf_checks=True)
+        password = "synthetic-admin-passphrase"
+        self.admin.set_password(password)
+        self.admin.save(update_fields=["password"])
+        url = "/api/private-support/session/"
+        data = {"username": self.admin.username, "password": password}
+        self.assertEqual(client.post(url, data, format="json").status_code, 403)
+        session = client.get(url).json()
+        self.assertFalse(session["authenticated"])
+        logged_in = client.post(url, data, format="json", HTTP_X_CSRFTOKEN=session["csrf_token"])
+        self.assertTrue(logged_in.json()["authenticated"])
+        self.assertEqual(client.get("/api/settings/").status_code, 200)
+        self.assertEqual(client.get(f"/api/private-support/bots/{self.bot.pk}/settings/").status_code, 403)
+        self.assertEqual(client.delete(url).status_code, 403)
+        logged_out = client.delete(url, HTTP_X_CSRFTOKEN=logged_in.json()["csrf_token"])
+        self.assertFalse(logged_out.json()["authenticated"])
+
+    def test_disabled_business_route_names_the_blocked_dependency(self):
         self.disable("telegram")
+        response = self.client.get(f"/api/private-support/bots/{self.bot.pk}/settings/")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["module"], "support")
+        self.assertEqual(response.json()["requires"], ["telegram"])
+        self.assertIn("机器人轮询与投递", response.json()["detail"])
+        self.assertIn("模块管理", response.json()["detail"])
+
+    def test_single_recipient_routes_explain_why_they_are_paused(self):
+        self.disable("private_notices")
+        for endpoint in ("private-recipients", "private-history", "private-preview", "private-send"):
+            with self.subTest(endpoint=endpoint):
+                response = self.client.get(f"/api/broadcasts/{endpoint}/")
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.json()["module"], "private_messages")
+                self.assertEqual(response.json()["requires"], ["private_notices"])
+                self.assertIn("私聊通知", response.json()["detail"])
+        self.assertEqual(self.client.get("/api/broadcasts/", {"bot": self.bot.pk}).status_code, 200)
+
+    def test_session_snapshot_failure_cannot_report_an_empty_list_or_partially_sign_in(self):
+        url = "/api/backoffice/session/"
+        password = "synthetic-module-only"
+        self.admin.set_password(password)
+        self.admin.save(update_fields=["password"])
+        self.client.force_login(self.admin)
+        with patch("botcore.api.backoffice_session.disabled_modules", side_effect=DatabaseError("内部故障")):
+            status = self.client.get(url)
+            self.assertEqual(self.client.delete(url).status_code, 200)
+            self.assertFalse(self.client.get(url).json()["authenticated"])
+            sign_in = self.client.post(url, {"username": self.admin.username, "password": password}, format="json")
+            for response in (status, sign_in):
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json()["code"], "module_unavailable")
+                self.assertNotIn("disabled_modules", response.json())
+                self.assertNotIn("内部故障", response.json()["detail"])
+                self.assertIn("no-store", response["Cache-Control"])
+        self.assertFalse(self.client.get(url).json()["authenticated"])
+
+    def test_directory_selector_stays_minimal_and_respects_separate_permissions(self):
+        self.disable("telegram", "directory")
         url = f"/api/bots/{self.bot.pk}/"
-        self.assertEqual(self.client.get(url).status_code, 403)
-        self.assertEqual(self.client.patch(f"{url}?directory=1", {"name": "拒绝"}, format="json").status_code, 403)
+        self.assertEqual(self.client.get(url).status_code, 200)
         result, = self.client.get("/api/bots/", {"directory": "1", "search": self.bot.name}).json()["results"]
         self.assertEqual(set(result), {"id", "name", "username", "telegram_id", "telegram_name"})
         self.assertEqual(self.client.get(url, {"directory": "1"}).json(), result)
         self.assertEqual(self.client.get("/api/bots/?directory=1&search=HIDDEN_LABEL").json()["count"], 0)
-        self.disable("directory")
-        self.assertEqual(self.client.get(url, {"directory": "1"}).status_code, 403)
+        with patch("botcore.api.operator_access.backoffice_user_capabilities", return_value={"bots.read"}):
+            self.assertEqual(self.client.get(url, {"directory": "1"}).status_code, 403)
+            self.assertEqual(self.client.patch(f"{url}?directory=1", {"name": "拒绝"}, format="json").status_code, 403)
 
     def test_disabled_bot_features_reject_mixed_writes_without_blocking_other_fields(self):
         before = TelegramBot.objects.count()
         self.disable("buttons", "clone", "welcome")
         url = f"/api/bots/{self.bot.pk}/"
-        for field in ("reply_keyboard_visible", "inline_buttons_visible", "clone_enabled", "welcome_enabled"):
+        for field in ("clone_enabled", "welcome_enabled", "welcome_message"):
             with self.subTest(field=field):
                 payload = {"name": "拒绝", field: False}
                 self.assertEqual(self.client.patch(url, payload, format="json").status_code, 403)
@@ -90,7 +146,12 @@ class ModuleAccessTests(TestCase):
         self.assertEqual(self.client.post(f"{url}clone/", {}, format="json").status_code, 403)
         self.assertEqual(TelegramBot.objects.count(), before)
         self.assertEqual(TelegramBot.objects.get(pk=self.bot.pk).name, self.bot.name)
-        self.assertEqual(self.client.patch(url, {"name": "允许"}, format="json").status_code, 200)
+        result = self.client.patch(url, {
+            "name": "允许", "reply_keyboard_visible": False, "inline_buttons_visible": False,
+        }, format="json")
+        self.assertEqual(result.status_code, 200)
+        self.assertFalse(result.json()["reply_keyboard_visible"])
+        self.assertFalse(result.json()["inline_buttons_visible"])
 
     def test_center_omits_disabled_sources_in_rows_counts_and_totals_and_respects_roles(self):
         user = TelegramUser.objects.create(telegram_id=222)
@@ -130,13 +191,17 @@ class ModuleAccessTests(TestCase):
     def test_log_module_preserves_history_and_local_switches(self):
         self.client.post("/api/bots/", {"name": "开启"}, format="json")
         self.disable("logs")
+        self.assertTrue(get_tron_scan_log_enabled())
+        self.client.post("/api/bots/", {"name": "保留记录"}, format="json")
+        update_log_settings(operation_log_enabled=False, tron_scan_log_enabled=False)
         self.assertFalse(get_tron_scan_log_enabled())
         self.client.post("/api/bots/", {"name": "关闭"}, format="json")
-        self.assertEqual(OperationLog.objects.count(), 1)
-        ModuleSwitch.objects.filter(key="logs").update(enabled=True)
+        self.assertEqual(OperationLog.objects.count(), 2)
+        self.assertEqual(self.client.get("/api/logs/").json()["count"], 2)
+        update_log_settings(operation_log_enabled=True, tron_scan_log_enabled=True)
         self.assertTrue(get_tron_scan_log_enabled())
         self.client.post("/api/bots/", {"name": "恢复"}, format="json")
-        self.assertEqual(self.client.get("/api/logs/").json()["count"], 2)
+        self.assertEqual(self.client.get("/api/logs/").json()["count"], 3)
 
     def test_switch_storage_failure_denies_mutations(self):
         with patch("botcore.api.module_middleware.disabled_modules", side_effect=DatabaseError("敏感内容")):

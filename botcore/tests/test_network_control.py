@@ -3,7 +3,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -15,12 +15,15 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from botcore.management.commands import supervise_network_workers as supervisor
+from botcore.management.commands.process_private_messages import Command as PrivateWorker
 from botcore.models import (
     BroadcastDelivery, ModuleSwitch, NetworkHeartbeat, NetworkSwitch, OperationLog, TelegramBot, TelegramBroadcast,
 )
-from botcore.modules import ACCOUNT_LOGIN_MODULE, module_enabled
+from botcore.modules import ACCOUNT_LOGIN_MODULE, module_enabled, module_snapshot, set_module
 from botcore.network import NETWORKS, lock_network, network_enabled, network_enabled_strict, network_snapshot
-from botcore.network_health import TTL, broadcast_ready, generation, pulse, request_generation
+from botcore.network_control import bark_status
+from botcore.network_health import TTL, broadcast_ready, generation, pulse, recharge_ready, request_generation
+from botcore.tests.tron_store_fake import MemoryTronStore
 
 
 ROOT = "/api/network-controls/"
@@ -104,8 +107,19 @@ class NetworkControlTests(TestCase):
         self.client.force_login(self.admin)
         self.assertEqual(self.write("bark", True).status_code, 403)
         ModuleSwitch.objects.create(key="settings", enabled=False)
-        self.assertEqual(self.client.get(ROOT).status_code, 403)
+        report = self.client.get(ROOT)
+        self.assertEqual(report.status_code, 200)
+        self.assertTrue(report.json()["can_manage"])
+        self.assertEqual(self.write("bark", True).status_code, 403)
         self.assertFalse(NetworkSwitch.objects.exists())
+        session = self.client.get("/api/backoffice/session/").json()
+        saved = self.client.patch(
+            ROOT + "bark/", {"enabled": True, "version": 0}, format="json",
+            HTTP_X_CSRFTOKEN=session["csrf_token"],
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertTrue(network_enabled("bark"))
+        self.assertFalse(ModuleSwitch.objects.get(pk="settings").enabled)
 
     def test_bad_request_invalid_version_and_conflict_cannot_mutate(self):
         self.assertEqual(self.write("environment", True).status_code, 404)
@@ -188,6 +202,61 @@ class NetworkControlTests(TestCase):
         self.write("telegram", True, 2, confirm_pending=0)
         self.assertFalse(broadcast_ready())
 
+    def test_recharge_pause_precedes_redis_even_with_old_menu_snapshot(self):
+        NetworkSwitch.objects.create(key="tron", enabled=True)
+        for key in ("tron", "commerce", "recharge"):
+            with self.subTest(module=key), module_snapshot(), patch("botcore.tron.redis_store.get_tron_store") as store:
+                row = ModuleSwitch.objects.create(key=key, enabled=False)
+                self.assertTrue(module_enabled(key))
+                self.assertFalse(recharge_ready())
+                self.assertFalse(recharge_ready(lock=True))
+                self.assertFalse(self.client.get(ROOT).json()["recharge_ready"])
+                row.delete()
+                store.assert_not_called()
+
+    def test_polling_alone_does_not_wait_for_closed_queues_or_reuse_old_beats(self):
+        self.assertEqual(self.write("telegram", True, confirm_pending=0).status_code, 200)
+        name = "process_private_messages"
+        for key in ("tron", "price_888", "broadcasts"):
+            self.assertTrue(set_module(key, enabled=False, version=0))
+        pulse("run_bot")
+        pulse(name)
+        pulse("deliver_tron_notifications", state="error", reason="delivery_failed")
+        self.assertTrue(set_module("support", enabled=False, version=0))
+        self.assertEqual(supervisor.worker_commands(), {"run_bot"})
+        report = self.client.get(ROOT).json()
+        self.assertEqual(item(report, "telegram")["state"], "running")
+        self.assertIn("队列已关闭", item(report, "telegram")["detail"])
+        self.assertFalse(report["broadcast_ready"])
+        for worker in (name, "deliver_tron_notifications"):
+            self.assertEqual(item(report, worker, "workers")["state"], "stopped")
+            self.assertFalse(item(report, worker, "workers")["required"])
+            self.assertIsNone(item(report, worker, "workers")["heartbeat_at"])
+        self.assertIsNone(item(report, "telegram")["last_error_at"])
+        self.assertTrue(set_module("support", enabled=True, version=1))
+        self.assertIn(name, supervisor.worker_commands())
+        report = self.client.get(ROOT).json()
+        self.assertEqual(item(report, name, "workers")["state"], "stale")
+        self.assertEqual(item(report, "telegram")["state"], "partial")
+        command = PrivateWorker()
+        command._tick(Mock(return_value={}), "relay", Event(), show_empty=False)
+        report = self.client.get(ROOT).json()
+        self.assertEqual(item(report, "telegram")["state"], "running")
+        self.assertFalse(report["broadcast_ready"])
+        def reopen(*, stopping):
+            self.assertTrue(set_module("broadcasts", enabled=True, version=1))
+            return {}
+
+        command._tick(reopen, "relay", Event(), show_empty=False)
+        self.assertFalse(broadcast_ready())
+        command._tick(Mock(return_value={}), "broadcast", Event(), show_empty=False)
+        self.assertTrue(broadcast_ready())
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
+        report = self.client.get(ROOT).json()
+        self.assertEqual(item(report, "telegram")["state"], "waiting")
+        for worker in (name, "run_bot"):
+            self.assertEqual(item(report, worker, "workers")["state"], "stopped")
+
     def test_disabled_network_revokes_a_fresh_running_worker_state(self):
         self.assertEqual(self.write("telegram", True, confirm_pending=0).status_code, 200)
         pulse("run_bot")
@@ -200,6 +269,37 @@ class NetworkControlTests(TestCase):
         worker = item(report, "process_private_messages", "workers")
         self.assertEqual(worker["state"], "stopped")
         self.assertEqual(worker["detail"], "所需网络许可已关闭")
+
+    def test_retiring_broadcast_does_not_overwrite_current_support_progress(self):
+        NetworkSwitch.objects.create(key="telegram", enabled=True)
+        self.assertTrue(set_module("broadcasts", enabled=False, version=0))
+        command, delivery, stop = PrivateWorker(), Mock(return_value={}), Event()
+        self.assertTrue(command._tick(delivery, "relay", stop, show_empty=False))
+        self.assertFalse(command._tick(delivery, "broadcast", stop, show_empty=False))
+        delivery.assert_called_once()
+        beat = NetworkHeartbeat.objects.get(pk="process_private_messages")
+        self.assertEqual((beat.state, beat.reason), ("running", ""))
+        self.assertFalse(broadcast_ready())
+        self.assertTrue(set_module("broadcasts", enabled=True, version=1))
+        self.assertFalse(broadcast_ready())
+        self.assertTrue(command._tick(delivery, "broadcast", stop, show_empty=False))
+        self.assertTrue(broadcast_ready())
+
+    def test_broadcast_check_does_not_accept_new_support_heartbeat_after_disable(self):
+        NetworkSwitch.objects.create(key="telegram", enabled=True)
+        switched = False
+
+        def switch_during_read(name):
+            nonlocal switched
+            if not switched:
+                switched = True
+                self.assertTrue(set_module("broadcasts", enabled=False, version=0))
+                self.assertTrue(PrivateWorker()._tick(Mock(return_value={}), "relay", Event(), show_empty=False))
+            return generation(name)
+
+        with patch("botcore.network_health.generation", side_effect=switch_during_read):
+            self.assertFalse(broadcast_ready())
+        self.assertTrue(switched)
 
     def test_relaunch_invalidates_broadcast_until_the_new_worker_reports_progress(self):
         self.write("telegram", True, confirm_pending=0)
@@ -279,6 +379,82 @@ class NetworkControlTests(TestCase):
         self.assertEqual(sources["state"], "waiting")
         self.assertIn("个人账号网络", sources["detail"])
         self.assertEqual(item(response.json(), "tron")["state"], "waiting")
+
+    def test_disabled_modules_exclude_late_heartbeats_and_reopen_requires_fresh_progress(self):
+        NetworkSwitch.objects.bulk_create([
+            NetworkSwitch(key=key, enabled=True) for key in ("telegram_account", "tron", "bark", "private_notice")
+        ])
+        self.enterContext(patch("botcore.network_control.pending_url", return_value="https://node.invalid"))
+        self.enterContext(patch("botcore.tron.redis_store.get_tron_store", return_value=MemoryTronStore()))
+        cases = {
+            "accounts": ("bark_listener", "freeze_sentinel"),
+            "bark": ("bark_listener", "bark_monitor", "deliver_bark_notifications"),
+            "private_notices": ("deliver_private_notices",),
+            "commerce": ("recharge",),
+            "recharge": ("recharge",),
+            "tron": ("recharge", "scan_tron_blocks", "monitor_tron", "bark_monitor",
+                     "freeze_sentinel", "freeze_pending", "monitor_freeze_sources"),
+        }
+        for key, workers in cases.items():
+            with self.subTest(module=key):
+                self.assertTrue(set_module(key, enabled=False, version=0))
+                for name in workers:
+                    pulse(name)
+                report = self.client.get(ROOT).json()
+                for name in workers:
+                    row = item(report, name, "workers")
+                    self.assertEqual((row["state"], row.get("required"), row["heartbeat_at"]),
+                                     ("stopped", False, None), name)
+                    self.assertIn("模块管理", row["detail"])
+                if key in ("accounts", "bark"):
+                    self.assertFalse(bark_status()["listener_running"])
+                if key == "bark":
+                    self.assertFalse(bark_status()["worker_running"])
+                self.assertTrue(set_module(key, enabled=True, version=1))
+                report = self.client.get(ROOT).json()
+                for name in workers:
+                    self.assertEqual(item(report, name, "workers")["state"], "stale", name)
+                    pulse(name)
+                report = self.client.get(ROOT).json()
+                for name in workers:
+                    self.assertEqual(item(report, name, "workers")["state"], "running", name)
+
+    def test_freeze_sources_follow_allowed_accounts_or_independent_pending_node(self):
+        for key in ("telegram_account", "tron", "bark"):
+            NetworkSwitch.objects.create(key=key, enabled=True)
+        self.assertTrue(set_module("commerce", enabled=False, version=0))
+        name = "monitor_freeze_sources"
+        pulse(name, state="error", reason="storage_error")
+        self.assertTrue(set_module("accounts", enabled=False, version=0))
+        for task in ("scan_tron_blocks", "monitor_tron", "deliver_bark_notifications"):
+            pulse(task)
+        for task in ("bark_listener", "recharge"):
+            pulse(task, state="error", reason="storage_error")
+        self.assertNotIn(name, supervisor.worker_commands())
+        report = self.client.get(ROOT).json()
+        worker = item(report, name, "workers")
+        self.assertEqual(worker["state"], "waiting")
+        self.assertIn("模块管理", worker["detail"])
+        self.assertIsNone(worker["heartbeat_at"])
+        for network in ("bark", "tron"):
+            self.assertEqual(item(report, network)["state"], "running")
+            self.assertIsNone(item(report, network)["last_error_at"])
+        with (
+            patch.object(supervisor, "pending_url", return_value="https://node.invalid"),
+            patch("botcore.network_control.pending_url", return_value="https://node.invalid"),
+        ):
+            self.assertIn(name, supervisor.worker_commands())
+            pulse(name)
+            self.assertEqual(item(self.client.get(ROOT).json(), name, "workers")["state"], "running")
+        self.assertTrue(set_module("accounts", enabled=True, version=1))
+        self.assertIn(name, supervisor.worker_commands())
+        self.assertEqual(item(self.client.get(ROOT).json(), name, "workers")["state"], "stale")
+        self.assertEqual(self.write("tron", False, 1, confirm_recharges=0).status_code, 200)
+        for task in (name, "freeze_sentinel", "bark_monitor"):
+            pulse(task)
+        report = self.client.get(ROOT).json()
+        for task in (name, "freeze_sentinel", "bark_monitor"):
+            self.assertEqual(item(report, task, "workers")["state"], "running", task)
 
 
 @override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True)

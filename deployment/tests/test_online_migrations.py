@@ -129,6 +129,46 @@ class SentinelRetryMigrationTests(TransactionTestCase):
 
 
 @skipUnless(connection.vendor == "sqlite", "托管在线迁移只支持 SQLite。")
+class BotPollingGenerationMigrationTests(TransactionTestCase):
+    def setUp(self):
+        previous = migrate_bot_schema(self, "0061_sentinel_retry_pending")
+        self.bot = previous.get_model("botcore", "TelegramBot").objects.create(name="保留启用", enabled=True)
+        self.enterContext(bot_graph_before("0063"))
+        root = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(
+            os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"]), BOT_DEPLOY_ROOT=root,
+        ))
+
+    def test_online_upgrade_replay_preserves_stop_generation_and_rejects_older_target(self):
+        self.assertEqual(check("plan"), 4)
+        self.assertEqual(check("online"), 0)
+        apps = MigrationExecutor(connection).loader.project_state().apps
+        bots = apps.get_model("botcore", "TelegramBot").objects
+        current = bots.get(pk=self.bot.pk)
+        self.assertTrue(current.enabled)
+        self.assertEqual(current.updated_at, self.bot.updated_at)
+        self.assertIsNone(current.polling_generation)
+        generation = uuid4()
+        bots.filter(pk=self.bot.pk).update(enabled=False, polling_generation=generation)
+        self.assertEqual(check("online"), 0)
+        self.assertEqual(check("plan"), 0)
+        with bot_graph_before("0062"):
+            self.assertEqual(check("rollback-plan"), 2)
+            self.assertEqual(check("rollback"), 2)
+        current.refresh_from_db()
+        self.assertFalse(current.enabled)
+        self.assertEqual(current.polling_generation, generation)
+
+    def test_missing_migration_record_rolls_back_new_column_and_permits_retry(self):
+        with patch.object(MigrationExecutor, "record_migration", return_value=None):
+            self.assertEqual(check("online"), 1)
+        self.assertEqual(check("plan"), 4)
+        self.bot.refresh_from_db()
+        self.assertTrue(self.bot.enabled)
+        self.assertEqual(check("online"), 0)
+
+
+@skipUnless(connection.vendor == "sqlite", "托管在线迁移只支持 SQLite。")
 class OnlineMigrationTests(TestCase):
     def setUp(self):
         use_0057_history(self)

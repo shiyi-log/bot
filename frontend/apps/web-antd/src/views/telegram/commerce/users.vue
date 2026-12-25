@@ -22,7 +22,6 @@ const auth = useAuthStore();
 const route = useRoute();
 const viewer = computed(() =>
   auth.moduleEnabled('commerce') &&
-  auth.moduleEnabled('directory') &&
   auth.can('commerce.orders') &&
   auth.can('directory.read') &&
   auth.can('bots.read')

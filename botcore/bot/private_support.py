@@ -360,7 +360,11 @@ def private_message_replies(
             return _reply(chat_id, "请直接输入充值金额，或发送 /cancel 取消输入。")
         return [shared_id_reply(bot, chat_id, message.message)]
     button = match_keyboard_button(message, bot) if support.content_type == "text" else None
-    if button and not button_enabled(button.module):
+    if button and (
+        not button_enabled(button.module)
+        or (button.module == TelegramBotButton.Module.WELCOME and not button.bot.welcome_enabled)
+    ):
+        # 旧键盘文字不是监听备注或阈值，单机停用时也应在草稿分派前拦住。
         return _reply(chat_id, "此功能已停用。")
     if raw_text == TelegramBotButton.BACK_TEXT and keyboard_parent(bot, chat_id):
         return keyboard_button_replies(message, bot, telegram_bot_id, button)

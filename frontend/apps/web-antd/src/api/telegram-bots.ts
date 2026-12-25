@@ -16,6 +16,16 @@ export interface TelegramBot {
   inline_buttons_visible: boolean;
   name: string;
   reply_keyboard_visible: boolean;
+  runtime_blocking_reason?: null | string;
+  runtime_checked_at?: null | string;
+  runtime_state?:
+    | 'blocked'
+    | 'error'
+    | 'running'
+    | 'stopped'
+    | 'stopping'
+    | 'unknown'
+    | 'waiting';
   telegram_id: null | number | string;
   telegram_name?: null | string;
   token_env_var: null | string;
@@ -177,7 +187,7 @@ export function createTelegramBotApi(payload: TelegramBotPayload) {
 
 export function updateTelegramBotApi(
   id: number,
-  payload: Partial<TelegramBotPayload>,
+  payload: Partial<TelegramBotPayload> & { expected_updated_at?: string },
 ) {
   return requestBotApi<TelegramBot>(`/bots/${id}/`, {
     data: payload,

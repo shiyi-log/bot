@@ -44,7 +44,6 @@ const routes: RouteRecordRaw[] = [
         path: 'telegram-bots',
         component: () => import('#/views/telegram/bots/index.vue'),
         meta: {
-          moduleKey: 'telegram',
           authority: ['bots.read'],
           icon: MessageSquareCode,
           title: '机器人管理',
@@ -66,7 +65,6 @@ const routes: RouteRecordRaw[] = [
         path: 'telegram-buttons',
         component: () => import('#/views/telegram/buttons/index.vue'),
         meta: {
-          moduleKey: 'buttons',
           authority: ['buttons.read'],
           fullPathKey: false,
           icon: Link2,
@@ -114,7 +112,6 @@ const routes: RouteRecordRaw[] = [
     path: '/admin/telegram-directory',
     redirect: '/admin/telegram-users',
     meta: {
-      moduleKey: 'directory',
       icon: Users,
       order: 20,
       title: '用户与群组',
@@ -197,7 +194,6 @@ const routes: RouteRecordRaw[] = [
     component: () => import('#/views/telegram/settings/index.vue'),
     meta: {
       fullPathKey: false,
-      moduleKey: 'settings',
       authority: ['settings.manage'],
       icon: Settings2,
       order: 40,
@@ -209,7 +205,6 @@ const routes: RouteRecordRaw[] = [
     path: '/admin/logs',
     component: () => import('#/views/telegram/operation-logs/index.vue'),
     meta: {
-      moduleKey: 'logs',
       authority: ['logs.read'],
       icon: Logs,
       order: 45,
@@ -247,12 +242,11 @@ const routes: RouteRecordRaw[] = [
         path: 'users',
         component: () => import('#/views/telegram/commerce/users.vue'),
         meta: {
-          moduleKey: 'directory',
           authority: ['commerce.orders', 'directory.read', 'bots.read'],
           requireAllAuthorities: true,
           fullPathKey: false,
           icon: Users,
-          title: '用户列表',
+          title: '订单用户',
         },
       },
       {

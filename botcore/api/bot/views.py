@@ -36,8 +36,10 @@ from botcore.api.module_middleware import disabled_bot_fields, is_directory_sele
 from botcore.api.operator_access import backoffice_request_capabilities, has_superuser_session
 from botcore.bot.admin_operations import clone_bot, lock_button_bots, save_button_preset
 from botcore.bot.button_presets import SUBMENU_PRESETS
+from botcore.bot.polling_status import polling_key
 from botcore.commerce.models import ShopLedgerEntry
 from botcore.models import (
+    NetworkHeartbeat,
     TelegramBot,
     TelegramBotButton,
     TelegramBotButtonPreset,
@@ -57,7 +59,8 @@ from botcore.services.bark_device import (
 logger = logging.getLogger("botcore.views")
 
 _OPERATOR_BOT_UPDATE_FIELDS = frozenset({
-    "name", "enabled", "welcome_enabled", "welcome_message", "reply_keyboard_visible", "inline_buttons_visible",
+    "name", "enabled", "expected_updated_at", "welcome_enabled", "welcome_message",
+    "reply_keyboard_visible", "inline_buttons_visible",
 })
 
 
@@ -76,7 +79,9 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
         "list": "bots.read", "retrieve": "bots.read", "partial_update": "bots.operate",
         "create": "bots.manage", "update": "bots.manage", "destroy": "bots.manage", "clone": "bots.manage",
     }
-    queryset = TelegramBot.objects.annotate(button_count=Count("buttons")).order_by("name", "id")
+    queryset = TelegramBot.objects.annotate(
+        button_count=Count("buttons", distinct=True), clone_count=Count("clones", distinct=True),
+    ).order_by("name", "id")
     serializer_class = TelegramBotSerializer
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
@@ -143,7 +148,9 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def perform_destroy(self, instance):
         lock_button_bots(instance.pk)
+        key = polling_key(instance.pk)
         super().perform_destroy(instance)
+        NetworkHeartbeat.objects.filter(pk=key).delete()
 
     @action(detail=True, methods=["post"], url_path="clone")
     def clone(self, request, *args, **kwargs):

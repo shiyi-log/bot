@@ -23,7 +23,6 @@ const canManageUsers = computed(
   () =>
     auth.can('directory.read') &&
     auth.can('settings.manage') &&
-    auth.moduleEnabled('directory') &&
     auth.moduleEnabled('bark'),
 );
 
@@ -157,8 +156,9 @@ onDeactivated(() => {
               size="small"
               aria-label="刷新 Bark 运行状态"
               @click="refresh++"
-              >刷新状态</Button
             >
+              刷新状态
+            </Button>
           </div>
         </div>
       </template>
@@ -177,9 +177,9 @@ onDeactivated(() => {
               {{ runtime.worker_running ? '个人投递运行中' : '个人投递未就绪' }}
             </Tag>
             <Tag v-if="!auth.moduleEnabled('accounts')">账号模块已关闭</Tag>
-            <Tag v-else-if="!runtime.account_network_enabled"
-              >账号后台网络已关闭</Tag
-            >
+            <Tag v-else-if="!runtime.account_network_enabled">
+              账号后台网络已关闭
+            </Tag>
             <Tag
               v-else
               :color="runtime.listener_running ? 'success' : 'default'"
@@ -190,9 +190,9 @@ onDeactivated(() => {
             </Tag>
           </template>
         </template>
-        <Tag v-else-if="runtime === null" color="warning"
-          >个人 Bark 推送状态不可用</Tag
-        >
+        <Tag v-else-if="runtime === null" color="warning">
+          个人 Bark 推送状态不可用
+        </Tag>
         <span v-else>正在读取个人 Bark 运行状态…</span>
       </div>
       <Alert
@@ -201,7 +201,14 @@ onDeactivated(() => {
         type="info"
       />
 
-      <section class="bark-steps" aria-label="Bark 设置步骤">
+      <Alert
+        v-if="!auth.moduleEnabled('telegram')"
+        class="mt-4"
+        type="warning"
+        show-icon
+        message="机器人轮询与投递已关闭。若需通过私聊管理设备，请先在模块管理中开启，再核对 Bot API 网络许可和机器人状态。"
+      />
+      <section v-else class="bark-steps" aria-label="Bark 设置步骤">
         <p>1. 打开 Bot 私聊，发送 <code>/bark</code>，点击「设置设备密钥」。</p>
         <p>
           2. 在 10 分钟内直接以纯文本发送设备密钥或官方 Bark
@@ -214,7 +221,7 @@ onDeactivated(() => {
         </p>
       </section>
 
-      <div class="bark-command">
+      <div v-if="auth.moduleEnabled('telegram')" class="bark-command">
         <code>/bark</code>
         <Button size="small" @click="copyCommand">
           <template #icon>
@@ -225,14 +232,18 @@ onDeactivated(() => {
       </div>
 
       <p
-        v-if="canManageUsers && auth.moduleEnabled('accounts')"
+        v-if="
+          canManageUsers &&
+          auth.moduleEnabled('accounts') &&
+          auth.moduleEnabled('telegram')
+        "
         class="bark-status-note"
       >
         在「通知参数」中调整 Bark 私聊推送内容后，若要显示更多信息，须由本人在
         <code>/bark</code> 中确认。
       </p>
-      <p v-if="!canReadBots" class="bark-status-note">
-        机器人模块已关闭或无权查看机器人列表。
+      <p v-if="!auth.can('bots.read')" class="bark-status-note">
+        无权查看机器人列表，请联系管理员核对机器人读取权限。
       </p>
       <div v-else-if="activeBots.length > 0" class="bark-bot-list">
         <div v-for="bot in activeBots" :key="bot.id" class="bark-bot-row">
@@ -324,8 +335,8 @@ onDeactivated(() => {
   display: grid;
   gap: 0.55rem;
   margin: 1.25rem 0;
-  color: var(--bot-muted, var(--management-secondary));
   line-height: 1.65;
+  color: var(--bot-muted, var(--management-secondary));
 }
 
 .bark-steps p {
@@ -343,8 +354,8 @@ onDeactivated(() => {
 }
 
 .bark-command code {
-  color: var(--bot-accent, inherit);
   font-weight: 650;
+  color: var(--bot-accent, inherit);
 }
 
 .bark-bot-list {
@@ -373,15 +384,15 @@ onDeactivated(() => {
   flex: 0 0 auto;
   gap: 0.35rem;
   align-items: center;
-  color: var(--bot-accent, inherit);
   font-weight: 600;
+  color: var(--bot-accent, inherit);
   white-space: nowrap;
 }
 
 .bark-bot-username,
 .bark-status-note {
-  color: var(--bot-muted, var(--management-secondary));
   font-size: 0.8125rem;
+  color: var(--bot-muted, var(--management-secondary));
 }
 
 .bark-status-grid {
@@ -397,8 +408,8 @@ onDeactivated(() => {
 }
 
 .bark-status-grid span {
-  color: var(--bot-muted, var(--management-secondary));
   font-size: 0.8125rem;
+  color: var(--bot-muted, var(--management-secondary));
 }
 
 .bark-status-grid strong {
@@ -412,8 +423,8 @@ onDeactivated(() => {
 
 @media (max-width: 640px) {
   .bark-bot-row {
-    align-items: flex-start;
     flex-direction: column;
+    align-items: flex-start;
   }
 
   .bark-status-grid {

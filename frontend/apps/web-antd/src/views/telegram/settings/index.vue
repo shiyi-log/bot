@@ -236,6 +236,7 @@ watch(
     title="运行设置"
   >
     <Segmented
+      v-if="tab"
       :value="tab"
       :options="[
         { label: '基础设置', value: 'general' },

@@ -91,7 +91,7 @@ class RuntimeConnectionStorageTests(SimpleTestCase):
         self.assertEqual(running.status()["redis"], {
             "configured": True, "source": "environment", "editable": True,
         })
-        result = running.save({"tron_redis_url": "redis://redis.example.test?db=7"})
+        result = running.save({"tron_redis_url": "redis://:new-fixture@redis.example.test?db=7"})
         self.assertTrue(result["restart_required"])
         self.assertEqual(result["redis"]["source"], "settings")
 
