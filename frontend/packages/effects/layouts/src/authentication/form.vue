@@ -13,7 +13,7 @@ defineProps<{
     class="relative flex-col-center bg-background px-6 py-10 lg:flex-initial lg:px-8 dark:bg-background-deep"
   >
     <slot></slot>
-    <!-- Router View with Transition and KeepAlive -->
+    <!-- 带过渡动画和组件缓存的路由视图 -->
     <RouterView v-slot="{ Component, route }">
       <Transition appear mode="out-in" name="slide-right">
         <KeepAlive :include="['Login']">
@@ -27,7 +27,7 @@ defineProps<{
       </Transition>
     </RouterView>
 
-    <!-- Footer Copyright -->
+    <!-- 页脚版权信息 -->
 
     <div
       class="absolute bottom-3 flex text-center text-xs text-muted-foreground"

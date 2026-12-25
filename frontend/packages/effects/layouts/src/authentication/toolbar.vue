@@ -37,12 +37,12 @@ const showTheme = computed(() => props.toolbarList.includes('theme'));
     }"
     class="absolute top-4 right-2 z-10 flex-center"
   >
-    <!-- Only show on medium and larger screens -->
+    <!-- 仅在中等及更宽的屏幕上显示 -->
     <div class="hidden md:flex">
       <AuthenticationColorToggle v-if="showColor" />
       <AuthenticationLayoutToggle v-if="showLayout" />
     </div>
-    <!-- Always show Language and Theme toggles -->
+    <!-- 始终显示语言和主题切换控件 -->
     <LanguageToggle v-if="showLanguage && preferences.widget.languageToggle" />
     <ThemeToggle v-if="showTheme && preferences.widget.themeToggle" />
   </div>

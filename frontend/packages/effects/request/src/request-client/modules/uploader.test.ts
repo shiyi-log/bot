@@ -6,7 +6,7 @@ import { FileUploader } from './uploader';
 
 describe('fileUploader', () => {
   let fileUploader: FileUploader;
-  // Mock the AxiosInstance
+  // 模拟 Axios 实例
   const mockAxiosInstance = {
     post: vi.fn(),
   } as any;

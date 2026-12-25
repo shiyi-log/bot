@@ -23,7 +23,7 @@ interface WebAntdPreferencesExtension {
  * !!! 更改配置后请清空缓存，否则可能不生效
  */
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖应用的默认配置
   app: {
     defaultHomePath: '/admin/overview',
     name: import.meta.env.VITE_APP_TITLE || 'Telegram Bot Console',

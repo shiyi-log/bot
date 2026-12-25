@@ -31,7 +31,7 @@ describe('dateUtils', () => {
   });
 
   // ===============================
-  // formatDate
+  // 测试 formatDate
   // ===============================
   describe('formatDate', () => {
     it('should format a valid ISO date string', () => {
@@ -69,7 +69,7 @@ describe('dateUtils', () => {
   });
 
   // ===============================
-  // formatDateTime
+  // 测试 formatDateTime
   // ===============================
   describe('formatDateTime', () => {
     it('should format date into full datetime', () => {
@@ -79,7 +79,7 @@ describe('dateUtils', () => {
   });
 
   // ===============================
-  // isDate
+  // 测试 isDate
   // ===============================
   describe('isDate', () => {
     it('should return true for Date instances', () => {
@@ -94,7 +94,7 @@ describe('dateUtils', () => {
   });
 
   // ===============================
-  // isDayjsObject
+  // 测试 isDayjsObject
   // ===============================
   describe('isDayjsObject', () => {
     it('should return true for dayjs objects', () => {
@@ -108,7 +108,7 @@ describe('dateUtils', () => {
   });
 
   // ===============================
-  // getSystemTimezone
+  // 测试 getSystemTimezone
   // ===============================
   describe('getSystemTimezone', () => {
     it('should return a valid IANA timezone string', () => {
@@ -119,7 +119,7 @@ describe('dateUtils', () => {
   });
 
   // ===============================
-  // setCurrentTimezone / getCurrentTimezone
+  // 测试 setCurrentTimezone 和 getCurrentTimezone
   // ===============================
   describe('setCurrentTimezone & getCurrentTimezone', () => {
     it('should set and retrieve the current timezone', () => {

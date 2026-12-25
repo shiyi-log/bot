@@ -7,12 +7,11 @@ interface Props {
   class?: string;
   /**
    * @zh_CN 最小加载时间
-   * @en_US Minimum loading time
    */
   minLoadingTime?: number;
 
   /**
-   * @zh_CN loading状态开启
+   * @zh_CN 是否正在加载
    */
   spinning?: boolean;
   /**

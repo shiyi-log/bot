@@ -10,7 +10,7 @@ export type TabsEmits = {
 export interface TabsProps {
   active?: string;
   /**
-   * @zh_CN content class
+   * @zh_CN 内容区的 CSS 类名
    * @default tabs-chrome
    */
   contentClass?: string;

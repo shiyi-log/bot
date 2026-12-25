@@ -16,7 +16,7 @@ export function setRefreshTokenCookie(
 ) {
   setCookie(event, 'jwt', refreshToken, {
     httpOnly: true,
-    maxAge: 24 * 60 * 60, // unit: seconds
+    maxAge: 24 * 60 * 60, // 单位为秒
     sameSite: 'none',
     secure: true,
   });

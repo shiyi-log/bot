@@ -13,27 +13,27 @@ describe('useSortable', () => {
     }));
   });
   it('should call Sortable.create with the correct options', async () => {
-    // Create a mock element
+    // 创建模拟元素
     const mockElement = document.createElement('div') as HTMLDivElement;
 
-    // Define custom options
+    // 定义自定义选项
     const customOptions: SortableOptions = {
       group: 'test-group',
       sort: false,
     };
 
-    // Use the useSortable function
+    // 调用 useSortable 函数
     const { initializeSortable } = useSortable(mockElement, customOptions);
 
-    // Initialize sortable
+    // 初始化排序功能
     await initializeSortable();
 
-    // Import sortablejs to access the mocked create function
+    // 导入 sortablejs 以访问模拟的 create 函数
     const Sortable =
-      // @ts-expect-error - This is a dynamic import
+      // @ts-expect-error - 此处为动态导入
       await import('sortablejs/modular/sortable.complete.esm.js');
 
-    // Verify that Sortable.create was called with the correct parameters
+    // 验证调用 Sortable.create 时传入了正确的参数
     expect(Sortable.default.create).toHaveBeenCalledTimes(1);
     expect(Sortable.default.create).toHaveBeenCalledWith(
       mockElement,

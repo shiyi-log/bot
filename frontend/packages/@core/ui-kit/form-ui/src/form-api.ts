@@ -324,7 +324,7 @@ export class FormApi {
 
   /**
    * 设置表单值
-   * @param fields record
+   * @param fields 字段值映射
    * @param filterFields 过滤不在schema中定义的字段 默认为true
    * @param shouldValidate
    */

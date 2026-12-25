@@ -89,8 +89,11 @@ const headingId = useId();
   border-color: var(--management-divider);
 }
 
+/* 卡片标题也承载操作控件，保留完整控件和键盘焦点描边。 */
 .management-page :deep(.ant-card-head-title) {
+  min-width: 0;
   padding-block: 0.95rem;
+  overflow: visible;
   font-weight: 650;
   white-space: normal;
 }
@@ -172,7 +175,7 @@ const headingId = useId();
   outline-offset: 2px;
 }
 
-/* The input itself sits inside Ant's search and select wrappers. */
+/* 输入框位于 Ant Design Vue 搜索框和选择器的外层容器内。 */
 .management-page :deep(.ant-select:has(input:focus-visible)),
 .management-page :deep(.ant-input-affix-wrapper:has(input:focus-visible)) {
   outline: 2px solid var(--management-focus);

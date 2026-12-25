@@ -87,7 +87,7 @@ interface Props {
    */
   width: number;
   /**
-   * zIndex
+   * 堆叠层级
    * @default 0
    */
   zIndex?: number;

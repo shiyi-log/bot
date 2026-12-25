@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 /**
- * This components is refactored from vue-drag-resize: https://github.com/kirillmurashov/vue-drag-resize
+ * 此组件改写自 vue-drag-resize，来源为 https://github.com/kirillmurashov/vue-drag-resize
  */
 
 import {
@@ -224,7 +224,7 @@ const {
   contentClass,
 } = toRefs(props);
 
-// states
+// 拖拽和尺寸状态
 const active = ref(false);
 const zIndex = ref<null | number>(null);
 const parentWidth = ref<null | number>(null);
@@ -236,7 +236,7 @@ const bottom = ref<null | number>(null);
 
 const aspectFactor = ref<null | number>(null);
 
-// state end
+// 拖拽和尺寸状态定义结束
 
 const stickDrag = ref(false);
 const bodyDrag = ref(false);
@@ -874,7 +874,7 @@ const move = (ev: MouseEvent & TouchEvent) => {
 
         break;
       }
-      // No default
+      // 无默认分支
     }
     bodyMove(delta);
   }

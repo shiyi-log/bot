@@ -25,7 +25,7 @@ const settings = {
 };
 
 const tailwindcss: OxlintConfig = {
-  // Generated shadcn-ui internals are intentionally left unmanaged.
+  // 自动生成的 shadcn-ui 内部代码不受这些规则约束。
   ignorePatterns: ['packages/@core/ui-kit/shadcn-ui/**/*'],
   jsPlugins: [
     {
@@ -43,7 +43,7 @@ const tailwindcss: OxlintConfig = {
         unknownClassPosition: 'start',
       },
     ],
-    // Let Prettier own wrapping decisions to avoid ping-pong formatting.
+    // 由 Prettier 决定如何换行，避免格式化工具反复改动。
     'better-tailwindcss/enforce-consistent-line-wrapping': 'off',
     'better-tailwindcss/no-unknown-classes': 'off',
   },

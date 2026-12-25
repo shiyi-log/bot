@@ -227,7 +227,7 @@ class BotPolling:
                         next_identity_sync = time.monotonic() + sync_interval
                     if stop_event.is_set() or not _polling_enabled():
                         return
-                    # An immediate first request confirms polling before the normal long polls.
+                    # 首次请求不等待，先确认轮询可用，再进入常规长轮询。
                     phase = "poll"
                     started = time.monotonic()
                     updates = self._get_updates(transport, requested_bot.id, offset, timeout if ready else 0)
@@ -340,7 +340,7 @@ class BotPolling:
                 self._inactive.setdefault(bot_id, (poller.bot, "stopped", "worker_stopped"))
                 del pollers[bot_id]
                 continue
-            # A stopping thread remains registered until it has finished its request.
+            # 正在停止的线程须等当前请求结束后才会从注册表中移除。
             bot, token, _ = desired.get(bot_id, (None, "", 0))
             if bot is None or poller.token != token or poller.bot.polling_generation != bot.polling_generation:
                 if poller.stop_event.is_set():

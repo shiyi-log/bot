@@ -8,30 +8,30 @@
   --vxe-ui-font-darken-color: #86898e; */
   --vxe-ui-font-disabled-color: hsl(var(--foreground) / 50%);
 
-  /* base */
+  /* 基础样式 */
   --vxe-ui-base-popup-border-color: hsl(var(--border));
   --vxe-ui-input-disabled-color: hsl(var(--border) / 60%);
 
   /* --vxe-ui-base-popup-box-shadow: 0px 12px 30px 8px rgb(0 0 0 / 50%); */
 
-  /* layout */
+  /* 布局 */
   --vxe-ui-layout-background-color: hsl(var(--background));
   --vxe-ui-table-resizable-line-color: hsl(var(--heavy));
 
   /* --vxe-ui-table-fixed-left-scrolling-box-shadow: 8px 0px 10px -5px hsl(var(--accent));
   --vxe-ui-table-fixed-right-scrolling-box-shadow: -8px 0px 10px -5px hsl(var(--accent)); */
 
-  /* input */
+  /* 输入框 */
   --vxe-ui-input-border-color: hsl(var(--border));
 
   /* --vxe-ui-input-placeholder-color: #8d9095; */
 
   /* --vxe-ui-input-disabled-background-color: #262727; */
 
-  /* loading */
+  /* 加载状态 */
   --vxe-ui-loading-background-color: hsl(var(--overlay-content));
 
-  /* table */
+  /* 表格 */
   --vxe-ui-table-header-background-color: hsl(var(--accent));
   --vxe-ui-table-border-color: hsl(var(--border));
   --vxe-ui-table-row-hover-background-color: hsl(var(--accent-hover));

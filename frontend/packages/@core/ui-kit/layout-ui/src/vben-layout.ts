@@ -17,27 +17,27 @@ interface VbenLayoutProps {
    */
   contentCompactWidth?: number;
   /**
-   * padding
+   * 内容区内边距
    * @default 16
    */
   contentPadding?: number;
   /**
-   * paddingBottom
+   * 内容区下内边距
    * @default 16
    */
   contentPaddingBottom?: number;
   /**
-   * paddingLeft
+   * 内容区左内边距
    * @default 16
    */
   contentPaddingLeft?: number;
   /**
-   * paddingRight
+   * 内容区右内边距
    * @default 16
    */
   contentPaddingRight?: number;
   /**
-   * paddingTop
+   * 内容区上内边距
    * @default 16
    */
   contentPaddingTop?: number;
@@ -172,7 +172,7 @@ interface VbenLayoutProps {
    */
   tabbarHeight?: number;
   /**
-   * zIndex
+   * 堆叠层级
    * @default 100
    */
   zIndex?: number;

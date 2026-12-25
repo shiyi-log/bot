@@ -1,7 +1,7 @@
-# default onwer
+# 默认代码负责人
 * anncwb@126.com vince292007@gmail.com netfan@foxmail.com jinmao88@qq.com
 
-# vben core onwer
+# Vben 核心模块负责人
 /.github/ anncwb@126.com vince292007@gmail.com netfan@foxmail.com jinmao88@qq.com
 /.vscode/ anncwb@126.com vince292007@gmail.com netfan@foxmail.com jinmao88@qq.com
 /packages/ anncwb@126.com vince292007@gmail.com netfan@foxmail.com jinmao88@qq.com
@@ -9,6 +9,6 @@
 /internal/ anncwb@126.com vince292007@gmail.com netfan@foxmail.com jinmao88@qq.com
 /scripts/ anncwb@126.com vince292007@gmail.com netfan@foxmail.com jinmao88@qq.com
 
-# vben team onwer
+# Vben 团队负责人
 apps/ anncwb@126.com vince292007@gmail.com netfan@foxmail.com @vbenjs/team-v5 jinmao88@qq.com
 docs/ anncwb@126.com vince292007@gmail.com netfan@foxmail.com @vbenjs/team-v5 jinmao88@qq.com

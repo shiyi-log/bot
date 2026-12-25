@@ -27,13 +27,13 @@ const CACHE_FILE = join(
 
 interface PubLintCommandOptions {
   /**
-   * Only errors are checked, no program exit is performed
+   * 仅检查错误，检查后程序继续运行
    */
   check?: boolean;
 }
 
 /**
- * Get files that require lint
+ * 获取需要检查的文件
  * @param files
  */
 async function getLintFiles(files: string[] = []) {
@@ -152,7 +152,7 @@ function printResult(
 
           break;
         }
-        // No default
+        // 没有默认处理
       }
       const ruleUrl = `https://publint.dev/rules#${message.code.toLocaleLowerCase()}`;
       consola.log(

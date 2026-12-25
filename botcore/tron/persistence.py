@@ -11,13 +11,13 @@ from django.db.models import F, QuerySet
 
 try:
     import fcntl
-except ImportError:  # pragma: no cover - SQLite production is supported on Unix hosts.
+except ImportError:  # pragma: no cover - Unix 主机支持在生产环境中使用 SQLite。
     fcntl = None
 
 
 @contextmanager
 def scanner_process_lock() -> Iterator[None]:
-    """Serialize SQLite scanner processes; row locks cover other databases."""
+    """让 SQLite 扫块进程串行运行，其他数据库由行锁保护。"""
 
     if connection.vendor != "sqlite":
         yield
@@ -37,7 +37,7 @@ def scanner_process_lock() -> Iterator[None]:
 
 def reserve_sqlite_write(queryset: QuerySet, field: str) -> None:
     """Reserve SQLite write access before reading rows in the same transaction."""
-    # SQLite ignores select_for_update. Make a write before the first in-transaction read,
-    # so a competing writer can finish without forcing a stale read-to-write lock upgrade.
+    # SQLite 忽略 select_for_update。在事务内首次读取前先执行写操作，
+    # 让竞争写入者先完成，避免读取过期快照后再尝试将读锁升级为写锁。
     if connection.vendor == "sqlite":
         queryset.update(**{field: F(field)})

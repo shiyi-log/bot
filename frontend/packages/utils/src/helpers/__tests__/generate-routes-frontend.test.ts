@@ -7,7 +7,7 @@ import {
   hasAuthority,
 } from '../generate-routes-frontend';
 
-// Mock 路由数据
+// 模拟路由数据
 const mockRoutes = [
   {
     meta: {
@@ -58,7 +58,7 @@ describe('generateRoutesByFrontend', () => {
     expect(generatedRoutes).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          path: '/profile', // This route has no children and should be included
+          path: '/profile', // 此路由没有子路由，应保留
         }),
       ]),
     );
@@ -68,7 +68,7 @@ describe('generateRoutesByFrontend', () => {
     const generatedRoutes = await generateRoutesByFrontend(mockRoutes, []);
     expect(generatedRoutes).toEqual(
       expect.arrayContaining([
-        // Only routes without authority should be included
+        // 只保留未声明权限要求的路由
         expect.objectContaining({
           path: '/profile',
         }),
@@ -88,9 +88,9 @@ describe('generateRoutesByFrontend', () => {
 
   it('should handle missing meta fields', async () => {
     const routesWithMissingMeta = [
-      { path: '/path1' }, // No meta
-      { meta: {}, path: '/path2' }, // Empty meta
-      { meta: { authority: ['admin'] }, path: '/path3' }, // Only authority
+      { path: '/path1' }, // 未声明 meta
+      { meta: {}, path: '/path2' }, // meta 为空对象
+      { meta: { authority: ['admin'] }, path: '/path3' }, // meta 仅含 authority
     ];
     const generatedRoutes = await generateRoutesByFrontend(
       routesWithMissingMeta as RouteRecordRaw[],

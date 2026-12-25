@@ -7,7 +7,7 @@ from botcore.runtime_logging.events import RuntimeLogValue
 
 
 class RuntimeWarningLimiter:
-    """Limit repeated CLI warnings per local object and operation."""
+    """按本地对象和操作对重复的命令行警告限频。"""
 
     def __init__(self, interval: float = 60) -> None:
         self.interval = interval
@@ -15,7 +15,7 @@ class RuntimeWarningLimiter:
         self._lock = threading.Lock()
 
     def permits(self, *key: RuntimeLogValue) -> bool:
-        """Allow the first occurrence and later occurrences after the interval."""
+        """首次出现时允许记录，之后须等限频间隔结束才允许再次记录。"""
         now = time.monotonic()
         with self._lock:
             previous = self._last_emissions.get(key)

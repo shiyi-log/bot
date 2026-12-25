@@ -6,14 +6,14 @@ import type { ButtonVariants, ButtonVariantSize } from '../../ui';
 
 export interface VbenButtonProps {
   /**
-   * The element or component this component should render as. Can be overwrite by `asChild`
+   * 指定此组件渲染成的元素或组件，可通过 `asChild` 覆盖。
    * @defaultValue "div"
    */
   as?: AsTag | Component;
   /**
-   * Change the default rendered element for the one passed as a child, merging their props and behavior.
+   * 用传入的子元素替换默认渲染的元素，并合并两者的属性和行为。
    *
-   * Read our [Composition](https://www.reka-ui.com/docs/guides/composition) guide for more details.
+   * 详情见[组件组合指南](https://www.reka-ui.com/docs/guides/composition)。
    */
   asChild?: boolean;
   class?: any;

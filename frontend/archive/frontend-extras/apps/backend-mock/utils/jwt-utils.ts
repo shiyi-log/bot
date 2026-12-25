@@ -7,7 +7,7 @@ import jwt from 'jsonwebtoken';
 
 import { MOCK_USERS } from './mock-data';
 
-// TODO: Replace with your own secret key
+// TODO: 替换为你自己的密钥
 const ACCESS_TOKEN_SECRET = 'access_token_secret';
 const REFRESH_TOKEN_SECRET = 'refresh_token_secret';
 

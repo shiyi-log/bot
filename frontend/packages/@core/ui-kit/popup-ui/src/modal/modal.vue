@@ -50,11 +50,11 @@ const props = withDefaults(defineProps<Props>(), {
 const components = globalShareState.getComponents();
 
 const contentRef = ref();
-// @ts-expect-error unused
+// @ts-expect-error 未使用
 const wrapperRef = ref<HTMLElement>();
 const dialogRef = ref();
 const headerRef = ref();
-// @ts-expect-error unused
+// @ts-expect-error 未使用
 const footerRef = ref();
 
 const id = useId();
@@ -139,7 +139,7 @@ watch(
       if (!contentRef.value) return;
       const innerContentRef = contentRef.value.getContentRef();
       dialogRef.value = innerContentRef.$el;
-      // reopen modal reassign value
+      // 重新打开弹窗时恢复位置偏移
       const { offsetX, offsetY } = transform;
       dialogRef.value.style.transform = shouldCentered.value
         ? `translate(${offsetX}px, calc(-50% + ${offsetY}px))`
@@ -197,7 +197,7 @@ function handleOpenAutoFocus(e: Event) {
   }
 }
 
-// pointer-down-outside
+// 处理 pointer-down-outside 事件
 function pointerDownOutside(e: Event) {
   const target = e.target as HTMLElement;
   const isDismissableModal = target?.dataset.dismissableModal;

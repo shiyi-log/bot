@@ -126,7 +126,7 @@ class TelegramUpdateHandler(Protocol):
 
 
 class TelegramUpdateMiddleware(Protocol):
-    """Call the next handler once on normal pass-through and propagate its failure."""
+    """正常放行时调用一次下游处理器，并继续传播其异常。"""
 
     def __call__(
         self,
@@ -142,7 +142,7 @@ class TelegramUpdateMiddleware(Protocol):
 def compose_update_handler(
     handler: TelegramUpdateHandler, middleware: Sequence[TelegramUpdateMiddleware],
 ) -> TelegramUpdateHandler:
-    """Wrap the handler with the first registered middleware on the outside."""
+    """按注册顺序包裹处理器，最先注册的中间件位于最外层。"""
     for layer in reversed(middleware):
         handler = partial(layer, handler)
     return handler

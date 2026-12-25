@@ -158,7 +158,7 @@ function calcSliceIndex() {
   }
   const items = [...(menu.value?.childNodes ?? [])].filter(
     (item) =>
-      // remove comment type node #12634
+      // 排除注释节点，见 #12634
       item.nodeName !== '#comment' &&
       (item.nodeName !== '#text' || item.nodeValue),
   ) as HTMLElement[];
@@ -203,7 +203,7 @@ function handleResize() {
     });
   };
   callback();
-  // // execute callback directly when first time resize to avoid shaking
+  // 首次调整尺寸时直接执行回调，避免抖动
   isFirstTimeRender ? callback() : debounce(callback)();
   isFirstTimeRender = false;
 }
@@ -226,8 +226,7 @@ useMenuScroll(activePath, {
 function initMenu() {
   const parentPaths = getActivePaths();
 
-  // 展开该菜单项的路径上所有子菜单
-  // expand all subMenus of the menu item
+  // 展开该菜单项路径上的所有子菜单
   parentPaths.forEach((path) => {
     const subMenu = subMenus.value[path];
     subMenu && openMenu(path, subMenu.parentPaths);

@@ -470,7 +470,7 @@ const withPreviewUpload = () => {
           // template写法 @handle-change="(event) => {}"
           attrs.onHandleChange?.(event);
         } catch (error) {
-          // Avoid breaking internal v-model sync on user handler errors
+          // 避免用户提供的处理函数报错时中断内部 v-model 同步
           console.error(error);
         }
         fileList.value = event.fileList.filter(

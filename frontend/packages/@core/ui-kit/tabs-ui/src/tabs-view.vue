@@ -29,7 +29,7 @@ const forward = useForwardPropsEmits(props, emit);
 const {
   handleScrollAt,
   handleWheel,
-  // @ts-expect-error unused
+  // @ts-expect-error 未使用
   scrollbarRef,
   scrollDirection,
   scrollIsAtLeft,

@@ -108,11 +108,11 @@ function onMouseDown(e: MouseEvent, tab: TabConfig) {
           item-class="pr-6"
         >
           <div class="relative flex size-full items-center">
-            <!-- extra -->
+            <!-- 标签页操作区 -->
             <div
               class="absolute top-1/2 right-1.5 z-3 translate-y-[-50%] overflow-hidden"
             >
-              <!-- close-icon -->
+              <!-- 关闭图标 -->
               <X
                 v-show="!tab.affixTab && tabsView.length > 1 && tab.closable"
                 class="size-3 cursor-pointer rounded-full stroke-accent-foreground/80 transition-all group-[.is-active]:text-primary hover:bg-accent hover:stroke-accent-foreground group-[.is-active]:dark:text-accent-foreground"
@@ -125,7 +125,7 @@ function onMouseDown(e: MouseEvent, tab: TabConfig) {
               />
             </div>
 
-            <!-- tab-item-main -->
+            <!-- 标签页主体 -->
             <div
               class="mx-3 mr-4 flex h-full items-center overflow-hidden rounded-tl-[5px] rounded-tr-[5px] pr-3 text-accent-foreground transition-all duration-300 group-[.is-active]:text-primary group-[.is-active]:dark:text-accent-foreground"
             >

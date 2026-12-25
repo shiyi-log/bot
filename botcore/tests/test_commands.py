@@ -597,7 +597,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             self.assertFalse(patch_bot(enabled=False)["enabled"])
             yield
 
-            # The request is still in flight across a second refresh.
+            # 第二次刷新时，请求仍在进行。
             yield
 
             transport_class.assert_called_once_with(initial_token)
@@ -626,7 +626,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         steps = exercise_controls()
 
         def advance_refresh(_interval):
-            # Run edits between supervisor reads while the fake long polls are held.
+            # 在模拟长轮询仍阻塞时，于管理器两次读取之间执行编辑。
             try:
                 next(steps)
             except BaseException:

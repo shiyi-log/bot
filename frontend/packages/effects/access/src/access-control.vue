@@ -1,5 +1,5 @@
 <!--
- Access control component for fine-grained access control.
+ 用于细粒度权限控制的组件。
  TODO: 可以扩展更完善的功能：
  1. 支持多个权限码，只要有一个权限码满足即可 或者 多个权限码全部满足
  2. 支持多个角色，只要有一个角色满足即可 或者 多个角色全部满足
@@ -12,7 +12,7 @@ import { useAccess } from './use-access';
 
 interface Props {
   /**
-   * Specified codes is visible
+   * 拥有指定的权限码或角色时显示
    * @default []
    */
   codes?: string[];

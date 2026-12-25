@@ -69,8 +69,8 @@ type MakeErrorMessageFn = (message: string, error: any) => void;
 
 interface HttpResponse<T = any> {
   /**
-   * 0 表示成功 其他表示失败
-   * 0 means success, others means fail
+   * 0 表示成功
+   * 其他值表示失败
    */
   code: number;
   data: T;

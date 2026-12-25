@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { generateMenus } from '../generate-menus';
 
-// Nested route setup to test child inclusion and hideChildrenInMenu functionality
+// 使用嵌套路由验证子路由的显示及 hideChildrenInMenu 的行为
 
 describe('generateMenus', () => {
   // 模拟路由数据
@@ -143,7 +143,7 @@ describe('generateMenus', () => {
 
     const menus = generateMenus(mockRoutesWithRedirect, mockRouter as any);
     expect(menus).toEqual([
-      // Assuming your generateMenus function excludes redirect routes from the menu
+      // 重定向路由仍会生成菜单项
       {
         badge: undefined,
         badgeType: undefined,
