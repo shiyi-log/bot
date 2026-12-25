@@ -26,6 +26,7 @@ from botcore.api.products import ProductViewSet, SubscriptionList
 from botcore.api.recharge_review import RechargeReviewView
 from botcore.api.recharges import RechargeAddressView, RechargeBotList, RechargeViewSet
 from botcore.api.runtime_connections import runtime_connections
+from botcore.api.staff import StaffViewSet
 from botcore.api.system.views import (
     BotSettingsView,
     DashboardSummaryView,
@@ -59,6 +60,7 @@ router.register("commerce/products", ProductViewSet, basename="shop-product")
 router.register("tron/addresses", TronAddressViewSet, basename="tron-address")
 router.register("tron/events", TronTransferEventViewSet, basename="tron-transfer-event")
 router.register("tron/alerts", TronAlertViewSet, basename="tron-alert")
+router.register("staff", StaffViewSet, basename="staff")
 
 urlpatterns = [
     path("modules/", ModuleList.as_view(), name="module-list"),

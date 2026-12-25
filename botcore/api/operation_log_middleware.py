@@ -79,6 +79,10 @@ _OPERATIONS = {
     ("tron-freeze-broadcast-list", "POST"): ("settings", "update_settings"),
     ("tron-freeze-broadcast-detail", "DELETE"): ("settings", "update_settings"),
     ("telegram-user-notification-settings", "PATCH"): ("settings", "update_settings"),
+    ("staff-list", "POST"): ("staff", "create"),
+    ("staff-detail", "PUT"): ("staff", "update"),
+    ("staff-detail", "PATCH"): ("staff", "update"),
+    ("staff-detail", "DELETE"): ("staff", "delete"),
     ("telegram-user-bark-device", "PATCH"): ("settings", "update_settings"),
 }
 _LOGGED_METHODS = frozenset(method for _, method in _OPERATIONS)
