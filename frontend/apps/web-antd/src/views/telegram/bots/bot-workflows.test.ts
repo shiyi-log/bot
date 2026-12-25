@@ -165,6 +165,66 @@ describe('bot editor', () => {
     });
   });
 
+  it.each([
+    ['00123', 123],
+    ['000', 0],
+    ['009223372036854775807', '9223372036854775807'],
+    ['-009223372036854775808', '-9223372036854775808'],
+  ] as const)('创建和编辑时核对十进制 ID %s 的回执', async (input, id) => {
+    const onSaved = vi.fn().mockResolvedValue(undefined);
+    const editor = useBotEditor(onSaved);
+    api.create.mockImplementationOnce(async (fields) => ({
+      ...bot,
+      ...fields,
+      telegram_id: id,
+    }));
+    editor.openEditor();
+    editor.form.name = bot.name;
+    editor.form.telegram_id = input;
+    await editor.saveBot(valid);
+    expect(api.create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ telegram_id: String(id) }),
+    );
+    expect(editor.needsReload.value).toBe(false);
+
+    api.update.mockResolvedValueOnce({
+      ...bot,
+      telegram_id: id,
+      updated_at: newVersion,
+    });
+    editor.openEditor(bot);
+    editor.form.telegram_id = input;
+    await editor.saveBot(valid);
+    expect(api.update).toHaveBeenCalledExactlyOnceWith(bot.id, {
+      expected_updated_at: bot.updated_at,
+      telegram_id: String(id),
+    });
+    expect(editor.needsReload.value).toBe(false);
+    expect(onSaved).toHaveBeenCalledTimes(2);
+  });
+
+  it('仅增加前导零不提交，相邻的超安全整数仍须匹配回执', async () => {
+    const onSaved = vi.fn().mockResolvedValue(undefined);
+    const editor = useBotEditor(onSaved);
+    editor.openEditor(bot);
+    editor.form.telegram_id = '009007199254740993';
+    await editor.saveBot(valid);
+    expect(api.update).not.toHaveBeenCalled();
+    onSaved.mockClear();
+
+    api.update.mockResolvedValueOnce({ ...bot, updated_at: newVersion });
+    editor.openEditor(bot);
+    editor.form.telegram_id = '009007199254740992';
+    await editor.saveBot(valid);
+    expect(editor.needsReload.value).toBe(true);
+    await editor.saveBot(valid);
+    expect(api.update).toHaveBeenCalledExactlyOnceWith(bot.id, {
+      expected_updated_at: bot.updated_at,
+      telegram_id: '9007199254740992',
+    });
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
   it('运营只能提交获准的字段且不能创建机器人', async () => {
     const editor = useBotEditor(
       vi.fn().mockResolvedValue(undefined),

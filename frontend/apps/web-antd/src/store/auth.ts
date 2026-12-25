@@ -13,6 +13,7 @@ import {
   getBackofficeSession,
   loginBackoffice,
   logoutBackoffice,
+  SessionModulesUnavailableError,
 } from '#/api/backoffice-session';
 
 export const useAuthStore = defineStore('auth', () => {
@@ -125,12 +126,31 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function logout() {
     if (loginLoading.value || logoutLoading.value || !session.value) return;
+    const revision = sessionRevision;
+    const priorToken = session.value.authenticated && session.value.csrf_token;
     logoutLoading.value = true;
     try {
-      const current = await refreshSession();
-      if (!current) throw new Error('无法读取后台会话，请重试。');
+      let csrfToken: string | undefined;
+      try {
+        csrfToken = (await refreshSession())?.csrf_token;
+      } catch (error) {
+        // 模块快照故障已清空本地权限，仅让服务端校验本次退出前的令牌。
+        if (
+          !(error instanceof SessionModulesUnavailableError) ||
+          revision !== sessionRevision ||
+          !priorToken
+        ) {
+          throw error;
+        }
+        csrfToken = priorToken;
+      }
+      if (!csrfToken) throw new Error('无法读取后台会话，请重试。');
       sessionRevision += 1;
-      const value = await logoutBackoffice(current.csrf_token);
+      // 页面恢复时的并发刷新等待注销结果，避免用注销前的快照重新授予权限。
+      sessionRequest = logoutBackoffice(csrfToken).finally(() => {
+        sessionRequest = undefined;
+      });
+      const value = await sessionRequest;
       sessionRevision += 1;
       applySession(value);
       sessionError.value = '';
