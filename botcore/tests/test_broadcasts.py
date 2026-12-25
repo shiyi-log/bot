@@ -9,7 +9,7 @@ from unittest.mock import Mock, call, patch
 
 from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
-from django.db import connection, connections
+from django.db import OperationalError, connection, connections
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.urls import reverse
@@ -17,7 +17,10 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from botcore.bot.broadcast_delivery import deliver_broadcast_batch
-from botcore.bot.broadcasts import audience, cancel_broadcast, enqueue_broadcast, preview_broadcast
+from botcore.bot.broadcasts import (
+    audience, cancel_broadcast, enqueue_broadcast, enqueue_private_message, preview_broadcast, preview_private_message,
+)
+from botcore.bot.private_support_delivery import LEASE_DURATION
 from botcore.bot.transport import TelegramBotIdentity, TelegramNetworkDisabled, TelegramRateLimited, TelegramReplyRejected
 from botcore.bot.updates import handle_update
 from botcore.crypto import encrypt_text
@@ -27,6 +30,7 @@ from botcore.models import (
     BroadcastDelivery, ModuleSwitch, NetworkHeartbeat, NetworkSwitch, OperationLog,
     TelegramBot, TelegramBotUser, TelegramBroadcast, TelegramUser,
 )
+from botcore.modules import module_revision
 from botcore.network_health import TTL, broadcast_ready
 
 
@@ -436,6 +440,27 @@ class BroadcastWorkerTests(TestCase):
         self.assertEqual(self.send.call_args_list, [call(n, "合成消息") for n in (100, 101, 102)])
         self.fake.get_me.assert_called_once()
 
+    def test_failed_check_never_requeues_another_recipient_with_the_same_deadline(self):
+        now = timezone.now()
+        until = now + LEASE_DURATION
+        self.job.deliveries.filter(chat_id=101).update(status="sending", sending_until=until)
+        self.job.deliveries.filter(chat_id=102).update(status="unknown")
+
+        def stopping():
+            if self.job.deliveries.filter(chat_id=100, status="sending", sending_until=until).exists():
+                raise OperationalError("模块读取失败")
+            return False
+
+        with patch("django.utils.timezone.now", return_value=now), self.assertRaises(OperationalError):
+            deliver_broadcast_batch(stopping=stopping)
+        self.send.assert_not_called()
+        self.assertEqual(self.statuses(), ["pending", "sending", "unknown"])
+        with patch("django.utils.timezone.now", return_value=until):
+            self.batch()
+            self.batch()
+        self.assertEqual(self.statuses(), ["sent", "unknown", "unknown"])
+        self.send.assert_called_once_with(100, "合成消息")
+
     def test_network_closes_during_probe_or_before_send_preserves_pending(self):
         self.fake.get_me.side_effect = TelegramNetworkDisabled()
         self.batch()
@@ -540,6 +565,141 @@ class BroadcastWorkerTests(TestCase):
             self.assertIn("队列=消息群发", output.getvalue())
             self.assertNotIn("合成消息", output.getvalue())
             self.assertEqual(self.statuses(), ["sent", "pending", "pending"])
+
+
+class BroadcastReservationTests(TransactionTestCase):
+    """领取已独立提交后，区分发送前失败和结果未知。"""
+
+    def setUp(self):
+        simulate_delivery_worker(self)
+        bot = create_bot()
+        self.user_id = contact(bot, 111).user_id
+        self.args = dict(bot=bot.pk, operator_id=get_user_model().objects.create_superuser("测试").pk, text="合成消息")
+        transport = self.enterContext(patch("botcore.bot.broadcast_delivery.TelegramBotAPITransport"))
+        transport.return_value.get_me.return_value = TelegramBotIdentity(42, "测试", None)
+        self.send = transport.return_value.send_message_with_id
+
+    def enqueue(self, *, private=False):
+        if private:
+            args = dict(self.args, user=self.user_id)
+            enqueue_private_message(**args, confirmation=preview_private_message(**args)["confirmation"])
+        else:
+            enqueue_broadcast(**self.args, confirmation=preview_broadcast(**self.args)["confirmation"])
+        return BroadcastDelivery.objects.get()
+
+    def check_module_failure(self, *, private):
+        row = self.enqueue(private=private)
+        location = "botcore.bot.broadcast_delivery" if private else "botcore.management.commands.process_private_messages"
+
+        def read_modules(*keys):
+            if BroadcastDelivery.objects.filter(pk=row.pk, status="sending").exists():
+                raise OperationalError("模块读取失败")
+            return module_revision(*keys)
+
+        with patch(f"{location}.module_revision", side_effect=read_modules):
+            with self.assertRaisesRegex(OperationalError, "模块读取失败"):
+                PrivateWorker()._tick(None, "broadcast", Event(), show_empty=False, once=True)
+        self.send.assert_not_called()
+        row.refresh_from_db()
+        self.assertEqual(row.status, "pending")
+        self.assertIsNone(row.sending_until)
+        self.assertIsNone(row.broadcast.retry_at)
+        for _ in range(2):
+            deliver_broadcast_batch(stopping=lambda: False)
+        self.send.assert_called_once_with(111, "合成消息")
+
+    def test_broadcast_module_read_failure_before_send_releases_claim(self):
+        self.check_module_failure(private=False)
+
+    def test_private_module_read_failure_before_send_releases_claim(self):
+        self.check_module_failure(private=True)
+
+    def test_concurrent_cancel_wins_before_failed_check_releases_claim(self):
+        row = self.enqueue()
+        job = row.broadcast
+
+        def cancel():
+            try:
+                cancel_broadcast(request_id=job.request_id, bot=job.bot_id, operator_id=self.args["operator_id"])
+            finally:
+                connections.close_all()
+
+        def stopping():
+            row.refresh_from_db()
+            if row.status == "sending":
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(cancel).result(timeout=10)
+                raise OperationalError("模块读取失败")
+            return False
+
+        with self.assertRaisesRegex(OperationalError, "模块读取失败"):
+            deliver_broadcast_batch(stopping=stopping)
+        row.refresh_from_db()
+        self.assertEqual(row.status, "cancelled")
+        self.assertIsNone(row.sending_until)
+        self.send.assert_not_called()
+
+    def test_failed_check_cannot_release_replaced_lease(self):
+        row = self.enqueue()
+        replacement = timezone.now() + LEASE_DURATION * 2
+
+        def stopping():
+            if BroadcastDelivery.objects.filter(pk=row.pk, status="sending").update(sending_until=replacement):
+                raise OperationalError("模块读取失败")
+            return False
+
+        with self.assertRaises(OperationalError):
+            deliver_broadcast_batch(stopping=stopping)
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.sending_until), ("sending", replacement))
+        self.send.assert_not_called()
+
+    def test_release_failure_leaves_reservation_for_expiry_without_resend(self):
+        row = self.enqueue()
+
+        def stopping():
+            row.refresh_from_db()
+            if row.status == "sending":
+                raise OperationalError("模块读取失败")
+            return False
+
+        with patch("botcore.bot.broadcast_delivery.reserve_sqlite_write", side_effect=OperationalError("归还失败")):
+            with self.assertRaisesRegex(OperationalError, "归还失败"):
+                deliver_broadcast_batch(stopping=stopping)
+        row.refresh_from_db()
+        self.assertEqual(row.status, "sending")
+        with patch("django.utils.timezone.now", return_value=row.sending_until):
+            self.assertEqual(deliver_broadcast_batch(stopping=lambda: False)["unknown"], 1)
+        self.send.assert_not_called()
+
+    def test_expired_claim_stays_unknown_after_failed_check(self):
+        row = self.enqueue()
+        now = timezone.now()
+
+        def stopping():
+            row.refresh_from_db()
+            if row.status == "sending":
+                clock.return_value = row.sending_until
+                raise OperationalError("模块读取失败")
+            return False
+
+        with patch("django.utils.timezone.now", return_value=now) as clock:
+            with self.assertRaises(OperationalError):
+                deliver_broadcast_batch(stopping=stopping)
+            self.assertEqual(deliver_broadcast_batch(stopping=lambda: False)["unknown"], 1)
+        self.send.assert_not_called()
+
+    def test_database_error_inside_send_never_auto_retries(self):
+        row = self.enqueue()
+        self.send.side_effect = OperationalError("发送结果不明")
+        with self.assertRaises(OperationalError):
+            deliver_broadcast_batch(stopping=lambda: False)
+        row.refresh_from_db()
+        self.assertEqual(row.status, "sending")
+        with patch("django.utils.timezone.now", return_value=row.sending_until):
+            self.assertEqual(deliver_broadcast_batch(stopping=lambda: False)["unknown"], 1)
+            deliver_broadcast_batch(stopping=lambda: False)
+        self.send.assert_called_once()
 
 
 class BroadcastMigrationTests(TransactionTestCase):

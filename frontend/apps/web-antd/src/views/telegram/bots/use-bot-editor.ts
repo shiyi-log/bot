@@ -44,10 +44,19 @@ function operationFields(draft: BotDraft) {
   };
 }
 
+function decimalTelegramId(value: BotDraft['telegram_id']) {
+  const id = String(value ?? '').trim();
+  // 与服务端整数回执对齐，保留 64 位精度，其他输入仍交给服务端校验。
+  if (!/^[+-]?\d+$/u.test(id)) return id || null;
+  const digits = id.replace(/^[+-]?0*/u, '');
+  if (!digits) return '0';
+  return id.startsWith('-') ? `-${digits}` : digits;
+}
+
 function managementFields(draft: BotDraft) {
   return {
     clone_enabled: draft.clone_enabled,
-    telegram_id: String(draft.telegram_id ?? '').trim() || null,
+    telegram_id: decimalTelegramId(draft.telegram_id),
     username: draft.username.trim().replace(/^@/, ''),
   };
 }

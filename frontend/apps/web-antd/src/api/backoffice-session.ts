@@ -18,6 +18,10 @@ export interface BackofficeCredentials {
   username: string;
 }
 
+export class SessionModulesUnavailableError extends Error {
+  override name = 'SessionModulesUnavailableError';
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -69,11 +73,19 @@ async function sessionRequest(
   const data: unknown = await response.json().catch(() => undefined);
   if (!response.ok) {
     const detail = isObject(data) ? data.detail : undefined;
-    throw new Error(
+    const message =
       typeof detail === 'string' && detail
         ? detail
-        : '无法完成后台会话操作，请重试。',
-    );
+        : '无法完成后台会话操作，请重试。';
+    if (
+      method === 'GET' &&
+      response.status === 503 &&
+      isObject(data) &&
+      data.code === 'module_unavailable'
+    ) {
+      throw new SessionModulesUnavailableError(message);
+    }
+    throw new Error(message);
   }
   if (!isSession(data)) throw new Error('后台会话响应无效。');
   return data;

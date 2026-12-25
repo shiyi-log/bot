@@ -122,6 +122,26 @@ class ModuleAccessTests(TestCase):
                 self.assertIn("no-store", response["Cache-Control"])
         self.assertFalse(self.client.get(url).json()["authenticated"])
 
+    def test_logout_during_module_outage_still_requires_the_current_csrf_token(self):
+        url = "/api/backoffice/session/"
+        client = APIClient(enforce_csrf_checks=True)
+        client.force_login(self.admin)
+        token = client.get(url).json()["csrf_token"]
+        with patch("botcore.api.backoffice_session.disabled_modules", side_effect=DatabaseError):
+            response = client.get(url)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()["code"], "module_unavailable")
+            self.assertNotIn("csrf_token", response.json())
+            self.assertEqual(client.delete(url).status_code, 403)
+            self.assertEqual(client.delete(url, HTTP_X_CSRFTOKEN="invalid").status_code, 403)
+        self.assertTrue(client.get(url).json()["authenticated"])
+        with patch("botcore.api.backoffice_session.disabled_modules", side_effect=DatabaseError):
+            signed_out = client.delete(url, HTTP_X_CSRFTOKEN=token)
+            self.assertEqual(signed_out.status_code, 200)
+            self.assertFalse(signed_out.json()["authenticated"])
+        self.assertFalse(client.get(url).json()["authenticated"])
+        self.assertEqual(client.delete(url, HTTP_X_CSRFTOKEN=token).status_code, 403)
+
     def test_directory_selector_stays_minimal_and_respects_separate_permissions(self):
         self.disable("telegram", "directory")
         url = f"/api/bots/{self.bot.pk}/"

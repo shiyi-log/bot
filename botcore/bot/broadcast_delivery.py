@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from urllib.error import HTTPError
 
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
 
@@ -66,12 +66,15 @@ def _defer(
             Q(private_support_retry_at=None) | Q(private_support_retry_at__lt=retry),
             pk=job.bot_id, token_ciphertext=job.bot.token_ciphertext, token_env_var=job.bot.token_env_var,
         ).update(private_support_retry_at=retry)
+    if isinstance(error, DatabaseError) and sending is not None:
+        # 发送前复核失败，取得批次锁后仍须持有原租约才能归还。
+        sending = sending.filter(sending_until__gt=timezone.now())
     if current.cancelled_at:
         if sending is not None:
             sending.update(status=Status.CANCELLED, sending_until=None)
         return "cancelled"
-    if isinstance(error, TelegramNetworkDisabled):
-        # 传输层核对许可时还没有出网，无须记为结果未知或对整批执行凭据退避。
+    if isinstance(error, (TelegramNetworkDisabled, DatabaseError)):
+        # 发送前的许可或模块复核失败，无须对整批执行凭据退避。
         if sending is not None:
             sending.update(status=Status.PENDING, sending_until=None)
         return "skipped"
@@ -135,7 +138,15 @@ def _deliver(
         return "cancelled" if pending.filter(~Exists(eligible)).update(status=Status.CANCELLED) else "skipped"
 
     sending = BroadcastDelivery.objects.filter(pk=row.pk, status=Status.SENDING, sending_until=until)
-    if stopping() or (job.private_user_id is not None and module_revision(PRIVATE_MODULE) != private_revision):
+    try:
+        paused = stopping() or (
+            job.private_user_id is not None and module_revision(PRIVATE_MODULE) != private_revision
+        )
+    except DatabaseError as error:
+        # 仅此处能确认尚未调用发送。归还后让工作线程按原有策略报告并退避。
+        _defer(job, error, sending)
+        raise
+    if paused:
         return _defer(job, TelegramNetworkDisabled(), sending)
     try:
         profiles[token].send_message_with_id(row.chat_id, job.text)
