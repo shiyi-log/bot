@@ -143,3 +143,17 @@
 - 未运行 / Not run: 没有开启或调用真实 Telegram Bot API、Telethon 或 TRONGrid；没有执行浏览器生产验收、生产部署、真实数据库恢复、整机恢复、外部介质散列复核或 bundle 恢复演练。离线测试和构建不能替代这些验收。
 - 限制 / Limits: 2026-09-30 刷新时环境无法访问 GitHub；本次验收已完成该 run/job 的实时复核。当前仍没有独立备份介质路径；Token 轮换状态只能由用户在 BotFather 确认；认证实施缺少角色、TOTP、初始化和会话产品决策。
 - 下一步 / Next: 用户先提供并挂载独立备份目标，随后创建最新 `git bundle --all`、SHA-256 和不含秘密值的 manifest，在目标介质重新计算散列并做临时恢复克隆；同时在 BotFather 确认旧 Token 已撤销/轮换。若要推进生产认证，最小决策是确认“单一 `is_staff` 管理员、暂不强制 TOTP、仅由 `createsuperuser` 初始化”或提供正式角色权限矩阵。
+
+## 2026-12-26T01:12:00+08:00 — v2.7.5 生产部署与上线核验
+
+- 状态 / Status: `verified`；v2.7.5 已完成生产切换和上线核验，旧条目中关于生产部署的历史结论保持不变。
+- 目标 / Goal: 将 `v2.7.5` 从 `2.7.4` 部署到 `https://bot.ylwg.me`，核对制品来源、平滑切换、数据备份、运行健康和公开入口，并把结果写入版本文档与本台账。
+- 基线 / Baseline: `v2.7.4`，commit `79213e83225282fe321a937c375677a919db6a06`。
+- 候选 / Candidate: `v2.7.5`，commit `361ab6e1379271ae8212d75d35d1a639ec0697fe`；Fuwu stable 为 `2.7.5`，manifest SHA256 为 `12f569139a7f68fac059f536ea4954332c0e5f4ef353a15153608b13c7e2b812`，Bot 归档 SHA256 为 `c4cd736836d434a008962d18f8cf1e59afcb7063ec30fbdfbbd56f8da088bcdd`。
+- 部署 / Deployment: 托管任务 `0cb77215e68d4222872c02cca6a48ef2` 状态为 `succeeded`，目标版本通过 HTTP 健康检查并完成平滑切换。当前指针为 `/var/lib/bot/releases/2.7.5`，上一版本 `2.7.4` 保留，生产 `.installed.json` 的版本、revision 和 manifest SHA256 与 stable 制品一致。
+- 数据与回退 / Data and rollback: SQLite 备份为 `/var/lib/bot/backups/0cb77215e68d4222872c02cca6a48ef2.sqlite3`，大小 `1,196,032` 字节、权限 `0600`、SHA256 为 `0eb30fc4214f5e44bf040cd9baa17643715fe45581069bed231d3a476a50ef2a`。备份和线上数据库 `quick_check` 均为 `ok`，`botcore.0062_telegrambot_polling_generation` 已应用，`polling_generation` 列存在，`makemigrations --check --dry-run` 为 `No changes detected`。v2.7.5 本身没有新增数据库迁移，本次没有另外生成专属 Redis RDB 文件，线上 Redis 的持久化、AOF 和 `noeviction` 策略已核验。
+- 验证 / Verification: `/deployment-health/` 连续 5 次返回 `200` 且为 `2.7.5 / ok`，短时稳定性复查连续 3 次通过；容器为 `running/healthy` 且重启次数为 `0`，`bot_deploy health` 退出码为 `0`。数据库和 Redis 连接正常，两个机器人均为 `running`，监督器、Bot polling、私聊、TRON 只读监控、充值核验、通知和 Bark 任务按既有配置运行，freeze 相关任务为 `waiting/no_sources`，待发消息和活动充值均为 `0`。HTTP 308、HTTPS 首页 200、HSTS `max-age=86400`、静态资源 200 和注销后的匿名 Bot API 401 均符合预期。
+- 修改 / Write: 仅追加 `CHANGELOG.md`、`docs/version-record.md` 和本文件的 v2.7.5 生产记录。生产切换由 Bot 同源托管更新器完成，Fuwu stable 作为正式制品来源已核对，没有额外改动业务代码、接口、配置或工作流。
+- 未运行 / Not run: 未执行真实 Telegram 消息发送、真实充值到账或链上写入验收，TRON 保持只读；未执行完整逐页浏览器回归。`manage.py check --deploy` 退出码为 `0`，但仍报告既有 `security.W004` 与 `security.W008`，公网 HTTP 308、HTTPS 和 HSTS 已实测通过。
+- 限制 / Limits: 本次上线核验覆盖公网 HTTP、静态资源、认证、关键只读 API、容器、数据库、Redis 和后台任务，不等同于真实外部业务交易验收。公开文档未记录主机地址、连接串、凭据、令牌或私有业务明细。
+- 下一步 / Next: 保留 `2.7.4` 回退目录和本次 SQLite 备份，后续若需业务级验收，应在单独授权的窗口执行真实 Telegram、充值和链上只读/写入边界确认；本条文档提交完成后核对本地 `HEAD`、工作树和 `shiyi-work/main` 的远端 SHA。
