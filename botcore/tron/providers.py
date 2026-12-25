@@ -114,7 +114,7 @@ class TronSolidBlockProvider(Protocol):
 
 
 class TronConfigurationError(Exception):
-    """The runtime settings prevent this TRON operation."""
+    """当前运行设置禁止执行此 TRON 操作。"""
 
 
 class TronMonitoringPaused(TronConfigurationError):
@@ -403,7 +403,7 @@ def _require_request_network() -> None:
 
 
 class TronGridProvider:
-    """Read-only provider for public TRON account and transaction endpoints."""
+    """访问 TRON 公开账户和交易接口的只读数据提供方。"""
 
     includes_resources = True
 

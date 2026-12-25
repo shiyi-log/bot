@@ -22,7 +22,7 @@ withDefaults(defineProps<Props>(), {
 
 <template>
   <div class="text-md flex-center">
-    <!-- ICP Link -->
+    <!-- ICP备案链接 -->
     <a
       v-if="icp"
       :href="icpLink || 'javascript:void(0)'"
@@ -32,10 +32,10 @@ withDefaults(defineProps<Props>(), {
       {{ icp }}
     </a>
 
-    <!-- Copyright Text -->
+    <!-- 版权声明 -->
     Copyright © {{ date }}
 
-    <!-- Company Link -->
+    <!-- 公司链接 -->
     <a
       v-if="companyName"
       :href="companySiteLink || 'javascript:void(0)'"

@@ -9,7 +9,7 @@ describe('loadScript', () => {
   });
 
   it('should resolve when the script loads successfully', async () => {
-    // happy-dom v20+ auto-fires 'load' via handleDisabledFileLoadingAsSuccess
+    // happy-dom v20 及以上版本通过 handleDisabledFileLoadingAsSuccess 自动触发 'load' 事件
     const promise = loadScript('/test-script.js');
 
     const script = document.querySelector(
@@ -29,7 +29,7 @@ describe('loadScript', () => {
     // 再次调用
     const promise = loadScript('bar.js');
 
-    // 立即 resolve
+    // Promise 立即兑现
     await expect(promise).resolves.toBeUndefined();
 
     // head 中只保留一个
@@ -69,7 +69,7 @@ describe('loadScript', () => {
     const p1 = loadScript('/test-script.js');
     const p2 = loadScript('/test-script.js');
 
-    // happy-dom v20+ auto-fires 'load'，两个 promise 都应该 resolve
+    // happy-dom v20 及以上版本会自动触发 'load' 事件，两个 Promise 都应兑现
     await expect(p1).resolves.toBeUndefined();
     await expect(p2).resolves.toBeUndefined();
 

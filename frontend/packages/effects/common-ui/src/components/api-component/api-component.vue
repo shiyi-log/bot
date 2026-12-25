@@ -148,7 +148,7 @@ async function fetchApi() {
     emitChange();
   } catch (error) {
     console.warn(error);
-    // reset status
+    // 请求失败后重置首次加载状态
     isFirstLoaded.value = false;
   } finally {
     loading.value = false;

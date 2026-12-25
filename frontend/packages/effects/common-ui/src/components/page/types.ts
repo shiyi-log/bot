@@ -9,8 +9,7 @@ export interface PageProps {
   headerClass?: string;
   footerClass?: string;
   /**
-   * Custom height offset value (in pixels) to adjust content area sizing
-   * when used with autoContentHeight
+   * 启用 autoContentHeight 时用于调整内容区高度的偏移量，单位为像素
    * @default 0
    */
   heightOffset?: number;

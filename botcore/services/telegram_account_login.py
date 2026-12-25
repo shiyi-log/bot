@@ -83,7 +83,7 @@ def start_login(phone: str, label: str) -> LoginStep:
 
 
 def submit_code(account: TelegramLoginAccount, code: str) -> LoginStep:
-    """Apply a verification code to the currently active attempt."""
+    """为当前有效的登录尝试提交验证码。"""
     _require_state(account, Status.CODE_SENT)
     attempt = _AttemptSnapshot.from_account(account)
     if not attempt.phone_code_hash or not attempt.session_string:
@@ -104,7 +104,7 @@ def submit_code(account: TelegramLoginAccount, code: str) -> LoginStep:
 
 
 def submit_password(account: TelegramLoginAccount, password: str) -> LoginStep:
-    """Apply a two-step verification password to the currently active attempt."""
+    """为当前有效的登录尝试提交两步验证密码。"""
     _require_state(account, Status.PASSWORD_REQUIRED)
     attempt = _AttemptSnapshot.from_account(account)
     _require_session(attempt)
@@ -119,7 +119,7 @@ def submit_password(account: TelegramLoginAccount, password: str) -> LoginStep:
 
 
 def check_account(account: TelegramLoginAccount) -> TelegramLoginAccount:
-    """Refresh only an authorized local session, guarded against concurrent login."""
+    """仅刷新已授权的本地会话，并防止并发登录干扰刷新。"""
     _require_state(account, Status.LOGGED_IN)
     attempt = _AttemptSnapshot.from_account(account)
     _require_session(attempt)
@@ -151,7 +151,7 @@ def check_account(account: TelegramLoginAccount) -> TelegramLoginAccount:
 
 
 def safe_error_message(message: str) -> str:
-    """Keep an already public account error on one line and within its API limit."""
+    """将可公开的账号错误信息限制为一行，并满足 API 长度限制。"""
     return " ".join(message.split())[:500]
 
 
@@ -226,7 +226,7 @@ def _lock_matching_attempt(account_id: int, attempt: _AttemptSnapshot) -> Telegr
 def _lock_account(account_id: int) -> TelegramLoginAccount | None:
     selected = TelegramLoginAccount.objects.filter(pk=account_id)
     if connection.vendor == "sqlite":
-        # SQLite has no row lock. Reserve the writer before reading the compare-and-set state.
+        # SQLite 不支持行锁，先取得写锁，再读取比较并更新所需的状态。
         selected.update(status=F("status"))
     return selected.select_for_update().first()
 

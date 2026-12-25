@@ -15,7 +15,7 @@ const allowedScopes = [
   'other',
 ];
 
-// precomputed scope
+// 预先计算提交范围
 const scopeComplete = execSync('git status --porcelain || true')
   .toString()
   .trim()
@@ -45,7 +45,7 @@ const userConfig = {
     allowEmptyIssuePrefixs: false,
     customScopesAlign: scopeComplete ? 'bottom' : 'top',
     defaultScope: scopeComplete,
-    // English
+    // 英文提交类型选项
     typesAppend: [
       { name: 'workflow: workflow improvements', value: 'workflow' },
       { name: 'types:    type definition file changes', value: 'types' },
@@ -85,26 +85,26 @@ const userConfig = {
   },
   rules: {
     /**
-     * type[scope]: [function] description
+     * type[scope]: [function] 变更描述
      *
-     * ^^^^^^^^^^^^^^ empty line.
-     * - Something here
+     * ^^^^^^^^^^^^^^ 此处留一个空行。
+     * - 正文示例
      */
     'body-leading-blank': [2, 'always'],
     /**
-     * type[scope]: [function] description
+     * type[scope]: [function] 变更描述
      *
-     * - something here
+     * - 正文示例
      *
      * ^^^^^^^^^^^^^^
      */
     'footer-leading-blank': [1, 'always'],
     /**
-     * type[scope]: [function] description
+     * type[scope]: [function] 变更描述
      *      ^^^^^
      */
     'function-rules/scope-enum': [
-      2, // level: error
+      2, // 级别为错误
       'always',
       (parsed) => {
         if (!parsed.scope || allowedScopes.includes(parsed.scope)) {
@@ -115,7 +115,7 @@ const userConfig = {
       },
     ],
     /**
-     * type[scope]: [function] description [No more than 108 characters]
+     * type[scope]: [function] 变更描述（最多 108 个字符）
      *      ^^^^^
      */
     'header-max-length': [2, 'always', 108],
@@ -125,7 +125,7 @@ const userConfig = {
     'subject-empty': [2, 'never'],
     'type-empty': [2, 'never'],
     /**
-     * type[scope]: [function] description
+     * type[scope]: [function] 变更描述
      * ^^^^
      */
     'type-enum': [

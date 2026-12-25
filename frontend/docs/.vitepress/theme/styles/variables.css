@@ -1,46 +1,32 @@
 /**
- * Customize default theme styling by overriding CSS variables:
+ * 通过覆盖 CSS 变量自定义默认主题样式。
  * https://github.com/vuejs/vitepress/blob/main/src/client/theme-default/styles/vars.css
  */
 
 /**
- * Colors
+ * 颜色
  *
- * Each colors have exact same color scale system with 3 levels of solid
- * colors with different brightness, and 1 soft color.
+ * 各组颜色使用相同的分级规则，包含三个亮度不同的不透明色和一个柔和色。
  *
- * - `XXX-1`: The most solid color used mainly for colored text. It must
- *   satisfy the contrast ratio against when used on top of `XXX-soft`.
+ * - `XXX-1` 主要用于彩色文字。用于 `XXX-soft` 背景时须满足对比度要求。
  *
- * - `XXX-2`: The color used mainly for hover state of the button.
+ * - `XXX-2` 主要用于按钮的悬停状态。
  *
- * - `XXX-3`: The color for solid background, such as bg color of the button.
- *   It must satisfy the contrast ratio with pure white (#ffffff) text on
- *   top of it.
+ * - `XXX-3` 用作按钮等元素的不透明背景，须与纯白色（#ffffff）文字保持足够的对比度。
  *
- * - `XXX-soft`: The color used for subtle background such as custom container
- *   or badges. It must satisfy the contrast ratio when putting `XXX-1` colors
- *   on top of it.
+ * - `XXX-soft` 用作自定义容器或徽标的浅淡背景，须与前景色 `XXX-1` 保持足够的对比度。
  *
- *   The soft color must be semi transparent alpha channel. This is crucial
- *   because it allows adding multiple "soft" colors on top of each other
- *   to create a accent, such as when having inline code block inside
- *   custom containers.
+ *   柔和色须设置为半透明，使多个柔和色可以叠加来突出内容，例如自定义容器中的行内代码。
  *
- * - `default`: The color used purely for subtle indication without any
- *   special meanings attched to it such as bg color for menu hover state.
+ * - `default` 用于无特殊含义的轻度强调，例如菜单悬停时的背景色。
  *
- * - `brand`: Used for primary brand colors, such as link text, button with
- *   brand theme, etc.
+ * - `brand` 用作品牌主色，例如链接文字和品牌主题按钮的颜色。
  *
- * - `tip`: Used to indicate useful information. The default theme uses the
- *   brand color for this by default.
+ * - `tip` 用于标示提示信息。默认主题使用品牌色。
  *
- * - `warning`: Used to indicate warning to the users. Used in custom
- *   container, badges, etc.
+ * - `warning` 用于在自定义容器和徽标等元素中标示警告信息。
  *
- * - `danger`: Used to show error, or dangerous message to the users. Used
- *   in custom container, badges, etc.
+ * - `danger` 用于在自定义容器和徽标等元素中标示错误或危险信息。
  * -------------------------------------------------------------------------- */
 
 :root {
@@ -67,7 +53,7 @@
   --vp-c-danger-soft: var(--vp-c-red-soft);
 
   /**
- * Component: Button
+ * 按钮组件
  * -------------------------------------------------------------------------- */
 
   --vp-button-brand-border: transparent;
@@ -81,7 +67,7 @@
   --vp-button-brand-active-bg: var(--vp-c-brand-1);
 
   /**
- * Component: Home
+ * 首页组件
  * -------------------------------------------------------------------------- */
 
   --vp-home-hero-name-color: transparent;
@@ -98,7 +84,7 @@
   --vp-home-hero-image-filter: blur(44px);
 
   /**
- * Component: Custom Block
+ * 自定义内容块
  * -------------------------------------------------------------------------- */
   --vp-custom-block-tip-border: transparent;
   --vp-custom-block-tip-text: var(--vp-c-text-1);
@@ -106,7 +92,7 @@
   --vp-custom-block-tip-code-bg: var(--vp-c-brand-soft);
 
   /**
-  * modal zIndex
+  * 弹窗的堆叠层级
   */
   --popup-z-index: 1000;
 }
@@ -124,7 +110,7 @@
 }
 
 /**
- * Component: Algolia
+ * Algolia 搜索组件
  * -------------------------------------------------------------------------- */
 
 .DocSearch {

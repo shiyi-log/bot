@@ -7,7 +7,7 @@ function useSortable<T extends HTMLElement>(
 ) {
   const initializeSortable = async () => {
     const Sortable = await import(
-      // @ts-expect-error - This is a dynamic import
+      // @ts-expect-error - 此处为动态导入
       'sortablejs/modular/sortable.complete.esm.js'
     );
     const sortable = Sortable?.default?.create?.(sortableContainer, {

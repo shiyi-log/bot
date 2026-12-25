@@ -6,24 +6,24 @@ ERROR=""
 IMAGE_NAME="vben-admin-local"
 
 function stop_and_remove_container() {
-    # Stop and remove the existing container
+    # 停止并移除已有容器
     docker stop ${IMAGE_NAME} >/dev/null 2>&1
     docker rm ${IMAGE_NAME} >/dev/null 2>&1
 }
 
 function remove_image() {
-    # Remove the existing image
+    # 移除已有镜像
     docker rmi vben-admin-pro >/dev/null 2>&1
 }
 
 function install_dependencies() {
-    # Install all dependencies
+    # 安装所有依赖
     cd ${SCRIPT_DIR}
     pnpm install || ERROR="install_dependencies failed"
 }
 
 function build_image() {
-    # build docker
+    # 构建 Docker 镜像
     docker build ../../ -f Dockerfile -t ${IMAGE_NAME} || ERROR="build_image failed"
 }
 

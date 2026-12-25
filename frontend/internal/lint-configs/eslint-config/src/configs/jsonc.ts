@@ -164,14 +164,14 @@ function sortTsconfig(): Linter.Config {
         },
         {
           order: [
-            /* Projects */
+            /* 项目 */
             'incremental',
             'composite',
             'tsBuildInfoFile',
             'disableSourceOfProjectReferenceRedirect',
             'disableSolutionSearching',
             'disableReferencedProjectLoad',
-            /* Language and Environment */
+            /* 语言和环境 */
             'target',
             'jsx',
             'jsxFactory',
@@ -184,7 +184,7 @@ function sortTsconfig(): Linter.Config {
             'useDefineForClassFields',
             'emitDecoratorMetadata',
             'experimentalDecorators',
-            /* Modules */
+            /* 模块 */
             'baseUrl',
             'rootDir',
             'rootDirs',
@@ -202,11 +202,11 @@ function sortTsconfig(): Linter.Config {
             'allowArbitraryExtensions',
             'allowImportingTsExtensions',
             'allowUmdGlobalAccess',
-            /* JavaScript Support */
+            /* JavaScript 支持 */
             'allowJs',
             'checkJs',
             'maxNodeModuleJsDepth',
-            /* Type Checking */
+            /* 类型检查 */
             'strict',
             'strictBindCallApply',
             'strictFunctionTypes',
@@ -226,7 +226,7 @@ function sortTsconfig(): Linter.Config {
             'noUnusedLocals',
             'noUnusedParameters',
             'useUnknownInCatchVariables',
-            /* Emit */
+            /* 输出文件 */
             'declaration',
             'declarationDir',
             'declarationMap',
@@ -250,14 +250,14 @@ function sortTsconfig(): Linter.Config {
             'sourceMap',
             'sourceRoot',
             'stripInternal',
-            /* Interop Constraints */
+            /* 互操作约束 */
             'allowSyntheticDefaultImports',
             'esModuleInterop',
             'forceConsistentCasingInFileNames',
             'isolatedModules',
             'preserveSymlinks',
             'verbatimModuleSyntax',
-            /* Completeness */
+            /* 完整性 */
             'skipDefaultLibCheck',
             'skipLibCheck',
           ],

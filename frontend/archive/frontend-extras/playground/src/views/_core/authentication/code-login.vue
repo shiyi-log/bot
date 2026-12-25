@@ -61,7 +61,7 @@ const formSchema = computed((): VbenFormSchema[] => {
         },
         handleSendCode: async () => {
           // 模拟发送验证码
-          // Simulate sending verification code
+          // 模拟发送验证码
           loading.value = true;
           const formApi = loginRef.value?.getFormApi();
           if (!formApi) {
@@ -90,7 +90,7 @@ const formSchema = computed((): VbenFormSchema[] => {
 });
 /**
  * 异步处理登录操作
- * Asynchronously handle the login process
+ * 异步处理登录流程
  * @param values 登录表单数据
  */
 async function handleLogin(values: Recordable<any>) {

@@ -55,7 +55,7 @@ MEMBER_MESSAGE_FIELDS = {
 
 
 class TelegramReplyInProgress(RuntimeError):
-    """Keep the polling offset before a reply owned by another worker."""
+    """其他工作单元持有回复发送权时，暂停推进该条更新的轮询 offset。"""
 
 
 @dataclass(frozen=True)
@@ -396,7 +396,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
     owned = TelegramUpdateReceipt.objects.filter(pk=receipt.pk, send_lease_id=lease_id)
     replies_sent = 0
     try:
-        # Read after acquiring the lease in case a concurrent replay already made progress.
+        # 获取租约后再读取，以便纳入并发重放已记录的发送进度。
         pending = owned.values_list("pending_replies", flat=True).get()
         for index, reply in enumerate(pending, start=1):
             # 取得发送租约后再查价，发送前固定报价和时间，超时重试保持相同内容。
@@ -478,7 +478,7 @@ def handle_update(
         message = replace(message, command=None, for_other_bot=True)
     update_id = update.get("update_id")
     if update_id is None:
-        # Local callers can still exercise standalone message handling without an update envelope.
+        # 本地调用方无需完整的更新封装，也能单独执行消息处理。
         with transaction.atomic():
             result, welcome_users, _ = _capture_message(message, bot, _public_bot_id(transport))
             replies = _plan_replies(message, bot, welcome_users)

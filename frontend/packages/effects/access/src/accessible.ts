@@ -73,7 +73,7 @@ async function generateAccessible(
 }
 
 /**
- * Generate routes
+ * 生成路由
  * @param mode
  * @param options
  */
@@ -191,10 +191,10 @@ function mergeRoutesByName(
 
       const merged = {
         ...route,
-        ...existing, // keep backend as base
+        ...existing, // 以后端路由为基础
         meta: {
           ...route.meta,
-          ...existing.meta, // backend meta wins on conflicts
+          ...existing.meta, // 冲突时以后端路由元数据为准
         },
       } as RouteRecordRaw;
 

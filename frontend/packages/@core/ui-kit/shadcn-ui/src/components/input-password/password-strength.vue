@@ -23,24 +23,24 @@ const currentColor = computed(() => {
 });
 
 /**
- * Check the strength of a password
+ * 检查密码强度。
  */
 function checkPasswordStrength(password: string) {
   let strength = 0;
 
-  // Check length
+  // 检查长度
   if (password.length >= 8) strength++;
 
-  // Check for lowercase letters
+  // 检查是否包含小写字母
   if (/[a-z]/.test(password)) strength++;
 
-  // Check for uppercase letters
+  // 检查是否包含大写字母
   if (/[A-Z]/.test(password)) strength++;
 
-  // Check for numbers
+  // 检查是否包含数字
   if (/\d/.test(password)) strength++;
 
-  // Check for special characters
+  // 检查是否包含特殊字符
   if (/[^\da-z]/i.test(password)) strength++;
 
   return strength;

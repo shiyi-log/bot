@@ -42,9 +42,9 @@ export const demoPreviewPlugin = (md: MarkdownRenderer) => {
         }
       }
     };
-    // Define the regular expression to match the desired pattern
+    // 匹配带有 dir 属性的 DemoPreview 标签
     const regex = /<DemoPreview[^>]*\sdir="([^"]*)"/g;
-    // Iterate through the Markdown content and replace the pattern
+    // 替换 Markdown 中匹配到的示例标签
     state.src = state.src.replaceAll(regex, (_match, dir) => {
       const componentDir = join(process.cwd(), 'src', dir).replaceAll(
         '\\',
@@ -105,7 +105,7 @@ export const demoPreviewPlugin = (md: MarkdownRenderer) => {
 
         const { extension, filepath, lang, lines, title } =
           rawPathToToken(resolvedPath);
-        // Add code tokens for each line
+        // 为当前示例文件添加代码块标记
         const token = new state.Token('fence', 'code', 0);
         token.info = `${lang || extension}${lines ? `{${lines}}` : ''}${
           title ? `[${title}]` : ''

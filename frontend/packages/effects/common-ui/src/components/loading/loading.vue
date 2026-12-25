@@ -6,7 +6,6 @@ interface LoadingProps {
   class?: string;
   /**
    * @zh_CN 最小加载时间
-   * @en_US Minimum loading time
    */
   minLoadingTime?: number;
 

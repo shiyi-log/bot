@@ -141,7 +141,7 @@ function handleSubmitLock(lockScreenPassword: string) {
 }
 
 function handleLogout() {
-  // emit
+  // 确认后再触发注销事件
   logoutModalApi.open();
   openPopover.value = false;
 }

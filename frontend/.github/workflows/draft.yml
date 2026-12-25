@@ -12,10 +12,10 @@ permissions:
 jobs:
   update_release_draft:
     permissions:
-      # write permission is required to create a github release
+      # 创建 GitHub Release 需要写权限
       contents: write
-      # write permission is required for autolabeler
-      # otherwise, read permission is required at least
+      # 自动添加标签需要写权限
+      # 其他情况至少需要读权限
       pull-requests: write
     if: github.repository == 'vbenjs/vue-vben-admin'
     runs-on: ubuntu-latest

@@ -1,27 +1,27 @@
 export const backtopProps = {
   /**
-   * @zh_CN bottom distance.
+   * @zh_CN 与底部的距离。
    */
   bottom: {
     default: 40,
     type: Number,
   },
   /**
-   * @zh_CN right distance.
+   * @zh_CN 与右侧的距离。
    */
   right: {
     default: 40,
     type: Number,
   },
   /**
-   * @zh_CN the target to trigger scroll.
+   * @zh_CN 监听滚动的目标元素。
    */
   target: {
     default: '',
     type: String,
   },
   /**
-   * @zh_CN the button will not show until the scroll height reaches this value.
+   * @zh_CN 滚动距离达到此值时才显示按钮。
    */
   visibilityHeight: {
     default: 200,

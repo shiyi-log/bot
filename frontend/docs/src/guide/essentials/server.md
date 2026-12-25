@@ -331,7 +331,7 @@ export const otherRequestClient = createRequestClient(otherApiURL);
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     enableRefreshToken: true,
   },

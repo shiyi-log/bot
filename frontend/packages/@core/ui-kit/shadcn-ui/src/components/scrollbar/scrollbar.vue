@@ -40,9 +40,9 @@ const isAtBottom = ref(false);
 const isAtLeft = ref(true);
 
 /**
- * We have to check if the scroll amount is close enough to some threshold in order to
- * more accurately calculate arrivedState. This is because scrollTop/scrollLeft are non-rounded
- * numbers, while scrollHeight/scrollWidth and clientHeight/clientWidth are rounded.
+ * 判断是否滚动到边缘时使用像素误差阈值。
+ * scrollTop 和 scrollLeft 可能包含小数，
+ * scrollHeight、scrollWidth、clientHeight 和 clientWidth 则经过取整。
  * https://developer.mozilla.org/en-US/docs/Web/API/Element/scrollHeight#determine_if_an_element_has_been_totally_scrolled
  */
 const ARRIVED_STATE_THRESHOLD_PIXELS = 1;

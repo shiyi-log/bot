@@ -18,6 +18,7 @@ def is_valid_update_id(value: Any) -> bool:
 
 def telegram_bot_id_from_token(token: str) -> int:
     """本地解析令牌的公开机器人 ID，无法识别时返回 0。"""
+    # 前缀是公开的机器人 ID，更换令牌后仍保持不变。
     prefix, separator, _ = token.partition(":")
     if separator and len(prefix) <= 19 and prefix.isascii() and prefix.isdecimal():
         bot_id = int(prefix)

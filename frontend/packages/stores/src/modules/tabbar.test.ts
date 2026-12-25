@@ -99,7 +99,7 @@ describe('useAccessStore', () => {
     };
     store.tabs.push(affixTab);
     store._close(affixTab);
-    expect(store.tabs.length).toBe(1); // Affix tab should not be closed
+    expect(store.tabs.length).toBe(1); // 固定标签页应保持打开
   });
 
   it('returns all cache tabs', () => {

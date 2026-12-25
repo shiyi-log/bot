@@ -33,22 +33,22 @@ css 变量内的颜色，必须使用 `hsl` 格式，如 `0 0% 100%`，不需要
     arial, 'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
     'Segoe UI Symbol', 'Noto Color Emoji';
 
-  /* Default background color of <body />...etc */
+  /* <body /> 等元素的默认背景色 */
   --background: 0 0% 100%;
 
   /* 主体区域背景色 */
   --background-deep: 216 20.11% 95.47%;
   --foreground: 210 6% 21%;
 
-  /* Background color for <Card /> */
+  /* <Card /> 的背景色 */
   --card: 0 0% 100%;
   --card-foreground: 222.2 84% 4.9%;
 
-  /* Background color for popovers such as <DropdownMenu />, <HoverCard />, <Popover /> */
+  /* <DropdownMenu />、<HoverCard />、<Popover /> 等弹出组件的背景色 */
   --popover: 0 0% 100%;
   --popover-foreground: 222.2 84% 4.9%;
 
-  /* Muted backgrounds such as <TabsList />, <Skeleton /> and <Switch /> */
+  /* <TabsList />、<Skeleton /> 和 <Switch /> 等组件的淡色背景 */
   --muted: 210 40% 96.1%;
   --muted-foreground: 215.4 16.3% 46.9%;
 
@@ -57,50 +57,50 @@ css 变量内的颜色，必须使用 `hsl` 格式，如 `0 0% 100%`，不需要
   --primary: 212 100% 45%;
   --primary-foreground: 0 0% 98%;
 
-  /* Used for destructive actions such as <Button variant="destructive"> */
+  /* 用于破坏性操作，例如 <Button variant="destructive"> */
 
   --destructive: 0 78% 68%;
   --destructive-foreground: 0 0% 98%;
 
-  /* Used for success actions such as <message> */
+  /* 用于成功状态，例如 <message> 的成功提示 */
 
   --success: 144 57% 58%;
   --success-foreground: 0 0% 98%;
 
-  /* Used for warning actions such as <message> */
+  /* 用于警告状态，例如 <message> 的警告提示 */
 
   --warning: 42 84% 61%;
   --warning-foreground: 0 0% 98%;
 
-  /* Secondary colors for <Button /> */
+  /* <Button /> 的次要配色 */
 
   --secondary: 240 5% 96%;
   --secondary-foreground: 240 6% 10%;
 
-  /* Used for accents such as hover effects on <DropdownMenuItem>, <SelectItem>...etc */
+  /* 用于强调状态，例如 <DropdownMenuItem> 和 <SelectItem> 等组件的悬停效果 */
   --accent: 240 5% 96%;
   --accent-hover: 200deg 10% 90%;
   --accent-foreground: 240 6% 10%;
 
-  /* Darker color */
+  /* 较深的颜色 */
   --heavy: 192deg 9.43% 89.61%;
   --heavy-foreground: var(--accent-foreground);
 
-  /* Default border color */
+  /* 默认边框色 */
   --border: 240 5.9% 90%;
 
-  /* Border color for inputs such as <Input />, <Select />, <Textarea /> */
+  /* <Input />、<Select />、<Textarea /> 等输入组件的边框色 */
   --input: 240deg 5.88% 90%;
   --input-placeholder: 217 10.6% 65%;
   --input-background: 0 0% 100%;
 
-  /* Used for focus ring */
+  /* 用于焦点轮廓 */
   --ring: 222.2 84% 4.9%;
 
-  /* Border radius for card, input and buttons */
+  /* 卡片、输入框和按钮的圆角 */
   --radius: 0.5rem;
 
-  /* ============= custom ============= */
+  /* ============= 自定义 ============= */
 
   /* 遮罩颜色 */
   --overlay: 0deg 0% 0% / 30%;
@@ -108,14 +108,14 @@ css 变量内的颜色，必须使用 `hsl` 格式，如 `0 0% 100%`，不需要
   /* 基本文字大小 */
   --font-size-base: 16px;
 
-  /* =============component & UI============= */
+  /* ============= 组件和界面 ============= */
 
-  /* menu */
+  /* 菜单 */
   --sidebar: 0 0% 100%;
   --sidebar-deep: 216 20.11% 95.47%;
   --menu: var(--sidebar);
 
-  /* header */
+  /* 页头 */
   --header: 0 0% 100%;
 
   accent-color: var(--primary);
@@ -131,24 +131,24 @@ css 变量内的颜色，必须使用 `hsl` 格式，如 `0 0% 100%`，不需要
 .dark,
 .dark[data-theme='custom'],
 .dark[data-theme='default'] {
-  /* Default background color of <body />...etc */
+  /* <body /> 等元素的默认背景色 */
   --background: 222.34deg 10.43% 12.27%;
 
   /* 主体区域背景色 */
   --background-deep: 220deg 13.06% 9%;
   --foreground: 0 0% 95%;
 
-  /* Background color for <Card /> */
+  /* <Card /> 的背景色 */
   --card: 222.34deg 10.43% 12.27%;
 
   /* --card: 222.2 84% 4.9%; */
   --card-foreground: 210 40% 98%;
 
-  /* Background color for popovers such as <DropdownMenu />, <HoverCard />, <Popover /> */
+  /* <DropdownMenu />、<HoverCard />、<Popover /> 等弹出组件的背景色 */
   --popover: 222.82deg 8.43% 12.27%;
   --popover-foreground: 210 40% 98%;
 
-  /* Muted backgrounds such as <TabsList />, <Skeleton /> and <Switch /> */
+  /* <TabsList />、<Skeleton /> 和 <Switch /> 等组件的淡色背景 */
   --muted: 220deg 6.82% 17.25%;
   --muted-foreground: 215 20.2% 65.1%;
 
@@ -157,17 +157,17 @@ css 变量内的颜色，必须使用 `hsl` 格式，如 `0 0% 100%`，不需要
   /* --primary: 245 82% 67%; */
   --primary-foreground: 0 0% 98%;
 
-  /* Used for destructive actions such as <Button variant="destructive"> */
+  /* 用于破坏性操作，例如 <Button variant="destructive"> */
 
   --destructive: 0 78% 68%;
   --destructive-foreground: 0 0% 98%;
 
-  /* Used for success actions such as <message> */
+  /* 用于成功状态，例如 <message> 的成功提示 */
 
   --success: 144 57% 58%;
   --success-foreground: 0 0% 98%;
 
-  /* Used for warning actions such as <message> */
+  /* 用于警告状态，例如 <message> 的警告提示 */
 
   --warning: 42 84% 61%;
   --warning-foreground: 0 0% 98%;
@@ -176,30 +176,30 @@ css 变量内的颜色，必须使用 `hsl` 格式，如 `0 0% 100%`，不需要
   --secondary: 240 5% 17%;
   --secondary-foreground: 0 0% 98%;
 
-  /* Used for accents such as hover effects on <DropdownMenuItem>, <SelectItem>...etc */
+  /* 用于强调状态，例如 <DropdownMenuItem> 和 <SelectItem> 等组件的悬停效果 */
   --accent: 0deg 0% 100% / 8%;
   --accent-hover: 0deg 0% 100% / 12%;
   --accent-foreground: 0 0% 98%;
 
-  /* Darker color */
+  /* 较深的颜色 */
   --heavy: 0deg 0% 100% / 12%;
   --heavy-foreground: var(--accent-foreground);
 
-  /* Default border color */
+  /* 默认边框色 */
   --border: 240 3.7% 15.9%;
 
-  /* Border color for inputs such as <Input />, <Select />, <Textarea /> */
+  /* <Input />、<Select />、<Textarea /> 等输入组件的边框色 */
   --input: 0deg 0% 100% / 10%;
   --input-placeholder: 218deg 11% 65%;
   --input-background: 0deg 0% 100% / 5%;
 
-  /* Used for focus ring */
+  /* 用于焦点轮廓 */
   --ring: 222.2 84% 4.9%;
 
   /* 基本圆角大小 */
   --radius: 0.5rem;
 
-  /* ============= Custom ============= */
+  /* ============= 自定义 ============= */
 
   /* 遮罩颜色 */
   --overlay: 0deg 0% 0% / 40%;
@@ -207,7 +207,7 @@ css 变量内的颜色，必须使用 `hsl` 格式，如 `0 0% 100%`，不需要
   /* 基本文字大小 */
   --font-size-base: 16px;
 
-  /* =============component & UI============= */
+  /* ============= 组件和界面 ============= */
 
   --sidebar: 222.34deg 10.43% 12.27%;
   --sidebar-deep: 220deg 13.06% 9%;
@@ -228,7 +228,7 @@ css 变量内的颜色，必须使用 `hsl` 格式，如 `0 0% 100%`，不需要
 
 ```css
 :root {
-  /* Background color for <Card /> */
+  /* <Card /> 的背景色 */
   --card: 0 0% 30%;
 }
 ```
@@ -239,7 +239,7 @@ css 变量内的颜色，必须使用 `hsl` 格式，如 `0 0% 100%`，不需要
 .dark,
 .dark[data-theme='custom'],
 .dark[data-theme='default'] {
-  /* Background color for <Card /> */
+  /* <Card /> 的背景色 */
   --card: 222.34deg 10.43% 12.27%;
 }
 ```
@@ -260,7 +260,7 @@ css 变量内的颜色，必须使用 `hsl` 格式，如 `0 0% 100%`，不需要
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   theme: {
     // 错误色
     colorDestructive: 'hsl(348 100% 61%)',
@@ -282,7 +282,7 @@ export const overridesPreferences = defineOverridesPreferences({
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   theme: {
     builtinType: 'default',
   },
@@ -328,22 +328,22 @@ type BuiltinThemeType =
     arial, 'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
     'Segoe UI Symbol', 'Noto Color Emoji';
 
-  /* Default background color of <body />...etc */
+  /* <body /> 等元素的默认背景色 */
   --background: 0 0% 100%;
 
   /* 主体区域背景色 */
   --background-deep: 216 20.11% 95.47%;
   --foreground: 222 84% 5%;
 
-  /* Background color for <Card /> */
+  /* <Card /> 的背景色 */
   --card: 0 0% 100%;
   --card-foreground: 222.2 84% 4.9%;
 
-  /* Background color for popovers such as <DropdownMenu />, <HoverCard />, <Popover /> */
+  /* <DropdownMenu />、<HoverCard />、<Popover /> 等弹出组件的背景色 */
   --popover: 0 0% 100%;
   --popover-foreground: 222.2 84% 4.9%;
 
-  /* Muted backgrounds such as <TabsList />, <Skeleton /> and <Switch /> */
+  /* <TabsList />、<Skeleton /> 和 <Switch /> 等组件的淡色背景 */
 
   /* --muted: 210 40% 96.1%;
   --muted-foreground: 215.4 16.3% 46.9%; */
@@ -356,50 +356,50 @@ type BuiltinThemeType =
   --primary: 212 100% 45%;
   --primary-foreground: 0 0% 98%;
 
-  /* Used for destructive actions such as <Button variant="destructive"> */
+  /* 用于破坏性操作，例如 <Button variant="destructive"> */
 
   --destructive: 0 78% 68%;
   --destructive-foreground: 0 0% 98%;
 
-  /* Used for success actions such as <message> */
+  /* 用于成功状态，例如 <message> 的成功提示 */
 
   --success: 144 57% 58%;
   --success-foreground: 0 0% 98%;
 
-  /* Used for warning actions such as <message> */
+  /* 用于警告状态，例如 <message> 的警告提示 */
 
   --warning: 42 84% 61%;
   --warning-foreground: 0 0% 98%;
 
-  /* Secondary colors for <Button /> */
+  /* <Button /> 的次要配色 */
 
   --secondary: 240 5% 96%;
   --secondary-foreground: 240 6% 10%;
 
-  /* Used for accents such as hover effects on <DropdownMenuItem>, <SelectItem>...etc */
+  /* 用于强调状态，例如 <DropdownMenuItem> 和 <SelectItem> 等组件的悬停效果 */
   --accent: 240 5% 96%;
   --accent-hover: 200deg 10% 90%;
   --accent-foreground: 240 6% 10%;
 
-  /* Darker color */
+  /* 较深的颜色 */
   --heavy: 192deg 9.43% 89.61%;
   --heavy-foreground: var(--accent-foreground);
 
-  /* Default border color */
+  /* 默认边框色 */
   --border: 240 5.9% 90%;
 
-  /* Border color for inputs such as <Input />, <Select />, <Textarea /> */
+  /* <Input />、<Select />、<Textarea /> 等输入组件的边框色 */
   --input: 240deg 5.88% 90%;
   --input-placeholder: 217 10.6% 65%;
   --input-background: 0 0% 100%;
 
-  /* Used for focus ring */
+  /* 用于焦点轮廓 */
   --ring: 222.2 84% 4.9%;
 
-  /* Border radius for card, input and buttons */
+  /* 卡片、输入框和按钮的圆角 */
   --radius: 0.5rem;
 
-  /* ============= custom ============= */
+  /* ============= 自定义 ============= */
 
   /* 遮罩颜色 */
   --overlay: 0deg 0% 0% / 30%;
@@ -407,14 +407,14 @@ type BuiltinThemeType =
   /* 基本文字大小 */
   --font-size-base: 16px;
 
-  /* =============component & UI============= */
+  /* ============= 组件和界面 ============= */
 
-  /* menu */
+  /* 菜单 */
   --sidebar: 0 0% 100%;
   --sidebar-deep: 0 0% 100%;
   --menu: var(--sidebar);
 
-  /* header */
+  /* 页头 */
   --header: 0 0% 100%;
 
   accent-color: var(--primary);
@@ -703,24 +703,24 @@ type BuiltinThemeType =
 .dark,
 .dark[data-theme='custom'],
 .dark[data-theme='default'] {
-  /* Default background color of <body />...etc */
+  /* <body /> 等元素的默认背景色 */
   --background: 222.34deg 10.43% 12.27%;
 
   /* 主体区域背景色 */
   --background-deep: 220deg 13.06% 9%;
   --foreground: 0 0% 95%;
 
-  /* Background color for <Card /> */
+  /* <Card /> 的背景色 */
   --card: 222.34deg 10.43% 12.27%;
 
   /* --card: 222.2 84% 4.9%; */
   --card-foreground: 210 40% 98%;
 
-  /* Background color for popovers such as <DropdownMenu />, <HoverCard />, <Popover /> */
+  /* <DropdownMenu />、<HoverCard />、<Popover /> 等弹出组件的背景色 */
   --popover: 222.82deg 8.43% 12.27%;
   --popover-foreground: 210 40% 98%;
 
-  /* Muted backgrounds such as <TabsList />, <Skeleton /> and <Switch /> */
+  /* <TabsList />、<Skeleton /> 和 <Switch /> 等组件的淡色背景 */
 
   /* --muted: 220deg 6.82% 17.25%; */
 
@@ -734,17 +734,17 @@ type BuiltinThemeType =
   /* --primary: 245 82% 67%; */
   --primary-foreground: 0 0% 98%;
 
-  /* Used for destructive actions such as <Button variant="destructive"> */
+  /* 用于破坏性操作，例如 <Button variant="destructive"> */
 
   --destructive: 0 78% 68%;
   --destructive-foreground: 0 0% 98%;
 
-  /* Used for success actions such as <message> */
+  /* 用于成功状态，例如 <message> 的成功提示 */
 
   --success: 144 57% 58%;
   --success-foreground: 0 0% 98%;
 
-  /* Used for warning actions such as <message> */
+  /* 用于警告状态，例如 <message> 的警告提示 */
 
   --warning: 42 84% 61%;
   --warning-foreground: 0 0% 98%;
@@ -753,30 +753,30 @@ type BuiltinThemeType =
   --secondary: 240 5% 17%;
   --secondary-foreground: 0 0% 98%;
 
-  /* Used for accents such as hover effects on <DropdownMenuItem>, <SelectItem>...etc */
+  /* 用于强调状态，例如 <DropdownMenuItem> 和 <SelectItem> 等组件的悬停效果 */
   --accent: 216 5% 19%;
   --accent-hover: 216 5% 24%;
   --accent-foreground: 0 0% 98%;
 
-  /* Darker color */
+  /* 较深的颜色 */
   --heavy: 216 5% 24%;
   --heavy-foreground: var(--accent-foreground);
 
-  /* Default border color */
+  /* 默认边框色 */
   --border: 240 3.7% 22%;
 
-  /* Border color for inputs such as <Input />, <Select />, <Textarea /> */
+  /* <Input />、<Select />、<Textarea /> 等输入组件的边框色 */
   --input: 0deg 0% 100% / 10%;
   --input-placeholder: 218deg 11% 65%;
   --input-background: 0deg 0% 100% / 5%;
 
-  /* Used for focus ring */
+  /* 用于焦点轮廓 */
   --ring: 222.2 84% 4.9%;
 
   /* 基本圆角大小 */
   --radius: 0.5rem;
 
-  /* ============= Custom ============= */
+  /* ============= 自定义 ============= */
 
   /* 遮罩颜色 */
   --overlay: 0deg 0% 0% / 40%;
@@ -784,13 +784,13 @@ type BuiltinThemeType =
   /* 基本文字大小 */
   --font-size-base: 16px;
 
-  /* =============component & UI============= */
+  /* ============= 组件和界面 ============= */
 
   --sidebar: 222.34deg 10.43% 12.27%;
   --sidebar-deep: 220deg 13.06% 9%;
   --menu: var(--sidebar);
 
-  /* header */
+  /* 页头 */
   --header: 222.34deg 10.43% 12.27%;
 
   color-scheme: dark;
@@ -1147,7 +1147,7 @@ type BuiltinThemeType =
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   theme: {
     builtinType: 'my-theme',
   },
@@ -1157,7 +1157,7 @@ export const overridesPreferences = defineOverridesPreferences({
 - 在你的css文件中，新增主题的css变量。
 
 ```css
-/* light */
+/* 浅色主题 */
 [data-theme='my-theme'] {
   --foreground: 224 71.4% 4.1%;
   --card: 0 0% 100%;
@@ -1178,7 +1178,7 @@ export const overridesPreferences = defineOverridesPreferences({
   --ring: 262.1 83.3% 57.8%;
 }
 
-/* dark */
+/* 深色主题 */
 .dark[data-theme='my-theme'],
 [data-theme='my-theme'] .dark {
   --background: 224 71.4% 4.1%;
@@ -1213,7 +1213,7 @@ export const overridesPreferences = defineOverridesPreferences({
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   theme: {
     mode: 'dark',
   },
@@ -1272,7 +1272,7 @@ export const overridesPreferences = defineOverridesPreferences({
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     colorWeakMode: true,
   },
@@ -1287,7 +1287,7 @@ export const overridesPreferences = defineOverridesPreferences({
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     colorGrayMode: true,
   },

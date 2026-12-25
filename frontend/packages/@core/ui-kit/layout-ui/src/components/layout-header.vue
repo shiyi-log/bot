@@ -33,7 +33,7 @@ interface Props {
    */
   width: string;
   /**
-   * zIndex
+   * 堆叠层级
    */
   zIndex: number;
 }

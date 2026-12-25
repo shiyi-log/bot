@@ -1,7 +1,7 @@
 {
   "tailwindCSS.experimental.configFile": "internal/tailwind-config/src/theme.css",
   "tailwindCSS.lint.suggestCanonicalClasses": "ignore",
-  // workbench
+  // 工作台
   "workbench.list.smoothScrolling": true,
   "workbench.startupEditor": "newUntitledFile",
   "workbench.tree.indent": 10,
@@ -11,7 +11,7 @@
   "workbench.editor.limit.perEditorGroup": true,
   "workbench.editor.limit.value": 5,
 
-  // editor
+  // 编辑器
   "editor.tabSize": 2,
   "editor.detectIndentation": false,
   "editor.cursorBlinking": "expand",
@@ -36,7 +36,7 @@
     "strings": "on"
   },
 
-  // lint && format
+  // 代码检查与格式化
   "oxc.enable": true,
   "oxc.typeAware": true,
   "oxc.configPath": "oxlint.config.ts",
@@ -77,17 +77,17 @@
     "editor.defaultFormatter": "oxc.oxc-vscode"
   },
 
-  // extensions
+  // 扩展管理
   "extensions.ignoreRecommendations": true,
 
-  // terminal
+  // 终端
   "terminal.integrated.cursorBlinking": true,
   "terminal.integrated.persistentSessionReviveProcess": "never",
   "terminal.integrated.tabs.enabled": true,
   "terminal.integrated.scrollback": 10000,
   "terminal.integrated.stickyScroll.enabled": true,
 
-  // files
+  // 文件
   "files.eol": "\n",
   "files.insertFinalNewline": true,
   "files.simpleDialog.enable": true,
@@ -129,7 +129,7 @@
 
   "typescript.tsserver.exclude": ["**/node_modules", "**/dist", "**/.turbo"],
 
-  // search
+  // 搜索
   "search.searchEditor.singleClickBehaviour": "peekDefinition",
   "search.followSymlinks": false,
   // 使用搜索功能时，将这些文件和文件夹排除在外
@@ -167,7 +167,7 @@
   "less.validate": false,
   "scss.validate": false,
 
-  // extension
+  // 扩展配置
   "emmet.showSuggestionsAsSnippets": true,
   "emmet.triggerExpansionOnTab": false,
 

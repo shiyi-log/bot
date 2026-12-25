@@ -23,7 +23,7 @@ package-lock.json
 .VSCodeCounter
 **/backend-mock/data
 .omx
-# local env files
+# 本地环境变量文件
 .env.local
 .env.*.local
 .eslintcache
@@ -40,7 +40,7 @@ vite.config.mjs.*
 vite.config.js.*
 vite.config.ts.*
 
-# Editor directories and files
+# 编辑器的目录和文件
 .idea
 # .vscode
 *.suo
@@ -51,7 +51,7 @@ vite.config.ts.*
 .history
 .cursor
 
-# AI
+# AI 工具配置
 .agent
 .agents
 .claude

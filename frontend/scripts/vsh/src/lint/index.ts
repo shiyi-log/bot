@@ -4,7 +4,7 @@ import { execaCommand } from '@vben/node-utils';
 
 interface LintCommandOptions {
   /**
-   * Format lint problem.
+   * 格式化代码检查问题。
    */
   format?: boolean;
 }

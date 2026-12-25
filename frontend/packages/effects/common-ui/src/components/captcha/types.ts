@@ -4,11 +4,11 @@ import type { ClassType } from '@vben/types';
 
 export interface CaptchaData {
   /**
-   * x
+   * 横坐标
    */
   x: number;
   /**
-   * y
+   * 纵坐标
    */
   y: number;
   /**

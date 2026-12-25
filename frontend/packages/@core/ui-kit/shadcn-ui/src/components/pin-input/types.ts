@@ -18,7 +18,7 @@ interface PinInputProps {
    */
   handleSendCode?: () => Promise<void>;
   /**
-   * 发送验证码按钮loading
+   * 发送验证码按钮是否处于加载状态
    */
   loading?: boolean;
   /**

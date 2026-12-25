@@ -14,13 +14,13 @@ describe('preferences', () => {
     'matchMedia',
     vi.fn().mockImplementation((query) => ({
       addEventListener: vi.fn(),
-      addListener: vi.fn(), // Deprecated
+      addListener: vi.fn(), // 已弃用
       dispatchEvent: vi.fn(),
       matches: query === '(prefers-color-scheme: dark)',
       media: query,
       onchange: null,
       removeEventListener: vi.fn(),
-      removeListener: vi.fn(), // Deprecated
+      removeListener: vi.fn(), // 已弃用
     })),
   );
 
@@ -529,13 +529,13 @@ describe('isDarkTheme', () => {
   it('should return system preference for auto theme', () => {
     vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
       addEventListener: vi.fn(),
-      addListener: vi.fn(), // Deprecated
+      addListener: vi.fn(), // 已弃用
       dispatchEvent: vi.fn(),
       matches: query === '(prefers-color-scheme: dark)',
       media: query,
       onchange: null,
       removeEventListener: vi.fn(),
-      removeListener: vi.fn(), // Deprecated
+      removeListener: vi.fn(), // 已弃用
     }));
 
     expect(isDarkTheme('auto')).toBe(true);

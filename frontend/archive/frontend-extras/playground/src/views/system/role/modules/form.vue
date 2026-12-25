@@ -63,7 +63,7 @@ const [Drawer, drawerApi] = useVbenDrawer({
       if (permissions.value.length === 0) {
         await loadPermissions();
       }
-      // Wait for Vue to flush DOM updates (form fields mounted)
+      // 等待 Vue 完成 DOM 更新并挂载表单字段
       await nextTick();
       if (data) {
         formApi.setValues(data);

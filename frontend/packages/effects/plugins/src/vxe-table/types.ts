@@ -60,7 +60,7 @@ export interface VxeGridProps<
    */
   class?: ClassType;
   /**
-   * vxe-grid class
+   * vxe-grid 的 CSS 类名
    */
   gridClass?: ClassType;
   /**

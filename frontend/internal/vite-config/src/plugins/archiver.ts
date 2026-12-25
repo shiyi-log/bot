@@ -25,7 +25,7 @@ export const viteArchiverPlugin = (
           try {
             await fsp.mkdir(zipOutputDir, { recursive: true });
           } catch {
-            // ignore
+            // 忽略创建输出目录时的错误
           }
 
           try {

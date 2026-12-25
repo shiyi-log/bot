@@ -57,7 +57,7 @@ const getTimezoneHandler = () => {
 };
 
 /**
- * timezone支持模块
+ * 时区支持模块
  */
 const useTimezoneStore = defineStore(
   'core-timezone',
@@ -66,7 +66,6 @@ const useTimezoneStore = defineStore(
 
     /**
      * 初始化时区
-     * Initialize the timezone
      */
     async function initTimezone() {
       const timezoneHandler = getTimezoneHandler();
@@ -80,7 +79,6 @@ const useTimezoneStore = defineStore(
 
     /**
      * 设置时区
-     * Set the timezone
      * @param timezone 时区字符串
      */
     async function setTimezone(timezone: string) {
@@ -93,7 +91,6 @@ const useTimezoneStore = defineStore(
 
     /**
      * 获取时区选项
-     * Get the timezone options
      */
     async function getTimezoneOptions() {
       const timezoneHandler = getTimezoneHandler();
