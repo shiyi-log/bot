@@ -2,21 +2,24 @@ import logging
 import re
 import sqlite3
 
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import OperationalError, transaction
-from django.db.models import BigIntegerField, Case, Count, F, FilteredRelation, Q, When
+from django.db.models import BigIntegerField, Case, Count, F, FilteredRelation, OuterRef, Q, Subquery, When
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.db.models.functions import Coalesce
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_variables
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound, ParseError, PermissionDenied, UnsupportedMediaType
 from rest_framework.parsers import JSONParser
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 
 from botcore.api.backoffice_permissions import require_backoffice_fields
+from botcore.api.bot.bark_device import BarkDeviceUpdate
 from botcore.api.bot.notification_settings import NotificationSettingsUpdate, notification_settings_data
 from botcore.api.bot.serializers import (
     TelegramBotButtonConflict,
@@ -30,10 +33,13 @@ from botcore.api.bot.serializers import (
     update_current_button,
 )
 from botcore.api.module_middleware import disabled_bot_fields, is_directory_selection, request_disabled_modules
-from botcore.api.operator_access import backoffice_request_capabilities
+from botcore.api.operator_access import backoffice_request_capabilities, has_superuser_session
 from botcore.bot.admin_operations import clone_bot, lock_button_bots, save_button_preset
 from botcore.bot.button_presets import SUBMENU_PRESETS
+from botcore.bot.polling_status import polling_key
+from botcore.commerce.models import ShopLedgerEntry
 from botcore.models import (
+    NetworkHeartbeat,
     TelegramBot,
     TelegramBotButton,
     TelegramBotButtonPreset,
@@ -45,12 +51,16 @@ from botcore.models import (
 from botcore.private_notices.user_settings import (
     NotificationConflict, read_notification_settings, update_notification_settings,
 )
+from botcore.services.bark_device import (
+    BarkNetworkDisabled, DeviceConflict, PrivateChatRequired, change_device, read_device,
+)
 
 # Preserve the component name used by the existing runtime event.
 logger = logging.getLogger("botcore.views")
 
 _OPERATOR_BOT_UPDATE_FIELDS = frozenset({
-    "name", "enabled", "welcome_enabled", "welcome_message", "reply_keyboard_visible", "inline_buttons_visible",
+    "name", "enabled", "expected_updated_at", "welcome_enabled", "welcome_message",
+    "reply_keyboard_visible", "inline_buttons_visible",
 })
 
 
@@ -69,7 +79,9 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
         "list": "bots.read", "retrieve": "bots.read", "partial_update": "bots.operate",
         "create": "bots.manage", "update": "bots.manage", "destroy": "bots.manage", "clone": "bots.manage",
     }
-    queryset = TelegramBot.objects.annotate(button_count=Count("buttons")).order_by("name", "id")
+    queryset = TelegramBot.objects.annotate(
+        button_count=Count("buttons", distinct=True), clone_count=Count("clones", distinct=True),
+    ).order_by("name", "id")
     serializer_class = TelegramBotSerializer
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
@@ -136,7 +148,9 @@ class TelegramBotViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def perform_destroy(self, instance):
         lock_button_bots(instance.pk)
+        key = polling_key(instance.pk)
         super().perform_destroy(instance)
+        NetworkHeartbeat.objects.filter(pk=key).delete()
 
     @action(detail=True, methods=["post"], url_path="clone")
     def clone(self, request, *args, **kwargs):
@@ -283,6 +297,53 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
     ordering_fields = ["telegram_id", "first_seen_at", "last_seen_at", "message_count"]
 
     @action(
+        detail=True, methods=["get", "patch"], url_path="bark-device", backoffice_permissions="settings.manage",
+        parser_classes=[JSONParser], renderer_classes=[JSONRenderer], serializer_class=BarkDeviceUpdate,
+    )
+    @sensitive_variables()
+    def bark_device(self, request, pk=None):
+        if "bark" in request_disabled_modules(request._request):
+            return Response({"detail": "Bark 通知模块已关闭。", "code": "module_disabled"}, status=403)
+        can_edit = has_superuser_session(request._request) and request.user.is_staff
+        if request.method == "PATCH" and not can_edit:
+            raise PermissionDenied("请登录员工超级管理员账号后修改 Bark 设备。")
+        bot_id = _directory_bot_id(request)
+        if bot_id is None or set(request.query_params) != {"bot"}:
+            raise serializers.ValidationError({"detail": "请仅指定一个机器人编号。"})
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", pk) or int(pk) >= 1 << 63:
+            raise NotFound()
+        try:
+            if request.method == "PATCH":
+                update = self.get_serializer(data=request.data)
+                if not update.is_valid():
+                    return Response({"detail": "请核对版本以及新的 Bark 设备密钥或官方链接。"}, status=400)
+                device = change_device(bot_id, int(pk), operator_id=request.user.pk, **update.validated_data)
+            else:
+                device = read_device(bot_id, int(pk))
+            return Response(device.public_data(can_edit=can_edit))
+        except (TelegramBot.DoesNotExist, TelegramUser.DoesNotExist):
+            raise NotFound("未找到可用的机器人或用户。") from None
+        except PrivateChatRequired:
+            return Response({"detail": "请先由本人私聊当前机器人。", "code": "private_chat_required"}, status=404)
+        except DeviceConflict as error:
+            return Response({"detail": str(error)}, status=409)
+        except BarkNetworkDisabled:
+            return Response({"detail": "服务端尚未开启 Bark 推送。"}, status=503)
+        except DjangoPermissionDenied:
+            raise PermissionDenied("当前账号或模块不允许修改 Bark 设备。") from None
+        except (ParseError, ValueError):
+            return Response({"detail": "请核对 Bark 设备请求格式。"}, status=400)
+        except UnsupportedMediaType:
+            return Response({"detail": "请使用 JSON 提交 Bark 设备设置。"}, status=415)
+        except Exception as error:
+            # 该入口可能持有原始密钥。未知错误仅记录类型，不让调试错误页输出请求和堆栈。
+            code = getattr(error.__cause__, "sqlite_errorcode", None)
+            if isinstance(code, int) and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                return Response({"detail": "设备正在更新，请刷新后再试。"}, status=409)
+            logger.error("bark.device_unavailable error_type=%s 无法读取或保存 Bark 设备。", type(error).__name__)
+            return Response({"detail": "暂时无法处理 Bark 设备设置，请刷新核对。"}, status=503)
+
+    @action(
         detail=True, methods=["get", "patch"], url_path="notification-settings",
         backoffice_permissions="settings.manage", parser_classes=[JSONParser], renderer_classes=[JSONRenderer],
         serializer_class=NotificationSettingsUpdate,
@@ -297,6 +358,13 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
             if request.method == "PATCH":
                 update = self.get_serializer(data=request.data)
                 update.is_valid(raise_exception=True)
+                if "bark_content" in update.validated_data and request_disabled_modules(request._request) & {
+                    "bark", "accounts",
+                }:
+                    return Response(
+                        {"detail": "Bark 或 Telegram 个人账号模块已关闭。", "code": "module_disabled"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
                 settings = update_notification_settings(bot_id, int(pk), **update.validated_data)
             else:
                 settings = read_notification_settings(bot_id, int(pk))
@@ -338,6 +406,11 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
         ).annotate(
             trx_balance_sun=_wallet_balance("wallet__trx_balance_sun"),
             usdt_balance_sun=_wallet_balance("wallet__usdt_balance_sun"),
+            telegram_bot_id=F("wallet_bot_id"),
+            private_identity=F("bots__private_telegram_bot_id"),
+            latest_entry=Subquery(
+                ShopLedgerEntry.objects.filter(account_id=OuterRef("wallet__pk")).order_by("-pk").values("pk")[:1],
+            ),
         )
 
 

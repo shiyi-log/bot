@@ -1,7 +1,9 @@
 """后台商品维护、订阅查询与订单快照。"""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from hashlib import sha256
 from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid4
@@ -55,7 +57,10 @@ class ProductAPITests(TestCase):
         self.assertEqual(saved.price_sun, 1_000_001)
         expected = {**self.body, "sort_order": 100, "row": 1, "position": 1}
         del expected["request_id"]
-        self.assertEqual(product, {**expected, "id": saved.pk, "bot_name": self.bot.name, "version": product["version"]})
+        self.assertEqual(product, {
+            **expected, "cdk_enabled": False, "id": saved.pk, "bot_name": self.bot.name,
+            "telegram_bot_id": str(self.bot.telegram_id), "version": product["version"],
+        })
         detail = reverse("shop-product-detail", args=[saved.pk])
         self.assertEqual(detail, f"{self.products}{saved.pk}/")
         self.assertEqual(self.client.get(detail).json(), product)
@@ -80,6 +85,45 @@ class ProductAPITests(TestCase):
             ("update", 409), ("create", 409), ("create", 409), ("create", 200), ("update", 200), ("create", 201),
         ])
 
+    def test_pre_cdk_creation_replays_with_default_switch_and_preserves_later_edits(self):
+        # 0058 之前的摘要没有商品码开关。后续编辑不改变最初请求的内容。
+        legacy = {key: value for key, value in self.body.items() if key not in {"request_id", "price"}}
+        legacy["price_sun"] = 1_000_001
+        digest = sha256(json.dumps(legacy, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        saved = ShopProduct.objects.create(
+            create_request_id=self.body["request_id"], create_request_digest=digest,
+            bot=self.bot, name="编辑后的商品", currency="USDT", price_sun=2_000_000,
+            subscription_days=7, cdk_enabled=True,
+        )
+        for fields in ({}, {"cdk_enabled": False}):
+            replay = self.create(**fields)
+            self.assertEqual(replay.status_code, 200)
+            self.assertEqual(replay.json()["id"], saved.pk)
+            self.assertEqual(replay.json()["name"], saved.name)
+            self.assertTrue(replay.json()["cdk_enabled"])
+        self.assertEqual(self.create(cdk_enabled=True).status_code, 409)
+        self.assertEqual(ShopProduct.objects.get().create_request_digest, digest)
+
+    def test_creation_with_cdk_enabled_binds_the_switch_to_the_request(self):
+        created = self.create(cdk_enabled=True)
+        self.assertEqual(created.status_code, 201)
+        self.assertTrue(created.json()["cdk_enabled"])
+        self.assertEqual(self.create(cdk_enabled=True).status_code, 200)
+        self.assertEqual(self.create().status_code, 409)
+        self.assertEqual(self.create(cdk_enabled=False).status_code, 409)
+        self.assertTrue(ShopProduct.objects.get().cdk_enabled)
+
+    @override_settings(DEBUG=True, BOT_BACKOFFICE_REQUIRE_AUTH=False)
+    def test_product_list_uses_current_bot_identity_without_per_row_lookups(self):
+        self.create()
+        self.create(bot=self.other.pk, request_id=str(uuid4()))
+        client = APIClient(HTTP_HOST="127.0.0.1")
+        with self.assertNumQueries(3):
+            rows = client.get(self.products).json()["results"]
+        self.assertEqual({row["bot"]: row["telegram_bot_id"] for row in rows}, {
+            self.bot.pk: str(self.bot.telegram_id), self.other.pk: None,
+        })
+
     def test_strict_types_limits_and_bound_bot_protect_existing_data(self):
         for key in ("request_id", "name", "bot", "currency", "price"):
             payload = self.body.copy()
@@ -88,7 +132,8 @@ class ProductAPITests(TestCase):
         for change in (
             {"request_id": 1}, {"request_id": "bad"}, {"bot": "1"}, {"name": " "}, {"name": 42},
             {"description": "字" * 501}, {"currency": "BTC"}, {"stock": "0"}, {"stock": 2**31},
-            {"stock": -1}, {"enabled": 0}, {"subscription_days": -1}, {"subscription_days": 3651},
+            {"stock": -1}, {"enabled": 0}, {"cdk_enabled": 1}, {"telegram_bot_id": "123"},
+            {"subscription_days": -1}, {"subscription_days": 3651},
             {"subscription_days": True}, {"subscription_days": 7.0}, {"version": "无效"}, {"price_sun": 9},
             *({"price": value} for value in (0, 1.2, "0", "-1", "0.0000001", "1e3", "9223372036854.775808")),
         ):

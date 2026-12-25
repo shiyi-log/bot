@@ -36,7 +36,7 @@ export function useVbenForm<
       inheritAttrs: false,
     },
   );
-  // Add reactivity support
+  // 添加响应式支持
   if (IS_REACTIVE) {
     watch(
       () => options.schema,

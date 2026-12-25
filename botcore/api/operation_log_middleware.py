@@ -1,6 +1,7 @@
 import logging
 import time
 from collections.abc import Callable
+from uuid import uuid4
 
 from django.db import DatabaseError
 from django.http import HttpRequest
@@ -11,10 +12,35 @@ from botcore.services.operation_logs import record_operation_log
 
 
 logger = logging.getLogger(__name__)
+audit_logger = logging.getLogger("botcore.control_audit")
+
+# 只采集受控路由和结果。连接替换可能早于读回失败，5xx 必须按未知结果核对。
+_CONTROL_CHANGES = {
+    "runtime-connections": "connection_save",
+    "operation-log-settings": "log_settings",
+    "bot-settings": "bot_settings",
+    "module-detail": "module_switch",
+    "network-control-detail": "network_switch",
+    "network-option-detail": "network_options",
+}
+
+
+def _audit_control(request: HttpRequest, response: HttpResponseBase, action: str) -> None:
+    if action == "connection_save" and getattr(request, "_restore_connections", False):
+        action = "connection_restore"
+    reference = uuid4().hex
+    response["X-Control-Audit-Id"] = reference
+    status = response.status_code
+    outcome = "acknowledged" if 200 <= status < 300 else "rejected" if 400 <= status < 500 else "unknown"
+    audit_logger.info(
+        "control.change ref=%s action=%s status_code=%d outcome=%s 控制面变更请求已处理。",
+        reference, action, status, outcome,
+    )
 
 # 按已注册的路由名和方法记录后台操作，避免读取请求内容和原始路径。
 _OPERATIONS = {
     ("broadcast-list", "POST"): ("broadcasts", "create"),
+    ("broadcast-private-send", "POST"): ("broadcasts", "create"),
     ("broadcast-cancel", "POST"): ("broadcasts", "cancel"),
     ("module-detail", "PATCH"): ("modules", "update"),
     ("lightsail-accounts", "POST"): ("aws-accounts", "create"),
@@ -45,11 +71,15 @@ _OPERATIONS = {
     ("shop-recharge-address", "PUT"): ("settings", "update_settings"),
     ("shop-product-list", "POST"): ("shop-products", "create"),
     ("shop-product-detail", "PATCH"): ("shop-products", "update"),
+    ("shop-balance-adjustment-list", "POST"): ("shop-balances", "create"),
     ("bot-settings", "PATCH"): ("settings", "update_settings"),
+    ("network-option-detail", "PATCH"): ("settings", "update_settings"),
+    ("network-control-detail", "PATCH"): ("settings", "update_settings"),
     ("tron-freeze-settings", "PATCH"): ("settings", "update_settings"),
     ("tron-freeze-broadcast-list", "POST"): ("settings", "update_settings"),
     ("tron-freeze-broadcast-detail", "DELETE"): ("settings", "update_settings"),
     ("telegram-user-notification-settings", "PATCH"): ("settings", "update_settings"),
+    ("telegram-user-bark-device", "PATCH"): ("settings", "update_settings"),
 }
 _LOGGED_METHODS = frozenset(method for _, method in _OPERATIONS)
 
@@ -68,6 +98,8 @@ class OperationLogMiddleware:
         started = time.monotonic()
         response = self.get_response(request)
         match = request.resolver_match
+        if match and request.method == "PATCH" and match.view_name in _CONTROL_CHANGES:
+            _audit_control(request, response, _CONTROL_CHANGES[match.view_name])
         operation = _OPERATIONS.get((match.view_name, request.method)) if match else None
         if operation is None:
             return response

@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from botcore.bot.transport import TelegramTransport
 from botcore.bot.updates import handle_update
+from botcore.commerce.models import ShopRechargeDraft
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.models import (
     BarkBinding, BotSupportSettings, ModuleSwitch, PrivateSupportTask, SupportReplyDraft, SupportReplyLink,
@@ -63,7 +64,7 @@ class BotModuleSwitchTests(TestCase):
         self.assertEqual(reply["text"], "主菜单")
         self.assertNotIn("welcome", str(reply))
         self.disable("buttons")
-        self.assertIsNone(self.message("/start"))
+        self.assertEqual(self.message("/start"), reply)
         self.assertIn("停用", self.click(rows[0][0]["callback_data"])["text"])
         self.assertIn("用户 ID", self.message("/id")["text"])
         self.disable("telegram")
@@ -79,8 +80,48 @@ class BotModuleSwitchTests(TestCase):
             if member_id == 71:
                 self.assertTrue(self.bot.users.filter(user__telegram_id=member_id).exists())
                 self.disable("directory")
-        self.assertFalse(TelegramUser.objects.filter(telegram_id=72).exists())
+        self.assertEqual(TelegramUser.objects.get(telegram_id=72).message_count, 0)
+        self.assertTrue(self.bot.users.filter(user__telegram_id=72, first_name="新用户").exists())
         self.assertFalse(TelegramGroupMember.objects.exists())
+
+    def test_disabled_welcome_actions_cannot_cancel_a_recharge_draft(self):
+        inline = self.bot.buttons.create(module="welcome", text="旧入口")
+        keyboard = self.bot.buttons.create(module="welcome", text="旧键盘", placement="keyboard")
+        recharge = self.bot.buttons.create(module="recharge", text="充值", position=2)
+        self.message("/start")
+        for per_bot in (False, True):
+            self.bot.welcome_enabled = per_bot
+            self.bot.save(update_fields=["welcome_enabled"])
+            if per_bot:
+                self.disable("welcome")
+            with self.subTest(per_bot=per_bot):
+                draft = ShopRechargeDraft.objects.create(
+                    bot=self.bot, telegram_bot_id=123, telegram_user_id=41,
+                    button_id=recharge.pk, module=recharge.module, currency="TRX", receiving_address="synthetic",
+                    expires_at=timezone.now() + timedelta(minutes=5),
+                )
+                self.assertIn("停用", self.click(f"module:{inline.pk}:welcome")["text"])
+                self.assertTrue(ShopRechargeDraft.objects.filter(pk=draft.pk).exists())
+                self.assertIn("停用", self.message(keyboard.text)["text"])
+                self.assertTrue(ShopRechargeDraft.objects.filter(pk=draft.pk).exists())
+                draft.delete()
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+        self.assertFalse(PrivateSupportTask.objects.exists())
+
+    def test_per_bot_welcome_pause_does_not_feed_old_key_into_subscription_draft(self):
+        monitor = self.bot.buttons.create(module="tron_monitor", text="监控")
+        keyboard = self.bot.buttons.create(module="welcome", text="旧键盘", placement="keyboard")
+        self.message("/start")
+        self.click(f"module:{monitor.pk}:tron_monitor:transfer")
+        draft = TronSubscriptionDraft.objects.get()
+        self.bot.welcome_enabled = False
+        self.bot.save(update_fields=["welcome_enabled"])
+        reply = self.message(keyboard.text)
+        self.assertIn("停用", reply["text"])
+        self.assertEqual(reply["reply_markup"], {"remove_keyboard": True})
+        self.assertEqual(TronSubscriptionDraft.objects.get().nonce, draft.nonce)
+        self.assertFalse(TronSubscription.objects.exists())
+        self.assertFalse(PrivateSupportTask.objects.exists())
 
     def test_open_clone_confirmation_cannot_bypass_disabled_feature(self):
         clone = self.bot.buttons.create(module="clone", text="克隆")
@@ -114,16 +155,16 @@ class BotModuleSwitchTests(TestCase):
         self.assertFalse(PrivateSupportTask.objects.exists())
         self.assertNotIn("Synthetic-Separate-Key", str(self.transport.mock_calls))
 
-    def test_directory_off_preserves_private_state_without_profiling(self):
+    def test_legacy_directory_off_keeps_scoped_profiles_and_private_state(self):
         self.disable("directory", "support")
         self.message("消息", chat={"id": -10, "type": "group"})
-        self.assertFalse(TelegramUser.objects.exists())
-        self.assertFalse(TelegramGroup.objects.exists())
-        self.assertFalse(TelegramGroupMember.objects.exists())
+        self.assertEqual(TelegramGroup.objects.get().telegram_id, -10)
+        member = TelegramGroupMember.objects.get(bot=self.bot)
+        self.assertEqual((member.user.telegram_id, member.first_name, member.message_count), (41, "样本", 1))
         self.assertEqual(self.message("首次消息")["text"], "欢迎")
         self.assertIsNone(self.message("后续消息"))
         user = TelegramUser.objects.get()
-        self.assertEqual((user.telegram_id, user.first_name, user.message_count), (41, "", 0))
+        self.assertEqual((user.telegram_id, user.first_name, user.message_count), (41, "样本", 3))
         self.assertTrue(self.bot.users.get().private_seen)
         self.message("T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb")
         self.assertEqual(PrivateSupportTask.objects.get().kind, PrivateSupportTask.Kind.LOOKUP)
@@ -150,6 +191,7 @@ class BotModuleSwitchTests(TestCase):
         self.assertFalse(PrivateSupportTask.objects.exists())
 
     def test_support_off_routes_ordinary_quotes_to_lookup_and_recharge(self):
+        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
         self.disable("support", "welcome")
         address = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
         self.message(address, reply_to_message={"message_id": 7})

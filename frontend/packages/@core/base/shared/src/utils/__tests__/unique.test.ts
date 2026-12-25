@@ -22,11 +22,11 @@ describe('uniqueByField', () => {
   });
 
   it('should return an empty array when input array is empty', () => {
-    const items: any[] = []; // Empty array
+    const items: any[] = []; // 空数组
 
     const uniqueItems = uniqueByField(items, 'id');
 
-    // Assert expected results
+    // 验证结果符合预期
     expect(uniqueItems).toEqual([]);
   });
 
@@ -35,7 +35,7 @@ describe('uniqueByField', () => {
 
     const uniqueItems = uniqueByField(items, 'id');
 
-    // Assert expected results
+    // 验证结果符合预期
     expect(uniqueItems).toHaveLength(1);
     expect(uniqueItems).toEqual([{ id: 1, name: 'Item 1' }]);
   });
@@ -50,7 +50,7 @@ describe('uniqueByField', () => {
 
     const uniqueItems = uniqueByField(items, 'id');
 
-    // Assert expected results (order of first occurrences preserved)
+    // 验证结果保留各项首次出现的顺序
     expect(uniqueItems).toEqual([
       { id: 2, name: 'Item 2' },
       { id: 1, name: 'Item 1' },

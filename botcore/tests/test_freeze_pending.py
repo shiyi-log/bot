@@ -30,6 +30,7 @@ def pending(data=None, *, seed=1):
     return tx
 
 
+@patch("botcore.tron.providers.network_enabled_strict", new=lambda key: key == "tron")
 class PendingTests(SimpleTestCase):
     def setUp(self):
         self.provider = PendingProvider("https://fullnode.example.test")

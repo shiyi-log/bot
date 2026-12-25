@@ -16,12 +16,16 @@ from botcore.bot.transport import (
     TelegramBotAPITransport,
     TelegramBotIdentity,
     TelegramCredentialsRejected,
+    TelegramNetworkDisabled,
     TelegramRateLimited,
     TelegramReplyRejected,
 )
 from botcore.bot.tron_notification_delivery import BATCH_SIZE, TronNotificationDelivery
 from botcore.crypto import encrypt_text
-from botcore.models import TelegramBot, TelegramBotUser, TelegramUser, TronAddress, TronNotification, TronSubscription
+from botcore.models import (
+    NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramBotUser, TelegramUser,
+    TronAddress, TronNotification, TronSubscription,
+)
 from botcore.tests.test_tron_notification_events import (
     RECIPIENT_HEX,
     SENDER_HEX,
@@ -466,11 +470,66 @@ class TronNotificationDeliveryTests(TransactionTestCase):
                 self.assertEqual(record["attempts"], 1)
                 self.assertEqual(record["status"], TronNotification.Status.FAILED)
 
+    def test_network_closed_before_identity_or_send_preserves_retry_budget_and_lease(self):
+        key = self.enqueue()
+        before = self.notice(key)
+        self.transport.get_me.side_effect = TelegramNetworkDisabled()
+        self.assertEqual(self.deliver()["skipped"], 1)
+        self.transport.send_message.assert_not_called()
+        self.assertEqual(self.notice(key), before)
+        self.transport.get_me.side_effect = None
+        self.transport.send_message.side_effect = TelegramNetworkDisabled()
+        self.assertEqual(self.deliver()["skipped"], 1)
+        self.assertEqual(self.notice(key), before)
+        self.assertFalse(self.store.records("notification_bot_retry"))
+        self.transport.send_message.side_effect = None
+        self.assertEqual(self.deliver()["sent"], 1)
+        self.assertEqual(self.notice(key)["attempts"], 1)
+
+    def test_network_closed_does_not_return_a_different_workers_reserved_attempt(self):
+        key = self.enqueue()
+        other = uuid4()
+
+        def taken(*args, **kwargs):
+            self.claim(key, other, self.now + timedelta(minutes=2))
+            raise TelegramNetworkDisabled()
+
+        self.transport.send_message.side_effect = taken
+        self.assertEqual(self.deliver()["skipped"], 1)
+        self.assertEqual(self.notice(key)["attempts"], 1)
+        self.assertEqual(self.notice(key)["lease_id"], str(other))
+
+    def test_database_permission_overrides_environment_and_stops_before_send(self):
+        key = self.enqueue()
+        before = self.notice(key)
+        switch = NetworkSwitch.objects.create(key="telegram", enabled=True)
+
+        def pause():
+            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            return self.transport.get_me.return_value
+
+        self.transport.get_me.side_effect = pause
+        with (
+            patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="0"),
+            patch("botcore.bot.tron_notification_delivery.get_tron_store", return_value=self.store),
+            patch("botcore.bot.tron_notification_delivery.TelegramBotAPITransport", return_value=self.transport),
+        ):
+            call_command("deliver_tron_notifications", "--once", stdout=StringIO())
+            self.transport.send_message.assert_not_called()
+            self.assertEqual(self.notice(key), before)
+            with patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1"), self.assertRaises(CommandError):
+                call_command("deliver_tron_notifications", "--once", stdout=StringIO())
+            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+            self.transport.get_me.side_effect = None
+            call_command("deliver_tron_notifications", "--once", stdout=StringIO())
+        self.transport.send_message.assert_called_once()
+        self.assertFalse(NetworkHeartbeat.objects.filter(pk="deliver_tron_notifications").exists())
+
     def test_command_network_gate_closes_before_constructing_worker(self):
         with (
             patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}),
             patch("botcore.management.commands.deliver_tron_notifications.TronNotificationDelivery") as delivery,
-            self.assertRaisesMessage(CommandError, "ENABLE_TELEGRAM_NETWORK=1"),
+            self.assertRaisesMessage(CommandError, "运行设置"),
         ):
             call_command("deliver_tron_notifications", "--once", stdout=StringIO())
         delivery.assert_not_called()
@@ -655,6 +714,7 @@ class TronNotificationDeliveryTests(TransactionTestCase):
         self.assertEqual(atomic.call_count, 2)
 
 
+@patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1")
 class TelegramDeliveryTransportTests(TestCase):
     def test_http_429_uses_bounded_response_and_does_not_retain_the_url(self):
         transport = TelegramBotAPITransport("synthetic-private-token", send_timeout=10)

@@ -10,6 +10,7 @@ from botcore.crypto import encrypt_text
 from botcore.models import TelegramBot
 
 
+@patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1")
 class BotIdentitySyncTests(TransactionTestCase):
     # 轮询线程结束会关闭数据库连接，测试同步调用时需要保留相同的生命周期。
     token = "12345678901:synthetic-bot-token"

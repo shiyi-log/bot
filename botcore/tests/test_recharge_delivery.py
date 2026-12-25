@@ -9,7 +9,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from botcore.bot.recharge_delivery import deliver_recharge_batch
-from botcore.bot.transport import TelegramBotIdentity, TelegramRateLimited, TelegramReplyRejected
+from botcore.bot.transport import TelegramBotIdentity, TelegramNetworkDisabled, TelegramRateLimited, TelegramReplyRejected
 from botcore.commerce.recharge_notifications import ShopRechargeNotification, enqueue_recharge_notification
 from botcore.commerce.recharges import ShopRechargeRequest
 from botcore.crypto import encrypt_text
@@ -126,6 +126,16 @@ class RechargeDeliveryTests(TestCase):
         self.now = notice.next_attempt_at
         self.transport.get_me.return_value = TelegramBotIdentity(101, "原机器人", None)
         self.assertEqual(self.batch()["sent"], 1)
+
+    def test_telegram_shutdown_before_send_returns_lease_without_burning_an_attempt(self):
+        notice = enqueue_recharge_notification(self.order, balance_sun=7_000_010)
+        self.transport.send_message_with_id.side_effect = [TelegramNetworkDisabled(), 51]
+        self.assertEqual(self.batch()["skipped"], 1)
+        notice.refresh_from_db()
+        self.assertEqual((notice.status, notice.attempts, notice.lease_id, notice.last_error), (Status.PENDING, 0, None, ""))
+        self.assertEqual(self.batch()["sent"], 1)
+        notice.refresh_from_db()
+        self.assertEqual((notice.status, notice.attempts), (Status.SENT, 1))
 
     def test_reservation_checks_rotation_in_same_mysql_update(self):
         notice = enqueue_recharge_notification(self.order, balance_sun=7_000_010)

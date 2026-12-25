@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from botcore.crypto import encrypt_text
 from botcore.management.commands.deliver_private_notices import Command
-from botcore.models import TelegramBot
+from botcore.models import NetworkHeartbeat, NetworkSwitch, TelegramBot
 from botcore.private_notices.delivery import LEASE_TIME, MAX_ATTEMPTS, deliver_due
 from botcore.private_notices.models import NoticeChannel, NoticePreference, PrivateConnection, PrivateDelivery
 from botcore.private_notices.providers import DeliveryError
@@ -141,6 +141,97 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertEqual(deliver_due()["cancelled"], 1)
         self.send.assert_not_called()
 
+    def test_explicit_bark_network_pause_keeps_pending_notice_for_resume(self):
+        NetworkSwitch.objects.create(pk="bark", enabled=True, version=1)
+        NoticeChannel.objects.filter(pk=self.route.pk).update(channel="bark")
+        task = self.enqueue()
+        body = task.body
+        NetworkSwitch.objects.filter(pk="bark").update(enabled=False, version=2)
+        self.assertFalse(any(deliver_due().values()))
+        task.refresh_from_db()
+        self.assertEqual(task.status, "pending")
+        self.assertNotEqual(task.body, "")
+        self.send.assert_not_called()
+
+    def test_pause_after_claim_keeps_unreserved_webhook_for_resume(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True)
+        task = self.enqueue()
+        body = task.body
+
+        def pause(channel=""):
+            if channel:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+                return False
+            return True
+
+        with patch("botcore.private_notices.providers.network_enabled", side_effect=pause):
+            self.assertFalse(any(deliver_due().values()))
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.body, task.lease_id), ("pending", 0, body, None))
+        self.send.assert_not_called()
+        NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+        self.assertEqual(deliver_due()["sent"], 1)
+        self.send.assert_called_once()
+
+    def test_bark_pause_after_reservation_keeps_body_and_restores_attempt(self):
+        NetworkSwitch.objects.create(pk="bark", enabled=True, version=1)
+        NoticeChannel.objects.filter(pk=self.route.pk).update(channel="bark")
+        task = self.enqueue(attempts=MAX_ATTEMPTS - 1)
+        body = task.body
+
+        def pause_then_fail(**kwargs):
+            NetworkSwitch.objects.filter(pk="bark").update(enabled=False, version=2)
+            # 适配器已拒绝本次请求，在投递器处理异常前恢复也不能丢失任务。
+            NetworkSwitch.objects.filter(pk="bark").update(enabled=True, version=3)
+            raise DeliveryError("disabled", retryable=False)
+
+        self.send.side_effect = pause_then_fail
+        self.assertFalse(any(deliver_due().values()))
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.body), ("pending", MAX_ATTEMPTS - 1, body))
+        self.assertIsNone(task.lease_id)
+        self.assertIsNone(task.lease_until)
+        self.send.assert_called_once()
+        self.send.side_effect = None
+        self.assertEqual(deliver_due()["sent"], 1)
+        self.assertFalse(any(deliver_due().values()))
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual({call.kwargs["event_id"] for call in self.send.call_args_list}, {str(task.event_id)})
+
+    def test_repeated_pause_after_reservation_does_not_consume_attempts(self):
+        NetworkSwitch.objects.create(pk="bark", enabled=True, version=1)
+        NoticeChannel.objects.filter(pk=self.route.pk).update(channel="bark")
+        task = self.enqueue()
+        body = task.body
+
+        pauses = 0
+
+        def pause_twice_then_send(**kwargs):
+            nonlocal pauses
+            if pauses < 2:
+                pauses += 1
+                switch = NetworkSwitch.objects.get(pk="bark")
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=switch.version + 1)
+                # 适配器在真正请求前拒绝，随后恢复开关，模拟领取后的关网竞态。
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=switch.version + 2)
+                raise DeliveryError("disabled", retryable=False)
+
+        self.send.side_effect = pause_twice_then_send
+        self.assertFalse(any(deliver_due().values()))
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.body), ("pending", 0, body))
+        self.assertEqual(self.send.call_count, 1)
+
+        self.assertFalse(any(deliver_due().values()))
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts), ("pending", 0))
+        self.assertEqual(self.send.call_count, 2)
+
+        self.assertEqual(deliver_due()["sent"], 1)
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.body), ("sent", 1, ""))
+        self.assertEqual(self.send.call_count, 3)
+
     def test_permanent_error_and_unreadable_body_do_not_block_other_notices(self):
         self.enqueue(body="不是密文")
         first = self.enqueue()
@@ -179,7 +270,7 @@ class PrivateNoticeDeliveryTests(TestCase):
         active = self.enqueue(created_at=expired.created_at, lease_id=uuid4(), lease_until=self.now + LEASE_TIME)
         old = self.enqueue(status="sent", finished_at=self.now - timedelta(days=7), body="")
         self.assertFalse(any(deliver_due().values()))
-        with self.assertRaisesRegex(CommandError, "ENABLE_PRIVATE_NOTICE_NETWORK"):
+        with self.assertRaisesRegex(CommandError, "后台运行设置"):
             call_command("deliver_private_notices", "--once")
         call_command("deliver_private_notices", "--prune-only", stdout=StringIO())
         self.assertFalse(PrivateDelivery.objects.filter(pk=old.pk).exists())
@@ -205,6 +296,41 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertIn("数据库暂不可用", output.getvalue())
         for sensitive in ("synthetic-device", "合成通知正文", str(self.account.owner_id)):
             self.assertNotIn(sensitive, output.getvalue())
+
+    def test_runtime_switch_off_inside_batch_preserves_unclaimed_task_until_resume(self):
+        self.enqueue()
+        self.enqueue()
+        self.send.side_effect = lambda **kwargs: NetworkSwitch.objects.create(key="private_notice", enabled=False)
+        self.assertEqual(deliver_due()["sent"], 1)
+        task = PrivateDelivery.objects.get(status="pending")
+        self.assertEqual((task.attempts, task.lease_id), (0, None))
+        self.assertFalse(any(deliver_due().values()))
+        self.send.assert_called_once()
+        self.send.side_effect = None
+        NetworkSwitch.objects.filter(key="private_notice").update(enabled=True)
+        with patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="0"):
+            self.assertEqual(deliver_due()["sent"], 1)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_heartbeat_indicates_runtime_block_and_real_delivery_progress(self):
+        self.enqueue()
+        stop = Event()
+        NetworkSwitch.objects.create(key="private_notice", enabled=False)
+        observed = []
+
+        def next_round(_):
+            row = NetworkHeartbeat.objects.get(key="deliver_private_notices")
+            observed.append((row.state, row.reason))
+            if len(observed) == 1:
+                self.send.assert_not_called()
+                NetworkSwitch.objects.filter(pk="private_notice").update(enabled=True, version=2)
+            else:
+                stop.set()
+
+        stop.wait = next_round
+        Command(stdout=StringIO(), stderr=StringIO())._run(stop, once=False)
+        self.assertEqual(observed, [("waiting", "network_disabled"), ("running", "")])
+        self.send.assert_called_once()
 
     def test_bounded_batch_and_stop_signal(self):
         for _ in range(3):

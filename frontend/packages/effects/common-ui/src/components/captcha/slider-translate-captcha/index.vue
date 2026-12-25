@@ -127,9 +127,9 @@ function resetCanvas() {
   if (!puzzleCanvas || !pieceCanvas) return;
   pieceCanvas.width = canvasWidth;
   const puzzleCanvasCtx = puzzleCanvas.getContext('2d');
-  // Canvas2D: Multiple readback operations using getImageData
-  // are faster with the willReadFrequently attribute set to true.
-  // See: https://html.spec.whatwg.org/multipage/canvas.html#concept-canvas-will-read-frequently (anonymous)
+  // 对于反复调用 getImageData 读回像素的场景，
+  // 将 Canvas2D 的 willReadFrequently 属性设为 true 可加快读取。
+  // 参见 https://html.spec.whatwg.org/multipage/canvas.html#concept-canvas-will-read-frequently （匿名）
   const pieceCanvasCtx = pieceCanvas.getContext('2d', {
     willReadFrequently: true,
   });
@@ -144,9 +144,9 @@ function initCanvas() {
   const pieceCanvas = unref(pieceCanvasRef);
   if (!puzzleCanvas || !pieceCanvas) return;
   const puzzleCanvasCtx = puzzleCanvas.getContext('2d');
-  // Canvas2D: Multiple readback operations using getImageData
-  // are faster with the willReadFrequently attribute set to true.
-  // See: https://html.spec.whatwg.org/multipage/canvas.html#concept-canvas-will-read-frequently (anonymous)
+  // 对于反复调用 getImageData 读回像素的场景，
+  // 将 Canvas2D 的 willReadFrequently 属性设为 true 可加快读取。
+  // 参见 https://html.spec.whatwg.org/multipage/canvas.html#concept-canvas-will-read-frequently （匿名）
   const pieceCanvasCtx = pieceCanvas.getContext('2d', {
     willReadFrequently: true,
   });

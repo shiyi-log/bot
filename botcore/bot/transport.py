@@ -1,7 +1,7 @@
 import json
-import os
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from http.client import HTTPException
 from typing import Any, Protocol
@@ -18,6 +18,7 @@ def is_valid_update_id(value: Any) -> bool:
 
 def telegram_bot_id_from_token(token: str) -> int:
     """本地解析令牌的公开机器人 ID，无法识别时返回 0。"""
+    # 前缀是公开的机器人 ID，更换令牌后仍保持不变。
     prefix, separator, _ = token.partition(":")
     if separator and len(prefix) <= 19 and prefix.isascii() and prefix.isdecimal():
         bot_id = int(prefix)
@@ -36,6 +37,24 @@ class TelegramReplyRejected(RuntimeError):
 
 class TelegramCredentialsRejected(RuntimeError):
     """Telegram 拒绝当前机器人令牌。"""
+
+
+class TelegramNetworkDisabled(RuntimeError):
+    """网络开关已关闭，当前请求尚未发出。"""
+
+
+def check_telegram_runtime() -> None:
+    """检查轮询与投递的实时开关，不能复用处理更新时冻结的菜单快照。"""
+    from django.db import DatabaseError
+
+    from botcore.models import ModuleSwitch
+
+    try:
+        paused = ModuleSwitch.objects.filter(pk="telegram", enabled=False).exists()
+    except DatabaseError:
+        raise TelegramNetworkDisabled("暂时无法读取机器人轮询与投递开关，已暂停请求。") from None
+    if paused:
+        raise TelegramNetworkDisabled("机器人轮询与投递已暂停，请在模块管理检查开关。")
 
 
 class TelegramRateLimited(HTTPError):
@@ -100,6 +119,7 @@ class TelegramBotAPITransport:
         self.base_url = f"{api_base.rstrip('/')}/bot{token}"
         self.send_timeout = send_timeout
         self.telegram_bot_id = telegram_bot_id_from_token(token)
+        self.polling_permitted: Callable[[], bool] | None = None
 
     @staticmethod
     def _unchanged_edit(method: str, status: int, body: object) -> bool:
@@ -113,6 +133,8 @@ class TelegramBotAPITransport:
         return reason.strip() == "message is not modified"
 
     def _request(self, method: str, payload: dict[str, Any]) -> Any:
+        from botcore.network import network_enabled
+
         data = urllib.parse.urlencode(payload).encode()
         # 资料查询和按钮确认共用轮询线程，缩短超时以减少对消息处理的等待。
         timeout = 10 if method in {"getMe", "answerCallbackQuery"} else 60
@@ -120,6 +142,14 @@ class TelegramBotAPITransport:
         if outbound_message:
             timeout = self.send_timeout
         report_rate_limit = outbound_message or method == "getMe"
+        # 已建立的传输对象也须遵守刚保存的开关。关网发生在请求前，可安全保留待发状态。
+        if not network_enabled("telegram"):
+            raise TelegramNetworkDisabled("Telegram 网络访问未启用。")
+        check_telegram_runtime()
+        if self.polling_permitted is not None and not self.polling_permitted():
+            raise TelegramNetworkDisabled(
+                "当前轮询已失效。请在机器人管理核对启停和凭证，在模块管理和运行设置核对开关是否变更。"
+            )
         try:
             with urllib.request.urlopen(f"{self.base_url}/{method}", data=data, timeout=timeout) as response:
                 body = json.load(response)
@@ -140,11 +170,10 @@ class TelegramBotAPITransport:
         if not isinstance(body, dict):
             raise ValueError("Invalid Telegram API response")
         if body.get("ok") is not True:
-            if report_rate_limit:
-                if body.get("error_code") == 429:
-                    raise TelegramRateLimited.from_body(body)
-                if body.get("error_code") == 401:
-                    raise TelegramCredentialsRejected(f"Telegram API request failed: {method}")
+            if body.get("error_code") == 401:
+                raise TelegramCredentialsRejected(f"Telegram API request failed: {method}")
+            if report_rate_limit and body.get("error_code") == 429:
+                raise TelegramRateLimited.from_body(body)
             if outbound_message and body.get("error_code") in (400, 403):
                 if self._unchanged_edit(method, body["error_code"], body):
                     return None
@@ -222,10 +251,11 @@ class TelegramBotAPITransport:
 
     def get_updates(self, offset: int | None, timeout: int) -> list[dict[str, Any]]:
         from botcore.modules import module_enabled
+        from botcore.network import network_enabled
 
         # 停用推送时仍须处理解除授权事件，避免再次开启后沿用已撤销的连接。
         allowed = ["message", "callback_query", "business_connection"]
-        if os.getenv("ENABLE_PRIVATE_NOTICE_NETWORK") == "1" and module_enabled("private_notices"):
+        if network_enabled("private_notice") and module_enabled("private_notices"):
             allowed.append("business_message")
         payload: dict[str, Any] = {
             "timeout": timeout,

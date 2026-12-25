@@ -19,6 +19,7 @@ from botcore.bot.transport import (
     TelegramBotAPITransport,
     TelegramBotIdentity,
     TelegramCredentialsRejected,
+    TelegramNetworkDisabled,
     TelegramRateLimited,
     TelegramReplyRejected,
 )
@@ -251,6 +252,10 @@ def _handle_failure(
     current = lease.read(txn)
     if current is None:
         return "skipped"
+    if isinstance(error, TelegramNetworkDisabled):
+        # 传输层已确认这次请求没有发出。只归还自己租约预留的次数，保留原始到期时间。
+        lease.save(txn, current, attempts=attempts_before_request)
+        return "skipped"
     now = timezone.now()
     status = error.code if isinstance(error, HTTPError) else None
     retry_after = _bot_retry_delay(error)
@@ -315,7 +320,9 @@ class TronNotificationDelivery:
             bot_id=bot_id, notification_id=lease.notification_id, outcome=outcome, **fields,
         )
 
-    def deliver_batch(self, *, stopping: Callable[[], bool]) -> dict[str, int]:
+    def deliver_batch(
+        self, *, stopping: Callable[[], bool], progress: Callable[[dict[str, int]], None] | None = None,
+    ) -> dict[str, int]:
         """领取 Redis 待发通知，并在 Telegram 请求前复核数据库中的配置。"""
         store = self._store if self._store is not None else get_tron_store()
         candidates = self.due_ids(store)
@@ -326,6 +333,9 @@ class TronNotificationDelivery:
                 break
             outcome = self._claim_and_deliver(store, notification_id, profiles, stopping)
             results[outcome] += 1
+            if progress is not None:
+                # 完成单条的租约处理后再报告进度，避免 Redis 事务重放时反复写入心跳。
+                progress(results)
         return results
 
     def _claim_and_deliver(
@@ -391,6 +401,9 @@ class TronNotificationDelivery:
                 transport = self.transport_factory(token)
                 profiles[token] = transport, transport.get_me()
             transport, identity = profiles[token]
+        except TelegramNetworkDisabled:
+            # 身份查询不预扣发送次数，外层会释放当前租约。
+            return "skipped"
         except REQUEST_ERRORS as error:
             def handle_profile_failure(txn) -> tuple[str, int | None]:
                 # 并发身份请求可能已写入较短的退避，复核租约和配置后仍需合并本次期限。

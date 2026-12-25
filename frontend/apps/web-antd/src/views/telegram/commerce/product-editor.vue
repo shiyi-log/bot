@@ -39,6 +39,8 @@ import {
 } from '#/api/commerce-products';
 import { useAuthStore } from '#/store';
 
+import { isCommerceAmount } from './commerce-amount';
+import { createRequestId } from './commerce-request-id';
 import ProductBotSelect from './product-bot-select.vue';
 
 const props = defineProps<{
@@ -62,6 +64,7 @@ const bot = shallowRef(props.initialBot);
 const maxRow = 2_147_483_647;
 const maxPosition = 8;
 const draft = reactive({
+  cdk_enabled: false,
   currency: 'USDT' as CommerceCurrency,
   days: '30',
   description: '',
@@ -140,17 +143,8 @@ const validation = computed(() => {
   ) {
     return '每份订阅天数应为 1 至 3650 的整数。';
   }
-  const price = draft.price.trim();
-  if (!/^\d{1,13}(?:\.\d{1,6})?$/.test(price) || !/[1-9]/.test(price)) {
-    return '价格必须大于 0，最多保留 6 位小数。';
-  }
-  // 对齐最小单位后按等长字符串比较，避免大额价格经过浮点数丢失精度。
-  const [whole = '', fraction = ''] = price.split('.');
-  if (
-    whole.padStart(13, '0') + fraction.padEnd(6, '0') >
-    '9223372036854775807'
-  ) {
-    return '价格不能超过 9223372036854.775807。';
+  if (!isCommerceAmount(draft.price.trim())) {
+    return '价格须大于 0，最多保留 6 位小数，不能超过 9223372036854.775807。';
   }
   if (!isValidOptionalInteger(draft.stock)) {
     return '库存请留空或填写 0 至 2147483647 的整数。';
@@ -159,6 +153,9 @@ const validation = computed(() => {
 });
 
 const fields = computed<ProductFields>(() => ({
+  ...(current.value || draft.cdk_enabled
+    ? { cdk_enabled: draft.cdk_enabled }
+    : {}),
   currency: draft.currency,
   description: draft.description.trim(),
   enabled: draft.enabled,
@@ -169,24 +166,6 @@ const fields = computed<ProductFields>(() => ({
   stock: draft.stock === '' ? null : Number(draft.stock),
   subscription_days: subscription.value ? Number(draft.days) : 0,
 }));
-
-function createRequestId() {
-  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  // 局域网 HTTP 调试时浏览器可能只开放 getRandomValues，仍按 UUID v4 生成请求编号。
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (byte) =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('');
-  return [
-    hex.slice(0, 8),
-    hex.slice(8, 12),
-    hex.slice(12, 16),
-    hex.slice(16, 20),
-    hex.slice(20),
-  ].join('-');
-}
 
 async function load() {
   const target = props.target;
@@ -213,6 +192,7 @@ async function load() {
       label: `${product.bot_name} · #${product.bot}`,
     };
     Object.assign(draft, {
+      cdk_enabled: product.cdk_enabled,
       currency: product.currency,
       days: String(product.subscription_days || 30),
       description: product.description,
@@ -467,6 +447,13 @@ onBeforeUnmount(() => lifetime.abort());
             :disabled="locked"
           />
           上架销售
+          <Switch
+            v-model:checked="draft.cdk_enabled"
+            aria-label="商品码兑换"
+            :disabled="locked"
+            class="ml-4"
+          />
+          商品码兑换
         </div>
       </template>
       <Alert

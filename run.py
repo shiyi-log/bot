@@ -11,16 +11,18 @@ from botcore.runtime_logging import format_runtime_event
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
-            "执行数据库迁移并启动 Django 和 Vben。"
-            "两个 Web 服务均使用回环 IP 时恢复 Telegram 轮询，"
-            "设置 ENABLE_TRON_NETWORK=1 时自动启动 TRON 扫块和资源采样。"
+            "执行数据库迁移，启动 Django、Vben 和网络任务监督进程。"
+            "运行设置中的网络开关会动态启停对应任务，未配置时默认关闭。"
         )
     )
     parser.add_argument(
         "--with-bot", action="store_true",
-        help="显式启动轮询和私聊任务（含客服消息、实时查链、充值到账通知和 +888 到价提醒），包括 Web 服务使用非回环地址时。",
+        help="尚未保存 Telegram 网络开关时，本次启动轮询及私聊任务，支持非回环地址。",
     )
-    parser.add_argument("--with-tron-notifications", action="store_true", help="启动 TRON 通知投递，包括已到期的积压提醒。")
+    parser.add_argument(
+        "--with-tron-notifications", action="store_true",
+        help="尚未保存 Telegram 网络开关时，本次启动 TRON 通知投递，包括已到期的积压提醒。",
+    )
     parser.add_argument("--debug", action="store_true", help="打印端口检查、服务进程和后台任务的调试日志。")
     options = parser.parse_args()
     arguments = []

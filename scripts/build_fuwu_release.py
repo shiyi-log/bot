@@ -20,7 +20,7 @@ import tomllib
 
 
 PROJECT = "bot"
-REPOSITORY = "shiyi-log/bot"
+REPOSITORY = "shiyi-work/bot"
 VERSION_RE = re.compile(r"[0-9]\.[0-9]\.[0-9]")
 REVISION_RE = re.compile(r"[0-9a-f]{40}")
 PATH_PART_RE = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.@+-]*")

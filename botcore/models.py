@@ -7,7 +7,9 @@ from django.db import models
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from botcore.commerce.models import ShopAccount, ShopLedgerEntry, ShopOrder, ShopProduct, ShopRechargeDraft, ShopSubscription
+from botcore.commerce.models import (
+    ShopAccount, ShopBalanceAdjustment, ShopLedgerEntry, ShopOrder, ShopProduct, ShopRechargeDraft, ShopSubscription,
+)
 from botcore.commerce.quotes import ShopQuote
 from botcore.commerce.recharge_notifications import ShopRechargeNotification
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
@@ -18,7 +20,16 @@ from botcore.db_fields import ExactCharField, restrict_button_parent
 DEFAULT_WELCOME_MESSAGE = "欢迎 {first_name} 加入 {group_title}！"
 
 
+class TelegramBotQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        # 与停机在同一条 SQL 撤销旧轮询。普通热更新和重复开启保留原代际。
+        if kwargs.get("enabled") is False:
+            kwargs["polling_generation"] = uuid4()
+        return super().update(**kwargs)
+
+
 class TelegramBot(models.Model):
+    objects = TelegramBotQuerySet.as_manager()
     name = models.CharField(max_length=128)
     telegram_name = models.CharField(max_length=128, null=True, blank=True, editable=False)
     username = models.CharField(max_length=64, blank=True)
@@ -26,6 +37,7 @@ class TelegramBot(models.Model):
     token_env_var = models.CharField(max_length=64, unique=True, null=True, blank=True)
     token_ciphertext = models.TextField(blank=True, editable=False)
     enabled = models.BooleanField(default=False)
+    polling_generation = models.UUIDField(null=True, editable=False)
     welcome_enabled = models.BooleanField(default=True)
     welcome_message = models.TextField(default=DEFAULT_WELCOME_MESSAGE)
     reply_keyboard_visible = models.BooleanField(default=True, db_default=True)
@@ -45,6 +57,20 @@ class TelegramBot(models.Model):
 
     class Meta:
         ordering = ["name", "id"]
+
+    def save(self, *args, update_fields=None, **kwargs):
+        if not self._state.adding and (update_fields is None or "enabled" in update_fields):
+            if not self.enabled:
+                self.polling_generation = uuid4()
+                if update_fields is not None:
+                    update_fields = {*update_fields, "polling_generation"}
+            elif update_fields is None:
+                # 管理站整行保存旧表单时不能写回已撤销的代际。
+                update_fields = {
+                    field.attname for field in self._meta.concrete_fields
+                    if not field.primary_key and field.attname != "polling_generation" and field.attname in self.__dict__
+                }
+        return super().save(*args, update_fields=update_fields, **kwargs)
 
     @classmethod
     def load_default(cls):
@@ -124,7 +150,11 @@ class PrivateSupportTask(models.Model):
     finished_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        indexes = [models.Index(fields=["status", "kind", "next_attempt_at"], name="private_support_due_idx")]
+        indexes = [
+            models.Index(fields=["status", "kind", "next_attempt_at"], name="private_support_due_idx"),
+            # 转发与回复队列排除 lookup，不能用 kind 等值前缀定位下一项。
+            models.Index(fields=["status", "next_attempt_at"], name="support_relay_due_idx"),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["receipt_id", "kind", "chat_id"], name="unique_private_support_receipt_destination",
@@ -215,6 +245,8 @@ class TelegramBroadcast(models.Model):
     request_id = models.UUIDField(unique=True, editable=False)
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="broadcasts")
     telegram_bot_id = models.PositiveBigIntegerField()
+    # 为空表示原有群发。单人通知固定本地用户编号，实际 Telegram 目标仍由投递快照保存。
+    private_user_id = models.BigIntegerField(null=True, editable=False)
     text = models.TextField(max_length=4096)
     created_at = models.DateTimeField(auto_now_add=True)
     cancelled_at = models.DateTimeField(null=True)
@@ -416,11 +448,12 @@ class BarkSetupDraft(models.Model):
 
 
 class BarkPersonalNotice(models.Model):
-    """非链上提醒只记录去重编号和投递进度。测试通知没有消息编号。"""
+    """默认仅记录去重和进度，授权的临时预览仅保存密文，投递结束即清空。"""
 
     binding = models.ForeignKey(BarkBinding, on_delete=models.CASCADE)
     version = models.UUIDField()
     message_id = models.PositiveBigIntegerField(null=True)
+    private_preview = models.TextField(null=True, editable=False)
     received_at = models.DateTimeField(default=timezone.now, db_index=True)
     attempts = models.PositiveSmallIntegerField(default=0)
     next_attempt_at = models.DateTimeField(default=timezone.now, null=True, db_index=True)
@@ -439,7 +472,7 @@ class BotSettings(models.Model):
     tron_monitor_enabled = models.BooleanField(default=False)
     tron_api_url = models.URLField(default="https://api.trongrid.io", max_length=255)
     tron_api_key_env_var = models.CharField(max_length=64, default="TRONGRID_API_KEY")
-    # Intentionally plain text per project configuration request. Never expose via API.
+    # 按项目配置要求以明文保存，严禁通过 API 返回。
     tron_api_key = models.TextField(blank=True, default="")
     tron_poll_interval = models.PositiveIntegerField(default=30)
     tron_default_energy_threshold = models.PositiveBigIntegerField(default=1, db_default=1)
@@ -485,6 +518,7 @@ class OperationLog(models.Model):
         TELEGRAM_ACCOUNTS = "telegram-accounts", "Telegram 账号"
         TRON_ADDRESSES = "tron-addresses", "TRON 地址"
         SHOP_PRODUCTS = "shop-products", "商城商品"
+        SHOP_BALANCES = "shop-balances", "余额调整"
         SETTINGS = "settings", "运行设置"
         MODULES = "modules", "模块管理"
         AWS_ACCOUNTS = "aws-accounts", "AWS 账号"
@@ -770,6 +804,8 @@ class TronFreezeSettings(models.Model):
     sentinel_account = models.ForeignKey(TelegramLoginAccount, null=True, on_delete=models.SET_NULL)
     sentinel_telegram_id = models.PositiveBigIntegerField(null=True)
     sentinel_since = models.DateTimeField(null=True)
+    # 仅记录 Redis 未确认的限流期限，换绑时保留各 Telegram 身份的独立等待时间。
+    sentinel_retry_pending = models.TextField(null=True, editable=False)
 
     class Meta:
         constraints = [
@@ -989,6 +1025,36 @@ class ModuleSwitch(models.Model):
     key = models.CharField(max_length=40, primary_key=True)
     enabled = models.BooleanField()
     version = models.PositiveBigIntegerField(default=1)
+
+
+class NetworkSwitch(models.Model):
+    """网络许可。版本零仅用作并发锁，读操作继续继承原部署的默认值。"""
+
+    key = models.CharField(max_length=40, primary_key=True)
+    enabled = models.BooleanField()
+    version = models.PositiveBigIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class NetworkOption(models.Model):
+    """一组加密连接参数和一个并发版本，空配置也可显式覆盖旧环境。"""
+
+    key = models.CharField(max_length=40, primary_key=True)
+    ciphertext = models.TextField(editable=False)
+    version = models.PositiveBigIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class NetworkHeartbeat(models.Model):
+    """每个工作循环的最近观测。仅存固定状态码和时间，不保存响应、密钥或地址。"""
+
+    key = models.CharField(max_length=40, primary_key=True)
+    generation = models.CharField(max_length=64)
+    state = models.CharField(max_length=16)
+    reason = models.CharField(max_length=40, blank=True)
+    heartbeat_at = models.DateTimeField()
+    last_success_at = models.DateTimeField(null=True)
+    last_error_at = models.DateTimeField(null=True)
 
 
 class LightsailAccount(models.Model):

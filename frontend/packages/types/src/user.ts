@@ -12,7 +12,7 @@ interface UserInfo extends BasicUserInfo {
   homePath: string;
 
   /**
-   * accessToken
+   * 访问令牌
    */
   token: string;
 }

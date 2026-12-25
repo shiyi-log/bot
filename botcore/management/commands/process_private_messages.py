@@ -11,16 +11,18 @@ from time import monotonic
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connection, connections
 
-from botcore import local_process_lock
+from botcore import local_process_lock, network_health
 from botcore.bot.broadcast_delivery import deliver_broadcast_batch
 from botcore.bot.price_888_delivery import deliver_price_888_batch
+from botcore.bot.private_lanes import LANES, active_lanes
 from botcore.bot.private_support_delivery import (
     PrivateSupportDelivery,
     cleanup_expired_reply_links,
     cleanup_expired_support_tasks,
 )
 from botcore.bot.recharge_delivery import deliver_recharge_batch
-from botcore.modules import module_enabled
+from botcore.modules import module_enabled, module_revision, module_states
+from botcore.network import network_enabled, network_enabled_strict
 from botcore.runtime_logging import (
     RuntimeLogValue,
     RuntimeWarningLimiter,
@@ -30,11 +32,28 @@ from botcore.runtime_logging import (
 )
 
 LOG_COMPONENT = "botcore.telegram"
+WORKER = "process_private_messages"
 POLL_INTERVAL = 2
 CLEANUP_INTERVAL = 60
-LANES = {
-    "relay": "support", "lookup": "tron", "recharge": "recharge", "price_888": "price_888", "broadcast": "broadcasts",
-}
+
+
+def _current_lanes() -> tuple[str, ...]:
+    return active_lanes(frozenset(row["key"] for row in module_states() if not row["effective"]))
+
+
+def _cleanup() -> dict[str, int]:
+    return {"expired_links": cleanup_expired_reply_links(), "expired_tasks": cleanup_expired_support_tasks()}
+
+
+def _require_network() -> None:
+    try:
+        if not network_enabled_strict("telegram"):
+            raise CommandError(format_runtime_event(
+                LOG_COMPONENT, "ERROR", "support.network_disabled",
+                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
+            ))
+    except DatabaseError:
+        raise CommandError("暂时无法读取网络许可，请检查数据库连接并重试。") from None
 
 
 def _delivery(lane: str) -> Callable[..., dict[str, int]]:
@@ -53,6 +72,15 @@ class Command(BaseCommand):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.output_lock = threading.Lock()
+        self.heartbeat_lock = threading.Lock()
+
+    def _pulse(self, stop: threading.Event, **kwargs) -> bool:
+        """串行写入 worker 心跳，停机后拒绝新的运行态写入。"""
+        with self.heartbeat_lock:
+            if stop.is_set() and kwargs.get("state", "running") not in {"stopped", "error"}:
+                return False
+            network_health.pulse(WORKER, **kwargs)
+            return True
 
     def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument("--once", action="store_true", help="Process a bounded batch from each queue and exit.")
@@ -63,11 +91,7 @@ class Command(BaseCommand):
             write_runtime_event(output, LOG_COMPONENT, level, event, message, **fields)
 
     def handle(self, *args, once: bool, verbosity: int, **options) -> None:
-        if os.getenv("ENABLE_TELEGRAM_NETWORK") != "1":
-            raise CommandError(format_runtime_event(
-                LOG_COMPONENT, "ERROR", "support.network_disabled",
-                "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
-            ))
+        _require_network()
         stop = threading.Event()
         previous_handlers = {}
         if threading.current_thread() is threading.main_thread():
@@ -85,20 +109,31 @@ class Command(BaseCommand):
         )
         try:
             with lock as acquired:
-                if not acquired:
+                if not acquired or stop.is_set():
+                    return
+                if local_worker:
+                    _require_network()
+                lanes = _current_lanes()
+                if not lanes:
+                    self._event(
+                        "WARNING", "support.worker_paused",
+                        "私聊队列已暂停，请在模块管理检查机器人轮询与投递及对应业务模块。",
+                    )
                     return
                 self._event("INFO", "support.worker_started", "Telegram 私聊任务进程已启动。")
                 if once:
-                    for lane in LANES:
+                    for lane in lanes:
                         if stop.is_set():
                             break
                         self._tick(
-                            _delivery(lane), lane, stop, show_empty=True, once=True, cleanup=lane == "relay",
+                            None, lane, stop, show_empty=True, once=True, cleanup=lane == "relay",
                         )
                 else:
-                    self._supervise(stop, verbosity >= 2)
+                    self._supervise(stop, verbosity >= 2, initial=lanes)
         except CommandError:
             raise
+        except DatabaseError:
+            raise CommandError("暂时无法读取私聊队列或开关，请检查数据库连接并重试。") from None
         except Exception as error:
             raise CommandError(format_runtime_event(
                 LOG_COMPONENT, "ERROR", "support.worker_failed",
@@ -109,25 +144,66 @@ class Command(BaseCommand):
                 signal.signal(signum, handler)
             self._event("INFO", "support.worker_stopped", "Telegram 私聊任务进程已停止。")
 
-    def _supervise(self, stop: threading.Event, show_empty: bool) -> None:
+    def _supervise(self, stop: threading.Event, show_empty: bool, *, initial: tuple[str, ...] | None = None) -> None:
         errors: SimpleQueue[str] = SimpleQueue()
-        workers = []
+        workers: dict[str, threading.Thread] = {}
+        warnings = RuntimeWarningLimiter()
+        next_cleanup_at = 0.0
+        lanes: tuple[str, ...] | None = _current_lanes() if initial is None else initial
         try:
-            for lane in LANES:
-                worker = threading.Thread(
-                    target=self._run_lane, args=(lane, stop, show_empty, errors), name=f"private-support-{lane}",
-                )
-                worker.start()
-                workers.append(worker)
-            stop.wait()
+            while not stop.is_set():
+                try:
+                    if lanes is None:
+                        close_old_connections()
+                        lanes = _current_lanes() if network_enabled_strict("telegram") else ()
+                    if not lanes:
+                        self._event(
+                            "WARNING", "support.worker_paused",
+                            "私聊任务已暂停，请在运行设置和模块管理核对 Telegram 许可及队列开关。",
+                        )
+                        break
+                    # 停用时工作线程自行结束当前批次。重开须先回收旧线程，不能并发接管。
+                    for lane, worker in list(workers.items()):
+                        if not worker.is_alive():
+                            worker.join()
+                            del workers[lane]
+                    for lane in lanes:
+                        if lane in workers or stop.is_set():
+                            continue
+                        worker = threading.Thread(
+                            target=self._run_lane, args=(lane, stop, show_empty, errors),
+                            name=f"private-support-{lane}",
+                        )
+                        worker.start()
+                        workers[lane] = worker
+                    # 客服线程退出后由主循环接管到期清理，不再为停用的业务保留线程和连接。
+                    if "relay" not in workers and not stop.is_set() and monotonic() >= next_cleanup_at:
+                        _cleanup()
+                        next_cleanup_at = monotonic() + CLEANUP_INTERVAL
+                except DatabaseError as error:
+                    if warnings.permits("supervisor", type(error).__name__):
+                        self._event(
+                            "WARNING", "support.database_retry", "私聊队列配置或清理暂不可用，将重试。",
+                            error_type=type(error).__name__, retry_in_s=POLL_INTERVAL,
+                        )
+                lanes = None
+                stop.wait(POLL_INTERVAL)
         finally:
-            stop.set()
-            for worker in workers:
+            with self.heartbeat_lock:
+                stop.set()
+                # 停止接单后可能仍需等待其它队列中的在途请求结束。
+                network_health.pulse(WORKER, state="stopped")
+            for worker in workers.values():
                 worker.join()
+            # 最后一个在途批次可能在上一次 stopped 心跳之后完成，退出前再次
+            # 写入最终状态，避免已结束的投递进程短暂保留 running 心跳。
+            with self.heartbeat_lock:
+                network_health.pulse(WORKER, state="stopped")
         try:
             failure = errors.get_nowait()
         except Empty:
             return
+        network_health.pulse(WORKER, state="error", reason="worker_error")
         raise CommandError(format_runtime_event(
             LOG_COMPONENT, "ERROR", "support.worker_failed", "Telegram 私聊任务工作循环异常。",
             error_type=failure,
@@ -138,15 +214,17 @@ class Command(BaseCommand):
     ) -> None:
         warnings = RuntimeWarningLimiter()
         try:
-            delivery = _delivery(lane)
             next_cleanup_at = 0.0
             while not stop.is_set():
                 cleanup = lane == "relay" and monotonic() >= next_cleanup_at
                 try:
-                    self._tick(delivery, lane, stop, show_empty=show_empty, cleanup=cleanup)
+                    if not self._tick(None, lane, stop, show_empty=show_empty, cleanup=cleanup):
+                        return
                     if cleanup:
                         next_cleanup_at = monotonic() + CLEANUP_INTERVAL
                 except DatabaseError as error:
+                    if lane == "broadcast":
+                        self._pulse(stop, state="error", reason="database_error")
                     error_type = type(error).__name__
                     if warnings.permits(lane, error_type):
                         self._event(
@@ -161,28 +239,90 @@ class Command(BaseCommand):
             connections.close_all()
 
     def _tick(
-        self, delivery: Callable[..., dict[str, int]], lane: str, stop: threading.Event,
+        self, delivery: Callable[..., dict[str, int]] | None, lane: str, stop: threading.Event,
         *, show_empty: bool, once: bool = False, cleanup: bool = False,
-    ) -> None:
+    ) -> bool:
+        """返回当前队列是否仍启用，停用时由工作线程释放自己的连接。"""
         started = monotonic()
         # 单次命令可能由已有事务的调用方执行，不能关闭正在使用的 MySQL 连接。
         if not connection.in_atomic_block:
             close_old_connections()
 
-        def stopping() -> bool:
-            return stop.is_set() or not module_enabled("telegram", LANES[lane])
+        # 先固定版本再选择心跳来源。群发停用时由第一条活跃队列报告进度，
+        # 即使群发随后重开，其他队列的旧版本也不能放行新的发送。
+        revision = None if once else network_health.generation(WORKER)
+        if revision is not None and lane != "broadcast":
+            lanes = _current_lanes()
+            if "broadcast" in lanes or lanes[:1] != (lane,):
+                revision = None
+        network_version = network_health.request_generation("telegram")
+        module_version = module_revision("telegram", *LANES[lane])
+        last_progress = started
+        pause_reason = ""
 
-        counts = {} if stopping() else delivery(stopping=stopping)
+        def stopping() -> bool:
+            nonlocal last_progress, pause_reason
+            if stop.is_set():
+                return True
+            current_network = network_health.request_generation("telegram")
+            if current_network is None:
+                pause_reason = "network_disabled"
+                return True
+            current_modules = module_revision("telegram", *LANES[lane])
+            if current_modules is None:
+                pause_reason = "module_disabled"
+                return True
+            if current_network != network_version or current_modules != module_version:
+                pause_reason = "starting"
+                return True
+            # 多个接收方顺序投递可能超过心跳有效期。仅在实际任务取得进展时续报。
+            if revision is not None and monotonic() - last_progress >= 20:
+                self._pulse(stop, generation=revision)
+                last_progress = monotonic()
+            return False
+
+        if not network_enabled("telegram") or network_version is None:
+            pause_reason = "network_disabled"
+        elif module_version is None:
+            pause_reason = "module_disabled"
+        delivery_started = not pause_reason and not stop.is_set()
+        counts = (delivery or _delivery(lane))(stopping=stopping) if delivery_started else {}
+        if revision is not None and not stop.is_set():
+            if not network_enabled("telegram"):
+                self._pulse(stop, state="waiting", reason="network_disabled", generation=revision)
+            elif not module_enabled("telegram", *LANES[lane]):
+                self._pulse(stop, state="waiting", reason="module_disabled", generation=revision)
+            elif not delivery_started or pause_reason:
+                self._pulse(stop, state="waiting", reason="starting", generation=revision)
+            else:
+                self._pulse(stop, generation=revision)
         # 关闭客服或机器人只暂停投递，回复映射及终态任务仍沿用原保留期限。
         if cleanup and not stop.is_set():
-            counts["expired_links"] = cleanup_expired_reply_links()
-            counts["expired_tasks"] = cleanup_expired_support_tasks()
+            counts.update(_cleanup())
+        if pause_reason and (once or delivery_started):
+            if once and delivery_started and any(counts.values()):
+                self._event(
+                    "INFO", "support.batch_progress", "本批 Telegram 私聊任务暂停前的实际进度。",
+                    lane=lane, duration_ms=elapsed_ms(started), **counts,
+                )
+            self._event(
+                "WARNING", "support.batch_paused",
+                "配置已更新，当前队列已暂停。请核对运行设置和模块管理后重试。"
+                if pause_reason == "starting" else
+                "当前队列已暂停。请在运行设置检查 Telegram Bot API 许可。"
+                if pause_reason == "network_disabled" else
+                "当前队列已暂停。请在模块管理检查机器人轮询与投递及该队列的业务模块。",
+                lane=lane, duration_ms=elapsed_ms(started), **counts,
+            )
+            return False
         if not counts:
-            return
+            return not pause_reason
         has_results = any(counts.values())
         if show_empty or has_results:
             self._event(
                 "INFO" if once or has_results else "DEBUG",
-                "support.batch_finished", "本批 Telegram 私聊任务已处理。",
+                "support.batch_finished",
+                "本批 Telegram 私聊任务已处理。" if delivery_started else "仅完成过期私聊记录清理。",
                 lane=lane, duration_ms=elapsed_ms(started), **counts,
             )
+        return not pause_reason

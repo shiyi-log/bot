@@ -6,6 +6,7 @@ import { requestBotApi } from './bot-api-error';
 export type ProductKind = 'ordinary' | 'subscription';
 
 export interface ProductFields {
+  cdk_enabled?: boolean;
   currency: CommerceCurrency;
   description: string;
   enabled: boolean;
@@ -20,8 +21,10 @@ export interface ProductFields {
 export interface CommerceProduct extends ProductFields {
   bot: number;
   bot_name: string;
+  cdk_enabled: boolean;
   id: number;
   readonly sort_order: number;
+  telegram_bot_id: null | string;
   version: string;
 }
 
@@ -41,6 +44,7 @@ const validationFields = [
   'stock',
   'subscription_days',
   'enabled',
+  'cdk_enabled',
   'version',
   'request_id',
   'non_field_errors',

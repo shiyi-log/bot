@@ -398,3 +398,15 @@ class MenuNavigationTests(TestCase):
         reply, = self.click(f"module:{parent.pk}:welcome")
         self.assertIn("停用", reply["text"])
         self.assertIsNone(reply["reply_markup"])
+
+    def test_back_to_root_does_not_reveal_disabled_per_bot_welcome(self):
+        parent = self.button("工具")
+        self.button("说明", parent)
+        self.press("/start")
+        self.press(parent.text)
+        self.bot.welcome_enabled = False
+        self.bot.save(update_fields=["welcome_enabled"])
+        root = self.press(TelegramBotButton.BACK_TEXT)
+        self.assertEqual(root["text"], "主菜单")
+        self.assertEqual(self.keys(root), [parent.text])
+        self.assertIsNone(self.bot.users.get().keyboard_parent_id)

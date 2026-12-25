@@ -288,7 +288,7 @@ const headerSlots = computed(() => {
       (value: number) => updatePreferences({ sidebar: { width: value } })
     "
   >
-    <!-- logo -->
+    <!-- 标志 -->
     <template #logo>
       <VbenLogo
         v-if="preferences.logo.enable"

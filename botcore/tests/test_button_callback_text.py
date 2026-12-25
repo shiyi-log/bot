@@ -1,6 +1,6 @@
 """用实际的消息分派与假传输验证按钮回复和二级菜单热更新。"""
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.test import TestCase
 
@@ -88,6 +88,7 @@ class CallbackTextTests(TestCase):
         self.assertEqual(self.click(message="监控")["text"], "请打开以下页面\n\nhttps://example.org/")
 
     def test_dynamic_content_keeps_currency_selection_and_recharge_guard(self):
+        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
         self.change(module="recharge", callback_text="🔔 充值须知\n{content}\n请核对")
         self.assertTrue(self.click()["text"].startswith("当前机器人暂未开放充值"))
         address = hex_to_address("41" + "22" * 20)

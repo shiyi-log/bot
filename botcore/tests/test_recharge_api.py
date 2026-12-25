@@ -47,6 +47,7 @@ class RechargeApiTests(TestCase):
         cls.collection = reverse("shop-recharge-list")
 
     def setUp(self):
+        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
         self.client = APIClient(HTTP_HOST="127.0.0.1")
         self.client.force_login(self.admin)
 

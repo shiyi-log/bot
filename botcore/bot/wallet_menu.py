@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from django.db.models import Count, Q
 from django.utils import timezone
 
+from botcore import network_health
 from botcore.bot.button_copy import with_callback_text
 from botcore.bot.button_presets import submenu_action_enabled
 from botcore.bot.commerce_navigation import MAX_PAGE, menu_reply, product_label, read_page
@@ -35,7 +36,8 @@ SOURCES = {Module.PROFILE: "p", Module.SHOP: "s", Module.RECHARGE: "r", Module.B
 MODULES = {code: module for module, code in SOURCES.items()}
 CALLBACK = re.compile(r"w:([psrb]):([1-9][0-9]{0,18}):([a-z]+)(?::([a-zA-Z0-9]+))?(?::([1-9][0-9]{0,3}))?")
 PAID_NOTICE = "如已付款，请联系客服核实，请勿重复转账。"
-RECHARGE_PAUSED = f"充值已暂停，请勿转账。{PAID_NOTICE}"
+RECHARGE_PAUSED = f"链上充值已暂停，请勿转账。{PAID_NOTICE}"
+SHOP_DEPOSIT_HINT = "点击「充值」创建订单，链上确认后自动入账。"
 LEGACY_RECHARGE_NOTICE = (
     "充值方式已升级，旧版付款指引已失效。\n\n"
     f"{PAID_NOTICE}\n尚未付款请打开「充值」或发送 /shop_recharge 重新创建订单。"
@@ -123,6 +125,8 @@ def _deposit_destination(owner: ShopOwner) -> tuple[str | None, str]:
     address = get_receiving_address(owner) if recharge_entry(owner) else None
     if not address:
         return None, "当前机器人暂未开放充值。已有订单仍可在充值记录中查看。"
+    if not network_health.recharge_ready():
+        return None, RECHARGE_PAUSED
     if _pending(owner).filter(expires_at__gt=timezone.now()).count() >= MAX_PENDING_RECHARGES:
         return None, "待到账订单已达上限，请先查看充值记录。"
     return address, ""
@@ -164,7 +168,11 @@ def _recharge_numbers(owner: ShopOwner, entries: list[ShopLedgerEntry]) -> dict[
 
 
 def _ledger(owner: ShopOwner, button: TelegramBotButton, page: int) -> Reply:
-    entries, has_next = read_page(list_ledger_entries(owner).select_related("order"), page)
+    entries, has_next = read_page(
+        list_ledger_entries(owner).select_related("order", "adjustment").defer(
+            "adjustment__reason", "adjustment__operator_name", "adjustment__operator", "adjustment__balance_version",
+        ), page,
+    )
     lines = [f"余额明细 · 第 {page} 页", _balances(owner)]
     identifiers = []
     numbers = _recharge_numbers(owner, entries)
@@ -174,6 +182,10 @@ def _ledger(owner: ShopOwner, button: TelegramBotButton, page: int) -> Reply:
         if entry.kind == ShopLedgerEntry.Kind.RECHARGE and entry.reference in numbers:
             number = numbers[entry.reference]
             item += f"\n充值订单号：{number}"
+            identifiers.append(number)
+        elif entry.kind == ShopLedgerEntry.Kind.ADJUST and hasattr(entry, "adjustment"):
+            number = entry.adjustment.public_id.hex
+            item += f"\n调整单号：{number}"
             identifiers.append(number)
         elif entry.order and entry.order.account_id == entry.account_id:
             order = entry.order
@@ -221,7 +233,7 @@ def recharge_list(owner: ShopOwner, button: TelegramBotButton, page: int, *, sho
     rows = []
     if shop_entry:
         _, reason = _deposit_destination(owner)
-        lines.append(reason or "点击「充值」创建订单，链上确认后自动入账。")
+        lines.append(reason or SHOP_DEPOSIT_HINT)
     for record in records:
         status = record.display_status
         amount = record.expected_amount_sun or record.amount_sun
@@ -239,6 +251,13 @@ def recharge_list(owner: ShopOwner, button: TelegramBotButton, page: int, *, sho
 
 
 def _automatic_details(record: ShopRechargeRequest, lines: list[str], codes: list[str]) -> None:
+    if (
+        record.status == record.Status.PENDING and record.expires_at > timezone.now()
+        and not network_health.recharge_ready()
+    ):
+        # 已付款用户仍能查单、刷新进度。暂停时不生成复制金额或收款地址的实体。
+        lines.append(RECHARGE_PAUSED)
+        return
     network = "TRON 主网（TRC20）" if record.currency == "USDT" else "TRON 主网"
     amount = format_sun(record.expected_amount_sun)
     lines.extend([f"网络：{network}", f"应到账金额：{amount} {record.currency}", f"收款地址\n{record.receiving_address}"])
@@ -268,17 +287,22 @@ def recharge_detail(
     return reply
 
 
-def _legacy_payment_prompt(reply: Reply) -> bool:
-    """旧回执没有订单号。按原按钮或完整提示格式识别，保留历史申请详情与普通客服消息。"""
+def _payment_button(reply: Reply) -> str:
+    """旧版币种按钮也带有地址，重放时不能只检查正文。"""
     rows = (reply.get("reply_markup") or {}).get("inline_keyboard", [])
     for row in rows:
         for key in row:
             data = key.get("callback_data")
-            if not isinstance(data, str) or ":add:" not in data:
+            if not isinstance(data, str) or not data.startswith("w:"):
                 continue
             callback = parse_wallet_callback(data)
-            if callback and callback.action == "add":
-                return True
+            if callback and callback.action in {"add", "trx", "usdt"}:
+                return callback.action
+    return ""
+
+
+def _legacy_payment_prompt(reply: Reply) -> bool:
+    """旧回执没有订单号。按完整提示格式识别，保留历史申请详情与普通客服消息。"""
     text = reply["text"]
     return (
         text.startswith("提交充值凭证\n\n收款地址\n")
@@ -296,9 +320,21 @@ def _legacy_payment_prompt(reply: Reply) -> bool:
 def refresh_recharge_reply(reply: Reply, bot_id: int, telegram_bot_id: int) -> Reply:
     """付款提示随回执重试时重新读取订单，避免过期或已入账后仍要求付款。"""
     if "recharge_order_number" not in reply:
-        if _legacy_payment_prompt(reply):
-            notice = LEGACY_RECHARGE_NOTICE if module_enabled("recharge") else RECHARGE_PAUSED
+        button = _payment_button(reply)
+        if button == "add" or _legacy_payment_prompt(reply):
+            notice = LEGACY_RECHARGE_NOTICE if network_health.recharge_ready() else RECHARGE_PAUSED
             return menu_reply(reply["chat_id"], notice)
+        # 覆盖升级前已入回执的币种与金额输入提示，以及未消耗草稿的转发消息。
+        text = reply["text"]
+        if button or text.startswith(("充值 TRX\n\n请在 ", "充值 USDT\n\n请在 ")) or text in {
+            "请直接输入充值金额，或发送 /cancel 取消输入。",
+            "请直接输入 TRX 充值金额，或发送 /cancel 取消输入。",
+            "请直接输入 USDT 充值金额，或发送 /cancel 取消输入。",
+        }:
+            if not network_health.recharge_ready():
+                return menu_reply(reply["chat_id"], RECHARGE_PAUSED)
+        if text.startswith("充值记录 · 第 ") and SHOP_DEPOSIT_HINT in text and not network_health.recharge_ready():
+            return {**reply, "text": text.replace(SHOP_DEPOSIT_HINT, RECHARGE_PAUSED)}
         return reply
     if not module_enabled("recharge"):
         return menu_reply(reply["chat_id"], RECHARGE_PAUSED)

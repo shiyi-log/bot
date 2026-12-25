@@ -158,6 +158,7 @@ class CommerceMenuTests(TestCase):
         self.assertIn("订单不存在", self.process(self.callback(detail["callback_query"]["data"]))["text"])
 
     def test_insufficient_balance_offers_recharge_without_order_or_inventory_change(self):
+        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
         address = hex_to_address("41" + "12" * 20)
         ShopReceivingAddress.objects.create(bot=self.bot, telegram_bot_id=self.TELEGRAM_BOT_ID, address=address)
         self.assertIn("余额不足", self.process(self.create_quote())["text"])
@@ -326,6 +327,7 @@ class CommerceMenuTests(TestCase):
         self.assertIn(self.product.name, self.process(self.choose("商品列表", menu=menu.kwargs))["text"])
 
     def test_recharge_command_and_history_use_current_private_identity(self):
+        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
         tx_id = "ab" * 32
         address = hex_to_address("41" + "12" * 20)
         TronAddress.objects.create(address=address)

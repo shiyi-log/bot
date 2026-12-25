@@ -9,6 +9,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connection
 
 from botcore.modules import module_enabled
+from botcore.network_health import generation, pulse
 from botcore.private_notices.delivery import deliver_due, prune_deliveries
 from botcore.private_notices.providers import network_enabled
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
@@ -31,7 +32,7 @@ class Command(BaseCommand):
         if not prune_only and not network_enabled():
             if local_launcher:
                 return
-            raise CommandError("第三方私聊通知未启用。请设置 ENABLE_PRIVATE_NOTICE_NETWORK=1。")
+            raise CommandError("第三方私聊通知未启用。请在后台运行设置中开启秘书模式第三方通知网络。")
         stop = threading.Event()
         handlers = {}
         if threading.current_thread() is threading.main_thread():
@@ -43,6 +44,8 @@ class Command(BaseCommand):
                 return
             self._event("INFO", "started", "第三方私聊通知投递已启动。")
             self._run(stop, once)
+            if not once:
+                pulse("deliver_private_notices", state="stopped")
             self._event("INFO", "stopped", "第三方私聊通知投递已停止。")
         except Exception as error:
             raise CommandError(f"私聊通知任务异常退出（{type(error).__name__}）。") from None
@@ -63,14 +66,25 @@ class Command(BaseCommand):
                     if any(cleaned.values()):
                         self._event("INFO", "pruned", "已清理过期私聊通知。", **cleaned)
                     cleanup_at = monotonic() + 60
-                if module_enabled("private_notices"):
+                revision = generation("deliver_private_notices") if not once else None
+                permitted = network_enabled()
+                if permitted and module_enabled("private_notices"):
                     counts = deliver_due(stopping=stop.is_set)
+                    if not once:
+                        if counts["failed"] or counts["retried"]:
+                            pulse("deliver_private_notices", state="error", reason="delivery_failed", generation=revision)
+                        else:
+                            pulse("deliver_private_notices", generation=revision)
                     if once or any(counts.values()):
                         level = "ERROR" if counts["failed"] else "INFO"
                         self._event(level, "batch_finished", "本批第三方私聊通知已处理。", **counts)
+                elif not once:
+                    reason = "module_disabled" if permitted else "network_disabled"
+                    pulse("deliver_private_notices", state="waiting", reason=reason, generation=revision)
             except DatabaseError as error:
                 if once:
                     raise
+                pulse("deliver_private_notices", state="error", reason="storage_error")
                 if warnings.permits(type(error).__name__):
                     self._event(
                         "WARNING", "database_retry", "私聊通知数据库暂不可用，将重试。",

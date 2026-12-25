@@ -28,7 +28,7 @@ async function initApplication() {
     namespace,
     overrides: overridesPreferences,
   });
-  // Upgrade the previous palette once, including its old dark default.
+  // 将旧配色一次性迁移到新配色，同时更新旧版默认的深色模式。
   if (preferences.theme.colorPrimary === 'hsl(88 40% 32%)') {
     updatePreferences({
       theme: {
@@ -40,8 +40,7 @@ async function initApplication() {
       },
     });
   }
-  // The entry point and brand belong to the app. Cached theme and layout choices
-  // remain user preferences.
+  // 应用统一配置入口和品牌标识。已缓存的主题和布局继续采用用户偏好。
   updatePreferences({
     app: { defaultHomePath: '/admin/overview' },
     logo: { source: consoleMark, sourceDark: consoleMark },

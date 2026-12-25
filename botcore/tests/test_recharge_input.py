@@ -22,6 +22,8 @@ from botcore.commerce.recharges import (
 )
 from botcore.models import (
     BotSupportSettings,
+    BotSettings,
+    NetworkSwitch,
     PrivateSupportTask,
     TelegramBot,
     TelegramBotButton,
@@ -29,12 +31,13 @@ from botcore.models import (
     TronSubscriptionDraft,
 )
 from botcore.modules import module_snapshot
+from botcore.network_health import TTL, pulse
+from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.confirmed_receipts import ConfirmedReceipt
 
 
-@override_settings(TRON_REDIS_URL="")
-class RechargeInputTests(TestCase):
+class RechargeInputFixture:
     tx_id = "a3" * 32
     address = hex_to_address("41" + "12" * 20)
     replacement = hex_to_address("41" + "34" * 20)
@@ -80,6 +83,167 @@ class RechargeInputTests(TestCase):
             currency="TRX", contract_address="", from_address=self.replacement,
             to_address=self.address, amount_sun=record.expected_amount_sun,
         ))
+
+
+@override_settings(TRON_REDIS_URL="redis://offline.invalid/6")
+class RechargeReadinessTests(RechargeInputFixture, TestCase):
+    """只依赖本地有效配置与两条独立进度，收到 Telegram 更新时不访问真实节点或 Redis。"""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("出单不得访问网络")))
+        # 开单闸门会查询持久回执错误索引，使用内存仓库隔离这项读取。
+        self.tron_store = MemoryTronStore()
+        self.enterContext(patch("botcore.tron.redis_store.get_tron_store", return_value=self.tron_store))
+        self.permission = NetworkSwitch.objects.create(key="tron", enabled=True)
+        self.config, _ = BotSettings.objects.update_or_create(
+            singleton_key=1, defaults={"tron_api_key": "synthetic", "tron_api_key_env_var": "SYNTHETIC_EMPTY"},
+        )
+
+    def ready(self):
+        pulse("scan_tron_blocks")
+        pulse("recharge")
+
+    def assert_unavailable(self):
+        reply = self.send("/shop_recharge")
+        self.assertIn("请勿转账", reply["text"])
+        self.assertNotIn(self.address, str(reply))
+        self.assertNotIn("链上确认后", reply["text"])
+
+    def test_off_on_requires_fresh_worker_progress_and_rejects_old_amount(self):
+        self.assert_unavailable()
+        pulse("scan_tron_blocks")
+        self.assert_unavailable()
+        pulse("recharge")
+        self.open_input()
+        self.permission.enabled = False
+        self.permission.version += 1
+        self.permission.save()
+        self.assertIn("请勿转账", self.send("4.50")["text"])
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+        self.assertFalse(ShopAccount.objects.exists())
+        self.assertFalse(ShopRechargeDraft.objects.exists())
+        self.permission.enabled = True
+        self.permission.version += 1
+        self.permission.save()
+        self.assert_unavailable()
+        self.ready()
+        self.open_input()
+        detail = self.send("4.50")
+        refresh = self.key(detail, "刷新进度")
+        self.assertIn(self.address, detail["text"])
+        with patch("django.utils.timezone.now", return_value=timezone.now() + TTL + timedelta(seconds=1)):
+            delayed = self.send(data=refresh)
+            self.assertIn("请勿转账", delayed["text"])
+            self.assertNotIn(self.address, str(delayed))
+        self.assertEqual(ShopRechargeRequest.objects.count(), 1)
+
+    def test_worker_fault_and_missing_configuration_suppress_payment(self):
+        self.ready()
+        pulse("recharge", state="error", reason="redis_unavailable")
+        self.assert_unavailable()
+        self.ready()
+        with override_settings(TRON_REDIS_URL=""):
+            self.assert_unavailable()
+        self.config.tron_api_key = ""
+        self.config.save()
+        self.ready()
+        self.assert_unavailable()
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+
+
+@override_settings(TRON_REDIS_URL="")
+class RechargeInputTests(RechargeInputFixture, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.ready = self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
+
+    def test_verification_pause_blocks_new_prompts_old_buttons_and_old_amount_without_support_relay(self):
+        guide = self.send("/shop_recharge")
+        old = self.key(guide, "TRX")
+        self.ready.return_value = False
+        for response in (self.send("/shop_recharge"), self.send(data=old)):
+            self.assertIn("请勿转账", response["text"])
+            self.assertNotIn(self.address, str(response))
+            self.assertIn("充值记录", str(response["reply_markup"]))
+        self.assertFalse(ShopRechargeDraft.objects.exists())
+
+        self.ready.return_value = True
+        self.open_input()
+        self.ready.return_value = False
+        forwarded = self.send("10", forward_origin={"type": "user"})
+        self.assertIn("请勿转账", forwarded["text"])
+        self.assertNotIn("输入充值金额", forwarded["text"])
+        response = self.send("10")
+        self.assertIn("请勿转账", response["text"])
+        self.assertFalse(PrivateSupportTask.objects.exists())
+        self.assertFalse(ShopRechargeDraft.objects.exists())
+        self.assertFalse(ShopAccount.objects.exists())
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+        self.ready.return_value = True
+        self.process(self.last_update)
+        self.assertEqual(self.result.replies_sent, 0)
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+        self.open_input()
+        self.assertIn("应到账金额", self.send("10")["text"])
+
+    def test_timeout_replay_hides_unpayable_details_but_owner_can_still_query_and_refresh(self):
+        self.open_input()
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.send("14")
+        self.transport.send_message.side_effect = None
+        order = ShopRechargeRequest.objects.get()
+        self.ready.return_value = False
+        replay = self.process(self.last_update)
+        history = self.send(data=self.key(replay, "充值记录"))
+        self.assertIn(order.order_number, str(history))
+        refresh = self.key(replay, "刷新进度")
+        for response in (replay, self.send(data=refresh)):
+            self.assertIn("请勿转账", response["text"])
+            self.assertIn(order.order_number, response["text"])
+            self.assertNotIn(self.address, str(response))
+            self.assertNotIn("应到账金额", response["text"])
+            self.assertNotIn("前上链", response["text"])
+            self.assertEqual(len(response["entities"]), 1)
+        self.assertNotIn(order.order_number, str(self.send(data=refresh, user=43)))
+        self.ready.return_value = True
+        self.assertIn(self.address, self.send(data=refresh)["text"])
+        self.credit(order, self.tx_id)
+        self.ready.return_value = False
+        self.assertIn("已入账", self.send(data=refresh)["text"])
+        self.assertEqual(ShopRechargeRequest.objects.count(), 1)
+        self.assertEqual(ShopLedgerEntry.objects.count(), 1)
+
+    def test_old_currency_and_amount_prompt_retries_recheck_service_before_send(self):
+        for callback in (None, f"w:r:{self.button.pk}:trx:{self.address}"):
+            self.ready.return_value = True
+            self.transport.send_message.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                self.send("/shop_recharge" if callback is None else None, data=callback)
+            self.transport.send_message.side_effect = None
+            self.ready.return_value = False
+            response = self.process(self.last_update)
+            self.assertIn("请勿转账", response["text"])
+            self.assertNotIn(self.address, str(response))
+            self.assertNotIn("输入充值金额", response["text"])
+            self.assertFalse(ShopRechargeRequest.objects.exists())
+
+    def test_existing_shop_history_retry_drops_deposit_promise_during_pause(self):
+        shop = self.bot.buttons.create(module="shop", text="商城", position=2)
+        self.open_input()
+        self.send("22")
+        order = ShopRechargeRequest.objects.get()
+        self.transport.send_message.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.send(data=f"shop:{shop.pk}:recharges:1")
+        self.transport.send_message.side_effect = None
+        self.ready.return_value = False
+        history = self.process(self.last_update)
+        self.assertIn(order.order_number, str(history))
+        self.assertIn("请勿转账", history["text"])
+        self.assertNotIn("自动入账", history["text"])
+        self.assertNotIn(self.address, str(history))
 
     def test_standalone_guide_submit_retry_credit_and_statement(self):
         self.button.placement = "keyboard"

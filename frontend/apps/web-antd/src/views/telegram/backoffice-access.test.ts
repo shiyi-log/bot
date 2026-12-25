@@ -91,6 +91,81 @@ describe('后台 Django 会话', () => {
     );
   });
 
+  it('退出预读遇到模块故障时只用已有 CSRF 注销一次，不恢复旧权限', async () => {
+    let refresh: Promise<BackofficeSession | null> | undefined;
+    const auth = useAuthStore();
+    fetchSession
+      .mockResolvedValueOnce(Response.json(operator))
+      .mockResolvedValueOnce(
+        Response.json({ code: 'module_unavailable' }, { status: 503 }),
+      )
+      .mockImplementationOnce(async () => {
+        await Promise.resolve();
+        refresh = auth.refreshSession();
+        expect(useAccessStore().accessCodes).toEqual([]);
+        return Response.json(anonymous);
+      });
+    await auth.refreshSession();
+    await Promise.all([auth.logout(), auth.logout()]);
+    expect(await refresh).toEqual(anonymous);
+    expect(fetchSession.mock.calls.map(([, init]) => init?.method)).toEqual([
+      'GET',
+      'GET',
+      'DELETE',
+    ]);
+    const request = fetchSession.mock.calls[2]?.[1];
+    expect(request?.credentials).toBe('same-origin');
+    expect(new Headers(request?.headers).get('X-CSRFToken')).toBe(
+      operator.csrf_token,
+    );
+    expect(auth.session).toEqual(anonymous);
+    expect(auth.sessionError).toBe('');
+  });
+
+  it('模块故障时服务器拒绝旧 CSRF 必须报告退出失败，不重试', async () => {
+    fetchSession
+      .mockResolvedValueOnce(Response.json(operator))
+      .mockResolvedValueOnce(
+        Response.json({ code: 'module_unavailable' }, { status: 503 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ detail: 'CSRF 已过期' }, { status: 403 }),
+      );
+    const auth = useAuthStore();
+    await auth.refreshSession();
+    await expect(auth.logout()).rejects.toThrow('CSRF 已过期');
+    expect(fetchSession).toHaveBeenCalledTimes(3);
+    expect(auth.canEnter).toBe(false);
+    expect(auth.logoutLoading).toBe(false);
+  });
+
+  it('仅有本机开发访问权限时不使用旧 CSRF 注销', async () => {
+    fetchSession
+      .mockResolvedValueOnce(Response.json({ ...anonymous, local_access: true }))
+      .mockResolvedValueOnce(
+        Response.json({ code: 'module_unavailable' }, { status: 503 }),
+      );
+    const auth = useAuthStore();
+    await auth.refreshSession();
+    await expect(auth.logout()).rejects.toThrow();
+    expect(fetchSession).toHaveBeenCalledTimes(2);
+    expect(auth.canEnter).toBe(false);
+  });
+
+  it.each([
+    [503, 'other'],
+    [403, 'module_unavailable'],
+  ] as const)('预读返回 %i %s 时不使用旧 CSRF', async (status, code) => {
+    fetchSession
+      .mockResolvedValueOnce(Response.json(operator))
+      .mockResolvedValueOnce(Response.json({ code }, { status }));
+    const auth = useAuthStore();
+    await auth.refreshSession();
+    await expect(auth.logout()).rejects.toThrow();
+    expect(fetchSession).toHaveBeenCalledTimes(2);
+    expect(auth.canEnter).toBe(false);
+  });
+
   it('服务器未授予开发访问时清除权限，忽略登录前较慢的响应', async () => {
     let finishRefresh: (response: Response) => void = () => {};
     fetchSession
@@ -176,6 +251,24 @@ it('订单系统复用原有直达链接，兼容本机查单和旧版员工超�
     'commerce.orders.read',
     'commerce.orders',
   ]);
+});
+
+it('订单用户列表保留订单与目录权限，受商城开关控制，忽略旧目录开关', () => {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  const path = '/admin/commerce/users';
+  const grants = ['commerce.orders', 'directory.read', 'bots.read'];
+  const menu = (permissions: string[], disabled: string[] = []) =>
+    createAccessMenus(accessRoutes, router, permissions, disabled)
+      .find((item) => item.path === '/admin/commerce')
+      ?.children?.some((item) => item.path === path) ?? false;
+  expect(router.resolve(path).name).toBe('CommerceUsers');
+  expect(menu(grants)).toBe(true);
+  for (const permission of grants) {
+    expect(menu(grants.filter((item) => item !== permission))).toBe(false);
+  }
+  expect(menu(grants, ['directory'])).toBe(true);
+  expect(router.resolve(path).meta.title).toBe('订单用户');
+  expect(menu(grants, ['commerce'])).toBe(false);
 });
 
 it('会话登录仅接收后台路由返回路径', () => {

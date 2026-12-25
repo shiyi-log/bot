@@ -155,18 +155,18 @@ def format_runtime_event(
 def write_runtime_event(
     output: TextIO, component: str, level: str, event: str, message: str, **fields: RuntimeLogValue,
 ) -> None:
-    """Write and immediately flush a single CLI event."""
+    """写入一条命令行事件并立即刷新输出。"""
     output.write(f"{format_runtime_event(component, level, event, message, **fields)}\n")
     output.flush()
 
 
 def runtime_error_fields(error: Exception) -> dict[str, RuntimeLogValue]:
-    """Describe failures without exposing request URLs or response content."""
+    """描述失败原因，同时隐藏请求 URL 和响应内容。"""
     if isinstance(error, HTTPError):
         return {"error_type": type(error).__name__, "http_status": error.code}
     return {"error_type": type(error).__name__}
 
 
 def elapsed_ms(started: float) -> int:
-    """Return elapsed milliseconds from a monotonic start time."""
+    """使用单调时钟计算从开始到现在经过的毫秒数。"""
     return round((time.monotonic() - started) * 1000)

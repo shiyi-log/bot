@@ -25,6 +25,7 @@ export interface TelegramDirectoryEntry {
 }
 
 export interface TelegramUser extends TelegramDirectoryEntry {
+  balance_version?: null | string;
   first_name: string;
   first_seen_at: null | string;
   id: number;
@@ -34,6 +35,7 @@ export interface TelegramUser extends TelegramDirectoryEntry {
   last_name: string;
   last_seen_at: null | string;
   message_count: number;
+  telegram_bot_id?: null | string;
   telegram_id: number | string;
   trx_balance?: null | string;
   username: string;
@@ -61,7 +63,15 @@ type SubscriptionFields = {
   usdt_threshold: string;
 };
 
+export type BarkContentMode = 'full' | 'private' | 'summary';
+
+export interface BarkContentSettings {
+  mode: BarkContentMode;
+  pending: Exclude<BarkContentMode, 'private'> | null;
+}
+
 export interface UserNotificationSettings {
+  bark_content?: BarkContentSettings | null;
   revision: string;
   subscriptions: Array<
     SubscriptionFields & {
@@ -74,6 +84,7 @@ export interface UserNotificationSettings {
 }
 
 export interface NotificationSettingsUpdate {
+  bark_content?: BarkContentMode;
   revision: string;
   subscriptions?: Array<Partial<SubscriptionFields> & { id: number }>;
   switches?: Partial<NotificationSwitches>;
@@ -138,6 +149,7 @@ export function updateUserNotificationSettingsApi(
   return requestBotApi<UserNotificationSettings>(
     `/users/${id}/notification-settings/`,
     { data, method: 'PATCH', params: { bot } },
+    ['bark_content'],
   );
 }
 

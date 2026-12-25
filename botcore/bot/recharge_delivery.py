@@ -20,6 +20,7 @@ from botcore.bot.transport import (
     DEFAULT_RATE_LIMIT_SECONDS,
     TelegramBotAPITransport,
     TelegramCredentialsRejected,
+    TelegramNetworkDisabled,
     TelegramRateLimited,
     TelegramReplyRejected,
     telegram_bot_id_from_token,
@@ -99,6 +100,12 @@ def _send(transport: TelegramBotAPITransport, notice: ShopRechargeNotification) 
     transport.send_message_with_id(order.account.user.telegram_id, text, markup)
 
 
+def _pause_unsent(owned: QuerySet[ShopRechargeNotification]) -> str:
+    # 只归还仍由本次持有的投递租约，不影响已入账的订单，也不消耗失败重试次数。
+    owned.update(status=Status.PENDING, lease_id=None, next_attempt_at=timezone.now(), attempts=F("attempts") - 1)
+    return "skipped"
+
+
 def _deliver(
     notice_id: int, profiles: dict[str, TelegramBotAPITransport], stopping: Callable[[], bool],
 ) -> str:
@@ -130,13 +137,17 @@ def _deliver(
             account__user__telegram_id=account.user.telegram_id,
             account__bot__token_ciphertext=bot.token_ciphertext, account__bot__token_env_var=bot.token_env_var,
         )
+        if stopping():
+            return _pause_unsent(owned)
         if (
-            stopping() or token != bot.resolve_token()
+            token != bot.resolve_token()
             or not owned.filter(Exists(current), next_attempt_at__gt=now).update(next_attempt_at=now + LEASE_DURATION)
         ):
             owned.update(status=Status.PENDING, lease_id=None, next_attempt_at=now)
             return "skipped"
         _send(profiles[token], notice)
+    except TelegramNetworkDisabled:
+        return _pause_unsent(owned)
     except NETWORK_ERRORS as error:
         return _failure(owned, notice, error)
     # 若进程在 Telegram 接收与此处落库之间中断，接管者可能重复发送同一个订单号。

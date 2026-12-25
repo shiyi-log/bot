@@ -364,7 +364,8 @@ class ReplyKeyboardTests(TestCase):
 
         self.assertEqual(handle_update(self.update(10, "Docs"), self.transport, self.bot).replies_sent, 1)
         self.transport.send_message.assert_called_once_with(
-            chat_id=42, text="https://example.com/manual", reply_markup=None,
+            chat_id=42, text="https://example.com/manual",
+            reply_markup={"keyboard": [[{"text": "Docs"}]], "resize_keyboard": True},
         )
         button.enabled = False
         button.save(update_fields=["enabled"])

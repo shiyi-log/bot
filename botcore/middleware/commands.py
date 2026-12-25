@@ -65,7 +65,7 @@ command_registry = CommandRegistry()
 _COMMAND_MODULES = {
     "/id": "id_query", "/chatid": "id_query", "/monitor": "tron",
     "/notify": "private_notices", "/notifications": "notifications", "/bark": "bark",
-    "/888": "price_888", "/uprice": "usdt_price", "/shop_recharge": "recharge",
+    "/888": "price_888", "/uprice": "usdt_price", "/shop_recharge": "recharge", "/cdk": "commerce",
 }
 
 
@@ -168,6 +168,14 @@ def _shop_recharge_command(context: MessageContext) -> None:
     from botcore.bot.recharge_input import recharge_command_reply
 
     context.replies.append(recharge_command_reply(context.message, context.bot, context.telegram_bot_id))
+
+
+@command_registry.register("/cdk")
+def _cdk_command(context: MessageContext) -> None:
+    """在当前机器人的私聊中校验并兑换一次性 CDK。"""
+    from botcore.bot.cdk_input import cdk_command_reply
+
+    context.replies.append(cdk_command_reply(context.message, context.bot, context.telegram_bot_id))
 
 
 def dispatch_middleware(context: MessageContext, next_handler: Handler) -> None:

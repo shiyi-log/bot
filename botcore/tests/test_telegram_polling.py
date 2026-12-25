@@ -14,6 +14,7 @@ from botcore.management.commands.run_bot import Command
 from botcore.models import TelegramBot, TelegramGroup, TelegramGroupMember, TelegramUpdateReceipt, TelegramUser
 
 
+@patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1")
 class TelegramPollingReplayTests(TransactionTestCase):
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_invalid_welcome_sends_literal_and_advances_past_next_command(self, transport_class):
@@ -84,7 +85,7 @@ class TelegramPollingReplayTests(TransactionTestCase):
 
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_reply_retry_replays_update_before_acknowledging_and_clears_acknowledged_offset(self, transport_class):
-        bot = TelegramBot.objects.create(name="Polling bot")
+        bot = TelegramBot.objects.create(name="Polling bot", enabled=True)
         token = "17:fake-polling-replay-token"
         private_detail = "private reply failure detail"
         poller = BotPoller(bot, token)
@@ -137,7 +138,7 @@ class TelegramPollingReplayTests(TransactionTestCase):
 
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_get_updates_network_error_logs_chinese_and_resumes_polling(self, transport_class):
-        bot = TelegramBot.objects.create(name="Polling bot")
+        bot = TelegramBot.objects.create(name="Polling bot", enabled=True)
         token = "17:fake-polling-network-token"
         private_detail = f"https://example.test/bot{token}/getUpdates"
         poller = BotPoller(bot, token)

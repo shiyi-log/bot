@@ -1,10 +1,10 @@
 """从发单到私聊通知，使用内存 Redis 和假节点复现延迟、断网、并发及重放。"""
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import timedelta
 from io import StringIO
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
@@ -15,16 +15,20 @@ from django.utils import timezone
 
 from botcore.bot.recharge_delivery import deliver_recharge_batch
 from botcore.bot.transport import TelegramBotIdentity
+from botcore.commerce import auto_recharge
 from botcore.commerce.auto_recharge import create_recharge_order, credit_confirmed_recharge, expire_recharge_orders
+from botcore.commerce.chain_receipts import (
+    begin_recharge_check, due_recharge_checks, queue_solid_recharge_check, retry_recharge_check,
+)
 from botcore.commerce.models import ShopAccount, ShopLedgerEntry
 from botcore.commerce.recharge_checks import process_recharge_checks
-from botcore.commerce.recharge_notifications import ShopRechargeNotification
+from botcore.commerce.recharge_notifications import ShopRechargeNotification, enqueue_recharge_notification
 from botcore.commerce.recharges import (
     RechargeError, ShopReceivingAddress, ShopRechargeRequest, confirm_recharge, reject_recharge,
 )
 from botcore.commerce.services import ShopOwner, format_sun, shop_summary
 from botcore.crypto import encrypt_text
-from botcore.models import TelegramBot, TelegramUser, TronTransferEvent
+from botcore.models import NetworkSwitch, TelegramBot, TelegramUser, TronTransferEvent
 from botcore.tests.test_confirmed_receipts import TRANSFER
 from botcore.tests.test_tron_notification_events import (
     MAINNET_USDT_HEX, RECIPIENT_HEX, SENDER_HEX, FakeTransferBlockProvider, native_transfer, usdt_transfer,
@@ -41,6 +45,7 @@ TX_ID = "a4" * 32
 
 class RechargeFixture:
     def setUp(self):
+        self.ready = self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
         self.bot = TelegramBot.objects.create(
             name="独立商城", enabled=True, telegram_id=101, token_ciphertext=encrypt_text("101:synthetic"),
         )
@@ -64,6 +69,21 @@ class RechargeFixture:
 
 
 class AutomaticOrderTests(RechargeFixture, TestCase):
+    def test_unavailable_verification_stops_order_before_creating_wallet_or_reserving_amount(self):
+        self.ready.return_value = False
+        with self.assertRaisesMessage(RechargeError, "请勿转账"):
+            self.create()
+        self.ready.assert_called_once_with(lock=True)
+        self.assertFalse(ShopAccount.objects.exists())
+        self.assertFalse(ShopRechargeRequest.objects.exists())
+        self.ready.return_value = True
+        order = self.create()
+        self.ready.return_value = False
+        # 暂停新单不妨碍已经核验完的旧订单提交并去重。
+        self.assertEqual(credit_confirmed_recharge(self.receipt(order)).pk, order.pk)
+        self.assertIsNone(credit_confirmed_recharge(self.receipt(order)))
+        self.assertEqual(ShopLedgerEntry.objects.count(), 1)
+
     def test_unique_exact_amount_never_recycled_for_later_users(self):
         now = timezone.now()
         with patch("botcore.commerce.auto_recharge.secrets.choice", side_effect=lambda amounts: amounts[0]):
@@ -162,6 +182,8 @@ class AutomaticOrderTests(RechargeFixture, TestCase):
 class AutomaticScanTests(RechargeFixture, TestCase):
     def setUp(self):
         super().setUp()
+        # 仅允许本测试的假区块、内存 Redis 和合成凭证进入真实扫块流程。
+        NetworkSwitch.objects.create(key="tron", enabled=True)
         self.now = timezone.now().replace(microsecond=0)
         self.enterContext(patch("django.utils.timezone.now", side_effect=lambda: self.now))
         self.store = MemoryTronStore()
@@ -229,6 +251,30 @@ class AutomaticScanTests(RechargeFixture, TestCase):
             self.assertIn(format_sun(order.amount_sun), text)
             self.assertIn(TX_ID, markup["inline_keyboard"][0][0]["url"])
 
+    def test_takeover_during_credit_rolls_back_balance_order_and_notice(self):
+        order = self.create()
+        provider = self.payment(order)
+
+        def take_over(*args, **kwargs):
+            enqueue_recharge_notification(*args, **kwargs)
+            self.now += timedelta(seconds=31)
+            token = begin_recharge_check(self.store, 1)
+            self.assertIsNotNone(token)
+            retry_recharge_check(self.store, 1, now=self.now, token=token, check_path_error=True)
+
+        with patch("botcore.commerce.auto_recharge.enqueue_recharge_notification", side_effect=take_over):
+            self.scan(provider)
+        order.refresh_from_db()
+        self.assertEqual(order.status, "pending")
+        self.assertFalse(ShopLedgerEntry.objects.exists())
+        self.assertFalse(ShopRechargeNotification.objects.exists())
+        self.assertEqual(shop_summary(self.owners[0]).trx_balance_sun, 0)
+        self.assertTrue(self.store.get("recharge_checks", 1)["check_path_error"])
+        self.now += timedelta(seconds=16)
+        self.scan(provider)
+        self.assertEqual(ShopLedgerEntry.objects.count(), 1)
+        self.assertEqual(ShopRechargeNotification.objects.count(), 1)
+
     def test_trx_outbox_failure_and_lost_redis_ack_recover_exactly_once(self):
         order = self.create()
         provider = self.payment(order)
@@ -261,6 +307,78 @@ class AutomaticScanTests(RechargeFixture, TestCase):
 
 
 class AutomaticOrderConcurrencyTests(RechargeFixture, TransactionTestCase):
+    def test_expired_claim_cannot_be_replaced_during_sql_commit(self):
+        if connection.vendor != "mysql":
+            self.skipTest("由独立 MySQL 验证真实多连接行锁，SQLite 验证写锁与重放。")
+
+        order = self.create()
+        receipt = self.receipt(order)
+        store = MemoryTronStore()
+        now = timezone.now()
+        store.atomic(lambda txn: queue_solid_recharge_check(txn, asdict(receipt), now.isoformat()))
+        event, = due_recharge_checks(store, now=now, limit=1)
+        verified = Event()
+        committing = Event()
+        allow_commit = Event()
+
+        def verify(*args, **kwargs):
+            verified.set()
+            return receipt
+
+        def credit():
+            database = connections["default"]
+            commit = database.commit
+
+            def wait_before_commit():
+                if verified.is_set():
+                    committing.set()
+                    if not allow_commit.wait(timeout=15):
+                        raise TimeoutError("未收到继续提交的信号。")
+                commit()
+
+            try:
+                with patch.object(database, "commit", side_effect=wait_before_commit):
+                    return process_recharge_checks(Mock(), store)
+            finally:
+                database.close()
+
+        def compete():
+            database = connections["default"]
+            try:
+                with database.cursor() as cursor:
+                    cursor.execute("SET SESSION innodb_lock_wait_timeout = 1")
+                return auto_recharge.claim_recharge_check(store, event)
+            finally:
+                database.close()
+
+        with (
+            ThreadPoolExecutor(max_workers=2) as executor,
+            patch("django.utils.timezone.now", side_effect=lambda: now),
+            patch("botcore.commerce.recharge_checks.verify_confirmed_receipt", side_effect=verify),
+        ):
+            crediting = executor.submit(credit)
+            try:
+                self.assertTrue(committing.wait(timeout=5))
+                original = store.get("recharge_checks", event["id"])
+                self.assertTrue(original["check_path_token"])
+                now += timedelta(seconds=31)
+                # 证明第二个数据库连接在争抢订单锁时超时，且无法先更新 Redis 领取令牌。
+                with self.assertRaises(OperationalError) as error:
+                    executor.submit(compete).result(timeout=10)
+                self.assertEqual(error.exception.args[0], 1205)
+                self.assertEqual(store.get("recharge_checks", event["id"]), original)
+            finally:
+                allow_commit.set()
+            self.assertEqual(crediting.result(timeout=10)["credited"], 1)
+            self.assertEqual(process_recharge_checks(Mock(), store)["credited"], 0)
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, "credited")
+        self.assertEqual(shop_summary(self.owners[0]).trx_balance_sun, order.expected_amount_sun)
+        self.assertEqual(ShopLedgerEntry.objects.count(), 1)
+        self.assertEqual(ShopRechargeNotification.objects.count(), 1)
+        self.assertFalse(store.records("recharge_checks"))
+
     def test_competing_workers_do_not_reuse_amount_or_duplicate_credit(self):
         if connection.vendor != "mysql":
             self.skipTest("由独立 MySQL 验证真实多连接行锁，SQLite 验证写锁与重放。")

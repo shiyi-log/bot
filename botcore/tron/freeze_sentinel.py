@@ -1,7 +1,6 @@
 """通过已登录的个人账号只读采集 TRONSentinel 公开群的第三方提示。"""
 
 import asyncio
-import os
 import re
 from contextlib import suppress
 from datetime import datetime, timedelta
@@ -12,6 +11,7 @@ from telethon import errors, types
 
 from botcore.models import TelegramLoginAccount, TronAlert
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
 from botcore.services import telegram_accounts
 from botcore.tron.addresses import is_valid_tron_address
 from botcore.tron.freeze_config import sentinel_accounts
@@ -35,15 +35,17 @@ _MESSAGE = re.compile(
 class SentinelUnavailable(RuntimeError):
     """外层只记录固定诊断，限流时至少等待 Telegram 要求的时长。"""
 
-    def __init__(self, retry_after: int = 15):
+    def __init__(self, retry_after: int = 15, *, rate_limited: bool | None = None):
         super().__init__("TRONSentinel 暂时无法读取，请核对账号、群组身份及网络状态。")
         self.retry_after = retry_after
+        # FloodWait 可能恰好要求 15 秒，不能仅由等待时长判断来源。
+        self.rate_limited = retry_after > 15 if rate_limited is None else rate_limited
 
 
 def _eligible(account: TelegramLoginAccount) -> bool:
     # 私聊监听可能运行在其他进程，依据同库的有效绑定避开正在监听的账号。
     return (
-        os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1"
+        network_enabled("telegram_account")
         and module_enabled("tron", "accounts")
         and sentinel_accounts().filter(
             pk=account.pk, telegram_id=account.telegram_id, updated_at=account.updated_at,
@@ -77,8 +79,12 @@ async def _read(client, account: TelegramLoginAccount, after_id: int | None, sin
     try:
         async with asyncio.timeout(telegram_accounts.OPERATION_TIMEOUT_SECONDS):
             await client.connect()
+            # 连接建立期间管理员可能已关闭个人账号网络。身份查询也是外部请求，
+            # 必须在发起前重新核对许可，避免旧轮次继续访问 Telegram。
+            if not await sync_to_async(_eligible)(account):
+                raise SentinelUnavailable()
             me = await client.get_me()
-            if not me or me.id != account.telegram_id or me.bot:
+            if not me or me.id != account.telegram_id or me.bot or not await sync_to_async(_eligible)(account):
                 raise SentinelUnavailable()
             group = await client.get_entity(GROUP_USERNAME)
             if (
@@ -131,6 +137,6 @@ def poll_sentinel(
             raise SentinelUnavailable()
         return result
     except (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError) as error:
-        raise SentinelUnavailable(max(1, error.seconds)) from None
+        raise SentinelUnavailable(max(1, error.seconds), rate_limited=True) from None
     except Exception:
         raise SentinelUnavailable() from None

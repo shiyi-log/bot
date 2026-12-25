@@ -163,7 +163,7 @@ interface AppPreferences {
    * @zh_CN 水印文案
    */
   watermarkContent: string;
-  /** z-index */
+  /** 层叠顺序（z-index） */
   zIndex: number;
 }
 

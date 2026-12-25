@@ -27,7 +27,7 @@ from botcore.bot.usdt_price import resolve_price_reply
 from botcore.bot.wallet_menu import refresh_recharge_reply
 from botcore.middleware import MessageContext, plan_message_replies
 from botcore.middleware.commands import is_known_command
-from botcore.middleware.welcome import confirm_sent_keyboard
+from botcore.middleware.welcome import confirm_sent_keyboard, welcome_enabled
 from botcore.models import (
     TelegramBot,
     TelegramBotGroup,
@@ -55,7 +55,7 @@ MEMBER_MESSAGE_FIELDS = {
 
 
 class TelegramReplyInProgress(RuntimeError):
-    """Keep the polling offset before a reply owned by another worker."""
+    """其他工作单元持有回复发送权时，暂停推进该条更新的轮询 offset。"""
 
 
 @dataclass(frozen=True)
@@ -109,7 +109,11 @@ class Reply(TypedDict):
 
 
 def _persist_user(
-    data: dict[str, Any], bot: TelegramBot, *, private: bool = False,
+    data: dict[str, Any],
+    bot: TelegramBot,
+    *,
+    private: bool = False,
+    count_message: bool = True,
 ) -> tuple[TelegramUser, bool]:
     telegram_id = int(data["id"])
     defaults = {
@@ -121,14 +125,21 @@ def _persist_user(
         "is_active": True,
     }
     user, _ = TelegramUser.objects.update_or_create(telegram_id=telegram_id, defaults=defaults)
-    TelegramUser.objects.filter(pk=user.pk).update(message_count=F("message_count") + 1)
+    if count_message:
+        TelegramUser.objects.filter(pk=user.pk).update(message_count=F("message_count") + 1)
     user.refresh_from_db()
     bot_user, _ = TelegramBotUser.objects.get_or_create(bot=bot, user=user)
     relation = TelegramBotUser.objects.filter(pk=bot_user.pk)
-    relation.update(
-        username=user.username, first_name=user.first_name, last_name=user.last_name,
-        language_code=user.language_code, message_count=F("message_count") + 1, last_seen_at=timezone.now(),
-    )
+    relation_updates = {
+        "username": user.username,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "language_code": user.language_code,
+        "last_seen_at": timezone.now(),
+    }
+    if count_message:
+        relation_updates["message_count"] = F("message_count") + 1
+    relation.update(**relation_updates)
     # 首次私聊与计数、待发回复同事务。并发更新中只有成功翻转标记的那条可自动欢迎。
     first_private = (
         private and not bot_user.private_seen
@@ -164,7 +175,7 @@ def _persist_group_member(
 ) -> TelegramGroupMember | None:
     if not group or group.group_type not in {TelegramGroup.GroupType.GROUP, TelegramGroup.GroupType.SUPERGROUP}:
         return None
-    if message.get("sender_chat") or not MEMBER_MESSAGE_FIELDS.intersection(message):
+    if message.get("sender_chat") or "new_chat_members" in message or not MEMBER_MESSAGE_FIELDS.intersection(message):
         return None
 
     member, _ = TelegramGroupMember.objects.update_or_create(
@@ -201,21 +212,11 @@ def _parse_message(update: dict[str, Any]) -> MessageUpdate | None:
 
 def _capture_message(
     message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int,
-) -> tuple[UpdateResult, list[dict[str, Any]], TelegramUser | None]:
+) -> tuple[UpdateResult, list[dict[str, Any]], TelegramUser]:
     private = message.private_user_id is not None and not message.for_other_bot
-    directory = module_enabled("directory")
-    group = None
-    if directory:
-        user, first_private = _persist_user(message.sender, bot, private=private)
-        group = _persist_group(message.chat, bot)
-        _persist_group_member(message.message, bot, group, user, message.sender)
-    elif private:
-        # 私聊仍需按用户行串行处理草稿及去重首次欢迎，停用通讯录时仅记录必要编号。
-        user, _ = TelegramUser.objects.select_for_update().get_or_create(telegram_id=message.private_user_id)
-        link, _ = TelegramBotUser.objects.get_or_create(bot=bot, user=user)
-        first_private = bool(TelegramBotUser.objects.filter(pk=link.pk, private_seen=False).update(private_seen=True))
-    else:
-        user, first_private = None, False
+    user, first_private = _persist_user(message.sender, bot, private=private)
+    group = _persist_group(message.chat, bot)
+    _persist_group_member(message.message, bot, group, user, message.sender)
 
     if private and telegram_bot_id and MEMBER_MESSAGE_FIELDS.intersection(message.message):
         # 私聊证据与更新回执同事务记录，群聊活动和欢迎开关不影响已确认的身份。
@@ -223,29 +224,27 @@ def _capture_message(
             private_telegram_bot_id=telegram_bot_id,
         ).update(private_telegram_bot_id=telegram_bot_id)
 
+    welcome = welcome_enabled(bot)
     welcome_users = []
-    if bot.welcome_enabled:
-        welcome = module_enabled("welcome")
-        new_members = message.message.get("new_chat_members") or []
-        if message.chat.get("type") in TelegramGroup.GroupType.values and new_members:
-            welcomed_ids = set()
-            for member in new_members:
-                if member.get("is_bot"):
-                    continue
-                member_id = int(member["id"])
-                if member_id in welcomed_ids:
-                    continue
-                welcomed_ids.add(member_id)
-                # 自己入群时，发送者已经计数，仍需生成入群欢迎。
-                if directory and member_id != message.sender["id"]:
-                    _persist_user(member, bot)
-                if welcome:
-                    welcome_users.append(member)
-        elif welcome and first_private and not message.text.startswith("/"):
-            welcome_users.append(message.sender)
+    if group and group.group_type in {TelegramGroup.GroupType.GROUP, TelegramGroup.GroupType.SUPERGROUP}:
+        # 入群资料属于基础目录，既不依赖欢迎开关，也不构成发言或首次私聊。
+        seen = set()
+        for member in message.message.get("new_chat_members") or []:
+            if not isinstance(member, dict) or member.get("is_bot") or not is_valid_update_id(member.get("id")):
+                continue
+            member_id = member["id"]
+            if member_id in seen:
+                continue
+            seen.add(member_id)
+            if member_id != user.telegram_id:
+                _persist_user(member, bot, count_message=False)
+            if welcome:
+                welcome_users.append(member)
+    elif welcome and first_private and not message.text.startswith("/"):
+        welcome_users.append(message.sender)
 
     result = UpdateResult(
-        user_id=user.telegram_id if directory and user else None,
+        user_id=user.telegram_id,
         group_id=group.telegram_id if group else None,
         command=message.command,
     )
@@ -288,9 +287,13 @@ def _get_update_receipt(
 def _record_update(
     message: MessageUpdate, bot: TelegramBot, telegram_bot_id: int, update_id: int,
 ) -> tuple[TelegramUpdateReceipt, UpdateResult]:
+    if message.command == "/cdk" and message.private_user_id is not None and connection.features.has_select_for_update:
+        # 与调账一致先锁机器人再锁用户。MySQL 插入回执会先持有机器人外键共享锁，
+        # 若两次兑换都等到核销阶段才升为排他锁，可能互相等待。
+        TelegramBot.objects.select_for_update().only("pk").get(pk=bot.pk)
     receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
     if not created:
-        if not receipt.pending_replies or not module_enabled("directory"):
+        if not receipt.pending_replies:
             return receipt, UpdateResult()
         group_id = message.chat_id if message.chat.get("type") in TelegramGroup.GroupType.values else None
         return receipt, UpdateResult(user_id=int(message.sender["id"]), group_id=group_id, command=message.command)
@@ -393,7 +396,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
     owned = TelegramUpdateReceipt.objects.filter(pk=receipt.pk, send_lease_id=lease_id)
     replies_sent = 0
     try:
-        # Read after acquiring the lease in case a concurrent replay already made progress.
+        # 获取租约后再读取，以便纳入并发重放已记录的发送进度。
         pending = owned.values_list("pending_replies", flat=True).get()
         for index, reply in enumerate(pending, start=1):
             # 取得发送租约后再查价，发送前固定报价和时间，超时重试保持相同内容。
@@ -460,7 +463,7 @@ def handle_update(
             logger.debug("bot.callback_answer_failed bot_id=%d error_type=%s", bot.pk, type(exc).__name__)
         user_id = callback.admin_chat_id if isinstance(callback, SupportCallback) else callback.sender["id"]
         return UpdateResult(
-            user_id=user_id if module_enabled("directory") else None,
+            user_id=user_id,
             replies_sent=_send_pending_replies(receipt, transport),
         )
 
@@ -475,7 +478,7 @@ def handle_update(
         message = replace(message, command=None, for_other_bot=True)
     update_id = update.get("update_id")
     if update_id is None:
-        # Local callers can still exercise standalone message handling without an update envelope.
+        # 本地调用方无需完整的更新封装，也能单独执行消息处理。
         with transaction.atomic():
             result, welcome_users, _ = _capture_message(message, bot, _public_bot_id(transport))
             replies = _plan_replies(message, bot, welcome_users)

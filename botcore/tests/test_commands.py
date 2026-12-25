@@ -316,6 +316,7 @@ class PendingPoll:
         return self.updates
 
 
+@patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1")
 class TelegramBotSupervisorTests(TransactionTestCase):
     def assert_poll_started(self, poll, stdout, stderr, phase):
         if not poll.started.wait(POLL_SYNC_TIMEOUT_SECONDS):
@@ -465,7 +466,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
     @patch("botcore.bot.polling.handle_update")
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_continuous_polling_logs_processed_updates_at_default_verbosity(self, transport_class, handle_update):
-        bot = TelegramBot.objects.create(name="Runtime log bot")
+        bot = TelegramBot.objects.create(name="Runtime log bot", enabled=True)
         poller = BotPoller(bot, "fake-token-for-continuous-runtime-log-test")
         update = {"update_id": 17}
         handle_update.return_value = UpdateResult(user_id=54321, replies_sent=1, command="/id")
@@ -500,7 +501,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
 
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_startup_retries_until_identity_and_polling_are_confirmed(self, transport_class):
-        bot = TelegramBot.objects.create(name="Local config name")
+        bot = TelegramBot.objects.create(name="Local config name", enabled=True)
         token = "fake-token-for-startup-retry"
         poller = BotPoller(bot, token)
         transport = transport_class.return_value
@@ -596,7 +597,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
             self.assertFalse(patch_bot(enabled=False)["enabled"])
             yield
 
-            # The request is still in flight across a second refresh.
+            # 第二次刷新时，请求仍在进行。
             yield
 
             transport_class.assert_called_once_with(initial_token)
@@ -625,7 +626,7 @@ class TelegramBotSupervisorTests(TransactionTestCase):
         steps = exercise_controls()
 
         def advance_refresh(_interval):
-            # Run edits between supervisor reads while the fake long polls are held.
+            # 在模拟长轮询仍阻塞时，于管理器两次读取之间执行编辑。
             try:
                 next(steps)
             except BaseException:

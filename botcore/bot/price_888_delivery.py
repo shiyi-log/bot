@@ -5,7 +5,6 @@ from datetime import datetime, timedelta
 from urllib.error import HTTPError
 from uuid import uuid4
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils import timezone
@@ -21,11 +20,13 @@ from botcore.bot.transport import (
     DEFAULT_RATE_LIMIT_SECONDS,
     TelegramBotAPITransport,
     TelegramCredentialsRejected,
+    TelegramNetworkDisabled,
     TelegramRateLimited,
     TelegramReplyRejected,
     telegram_bot_id_from_token,
 )
 from botcore.models import Price888Watch, TelegramBot, TelegramUser
+from botcore.network_health import request_generation
 from botcore.services.fragment_prices import Listing, Market, MarketUnavailable, get_market
 
 CHECK_INTERVAL = timedelta(seconds=60)
@@ -103,6 +104,10 @@ def _send(
             owned.update(lease_id=None, next_check_at=now)
             return "skipped"
         transports[token].send_message(**alert_reply(watch, listing, market))
+    except TelegramNetworkDisabled:
+        # 请求尚未发出，释放租约，重新开启后按新行情复核。
+        owned.update(lease_id=None, next_check_at=timezone.now())
+        return "skipped"
     except NETWORK_ERRORS as error:
         return _failure(owned, watch.bot, error)
     # Telegram 已接收但本地确认前中断，若下一轮仍命中则可能重复发送。
@@ -136,8 +141,14 @@ def _check(
 def deliver_price_888_batch(*, stopping: Callable[[], bool]) -> dict[str, int]:
     """一批到期订阅共用一次行情读取，各自确认结果，不在事务内做网络请求。"""
     counts = {"observed": 0, "sent": 0, "retried": 0, "skipped": 0}
-    if not settings.ENABLE_PRICE_888_NETWORK or stopping():
+    generation = None if stopping() else request_generation("price_888")
+    if generation is None:
         return counts
+
+    def paused() -> bool:
+        # 即使读取行情时发生快速关停和重开，旧报价也不能触发新一轮提醒。
+        return stopping() or request_generation("price_888") != generation
+
     started = timezone.now()
     watches = list(
         _eligible(started).filter(next_check_at__lte=started).select_related("bot", "user")
@@ -151,10 +162,10 @@ def deliver_price_888_batch(*, stopping: Callable[[], bool]) -> dict[str, int]:
         market = None
     transports: dict[str, TelegramBotAPITransport] = {}
     for watch in watches:
-        if stopping() or (market and timezone.now() >= market.fetched_at + CHECK_INTERVAL):
+        if paused() or (market and timezone.now() >= market.fetched_at + CHECK_INTERVAL):
             break
         # 按到期时间升序处理，后续订阅也应等下一份行情。旧缓存不能触发新阈值或恢复提醒。
         if market and market.fetched_at < watch.next_check_at:
             break
-        counts[_check(watch, market, transports, stopping)] += 1
+        counts[_check(watch, market, transports, paused)] += 1
     return counts

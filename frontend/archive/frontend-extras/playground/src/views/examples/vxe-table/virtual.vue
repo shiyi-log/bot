@@ -50,7 +50,7 @@ const loadList = (size = 200) => {
     gridApi.setGridOptions({ data: dataList });
   } catch (error) {
     console.error('Failed to load data:', error);
-    // Implement user-friendly error handling
+    // 实现便于用户理解的错误提示
   }
 };
 

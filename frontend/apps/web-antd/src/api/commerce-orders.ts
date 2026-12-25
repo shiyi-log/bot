@@ -17,6 +17,8 @@ export interface CommerceOrder extends Partial<OrderHandlingState> {
   currency: CommerceCurrency;
   delivered_at: null | string;
   ledger?: CommerceLedgerEntry | null;
+  // 旧服务仅支持余额支付，未返回此字段。
+  payment_channel?: 'balance' | 'cdk';
   product_name: string;
   public_id: string;
   quantity: number;

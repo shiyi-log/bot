@@ -13,7 +13,7 @@ type RawSlots = Exclude<VNodeNormalizedChildren, Array<any> | null | string>;
 type FlattenVNodes = Array<RawSlots | VNodeChildAtom>;
 
 /**
- * @zh_CN Find the parent component upward
+ * @zh_CN 向上查找父组件
  * @param instance
  * @param parentNames
  */

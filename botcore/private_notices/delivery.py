@@ -9,6 +9,8 @@ from django.utils import timezone
 
 from botcore.crypto import decrypt_text
 from botcore.modules import disabled_modules
+from botcore.models import NetworkSwitch
+from botcore.network import network_snapshot
 from botcore.private_notices import providers
 from botcore.private_notices.models import NoticeChannel, NoticePreference, PrivateDelivery
 
@@ -30,6 +32,10 @@ def _finish(tasks: QuerySet[PrivateDelivery], status: str, code: str = "") -> in
     return tasks.update(
         status=status, error_code=code, finished_at=timezone.now(), body="", lease_id=None, lease_until=None,
     )
+
+
+def _explicitly_disabled(key: str) -> bool:
+    return NetworkSwitch.objects.filter(pk=key, version__gt=0, enabled=False).exists()
 
 
 def prune_deliveries() -> dict[str, int]:
@@ -80,7 +86,13 @@ def _deliver(pk: int) -> str | None:
     if task.attempts >= MAX_ATTEMPTS:
         return "failed" if _finish(owned, "failed", "attempts_exhausted") else None
     if not providers.network_enabled(task.route.channel):
-        return "cancelled" if _finish(owned, "cancelled", "disabled") else None
+        # 仅未配置过许可且旧环境未启用 Bark 的任务沿用原取消语义。
+        if task.route.channel == NoticeChannel.Channel.BARK:
+            flags = network_snapshot()
+            if flags["bark"] == (False, 0) and flags["private_notice"][0]:
+                return "cancelled" if _finish(owned, "cancelled", "disabled") else None
+        owned.update(lease_id=None, lease_until=None)
+        return None
 
     target = decrypt_text(task.route.target)
     body = decrypt_text(task.body)
@@ -96,6 +108,12 @@ def _deliver(pk: int) -> str | None:
             title="私聊通知测试" if task.is_test else "Telegram 私聊提醒", body=body,
         )
     except providers.DeliveryError as error:
+        if error.code == "disabled":
+            # 适配器在发出请求前拒绝。即使此时已重新启用，也按本次未发送处理。
+            owned.filter(attempts=task.attempts + 1).update(
+                attempts=F("attempts") - 1, lease_id=None, lease_until=None,
+            )
+            return None
         if error.retryable and task.attempts < len(RETRY_DELAYS):
             delay = RETRY_DELAYS[task.attempts]
             updated = owned.update(
@@ -118,7 +136,7 @@ def deliver_due(*, limit: int = 20, stopping: Callable[[], bool] = lambda: False
     now = timezone.now()
     due = _available(now).filter(next_attempt_at__lte=now).order_by("next_attempt_at", "pk")
     # 暂停 Bark 时保留未过期任务，不让排在前面的 Bark 消息阻塞其他渠道。
-    if "bark" in disabled:
+    if "bark" in disabled or _explicitly_disabled("bark"):
         due = due.exclude(route__channel=NoticeChannel.Channel.BARK)
     for pk, channel in list(due.values_list("pk", "route__channel")[:limit]):
         if stopping() or not providers.network_enabled():

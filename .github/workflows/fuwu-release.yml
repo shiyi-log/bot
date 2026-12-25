@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Bot version in pyproject.toml (for example 0.8.1)
+        description: Bot version in pyproject.toml (2.6.7 or later)
         required: true
         type: string
 
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   validate:
     name: Validate and package the selected main revision
-    if: github.repository == 'shiyi-log/bot' && github.ref == 'refs/heads/main'
+    if: github.repository == 'shiyi-work/bot' && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci.yml
     with:
       release_version: ${{ inputs.version }}

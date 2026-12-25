@@ -28,7 +28,7 @@ COMMAND_LABELS = {
     "/bark": "Bark 通知",
     "/888": "888 价格监控", "/uprice": "查询实时 U 价",
     "/start": "开始会话", "/id": "查询用户 ID", "/chatid": "查询会话 ID", "/monitor": "查询监听快照",
-    "/shop_recharge": "商城充值", "/cancel": "取消操作",
+    "/shop_recharge": "商城充值", "/cdk": "CDK 兑换", "/cancel": "取消操作",
 }
 MESSAGE_LABELS = {
     "users_shared": "分享用户", "user_shared": "分享用户", "chat_shared": "分享群组或频道",
@@ -126,7 +126,7 @@ class TelegramUpdateHandler(Protocol):
 
 
 class TelegramUpdateMiddleware(Protocol):
-    """Call the next handler once on normal pass-through and propagate its failure."""
+    """正常放行时调用一次下游处理器，并继续传播其异常。"""
 
     def __call__(
         self,
@@ -142,7 +142,7 @@ class TelegramUpdateMiddleware(Protocol):
 def compose_update_handler(
     handler: TelegramUpdateHandler, middleware: Sequence[TelegramUpdateMiddleware],
 ) -> TelegramUpdateHandler:
-    """Wrap the handler with the first registered middleware on the outside."""
+    """按注册顺序包裹处理器，最先注册的中间件位于最外层。"""
     for layer in reversed(middleware):
         handler = partial(layer, handler)
     return handler

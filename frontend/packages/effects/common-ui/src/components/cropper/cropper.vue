@@ -22,8 +22,8 @@ const CROPPER_CONSTANTS = {
   MAX_PADDING: 50 as const,
 } as const;
 
-type Point = [number, number]; // [clientX, clientY]
-type Dimension = [number, number, number, number]; // [top, right, bottom, left]
+type Point = [number, number]; // 视口坐标，顺序为 [clientX, clientY]
+type Dimension = [number, number, number, number]; // 按上、右、下、左排列
 
 // 拖拽点类型
 type DragAction =
@@ -134,7 +134,7 @@ const parseAndValidateAspectRatio = (): null | number => {
 
 /**
  * 设置裁剪区域尺寸
- * @param {Dimension} dimension - [top, right, bottom, left]
+ * @param {Dimension} dimension - 按上、右、下、左排列的尺寸
  */
 const setDimension = (dimension: Dimension) => {
   currentDimension.value = [...dimension];

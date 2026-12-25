@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import type {
+  BarkContentMode,
   NotificationSettingsUpdate,
   TelegramUser,
   UserNotificationSettings,
@@ -23,8 +24,10 @@ import {
   getUserNotificationSettingsApi,
   updateUserNotificationSettingsApi,
 } from '#/api/telegram-directory';
+import { useAuthStore } from '#/store';
 
 import { changedFields } from '../changed-fields';
+import BarkContent from './bark-content.vue';
 
 const props = defineProps<{ user: TelegramUser }>();
 const emit = defineEmits<{ close: [] }>();
@@ -54,8 +57,15 @@ const thresholds = [
 ] as const;
 
 const lifetime = new AbortController();
+const auth = useAuthStore();
 const initial = shallowRef<UserNotificationSettings>();
 const draft = ref<UserNotificationSettings>();
+const barkMode = shallowRef<BarkContentMode>('private');
+const savedBark = computed(() =>
+  auth.moduleEnabled('bark') && auth.moduleEnabled('accounts')
+    ? initial.value?.bark_content
+    : undefined,
+);
 const loading = shallowRef(false);
 const saving = shallowRef(false);
 const stale = shallowRef(false);
@@ -113,9 +123,13 @@ const changes = computed<NotificationSettingsUpdate | undefined>(() => {
     return Object.keys(patch).length > 0 ? [{ id: row.id, ...patch }] : [];
   });
   const changedSwitches = Object.keys(switches).length > 0;
-  if (!changedSwitches && subscriptions.length === 0) return;
+  // 有待确认的选项时，选回当前模式并保存表示撤销申请。
+  const bark = savedBark.value;
+  const changedBark = bark && barkMode.value !== (bark.pending ?? bark.mode);
+  if (!changedSwitches && !changedBark && subscriptions.length === 0) return;
   return {
     revision: saved.revision,
+    ...(changedBark && { bark_content: barkMode.value }),
     ...(changedSwitches && { switches }),
     ...(subscriptions.length > 0 && { subscriptions }),
   };
@@ -134,6 +148,8 @@ async function load() {
     if (lifetime.signal.aborted) return;
     initial.value = data;
     draft.value = structuredClone(data);
+    barkMode.value =
+      data.bark_content?.pending ?? data.bark_content?.mode ?? 'private';
     stale.value = false;
   } catch (error_) {
     error.value = botApiErrorMessage(error_, '通知参数加载失败，请重试。');
@@ -147,13 +163,18 @@ async function save() {
   saving.value = true;
   error.value = '';
   try {
-    await updateUserNotificationSettingsApi(
+    const patch = changes.value;
+    const updated = await updateUserNotificationSettingsApi(
       props.user.id,
       props.user.bot,
-      changes.value,
+      patch,
     );
     if (lifetime.signal.aborted) return;
-    message.success('通知参数已保存');
+    message.success(
+      patch.bark_content && updated.bark_content?.pending
+        ? '推送内容已保存，等待本人在 /bark 确认'
+        : '通知参数已保存',
+    );
     emit('close');
   } catch (error_) {
     stale.value = error_ instanceof BotApiError && error_.status === 409;
@@ -205,6 +226,13 @@ onBeforeUnmount(() => lifetime.abort());
         与机器人 /notifications
         同步。重新开启后只提醒新事件。私聊提醒仅使用用户已授权的渠道。
       </p>
+
+      <BarkContent
+        v-if="savedBark !== undefined"
+        v-model="barkMode"
+        :settings="savedBark"
+        :disabled="locked"
+      />
 
       <h3 class="border-t pt-4 font-semibold">
         地址监听（{{ draft.subscriptions.length }}）

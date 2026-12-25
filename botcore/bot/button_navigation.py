@@ -11,9 +11,8 @@ from botcore.bot.button_layout import (
 )
 from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.transport import is_valid_update_id
-from botcore.middleware.welcome import build_welcome_markup, render_welcome
+from botcore.middleware.welcome import build_welcome_markup, render_welcome, welcome_enabled
 from botcore.models import TelegramBot, TelegramBotButton, TelegramUser, TronSubscriptionDraft
-from botcore.modules import module_enabled
 
 if TYPE_CHECKING:
     from botcore.bot.updates import Reply
@@ -107,7 +106,7 @@ def go_back(
     else:
         replies = [{
             "chat_id": chat_id,
-            "text": render_welcome(bot.welcome_message, sender, chat) if module_enabled("welcome") else "主菜单",
+            "text": render_welcome(bot.welcome_message, sender, chat) if welcome_enabled(bot) else "主菜单",
             "reply_markup": build_welcome_markup(bot, private_chat=private),
         }]
     if private and not any("keyboard" in (reply["reply_markup"] or {}) for reply in replies):

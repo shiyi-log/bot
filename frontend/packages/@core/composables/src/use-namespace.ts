@@ -1,7 +1,7 @@
 import { DEFAULT_NAMESPACE } from '@vben-core/shared/constants';
 
 /**
- * @see copy https://github.com/element-plus/element-plus/blob/dev/packages/hooks/use-namespace/index.ts
+ * @see 来源：https://github.com/element-plus/element-plus/blob/dev/packages/hooks/use-namespace/index.ts
  */
 
 const statePrefix = 'is-';
@@ -57,7 +57,7 @@ const useNamespace = (block: string) => {
       ? _bem(namespace, block, blockSuffix, element, modifier)
       : '';
 
-  // for css var
+  // 生成 CSS 变量
   // --el-xxx: value;
   const cssVar = (object: Record<string, string>) => {
     const styles: Record<string, string> = {};
@@ -68,7 +68,7 @@ const useNamespace = (block: string) => {
     }
     return styles;
   };
-  // with block
+  // 生成带块名的 CSS 变量
   const cssVarBlock = (object: Record<string, string>) => {
     const styles: Record<string, string> = {};
     for (const key in object) {
@@ -87,7 +87,7 @@ const useNamespace = (block: string) => {
     be,
     bem,
     bm,
-    // css
+    // CSS 变量相关方法
     cssVar,
     cssVarBlock,
     cssVarBlockName,

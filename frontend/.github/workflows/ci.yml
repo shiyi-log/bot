@@ -100,7 +100,7 @@ jobs:
       - name: Typecheck
         run: pnpm check:type
 
-      # From https://github.com/rhysd/actionlint/blob/main/docs/usage.md#use-actionlint-on-github-actions
+      # 参考 https://github.com/rhysd/actionlint/blob/main/docs/usage.md#use-actionlint-on-github-actions
       - name: Check workflow files
         if: runner.os == 'Linux'
         run: |

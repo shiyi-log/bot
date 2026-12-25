@@ -14,7 +14,7 @@
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     loginExpiredMode: 'page',
   },
@@ -33,7 +33,7 @@ export const overridesPreferences = defineOverridesPreferences({
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     loginExpiredMode: 'modal',
   },
@@ -48,7 +48,7 @@ export const overridesPreferences = defineOverridesPreferences({
 
 ```ts
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     dynamicTitle: true,
   },
@@ -63,7 +63,7 @@ export const overridesPreferences = defineOverridesPreferences({
 
 ```ts
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     watermark: true,
   },

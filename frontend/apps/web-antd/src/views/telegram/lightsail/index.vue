@@ -15,9 +15,12 @@ import {
 
 import { botApiErrorMessage } from '#/api/bot-api-error';
 import { getLightsailDirectory } from '#/api/lightsail';
+import { getNetworkControlsApi } from '#/api/network-control';
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
+import NetworkSettingsLink from '../components/network-settings-link.vue';
+import { useLiveStatus } from '../use-live-status';
 import AccountEditor from './account-editor.vue';
 import InstanceList from './instance-list.vue';
 
@@ -38,6 +41,25 @@ const warning = shallowRef('');
 const refresh = shallowRef(0);
 const accounts = computed(() => directory.value?.accounts ?? []);
 const regions = computed(() => directory.value?.regions ?? []);
+
+// 仅查询后台许可，避免重复读取实例。切换网络时保留本地账号编辑和已选区域。
+const liveNetwork = useLiveStatus(
+  () => allowed.value && !!directory.value && auth.can('settings.manage'),
+  async (signal) => {
+    const data = await getNetworkControlsApi(signal);
+    return (
+      data.networks.find((row) => row.key === 'aws_lightsail')?.enabled ?? null
+    );
+  },
+);
+watch(liveNetwork, (enabled) => {
+  if (
+    directory.value &&
+    typeof enabled === 'boolean' &&
+    directory.value.network_enabled !== enabled
+  )
+    directory.value = { ...directory.value, network_enabled: enabled };
+});
 
 function selectAccount(id: unknown, previousRegion?: string) {
   account.value = accounts.value.find((item) => item.id === id);
@@ -186,12 +208,24 @@ onDeactivated(() => {
             :image="Empty.PRESENTED_IMAGE_SIMPLE"
           />
           <Alert
-            v-if="!directory.network_enabled"
+            v-if="liveNetwork === null"
+            class="mt-3"
+            type="warning"
+            show-icon
+            message="暂时无法确认 AWS 网络许可，正在等待重新核对。"
+          />
+          <Alert
+            v-else-if="!directory.network_enabled"
             class="mt-3"
             type="info"
             show-icon
-            message="AWS 网络调用已关闭，可以管理账号，暂时无法查询或操作实例。请在服务端设置 ENABLE_AWS_LIGHTSAIL_NETWORK=1 并重启。"
-          />
+            message="AWS 网络调用已关闭，可以管理账号，暂时无法查询或操作实例。"
+          >
+            <template #description>
+              请在 <NetworkSettingsLink /> 开启 AWS
+              光帆网络。关闭网络不会停止已有实例或计费。
+            </template>
+          </Alert>
           <Alert
             v-else-if="account && !account.enabled"
             class="mt-3"
@@ -205,6 +239,7 @@ onDeactivated(() => {
         <InstanceList
           v-if="
             account?.enabled &&
+            liveNetwork !== null &&
             directory.network_enabled &&
             regions.includes(region)
           "
@@ -228,6 +263,7 @@ onDeactivated(() => {
 .account-filter {
   width: min(100%, 22rem);
 }
+
 .region-filter {
   width: min(100%, 14rem);
 }

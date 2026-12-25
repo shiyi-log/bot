@@ -1,11 +1,11 @@
-"""外部预警开关与订阅生效边界。运行环境只提供连接参数，来源开关归配置库。"""
+"""外部预警来源的网络许可、节点校验与订阅生效边界。"""
 
-import os
 from datetime import datetime
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from botcore.models import TelegramLoginAccount, TronAlert, TronFreezeSettings
+from botcore.network import network_enabled
 from botcore.services.bark_personal import private_accounts
 
 
@@ -20,14 +20,14 @@ def sentinel_accounts():
     accounts = TelegramLoginAccount.objects.filter(
         status=TelegramLoginAccount.Status.LOGGED_IN, telegram_id__gt=0,
     ).exclude(session_string="")
-    if os.getenv("ENABLE_BARK_NETWORK") == "1":
+    if network_enabled("bark"):
         accounts = accounts.exclude(pk__in=private_accounts().values("pk"))
     return accounts
 
 
-def pending_url() -> str:
+def validate_pending_url(url: str, allowed_hosts: str) -> str:
     """仅对固定节点发起请求，不使用普通扫块器的密钥。内网节点可直接使用 HTTP。"""
-    url = os.getenv("TRON_PENDING_API_URL", "").strip().rstrip("/")
+    url = url.strip().rstrip("/")
     try:
         parts = urlsplit(url)
         if (
@@ -36,11 +36,7 @@ def pending_url() -> str:
         ):
             return ""
         if parts.scheme == "https":
-            allowed = {
-                item.strip().casefold()
-                for item in os.getenv("TRON_PENDING_API_ALLOWED_HOSTS", "").split(",")
-                if item.strip()
-            }
+            allowed = {item.strip().casefold() for item in allowed_hosts.split(",") if item.strip()}
             return url if parts.hostname.casefold() in allowed else ""
         if parts.scheme == "http" and (parts.hostname == "localhost" or ip_address(parts.hostname).is_private):
             return url
@@ -49,12 +45,18 @@ def pending_url() -> str:
     return ""
 
 
+def pending_url() -> str:
+    from botcore.network_options import pending_connection
+
+    return pending_connection()[0]
+
+
 def availability() -> dict[str, bool]:
-    """这里只表示部署参数已设置，不推断服务是否在线。"""
+    """兼容原 API，只表示网络许可与节点配置，不推断进程在线。"""
     return {
-        "pending_available": os.getenv("ENABLE_TRON_NETWORK") == "1" and bool(pending_url()),
-        "sentinel_available": os.getenv("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1",
-        "broadcast_available": os.getenv("ENABLE_TELEGRAM_NETWORK") == "1",
+        "pending_available": network_enabled("tron") and bool(pending_url()),
+        "sentinel_available": network_enabled("telegram_account"),
+        "broadcast_available": network_enabled("telegram"),
     }
 
 

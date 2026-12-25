@@ -183,6 +183,26 @@ def _prepare_subscription(order: ShopOrder) -> ShopSubscription:
     return subscription
 
 
+def record_product_order(
+    *, account: ShopAccount, product: ShopProduct, quantity: int, request_id: UUID, payment_channel: str,
+) -> ShopOrder:
+    """调用方已在同一事务锁定账户和商品、核对库存及支付渠道。两种渠道共用订单和订阅快照。"""
+    order = ShopOrder(
+        account=account, request_id=request_id, product=product, product_name=product.name, quantity=quantity,
+        currency=product.currency, unit_price_sun=product.price_sun, total_sun=product.price_sun * quantity,
+        payment_channel=payment_channel, subscription_days=product.subscription_days, created_at=timezone.now(),
+    )
+    subscription = _prepare_subscription(order) if order.subscription_days else None
+    if product.stock is not None:
+        product.stock -= quantity
+        product.save(update_fields=["stock"])
+    order.save(force_insert=True)
+    if subscription is not None:
+        subscription.latest_order = order
+        subscription.save()
+    return order
+
+
 @transaction.atomic
 def place_order(
     owner: ShopOwner, *, product_id: int, quantity: int, expected_product_name: str,
@@ -203,7 +223,7 @@ def place_order(
         raise ShopError("insufficient_balance", "储值余额不足，请先提交充值。")
     order = account.orders.filter(request_id=request_id).first()
     if order is not None:
-        if (
+        if order.payment_channel != ShopOrder.PaymentChannel.BALANCE or (
             order.product_id, order.product_name, order.quantity, order.currency, order.unit_price_sun,
             order.subscription_days,
         ) != (
@@ -229,21 +249,12 @@ def place_order(
     balance = getattr(account, field)
     if total_sun > balance:
         raise ShopError("insufficient_balance", "储值余额不足，请先提交充值。")
-    order = ShopOrder(
-        account=account, request_id=request_id, product=product, product_name=product.name, quantity=quantity,
-        currency=product.currency, unit_price_sun=product.price_sun, total_sun=total_sun,
-        subscription_days=product.subscription_days, created_at=timezone.now(),
+    order = record_product_order(
+        account=account, product=product, quantity=quantity, request_id=request_id,
+        payment_channel=ShopOrder.PaymentChannel.BALANCE,
     )
-    subscription = _prepare_subscription(order) if order.subscription_days else None
     setattr(account, field, balance - total_sun)
     account.save(update_fields=[field])
-    if product.stock is not None:
-        product.stock -= quantity
-        product.save(update_fields=["stock"])
-    order.save(force_insert=True)
-    if subscription is not None:
-        subscription.latest_order = order
-        subscription.save()
     ShopLedgerEntry.objects.create(
         account=account, kind=ShopLedgerEntry.Kind.ORDER, currency=product.currency, amount_sun=-total_sun,
         order=order, reference=str(order.public_id),

@@ -56,7 +56,10 @@ let unmount: () => void;
 async function mountPage(url = '/?tab=freeze') {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: TronAddresses }],
+    routes: [
+      { path: '/', component: TronAddresses },
+      { path: '/admin/settings', component: { template: '<div />' } },
+    ],
   });
   await router.push(url);
   const host = document.createElement('div');
@@ -131,9 +134,13 @@ it('部署未就绪可保存来源开关和账号，提交期间不允许重复�
   );
   await mountPage();
   await vi.waitFor(() =>
-    expect(document.body.textContent).toContain('TRON_PENDING_API_URL'),
+    expect(document.body.textContent).toContain('交易池节点'),
   );
-  expect(document.body.textContent).toContain('TRON_PENDING_API_ALLOWED_HOSTS');
+  expect(document.body.textContent).toContain('允许访问的主机');
+  expect(document.body.textContent).not.toContain('ENABLE_');
+  expect(
+    document.querySelector('a[href="/admin/settings?tab=network"]'),
+  ).not.toBeNull();
   expect(document.body.textContent).toContain('机器人令牌可用');
   expect(api.request).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ url: path }),

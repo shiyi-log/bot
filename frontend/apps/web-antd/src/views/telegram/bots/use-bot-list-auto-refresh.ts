@@ -16,6 +16,8 @@ export function useBotListAutoRefresh(
   cancelRefresh: () => void,
 ) {
   const active = shallowRef(false);
+  const resuming = shallowRef(false);
+  let revision = 0;
   const visibility = useDocumentVisibility();
   const { pause, resume } = useIntervalFn(refresh, REFRESH_INTERVAL_MS, {
     immediate: false,
@@ -32,11 +34,19 @@ export function useBotListAutoRefresh(
   watch(
     [active, visibility],
     ([isActive, state]) => {
+      const current = ++revision;
       if (isActive && state === 'visible') {
+        // 首次挂载由页面加载。重新激活时先核对状态，避免展示缓存中的旧心跳。
+        if (resuming.value) {
+          void refresh().finally(() => {
+            if (revision === current) resuming.value = false;
+          });
+        }
         resume();
       } else {
         pause();
         cancelRefresh();
+        resuming.value = true;
       }
     },
     { flush: 'sync' },
@@ -46,4 +56,5 @@ export function useBotListAutoRefresh(
   onActivated(activate);
   onDeactivated(deactivate);
   onBeforeUnmount(deactivate);
+  return resuming;
 }

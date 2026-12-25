@@ -8,8 +8,9 @@ from io import BytesIO
 from threading import Event
 from unittest.mock import patch
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
+from botcore.models import NetworkHeartbeat, NetworkSwitch
 from botcore.services import fragment_prices as prices
 
 
@@ -45,9 +46,10 @@ def response(raw, *, status=200, encoding="identity"):
     return body
 
 
-@override_settings(ENABLE_PRICE_888_NETWORK=True)
 class FragmentPriceTests(SimpleTestCase):
     def setUp(self):
+        self.permission = self.enterContext(patch.object(prices, "request_generation", return_value="first"))
+        self.pulse = self.enterContext(patch.object(prices, "pulse"))
         self.connection = self.enterContext(patch.object(prices, "HTTPSConnection"))
         self.getresponse = self.connection.return_value.getresponse
         self.enterContext(patch.object(prices, "_cache", prices._MarketCache()))
@@ -129,11 +131,15 @@ class FragmentPriceTests(SimpleTestCase):
 
     def test_disabled_network_blocks_new_and_cached_prices(self):
         self.getresponse.return_value = response(page())
-        with override_settings(ENABLE_PRICE_888_NETWORK=False), self.assertRaises(prices.MarketUnavailable):
+        self.permission.return_value = None
+        with self.assertRaises(prices.MarketUnavailable):
             prices.get_market()
         self.connection.assert_not_called()
+        self.pulse.assert_not_called()
+        self.permission.return_value = "first"
         self.assertEqual(prices.get_rate(), (Decimal("0.71852543490282"), False))
-        with override_settings(ENABLE_PRICE_888_NETWORK=False), self.assertRaises(prices.MarketUnavailable):
+        self.permission.return_value = None
+        with self.assertRaises(prices.MarketUnavailable):
             prices.get_rate()
         self.connection.assert_called_once()
 
@@ -142,17 +148,22 @@ class FragmentPriceTests(SimpleTestCase):
         self.getresponse.side_effect = [response(page()), TimeoutError(), response(page(row(ton="4,300")))]
         clock.monotonic.return_value = 100
         market, _ = prices.get_market()
+        self.pulse.assert_called_once_with("price_888", generation="first")
         clock.monotonic.return_value = 129
         self.assertEqual(prices.get_market(), (market, True))
+        self.pulse.assert_called_once()
         for second in (130, 134):
             clock.monotonic.return_value = second
             with self.assertRaises(prices.MarketUnavailable):
                 prices.get_market()
+        self.assertEqual(self.pulse.call_count, 2)
+        self.pulse.assert_called_with("price_888", state="error", reason="request_failed", generation="first")
         self.assertEqual(self.connection.call_count, 2)
         clock.monotonic.return_value = 135
         market, cached = prices.get_market()
         self.assertFalse(cached)
         self.assertEqual(market.top()[0].ton, Decimal(4300))
+        self.pulse.assert_called_with("price_888", generation="first")
 
     def test_concurrent_price_and_rate_share_the_request(self):
         started, waiting = Event(), Event()
@@ -179,3 +190,42 @@ class FragmentPriceTests(SimpleTestCase):
             self.assertFalse(cached)
             self.assertEqual(second.result(), (market.usd, True))
         self.connection.assert_called_once()
+
+
+class FragmentNetworkSwitchTests(TestCase):
+    @override_settings(ENABLE_PRICE_888_NETWORK=False)
+    def test_backend_overrides_legacy_setting_and_stops_cached_reads(self):
+        with (
+            patch.object(prices, "_cache", prices._MarketCache()),
+            patch.object(prices, "HTTPSConnection") as client,
+        ):
+            client.return_value.getresponse.return_value = response(page())
+            with self.assertRaises(prices.MarketUnavailable):
+                prices.get_market()
+            switch = NetworkSwitch.objects.create(key="price_888", enabled=True)
+            self.assertFalse(prices.get_market()[1])
+            switch.enabled = False
+            switch.save()
+            with self.assertRaises(prices.MarketUnavailable):
+                prices.get_rate()
+            client.assert_called_once()
+
+    def test_late_result_after_off_on_is_neither_a_new_heartbeat_nor_a_cache_hit(self):
+        switch = NetworkSwitch.objects.create(key="price_888", enabled=True)
+
+        def reply():
+            if client.call_count == 1:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+            return response(page())
+
+        with (
+            patch.object(prices, "_cache", prices._MarketCache()),
+            patch.object(prices, "HTTPSConnection") as client,
+        ):
+            client.return_value.getresponse.side_effect = reply
+            self.assertFalse(prices.get_market()[1])
+            self.assertFalse(NetworkHeartbeat.objects.filter(pk=switch.pk).exists())
+            self.assertFalse(prices.get_market()[1])
+            self.assertEqual(NetworkHeartbeat.objects.get(pk=switch.pk).state, "running")
+            self.assertEqual(client.call_count, 2)

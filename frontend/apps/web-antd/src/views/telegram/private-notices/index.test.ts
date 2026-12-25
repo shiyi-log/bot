@@ -79,44 +79,60 @@ it('只给运行设置管理员显示私聊通知，刷新直达地址沿用同�
   });
 });
 
-it.each(['can', 'moduleEnabled'] as const)(
-  '目录权限不足或模块关闭时隐藏用户管理入口（%s）',
-  async (check) => {
-    auth[check].mockReturnValue(false);
+async function openStats(host: HTMLElement) {
+  const details = host.querySelector('details');
+  if (!details) throw new Error('秘书模式统计入口不可用');
+  details.open = true;
+  details.dispatchEvent(new Event('toggle'));
+  await nextTick();
+}
+
+it.each(['broadcasts.manage', 'directory.read', 'bots.read'])(
+  '缺少 %s 权限时只可查看原有统计，不发起收件人请求',
+  async (disabled) => {
+    auth.can.mockImplementation((key) => key !== disabled);
     request.mockResolvedValueOnce({ data: overview });
     const host = mountPage();
+    expect(host.querySelector('.ant-select')).toBeNull();
+    expect(host.textContent).toContain('没有通过机器人发送私聊消息的权限');
+    expect(request).not.toHaveBeenCalled();
+    await openStats(host);
     await vi.waitFor(() => expect(host.textContent).toContain('PushPlus'));
-    expect(host.querySelector('a[href="/admin/telegram-users"]')).toBeNull();
-    expect(host.textContent).not.toContain('通知参数');
+    expect(request).toHaveBeenCalledOnce();
   },
 );
 
-it('缺少通知参数管理权限时隐藏用户管理入口', async () => {
-  auth.can.mockImplementation(
-    (capability: string) => capability !== 'settings.manage',
-  );
-  request.mockResolvedValueOnce({ data: overview });
+it('单人私聊发送已独立启用时，旧目录开关不再限制发送入口', () => {
+  auth.moduleEnabled.mockImplementation((name) => name !== 'directory');
   const host = mountPage();
-  await vi.waitFor(() => expect(host.textContent).toContain('PushPlus'));
-  expect(host.querySelector('a[href="/admin/telegram-users"]')).toBeNull();
-  expect(host.querySelector('a[href="/admin/bark"]')).toBeNull();
+  expect(host.querySelector('.ant-select')).not.toBeNull();
+  expect(host.textContent).toContain('设置通知参数');
 });
 
-it.each(['directory', 'bark'])(
-  '停用 %s 时只隐藏对应入口',
-  async (disabled) => {
+it.each(['telegram', 'broadcasts', 'private_notices', 'private_messages'])(
+  '停用 %s 模块时隐藏发送控件',
+  (disabled) => {
     auth.moduleEnabled.mockImplementation((key) => key !== disabled);
-    request.mockResolvedValueOnce({ data: overview });
     const host = mountPage();
-    await vi.waitFor(() => expect(host.textContent).toContain('PushPlus'));
-    expect(Boolean(host.querySelector('a[href="/admin/telegram-users"]'))).toBe(
-      disabled !== 'directory',
+    expect(host.querySelector('.ant-select')).toBeNull();
+    expect(host.textContent).toContain('模块管理');
+    if (disabled === 'private_messages')
+      expect(host.textContent).toContain('先核对待发消息');
+    expect(Boolean(host.querySelector('details'))).toBe(
+      disabled !== 'private_notices',
     );
-    expect(Boolean(host.querySelector('a[href="/admin/bark"]'))).toBe(
-      disabled !== 'bark',
-    );
+    expect(request).not.toHaveBeenCalled();
   },
 );
+
+it.each(['settings.manage', 'bark'])('缺少 %s 时隐藏 Bark 入口', (disabled) => {
+  auth.can.mockImplementation((key) => key !== disabled);
+  auth.moduleEnabled.mockImplementation((key) => key !== disabled);
+  const host = mountPage();
+  expect(host.querySelector('a[href="/admin/bark"]')).toBeNull();
+  expect(host.querySelector('a[href="/admin/telegram-users"]')).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
 
 it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   let resolve!: (result: { data: PrivateNoticeOverview }) => void;
@@ -126,18 +142,24 @@ it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
     }),
   );
   const host = mountPage();
-  await nextTick();
-  expect(host.querySelector('a')?.getAttribute('href')).toBe(
-    '/admin/telegram-users',
+  expect(host.querySelector('a[href="/admin/telegram-users"]')).toBeNull();
+  expect(host.querySelector('a[href="/admin/bark"]')?.textContent).toContain(
+    '前往 Bark 通知',
   );
+  expect(host.textContent).toContain('设置通知参数和私聊推送内容');
+  expect(host.textContent).toContain('/bark');
+  expect(host.querySelector('details')?.open).toBe(false);
+  expect(request).not.toHaveBeenCalled();
+  await openStats(host);
   expect(host.textContent).toContain('正在读取投递统计');
-  const refresh = host.querySelector('button');
+  const refresh = host.querySelector<HTMLButtonElement>('details button');
   expect(refresh).toBeTruthy();
   refresh?.click();
   expect(request).toHaveBeenCalledOnce();
   expect(request).toHaveBeenCalledWith({
     pageHandlesError: true,
     responseReturn: 'raw',
+    signal: expect.any(AbortSignal),
     url: '/private-notices/overview/',
   });
   resolve({ data: overview });
@@ -155,6 +177,10 @@ it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   ).toEqual(['Bark', '8', '1', '32', '2']);
   expect(host.textContent).toContain('邮件');
   expect(host.textContent).toContain('Webhook');
+  expect(
+    host.querySelector('details a[href="/admin/settings?tab=network"]'),
+  ).not.toBeNull();
+  expect(host.textContent).not.toContain('ENABLE_');
 });
 
 it('统计读取失败时可恢复，空记录与网络停用均有明确提示', async () => {
@@ -172,12 +198,13 @@ it('统计读取失败时可恢复，空记录与网络停用均有明确提示'
       },
     });
   const host = mountPage();
+  await openStats(host);
   await vi.waitFor(() =>
     expect(host.textContent).toContain('无法加载私聊通知统计'),
   );
   expect(host.textContent).not.toContain('不应展示原始错误');
   expect(host.textContent).not.toContain('暂无渠道统计');
-  host.querySelector('button')?.click();
+  host.querySelector<HTMLButtonElement>('details button')?.click();
   await vi.waitFor(() => expect(host.textContent).toContain('暂无渠道统计'));
   expect(host.textContent).toContain('暂无成功记录');
   expect(host.textContent).toContain('已关闭');

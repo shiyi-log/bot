@@ -466,7 +466,7 @@ onUnmounted(() => {
           ></div>
         </div>
       </template>
-      <!-- loading -->
+      <!-- 加载状态 -->
       <template #loading>
         <slot name="loading">
           <VbenLoading :spinning="true" />

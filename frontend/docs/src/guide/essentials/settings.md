@@ -188,7 +188,7 @@ import { defineOverridesPreferences } from '@vben/preferences';
  * !!! 更改配置后请清空缓存，否则可能不生效
  */
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
 });
 ```
 
@@ -548,7 +548,7 @@ interface AppPreferences {
    * @zh_CN 是否开启水印
    */
   watermark: boolean;
-  /** z-index */
+  /** 堆叠层级（z-index） */
   zIndex: number;
 }
 

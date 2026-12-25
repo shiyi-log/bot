@@ -20,11 +20,13 @@ function getInnerRule(schema: ZodType): ZodType {
   return unwrapRule(schema);
 }
 
+/** 获取最内层的 Zod 类型，逐层解开可选类型和转换等包装。 */
 export function getBaseRules(schema: ZodType): ZodType {
   const innerRule = getInnerRule(schema);
   return innerRule === schema ? schema : getBaseRules(innerRule);
 }
 
+/** 在嵌套的 Zod 类型中查找默认值，包括 ZodDefault 和 ZodPrefault。 */
 export function getDefaultValueInZodStack(schema: ZodType): unknown {
   if (schema instanceof ZodDefault || schema instanceof ZodPrefault) {
     return schema.def.defaultValue;

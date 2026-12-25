@@ -12,6 +12,7 @@ from django.utils import timezone
 from botcore.bot.button_presets import submenu_action_enabled
 from botcore.bot.commerce_navigation import MAX_PAGE, menu_reply, order_subscription_text, product_label, read_page
 from botcore.bot.transport import is_valid_update_id
+from botcore.commerce.models import ShopOrder
 from botcore.commerce.services import ShopOwner, format_sun, get_order, list_orders
 from botcore.models import TelegramBotButton
 from botcore.modules import module_enabled
@@ -75,7 +76,9 @@ def _order_list(owner: ShopOwner, button: TelegramBotButton, page: int) -> Reply
         term = f" · 订阅 {order.subscription_days * order.quantity} 天" if order.subscription_days else ""
         lines.append(
             f"{index}. {product_label(order.product_name)} × {order.quantity}{term}\n"
-            f"{format_sun(order.total_sun)} {order.currency} · {order.get_status_display()} · {created}"
+            f"{format_sun(order.total_sun)} {order.currency} · "
+            f"{'商品码兑换' if order.payment_channel == ShopOrder.PaymentChannel.CDK else '储值余额'} · "
+            f"{order.get_status_display()} · {created}"
         )
         keys.append(order_key(button, f"{index} · {order.public_id.hex[:8]}", page, order.public_id))
     lines.append("点击下方订单号查看详情。" if orders else "这一页暂无订单。")
@@ -107,7 +110,8 @@ def _order_detail(owner: ShopOwner, button: TelegramBotButton, page: int, public
         f"订单详情\n订单号：{order.public_id.hex}\n状态：{order.get_status_display()}\n\n"
         f"商品：{product_label(order.product_name)}\n数量：{order.quantity}\n"
         f"单价：{format_sun(order.unit_price_sun)} {order.currency}\n"
-        f"总额：{format_sun(order.total_sun)} {order.currency}\n\n下单时间：{created}"
+        f"商品金额：{format_sun(order.total_sun)} {order.currency}\n"
+        f"兑换方式：{'商品码' if order.payment_channel == ShopOrder.PaymentChannel.CDK else '储值余额'}\n\n下单时间：{created}"
     )
     if order.delivered_at is not None:
         delivered = timezone.localtime(order.delivered_at).strftime("%Y-%m-%d %H:%M %z")

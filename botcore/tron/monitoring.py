@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import F
 from django.utils import timezone
 
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 class TronAddressChanged(Exception):
-    """The address selected for a snapshot changed before it could be saved."""
+    """用于生成快照的地址在快照保存前发生了变化。"""
 
 
 class TronSnapshotFetchError(Exception):
@@ -71,12 +71,16 @@ def check_address(
     monitored: TronAddress, provider: TronProvider, *, require_enabled: bool = False,
     store: TronRedisStore | None = None,
 ) -> TronAddress:
-    """Fetch an address once and record its result using the shared snapshot writer."""
+    """查询地址一次，并通过共用的快照写入逻辑记录结果。"""
     if store is None:
         store = _snapshot_store(provider)
     checked_at = timezone.now()
     try:
         snapshot = provider.get_snapshot(monitored.address)
+    except DatabaseError:
+        # 网络许可的请求前复核必须保留数据库错误，让常驻命令进入数据库退避，
+        # 而不是把临时故障伪装成某一个地址的上游错误。
+        raise
     except Exception as exc:
         rate_limited = isinstance(exc, TronRateLimited)
         # 批量轮询被共享限流中断时不改地址状态和排队次序。手动检查仍记录节点错误。
@@ -91,6 +95,7 @@ def poll_enabled_addresses(
 ) -> dict[str, int]:
     """先检查从未尝试过的地址，再按上次检查时间从早到晚轮询。"""
     # 普通错误也算一次检查，否则反复失败的地址可能耗尽每轮配额。
+    # 先完成数据库读取，再调用数据提供方或获取写锁。
     monitored_addresses = list(
         eligible_addresses()
         .order_by(F("last_checked_at").asc(nulls_first=True), "pk")
@@ -202,7 +207,7 @@ def apply_snapshot(
     require_enabled: bool = False,
     store: TronRedisStore | None = None,
 ) -> TronAddress:
-    """Persist a snapshot and its resource transition against the current address row."""
+    """依据地址记录的当前状态，保存快照及其资源变动。"""
     checked_at = checked_at or timezone.now()
     with transaction.atomic():
         current = _current_address(monitored, require_enabled=require_enabled)

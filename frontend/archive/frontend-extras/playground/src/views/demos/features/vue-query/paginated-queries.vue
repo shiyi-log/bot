@@ -18,7 +18,7 @@ const fetcher = async (page: Ref<number>): Promise<IProducts> => {
 
 const page = ref(1);
 const { data, error, isError, isPending, isPlaceholderData } = useQuery({
-  // The data from the last successful fetch is available while new data is being requested.
+  // 请求新数据期间仍可使用上一次成功获取的数据。
   placeholderData: keepPreviousData,
   queryFn: () => fetcher(page),
   queryKey: ['products', page],

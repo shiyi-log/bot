@@ -15,10 +15,10 @@ async function fetchApi() {
 }
 
 const { error, isFetching, refetch } = useQuery({
-  enabled: false, // Disable automatic refetching when the query mounts
+  enabled: false, // 查询挂载时禁用自动重新获取数据
   queryFn: fetchApi,
   queryKey: ['queryKey'],
-  retry: 3, // Will retry failed requests 3 times before displaying an error
+  retry: 3, // 请求失败后重试 3 次，仍失败则显示错误
 });
 
 const onClick = async () => {

@@ -3,10 +3,11 @@ import type { FormInstance } from 'ant-design-vue';
 
 import type { TelegramBot } from '#/api/telegram-bots';
 
-import { computed, useId, useTemplateRef } from 'vue';
+import { computed, useId, useTemplateRef, watch } from 'vue';
 
 import {
   Alert,
+  Button,
   Checkbox,
   Form,
   FormItem,
@@ -18,8 +19,16 @@ import {
 
 import { useAuthStore } from '#/store';
 
+import RechargeAddressSettings from '../commerce/recharge-address-settings.vue';
 import { tokenStatus } from './credential-status';
+import PrivateSupportModal from './private-support-modal.vue';
 import { useBotEditor } from './use-bot-editor';
+
+const { canManage, canStart, onSaved } = defineProps<{
+  canManage: boolean;
+  canStart: boolean;
+  onSaved: () => Promise<void>;
+}>();
 
 const welcomeVariables = [
   {
@@ -48,27 +57,58 @@ const welcomeVariables = [
   },
 ];
 
-const { canManage, onSaved } = defineProps<{
-  canManage: boolean;
-  onSaved: () => Promise<void>;
-}>();
 const auth = useAuthStore();
 const {
+  changingToken,
   clearStoredToken,
   closeEditor,
   editingBot,
   form,
   modalOpen,
+  needsReload,
   openEditor,
   saveBot,
   saveError,
   saving,
   tokenInput,
-} = useBotEditor(onSaved, () => canManage, auth.moduleEnabled);
+} = useBotEditor(
+  onSaved,
+  () => canManage,
+  auth.moduleEnabled,
+  () => canStart,
+);
 const formRef = useTemplateRef<FormInstance>('formRef');
+const supportModal = useTemplateRef('supportModal');
+const canOpenSupport = computed(
+  () => auth.can('support.manage') && auth.moduleEnabled('support'),
+);
+const canOpenRecharge = computed(
+  () => auth.can('commerce.orders') && auth.moduleEnabled('recharge'),
+);
+// 子设置始终针对已保存的身份，父表单的未保存改动不参与提交。
+const rechargeTarget = computed(() => {
+  const bot = editingBot.value;
+  if (!bot) return;
+  return {
+    id: bot.id,
+    name: bot.name,
+    telegram_bot_id: bot.telegram_id === null ? null : String(bot.telegram_id),
+  };
+});
 const fieldId = useId();
 const modalTitle = computed(() =>
   editingBot.value ? '编辑机器人' : '新增机器人',
+);
+
+watch(
+  () => canManage,
+  (allowed) => {
+    if (!allowed) {
+      tokenInput.value = '';
+      clearStoredToken.value = false;
+      if (!editingBot.value) closeEditor();
+    }
+  },
 );
 
 function open(bot?: TelegramBot) {
@@ -91,6 +131,7 @@ defineExpose({ open });
     :confirm-loading="saving"
     :keyboard="!saving"
     :mask-closable="!saving"
+    :ok-button-props="{ disabled: needsReload }"
     :title="modalTitle"
     cancel-text="取消"
     ok-text="保存机器人"
@@ -105,7 +146,34 @@ defineExpose({ open });
       show-icon
       type="error"
     />
-    <Form ref="formRef" :disabled="saving" :model="form" layout="vertical">
+    <div
+      v-if="modalOpen && editingBot && (canOpenSupport || canOpenRecharge)"
+      class="editor-settings"
+    >
+      <strong class="break-all">{{ editingBot.name }}</strong>
+      <div class="management-toolbar-actions">
+        <Button
+          v-if="canOpenSupport"
+          :disabled="saving"
+          @click="supportModal?.open(editingBot)"
+        >
+          客服设置
+        </Button>
+        <RechargeAddressSettings
+          v-if="canOpenRecharge && rechargeTarget"
+          :key="editingBot.id"
+          :bot="rechargeTarget"
+          :disabled="saving"
+          in-editor
+        />
+      </div>
+    </div>
+    <Form
+      ref="formRef"
+      :disabled="saving || needsReload"
+      :model="form"
+      layout="vertical"
+    >
       <fieldset class="editor-section">
         <legend class="editor-section-title">基本信息</legend>
         <FormItem
@@ -150,7 +218,7 @@ defineExpose({ open });
           <Input.Password
             :id="`${fieldId}-token`"
             v-model:value="tokenInput"
-            :disabled="clearStoredToken"
+            :disabled="saving || needsReload || clearStoredToken"
             :visibility-toggle="false"
             autocomplete="new-password"
             :placeholder="
@@ -181,12 +249,37 @@ defineExpose({ open });
             v-if="clearStoredToken && editingBot?.token_env_var"
             class="editor-hint"
           >
-            清除后会使用仍有效的环境变量令牌。
+            清除后仍可能使用旧环境变量中的令牌。请核对列表中的令牌来源，再决定是否启动。
+          </p>
+          <p v-if="changingToken || !editingBot" class="editor-hint">
+            保存令牌变更会同时保存停止配置。在途请求可能先完成。请核对令牌来源，再从列表单独启动并查看身份校验与实际轮询结果。
           </p>
         </FormItem>
+        <p v-if="editingBot" class="editor-hint">
+          当前配置版本
+          {{ editingBot.updated_at }}。保存时会检查是否已有其他修改。
+        </p>
+        <p v-if="editingBot && !canStart" class="editor-hint">
+          列表刷新失败，请先刷新核对配置后再启动。仍可保存停止配置。
+        </p>
         <div class="editor-toggle-panel">
-          <FormItem class="editor-toggle" label="启用机器人" name="enabled">
-            <Switch v-model:checked="form.enabled" aria-label="启用机器人" />
+          <FormItem
+            v-if="editingBot"
+            class="editor-toggle"
+            label="启动配置"
+            name="enabled"
+          >
+            <Switch
+              :checked="!changingToken && form.enabled"
+              :disabled="
+                saving ||
+                needsReload ||
+                changingToken ||
+                (!canStart && !form.enabled)
+              "
+              aria-label="启动配置"
+              @update:checked="form.enabled = !!$event"
+            />
           </FormItem>
           <FormItem
             v-if="canManage && auth.moduleEnabled('clone')"
@@ -223,7 +316,7 @@ defineExpose({ open });
             v-model:value="form.welcome_message"
             :aria-describedby="`${fieldId}-variables`"
             :auto-size="{ minRows: 3, maxRows: 10 }"
-            :disabled="!form.welcome_enabled"
+            :disabled="saving || needsReload || !form.welcome_enabled"
             :maxlength="2000"
             placeholder="欢迎 {first_name} 加入 {group_title}！"
             show-count
@@ -249,16 +342,33 @@ defineExpose({ open });
           </dl>
           <p class="editor-hint">
             群聊中填写
-            <code>欢迎{first_name}加入{group_title}！</code
-            >，可以显示为「欢迎小明加入读书群！」。
+            <code>欢迎{first_name}加入{group_title}！</code>
+            ，可以显示为「欢迎小明加入读书群！」。
           </p>
         </div>
       </fieldset>
     </Form>
   </Modal>
+  <PrivateSupportModal
+    v-if="modalOpen && editingBot && canOpenSupport"
+    :key="editingBot.id"
+    ref="supportModal"
+  />
 </template>
 
 <style scoped>
+.editor-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1rem;
+  margin-block-end: 1rem;
+  background: var(--bot-canvas, transparent);
+  border-radius: 0.5rem;
+}
+
 .editor-section {
   min-inline-size: 0;
   padding: 0;

@@ -7,8 +7,11 @@ import ssl
 import traceback
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase
+from django.db import DatabaseError
+from django.test import TestCase
 
+from botcore import network_options
+from botcore.models import NetworkSwitch
 from botcore.private_notices import providers
 from botcore.private_notices.providers import DeliveryError, normalize_target, send_notice
 
@@ -20,7 +23,7 @@ EMAIL = "reader@example.org"
 NOTICE = {"title": "私聊提醒", "body": "收到一条消息\n<示例>", "event_id": "notice-1"}
 
 
-class PrivateNoticeProviderTests(SimpleTestCase):
+class PrivateNoticeProviderTests(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {
             "ENABLE_PRIVATE_NOTICE_NETWORK": "1", "ENABLE_BARK_NETWORK": "1",
@@ -59,6 +62,173 @@ class PrivateNoticeProviderTests(SimpleTestCase):
             bark.send_bark.assert_not_called()
         self.https.assert_not_called()
         self.ssl_smtp.assert_not_called()
+
+    def test_network_disabled_while_preparing_request_prevents_connection(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        for channel, owner, method, target in (
+            ("webhook", network_options, "notice_targets", normalize_target("webhook", ALIAS)),
+            ("email", network_options, "smtp_settings", normalize_target("email", ALIAS)),
+            ("pushplus", providers, "normalize_target", TOKEN),
+        ):
+            original = getattr(owner, method)
+
+            def disable_after_read(*args):
+                result = original(*args)
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False)
+                return result
+
+            with self.subTest(channel=channel), patch.object(owner, method, side_effect=disable_after_read) as read:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True)
+                self.assert_error(channel, target, "disabled")
+                read.assert_called_once()
+                self.https.assert_not_called()
+                self.ssl_smtp.assert_not_called()
+
+    def test_mail_rechecks_permission_after_connect_and_login(self):
+        bound = normalize_target("email", ALIAS)
+
+        def pause(*args, **kwargs):
+            NetworkSwitch.objects.create(pk="private_notice", enabled=False, version=1)
+            return self.smtp
+
+        self.ssl_smtp.side_effect = pause
+        self.assert_error("email", bound, "disabled")
+        self.smtp.login.assert_not_called()
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
+
+        NetworkSwitch.objects.filter(pk="private_notice").delete()
+        self.ssl_smtp.side_effect = None
+        self.smtp.reset_mock()
+        self.smtp.login.side_effect = pause
+        self.assert_error("email", bound, "disabled")
+        self.smtp.login.assert_called_once()
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
+
+    def test_mail_rechecks_bound_target_before_sending(self):
+        for target_map in ({}, {ALIAS: "new@example.org"}):
+            with self.subTest(target_map=target_map):
+                os.environ["PRIVATE_NOTICE_EMAILS"] = json.dumps({ALIAS: EMAIL})
+                self.smtp.reset_mock()
+                bound = normalize_target("email", ALIAS)
+
+                def replace_target(*args, **kwargs):
+                    os.environ["PRIVATE_NOTICE_EMAILS"] = json.dumps(target_map)
+
+                self.smtp.login.side_effect = replace_target
+                self.assert_error("email", bound, "invalid_target")
+                self.smtp.login.assert_called_once_with("sender", TOKEN)
+                self.smtp.send_message.assert_not_called()
+                self.smtp.close.assert_called_once()
+
+    def test_mail_rechecks_smtp_configuration_before_sending(self):
+        def rotate_password(*args, **kwargs):
+            os.environ["PRIVATE_NOTICE_SMTP_PASSWORD"] = "rotated-password"
+            return self.smtp
+
+        for stage in ("connect", "login"):
+            with self.subTest(stage=stage):
+                os.environ["PRIVATE_NOTICE_SMTP_PASSWORD"] = TOKEN
+                self.ssl_smtp.reset_mock()
+                self.ssl_smtp.side_effect = None
+                self.smtp.reset_mock()
+                bound = normalize_target("email", ALIAS)
+                if stage == "connect":
+                    self.ssl_smtp.side_effect = rotate_password
+                else:
+                    self.smtp.login.side_effect = rotate_password
+
+                self.assert_error("email", bound, "unavailable", retry=True)
+                if stage == "connect":
+                    self.smtp.login.assert_not_called()
+                else:
+                    self.smtp.login.assert_called_once_with("sender", TOKEN)
+                self.smtp.send_message.assert_not_called()
+                self.smtp.close.assert_called_once()
+
+    def test_mail_rechecks_bound_target_after_final_configuration_read(self):
+        bound = normalize_target("email", ALIAS)
+        original = network_options.smtp_settings
+        calls = 0
+
+        def replace_target_after_final_read():
+            nonlocal calls
+            calls += 1
+            config = original()
+            if calls == 3:
+                os.environ["PRIVATE_NOTICE_EMAILS"] = json.dumps({ALIAS: "new@example.org"})
+            return config
+
+        with patch.object(network_options, "smtp_settings", side_effect=replace_target_after_final_read):
+            self.assert_error("email", bound, "invalid_target")
+        self.assertEqual(calls, 3)
+        self.smtp.login.assert_called_once_with("sender", TOKEN)
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
+
+    def test_mail_does_not_login_when_permission_closes_during_post_connect_config_read(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        bound = normalize_target("email", ALIAS)
+        original = network_options.smtp_settings
+        calls = 0
+
+        def disable_after_post_connect_read():
+            nonlocal calls
+            calls += 1
+            config = original()
+            if calls == 2:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            return config
+
+        with patch.object(network_options, "smtp_settings", side_effect=disable_after_post_connect_read):
+            self.assert_error("email", bound, "disabled")
+        self.assertEqual(calls, 2)
+        self.smtp.login.assert_not_called()
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
+
+    def test_mail_rechecks_permission_after_final_configuration_read(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        bound = normalize_target("email", ALIAS)
+        original = network_options.smtp_settings
+        calls = 0
+
+        def disable_after_final_read():
+            nonlocal calls
+            calls += 1
+            config = original()
+            if calls == 3:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            return config
+
+        with patch.object(network_options, "smtp_settings", side_effect=disable_after_final_read):
+            self.assert_error("email", bound, "disabled")
+        self.assertEqual(calls, 3)
+        self.smtp.login.assert_called_once_with("sender", TOKEN)
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
+
+    def test_mail_rechecks_permission_after_final_target_read(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        bound = normalize_target("email", ALIAS)
+        original = providers._mapped_target
+        calls = 0
+
+        def disable_after_final_target_read(channel, alias):
+            nonlocal calls
+            calls += 1
+            result = original(channel, alias)
+            if calls == 3:
+                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            return result
+
+        with patch.object(providers, "_mapped_target", side_effect=disable_after_final_target_read):
+            self.assert_error("email", bound, "disabled")
+        self.assertEqual(calls, 3)
+        self.smtp.login.assert_called_once_with("sender", TOKEN)
+        self.smtp.send_message.assert_not_called()
+        self.smtp.close.assert_called_once()
 
     def test_rejects_arbitrary_destinations_and_ciphertext(self):
         for channel, value in (
@@ -106,6 +276,42 @@ class PrivateNoticeProviderTests(SimpleTestCase):
         self.response.read.assert_not_called()
         self.client.close.assert_called_once()
 
+    def test_webhook_rechecks_bound_target_after_connect(self):
+        bound = normalize_target("webhook", ALIAS)
+
+        for target_map in ({}, {ALIAS: "https://new.example.org/hook"}):
+            with self.subTest(target_map=target_map):
+                os.environ["PRIVATE_NOTICE_WEBHOOKS"] = json.dumps({ALIAS: URL})
+                self.https.reset_mock()
+                self.client.reset_mock()
+
+                def replace_target_during_connect(*args, **kwargs):
+                    os.environ["PRIVATE_NOTICE_WEBHOOKS"] = json.dumps(target_map)
+                    return None
+
+                self.client.connect.side_effect = replace_target_during_connect
+                self.assert_error("webhook", bound, "invalid_target")
+                self.https.assert_called_once_with("notify.example.org", 8443, timeout=5)
+                self.client.connect.assert_called_once()
+                self.client.request.assert_not_called()
+                self.client.close.assert_called_once()
+                self.client.connect.side_effect = None
+
+    def test_webhook_rechecks_permission_after_connect(self):
+        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        bound = normalize_target("webhook", ALIAS)
+
+        def disable_during_connect(*args, **kwargs):
+            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            return None
+
+        self.client.connect.side_effect = disable_during_connect
+        self.assert_error("webhook", bound, "disabled")
+        self.https.assert_called_once_with("notify.example.org", 8443, timeout=5)
+        self.client.connect.assert_called_once()
+        self.client.request.assert_not_called()
+        self.client.close.assert_called_once()
+
     def test_pushplus_uses_personal_text_and_requires_acceptance_reference(self):
         self.response.read.return_value = b'{"code":200,"data":"message-id"}'
         send_notice(channel="pushplus", target=normalize_target("pushplus", TOKEN), **NOTICE)
@@ -123,6 +329,12 @@ class PrivateNoticeProviderTests(SimpleTestCase):
         for code in (500, 900, 903):
             self.response.read.return_value = json.dumps({"code": code, "msg": TOKEN}).encode()
             self.assert_error("pushplus", TOKEN, "unavailable" if code == 500 else "rejected", retry=code == 500)
+
+    def test_pushplus_uses_private_notice_network_gate(self):
+        self.response.read.return_value = b'{"code":200,"data":"message-id"}'
+        with patch.object(providers, "network_enabled", return_value=True) as enabled:
+            send_notice(channel="pushplus", target=normalize_target("pushplus", TOKEN), **NOTICE)
+        enabled.assert_any_call("private_notice")
 
     def test_https_does_not_follow_redirects_or_leak_remote_errors(self):
         for status, code, retry in (
@@ -166,6 +378,16 @@ class PrivateNoticeProviderTests(SimpleTestCase):
         self.assert_error("email", bound, "rejected")
         self.smtp.login.side_effect = TimeoutError(TOKEN)
         self.assert_error("email", bound, "network_error", retry=True)
+
+    def test_database_failure_cannot_restore_an_environment_destination(self):
+        webhook = normalize_target("webhook", ALIAS)
+        email = normalize_target("email", ALIAS)
+        with patch("botcore.network_options.notice_targets", side_effect=DatabaseError("synthetic")):
+            self.assert_error("webhook", webhook, "unavailable", retry=True)
+        with patch("botcore.network_options.smtp_settings", side_effect=DatabaseError("synthetic")):
+            self.assert_error("email", email, "unavailable", retry=True)
+        self.https.assert_not_called()
+        self.ssl_smtp.assert_not_called()
 
     def test_bark_delegates_to_available_adapter_only(self):
         with patch.object(providers, "bark", None):

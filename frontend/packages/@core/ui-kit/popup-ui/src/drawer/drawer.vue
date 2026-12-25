@@ -54,7 +54,7 @@ const components = globalShareState.getComponents();
 const id = useId();
 provide('DISMISSABLE_DRAWER_ID', id);
 
-// @ts-expect-error unused
+// @ts-expect-error 未使用
 const wrapperRef = ref<HTMLElement>();
 const { $t } = useSimpleLocale();
 const { isMobile } = useIsMobile();
@@ -123,7 +123,7 @@ function escapeKeyDown(e: KeyboardEvent) {
     e.preventDefault();
   }
 }
-// pointer-down-outside
+// 处理 pointer-down-outside 事件
 function pointerDownOutside(e: Event) {
   const target = e.target as HTMLElement;
   const dismissableDrawer = target?.dataset.dismissableDrawer;

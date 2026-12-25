@@ -8,7 +8,7 @@
 import { defineOverridesPreferences } from '@vben/preferences';
 
 export const overridesPreferences = defineOverridesPreferences({
-  // overrides
+  // 覆盖默认配置
   app: {
     // 是否开启检查更新
     enableCheckUpdates: true,

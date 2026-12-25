@@ -57,9 +57,9 @@ class OrderMenuTests(TestCase):
         self.product.name = "已更名"
         self.product.save(update_fields=["name"])
         page = self.click(f"module:{self.button.pk}:orders")
-        self.assertEqual(page["text"].count("2.000002 TRX · 待交付"), 6)
+        self.assertEqual(page["text"].count("2.000002 TRX · 储值余额 · 待交付"), 6)
         last = self.click(self.controls(page)["下一页"])
-        self.assertEqual(last["text"].count("2.000002 TRX · 待交付"), 1)
+        self.assertEqual(last["text"].count("2.000002 TRX · 储值余额 · 待交付"), 1)
         self.assertNotIn("下一页", self.controls(last))
         target = next(data for data in self.controls(last).values() if order.public_id.hex in data)
         pending = self.click(target)

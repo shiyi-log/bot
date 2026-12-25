@@ -64,7 +64,7 @@ async function handleSend(e: Event) {
     startCountdown();
   } catch (error) {
     console.error('Failed to send code:', error);
-    // Consider emitting an error event or showing a notification
+    // 可考虑触发错误事件或显示通知。
     emit('sendError', error);
   }
 }

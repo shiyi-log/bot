@@ -22,7 +22,11 @@ import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
 import CommerceDateFilter from './commerce-date-filter.vue';
-import { formatCommerceTime, handlingLabel } from './commerce-display';
+import {
+  formatCommerceTime,
+  handlingLabel,
+  paymentLabel,
+} from './commerce-display';
 import CommerceSummary from './commerce-summary.vue';
 import OrderDetail from './order-detail.vue';
 
@@ -162,12 +166,12 @@ onDeactivated(() => {
   <ManagementPage title="商城订单">
     <template v-if="canRead" #description>
       <p v-if="canDeliver">
-        核对商品、付款人和订单金额。实际交付完成后，在订单详情中标记已交付。
+        核对商品、下单用户和支付方式。实际交付完成后，在订单详情中标记已交付。
       </p>
       <p v-else-if="auth.can('commerce.orders.handle')">
         可在详情中标记人工处理进度。交付状态仅供查看。
       </p>
-      <p v-else>当前为只读模式，可查看商品、实付金额、余额流水和交付状态。</p>
+      <p v-else>当前为只读模式，可查看商品、订单金额、支付方式和交付状态。</p>
     </template>
     <Alert
       v-if="!canRead"
@@ -224,7 +228,7 @@ onDeactivated(() => {
       </template>
       <CommerceSummary
         v-if="summary"
-        amount-label="实付合计"
+        amount-label="订单金额（含商品码）"
         :statuses="statuses"
         :summary="summary"
         :total="pagination.total"
@@ -289,6 +293,9 @@ onDeactivated(() => {
           <template v-else-if="column.key === 'total'">
             <span class="break-all tabular-nums">{{ record.total }}</span>
             {{ record.currency }}
+            <div class="text-muted-foreground text-xs">
+              {{ paymentLabel(record.payment_channel) }}
+            </div>
           </template>
           <template v-else-if="column.key === 'status'">
             <Tag v-if="record.status === 'paid'" color="processing">待交付</Tag>

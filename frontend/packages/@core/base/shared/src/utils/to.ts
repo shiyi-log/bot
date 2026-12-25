@@ -1,6 +1,6 @@
 /**
  * @param { Readonly<Promise> } promise
- * @param {object=} errorExt - Additional Information you can pass to the err object
+ * @param {object=} errorExt - 可传给 err 对象的附加信息
  * @return { Promise }
  */
 export async function to<T, U = Error>(

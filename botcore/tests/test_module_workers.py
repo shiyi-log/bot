@@ -80,6 +80,30 @@ class PollingModuleTests(TransactionTestCase):
 
 @patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="1")
 class TelegramDeliveryModuleTests(TestCase):
+    def test_paused_support_cleanup_keeps_complete_counts_without_delivery(self):
+        command = process_private_messages.Command()
+        delivery = Mock(side_effect=AssertionError("关网时不应进入投递"))
+        event = Mock()
+        with (
+            patch.object(command, "_event", event),
+            patch("botcore.management.commands.process_private_messages.network_enabled", return_value=False),
+            patch(
+                "botcore.management.commands.process_private_messages.cleanup_expired_reply_links",
+                return_value=2,
+            ),
+            patch(
+                "botcore.management.commands.process_private_messages.cleanup_expired_support_tasks",
+                return_value=3,
+            ),
+        ):
+            command._tick(delivery, "relay", Event(), show_empty=False, cleanup=True)
+
+        delivery.assert_not_called()
+        event.assert_called_once()
+        fields = event.call_args.kwargs
+        self.assertEqual(fields["expired_links"], 2)
+        self.assertEqual(fields["expired_tasks"], 3)
+
     def test_paused_support_prunes_expired_links_and_terminal_tasks_only(self):
         ModuleSwitch.objects.create(key="support", enabled=False)
         now = timezone.now()

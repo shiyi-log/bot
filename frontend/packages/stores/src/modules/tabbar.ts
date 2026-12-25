@@ -75,7 +75,7 @@ const MAX_VISIT_HISTORY = 50;
 export const useTabbarStore = defineStore('core-tabbar', {
   actions: {
     /**
-     * Close tabs in bulk
+     * 批量关闭标签页
      */
     async _bulkCloseByKeys(keys: string[]) {
       const keySet = new Set(keys);

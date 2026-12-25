@@ -44,7 +44,7 @@ from botcore.bot.tron_subscription_menu import (
 from botcore.bot.usdt_price import PriceQuery, parse_price_callback, price_keyword, price_reply
 from botcore.bot.wallet_menu import WalletCallback, parse_wallet_callback, wallet_key, wallet_menu_reply
 from botcore.commerce.services import ShopOwner
-from botcore.middleware.welcome import build_welcome_markup, render_welcome
+from botcore.middleware.welcome import build_welcome_markup, render_welcome, welcome_enabled
 from botcore.models import TelegramBot, TelegramBotButton, TelegramModuleClone, TelegramUser, TronAddress, TronSubscription
 from botcore.modules import module_enabled
 from botcore.tron.addresses import is_valid_tron_address
@@ -410,6 +410,9 @@ def _module_action_replies(
     private_chat = chat["type"] == "private" and chat_id == sender["id"]
     account_action = callback.account_action if callback else None
     identified = is_valid_update_id(telegram_bot_id)
+    # 旧欢迎按钮失效时不能将点击视为切换菜单，避免取消其他业务草稿。
+    if button.module == TelegramBotButton.Module.WELCOME and not welcome_enabled(source):
+        return _reply(chat_id, "欢迎消息已停用。")
     if private_chat and identified:
         # 返回菜单或切换功能即退出充值输入，和消息处理、其他草稿按同一用户串行。
         if callback:
@@ -422,8 +425,6 @@ def _module_action_replies(
     if button.module == TelegramBotButton.Module.USDT_PRICE:
         return [price_reply(chat_id, PriceQuery(button_id=button.pk), button.callback_text)]
     if button.module == TelegramBotButton.Module.WELCOME:
-        if not source.welcome_enabled:
-            return _reply(chat_id, "欢迎消息已停用。")
         welcome = render_welcome(source.welcome_message, sender, chat)
         return _reply(chat_id, welcome, build_welcome_markup(source, private_chat=private_chat), entry=button)
 

@@ -7,8 +7,10 @@ from contextlib import nullcontext
 from django.core.management.base import BaseCommand, CommandError
 
 from botcore.bot.polling import BOT_REFRESH_INTERVAL, BotPolling, enabled_bots
+from botcore.bot.transport import TelegramNetworkDisabled, check_telegram_runtime
 from botcore.local_process_lock import local_database_process_lock
 from botcore.models import TelegramBot
+from botcore.network import network_enabled
 from botcore.runtime_logging import RuntimeLogValue, format_runtime_event, runtime_error_fields, write_runtime_event
 
 LOG_COMPONENT = "botcore.telegram"
@@ -64,9 +66,9 @@ class Command(BaseCommand):
         return configured
 
     def handle(self, *args, **options):
-        if os.getenv("ENABLE_TELEGRAM_NETWORK", "0") != "1":
+        if not network_enabled("telegram"):
             raise self._command_error(
-                "bot.network_disabled", "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
+                "bot.network_disabled", "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
             )
 
         local_launcher = options["local_launcher"]
@@ -82,15 +84,28 @@ class Command(BaseCommand):
             raise self._command_error("bot.invalid_poll_timeout", "TELEGRAM_POLL_TIMEOUT 必须为整数。") from None
 
         if options["once"]:
+            try:
+                check_telegram_runtime()
+            except TelegramNetworkDisabled as exc:
+                raise self._command_error("bot.module_unavailable", str(exc)) from None
             bots = self._load_bots(options["bot_ids"])
             self._event("INFO", "bot.once_started", "开始单次轮询。", bots=len(bots))
             for bot, token in bots:
                 try:
-                    self.polling.poll_once(bot, token, timeout)
+                    completed = self.polling.poll_once(bot, token, timeout)
+                except TelegramNetworkDisabled:
+                    completed = False
                 except Exception as exc:
                     raise self._command_error(
                         "bot.once_failed", "Telegram 单次轮询失败。", bot_id=bot.id, **runtime_error_fields(exc),
                     ) from None
+                if not completed:
+                    raise self._command_error(
+                        "bot.once_interrupted",
+                        "单次轮询已中断。请在机器人管理核对启停和凭证，在模块管理检查机器人轮询与投递，"
+                        "并在运行设置检查 Telegram Bot API 许可。开关重新开启后需重新轮询。",
+                        bot_id=bot.id,
+                    )
             self._event("INFO", "bot.once_finished", "单次轮询已完成。", bots=len(bots))
             return
 

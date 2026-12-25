@@ -6,6 +6,8 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
+from botcore.models import NetworkSwitch
+
 
 class PrivateNoticeOverviewApiTests(TestCase):
     def setUp(self):
@@ -28,3 +30,13 @@ class PrivateNoticeOverviewApiTests(TestCase):
         self.assertTrue(response.json()["network_enabled"])
         self.assertFalse(response.json()["bark_network_enabled"])
         self.assertFalse(response.json()["bark_worker_enabled"])
+
+    @patch.dict(os.environ, ENABLE_BARK_NETWORK="0", ENABLE_PRIVATE_NOTICE_NETWORK="0")
+    def test_worker_and_secretary_settings_follow_independent_database_overrides(self):
+        url = "/api/private-notices/overview/"
+        keys = ["bark_worker_enabled", "network_enabled", "bark_network_enabled"]
+        for personal, secretary in [(False, False), (True, False), (True, True), (False, True)]:
+            NetworkSwitch.objects.update_or_create(key="bark", defaults={"enabled": personal})
+            NetworkSwitch.objects.update_or_create(key="private_notice", defaults={"enabled": secretary})
+            result = self.client.get(url).json()
+            self.assertEqual([result[key] for key in keys], [personal, secretary, personal and secretary])

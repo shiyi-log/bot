@@ -17,7 +17,7 @@ from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import (
     BarkBinding, BarkPersonalNotice, TelegramBot, TelegramBotUser, TelegramLoginAccount,
-    TelegramUser, TronAddress, TronSubscription,
+    TelegramUser, TronAddress, TronSubscription, NetworkSwitch,
 )
 from botcore.private_notices.models import NoticePreference
 from botcore.services.bark import BarkError
@@ -47,9 +47,15 @@ class BarkDeliveryTests(TestCase):
         self.store = MemoryTronStore()
 
     def action(self, action, value=""):
-        return perform_bark_action(
-            bot=self.bot, telegram_bot_id=101, telegram_user_id=201, action=action, value=value,
-        )
+        owner = {"bot": self.bot, "telegram_bot_id": 101, "telegram_user_id": 201}
+        if action in ("private_on", "private_off"):
+            return self.toggle(owner, action)
+        return perform_bark_action(**owner, action=action, value=value)
+
+    @staticmethod
+    def toggle(owner, action):
+        revision = perform_bark_action(**owner, action="status").content_revision
+        return perform_bark_action(**owner, action=action, expected_version=revision)
 
     def bind(self):
         self.assertTrue(self.action("bind", "synthetic-bark-key").bound)
@@ -137,6 +143,37 @@ class BarkDeliveryTests(TestCase):
         self.assertEqual(self.monitor()["cancelled"], 1)
         self.send.assert_called_once()
 
+    def test_bark_network_close_after_claim_preserves_monitoring_notice_until_resume(self):
+        self.bind()
+        self.subscribe()
+        self.now += timedelta(seconds=2)
+        self.scan()
+        switch = NetworkSwitch.objects.create(key="bark", enabled=False)
+
+        self.assertEqual(self.monitor()["skipped"], 1)
+        task = self.store.get("bark_notifications", 1)
+        self.assertEqual((task["status"], task["attempts"], task["lease_id"]), ("pending", 0, None))
+        self.send.assert_not_called()
+
+        switch.enabled = True
+        switch.save(update_fields=["enabled", "updated_at"])
+        self.assertEqual(self.monitor()["sent"], 1)
+        self.send.assert_called_once()
+
+    def test_bark_network_close_on_last_attempt_does_not_exhaust_monitoring_notice(self):
+        self.bind()
+        self.subscribe()
+        self.now += timedelta(seconds=2)
+        self.scan()
+        self.store.atomic(lambda txn: txn.put("bark_notifications", 1, {
+            **self.store.get("bark_notifications", 1), "attempts": 3,
+        }))
+        NetworkSwitch.objects.create(key="bark", enabled=False)
+
+        self.assertEqual(self.monitor()["skipped"], 1)
+        task = self.store.get("bark_notifications", 1)
+        self.assertEqual((task["status"], task["attempts"], task["lease_id"]), ("pending", 3, None))
+
     def enable_inbox(self):
         self.bind()
         self.account = TelegramLoginAccount.objects.create(
@@ -168,6 +205,12 @@ class BarkDeliveryTests(TestCase):
     def test_private_off_session_loss_or_identity_change_before_delivery_cancel(self):
         self.enable_inbox()
         self.assertTrue(self.queue_inbox())
+        for stale in ("", BarkBinding.objects.get().version.hex):
+            state = perform_bark_action(
+                bot=self.bot, telegram_bot_id=101, telegram_user_id=201, action="private_off", expected_version=stale,
+            )
+            self.assertIn("失效", state.message)
+            self.assertTrue(state.private_enabled)
         self.action("private_off")
         self.assertEqual(self.personal()["cancelled"], 1)
         self.assertFalse(self.queue_inbox(message_id=501))
@@ -182,6 +225,34 @@ class BarkDeliveryTests(TestCase):
         self.assertFalse(private_accounts().exists())
         self.send.assert_not_called()
 
+    def test_account_network_pause_after_claim_releases_lease_for_immediate_delivery(self):
+        self.enable_inbox()
+        self.assertTrue(self.queue_inbox())
+        notice = BarkPersonalNotice.objects.get()
+
+        def disable_account_network():
+            NetworkSwitch.objects.create(key="telegram_account", enabled=False)
+            return False
+
+        with patch(
+            "botcore.services.bark_personal.background_network_enabled",
+            side_effect=disable_account_network,
+        ):
+            self.assertEqual(self.personal()["skipped"], 1)
+
+        notice.refresh_from_db()
+        self.assertEqual(notice.attempts, 0)
+        self.assertIsNone(notice.lease_id)
+        self.assertLessEqual(notice.next_attempt_at, self.now)
+        self.send.assert_not_called()
+
+        NetworkSwitch.objects.filter(key="telegram_account").update(enabled=True)
+        self.assertEqual(self.personal()["sent"], 1)
+        notice.refresh_from_db()
+        self.assertIsNone(notice.lease_id)
+        self.assertIsNone(notice.next_attempt_at)
+        self.send.assert_called_once()
+
     def test_private_alerts_have_one_target_even_with_duplicate_logins_and_disabled_bots(self):
         self.enable_inbox()
         TelegramLoginAccount.objects.create(
@@ -191,9 +262,9 @@ class BarkDeliveryTests(TestCase):
         TelegramBotUser.objects.create(bot=bot, user=self.user, private_seen=True)
         owner = {"bot": bot, "telegram_bot_id": 102, "telegram_user_id": 201}
         perform_bark_action(**owner, action="bind", value="other-device")
-        self.assertFalse(perform_bark_action(**owner, action="private_on").private_enabled)
+        self.assertFalse(self.toggle(owner, "private_on").private_enabled)
         TelegramBot.objects.filter(pk=self.bot.pk).update(enabled=False)
-        self.assertTrue(perform_bark_action(**owner, action="private_on").private_enabled)
+        self.assertTrue(self.toggle(owner, "private_on").private_enabled)
         TelegramBot.objects.filter(pk=self.bot.pk).update(enabled=True)
         self.assertEqual(private_accounts().get().bark_binding.bot_id, bot.pk)
         self.assertFalse(self.action("status").private_enabled)

@@ -30,6 +30,7 @@ class FakeTransport:
         self.messages.append((chat_id, text, reply_markup))
 
 
+@patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1")
 class TelegramBotAPITransportTests(TestCase):
     def test_get_updates_requires_ids_even_for_unrecognized_messages(self):
         transport = TelegramBotAPITransport("fake-token-for-poll-test")
@@ -199,10 +200,14 @@ class TelegramUpdateTests(TestCase):
         self.assertEqual(restarted.messages[0][2], {
             "inline_keyboard": [[{"text": "Docs", "url": "https://example.com/old"}]],
         })
-        self.assertEqual(dict(TelegramUser.objects.values_list("telegram_id", "message_count")), {1: 1, 2: 1, 3: 1, 4: 1})
-        self.assertEqual(set(TelegramBotUser.objects.filter(bot=bot).values_list("message_count", flat=True)), {1})
+        self.assertEqual(dict(TelegramUser.objects.values_list("telegram_id", "message_count")), {1: 1, 2: 0, 3: 0, 4: 0})
+        self.assertEqual(
+            dict(TelegramBotUser.objects.filter(bot=bot).values_list("user__telegram_id", "message_count")),
+            {1: 1, 2: 0, 3: 0, 4: 0},
+        )
         self.assertEqual(TelegramGroup.objects.get(telegram_id=-42).message_count, 1)
-        self.assertEqual(TelegramGroupMember.objects.get(bot=bot).message_count, 1)
+        # 合成入群服务消息即使带有命令字段，也不能把邀请者计为发言成员。
+        self.assertFalse(TelegramGroupMember.objects.filter(bot=bot).exists())
         receipt = TelegramUpdateReceipt.objects.get(bot=bot)
         self.assertEqual(receipt.pending_replies, [])
         self.assertIsNone(receipt.send_lease_id)

@@ -4,6 +4,7 @@ import json
 
 from django.contrib.auth import login, logout
 from django.contrib.auth.forms import AuthenticationForm
+from django.db import DatabaseError
 from django.http import HttpRequest, JsonResponse
 from django.middleware.csrf import get_token, rotate_token
 from django.views.decorators.cache import never_cache
@@ -19,8 +20,19 @@ from botcore.api.operator_access import (
 from botcore.modules import disabled_modules
 
 
-def _status(request: HttpRequest) -> JsonResponse:
+def _modules_unavailable() -> JsonResponse:
+    return JsonResponse({
+        "detail": "暂时无法读取模块状态，请刷新后重试。", "code": "module_unavailable",
+    }, status=503)
+
+
+def _status(request: HttpRequest, *, disabled: frozenset[str] | None = None) -> JsonResponse:
     capabilities = backoffice_request_capabilities(request)
+    if capabilities and disabled is None:
+        try:
+            disabled = disabled_modules()
+        except DatabaseError:
+            return _modules_unavailable()
     local_access = is_local_backoffice_request(request)
     user = request.user
     authenticated = user.is_authenticated and bool(capabilities)
@@ -32,7 +44,7 @@ def _status(request: HttpRequest) -> JsonResponse:
         "local_access": local_access,
         "user": profile,
         "capabilities": sorted(capabilities),
-        "disabled_modules": sorted(disabled_modules()) if capabilities else [],
+        "disabled_modules": sorted(disabled) if capabilities else [],
         "csrf_token": get_token(request),
     })
 
@@ -57,5 +69,10 @@ def backoffice_session(request: HttpRequest) -> JsonResponse:
     form = AuthenticationForm(request, data=payload)
     if not form.is_valid() or not backoffice_user_capabilities(form.get_user()):
         return JsonResponse({"detail": "账号或密码无效，或账号没有后台访问权限。"}, status=403)
+    # 确认能返回完整权限和开关快照后再切换会话，避免 503 后客户端不确定是否已登录。
+    try:
+        disabled = disabled_modules()
+    except DatabaseError:
+        return _modules_unavailable()
     login(request, form.get_user())
-    return _status(request)
+    return _status(request, disabled=disabled)

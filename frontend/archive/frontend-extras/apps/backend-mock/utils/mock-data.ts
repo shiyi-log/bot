@@ -39,18 +39,18 @@ export const MOCK_USERS: UserInfo[] = [
 ];
 
 export const MOCK_CODES = [
-  // super
+  // 超级管理员（super）
   {
     codes: ['AC_100100', 'AC_100110', 'AC_100120', 'AC_100010'],
     username: 'vben',
   },
   {
-    // admin
+    // 管理员（admin）
     codes: ['AC_100010', 'AC_100020', 'AC_100030'],
     username: 'admin',
   },
   {
-    // user
+    // 普通用户（user）
     codes: ['AC_1000001', 'AC_1000002'],
     username: 'jack',
   },

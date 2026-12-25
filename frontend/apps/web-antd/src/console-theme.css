@@ -41,7 +41,7 @@ html:root.dark {
   --bot-danger: #ffaba0;
 }
 
-/* Match Vben surfaces to the app palette in both its root and local themes. */
+/* 让 Vben 的根主题和局部主题都使用应用配色。 */
 html:root,
 .bot-layout:is(.dark, .light),
 .bot-layout :is(.dark, .light) {

@@ -103,12 +103,16 @@ class TronIndexTests(TestCase):
             txn.put("events_by_tx", TX.lower(), {"event_ids": [1]})
             txn.put("events", 2, {**self.event, "tx_id": TX.upper(), "event_index": 1, "id": 2})
             txn.put("event_index", f"{TX.upper()}:1", {"id": 2})
+            txn.put("alerts", 5, {
+                "id": 5, "address": self.address.pk, "alert_type": "authorization_changed",
+                "tx_id": TX.upper(), "event_index": 2,
+            })
             txn.put("alert_index", f"{self.address.pk}:authorization_changed:{TX.upper()}:2", {"id": 5})
 
         self.store.atomic(seed)
         self.replay(TX.lower())
         self.assertEqual(len(self.store.records("events")), 2)
-        self.assertEqual(len(self.store.records("alerts")), 0)
+        self.assertEqual(len(self.store.records("alerts")), 1)
 
     def test_import_normalizes_chain_indexes_across_address_and_alert_type(self):
         event = TronTransferEvent.objects.create(**self.event)
@@ -308,6 +312,91 @@ class TronIndexTests(TestCase):
         ):
             confirm_recharge(pending.pk, event_index=0, reviewed_by=self.admin, verified=True)
         self.assertFalse(ShopLedgerEntry.objects.exists())
+
+    def test_scanner_rejects_dangling_event_pointer_before_advancing_cursor(self):
+        self.store.atomic(lambda txn: txn.put("event_index", f"{TX.lower()}:0", {"id": 42}))
+
+        with self.assertRaisesRegex(TronRedisUnavailable, "event_index"):
+            self.replay(TX)
+
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+        self.assertFalse(self.store.records("events"))
+
+    def test_scanner_rejects_dangling_alert_pointer_before_advancing_cursor(self):
+        key = f"{self.address.pk}:authorization_changed:{TX.lower()}:2"
+        self.store.atomic(lambda txn: txn.put("alert_index", key, {"id": 42}))
+
+        with self.assertRaisesRegex(TronRedisUnavailable, "alert_index"):
+            self.replay(TX)
+
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+        self.assertFalse(self.store.records("alerts"))
+
+    def test_scanner_rolls_back_invalid_source_identity_types(self):
+        # 布尔值和浮点数可能与整数相等，但不能据此跳过当前事件或告警。
+        for collection, index, key, source, invalid_fields in (
+            ("events", "event_index", f"{TX.lower()}:0", self.event,
+             (("event_index", False), ("event_index", 0.0))),
+            ("alerts", "alert_index", f"{self.address.pk}:authorization_changed:{TX.lower()}:2",
+             {**self.alert, "alert_type": "authorization_changed"},
+             (("event_index", 2.0), ("address", float(self.address.pk)))),
+        ):
+            for field, invalid in (("id", None), ("id", True), ("id", 1.0), *invalid_fields):
+                with self.subTest(index=index, field=field, invalid=invalid):
+                    self.store = MemoryTronStore()
+
+                    def seed(txn):
+                        txn.put(collection, 1, {**source, "id": 1, field: invalid})
+                        txn.reserve_id(collection, 1)
+                        txn.put(index, key, {"id": 1})
+                        txn.put("meta", "initialized", {"version": 1, "mainnet_cursor_established": True})
+                        txn.put("cursor", "mainnet", {"next_block": 100, "last_scanned_block": 99})
+
+                    self.store.atomic(seed)
+                    before = deepcopy(self.store._rows)
+                    before_sequences = self.store._sequences.copy()
+                    with self.assertRaisesRegex(TronRedisUnavailable, index):
+                        self.replay(TX)
+                    after = deepcopy(self.store._rows)
+                    self.assertEqual(after, before)
+                    self.assertEqual(self.store._sequences, before_sequences)
+
+    def test_scanner_accepts_pointer_to_the_same_source_record_as_idempotent(self):
+        def seed(txn):
+            txn.put("events", 7, {**self.event, "id": 7})
+            txn.put("event_index", f"{TX.lower()}:0", {"id": 7})
+            txn.put("alerts", 8, {
+                "id": 8, "address": self.address.pk, "alert_type": "authorization_changed",
+                "tx_id": TX, "event_index": 2,
+            })
+            txn.put("alert_index", f"{self.address.pk}:authorization_changed:{TX.lower()}:2", {"id": 8})
+
+        self.store.atomic(seed)
+        result = self.replay(TX)
+
+        self.assertEqual((result["events"], result["alerts"]), (2, 0))
+        self.assertEqual(len(self.store.records("events")), 2)
+        self.assertEqual(len(self.store.records("alerts")), 1)
+
+    def test_scanner_rejects_index_source_without_matching_record_id(self):
+        def seed(txn):
+            txn.put("events", 7, {**self.event})
+            txn.put("event_index", f"{TX.lower()}:0", {"id": 7})
+            txn.put("alerts", 8, {
+                "address": self.address.pk, "alert_type": "authorization_changed",
+                "tx_id": TX, "event_index": 2,
+            })
+            txn.put("alert_index", f"{self.address.pk}:authorization_changed:{TX.lower()}:2", {"id": 8})
+
+        self.store.atomic(seed)
+        with self.assertRaisesRegex(TronRedisUnavailable, "event_index"):
+            self.replay(TX)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
+
+        self.store.atomic(lambda txn: txn.put("events", 7, {**self.event, "id": 7}))
+        with self.assertRaisesRegex(TronRedisUnavailable, "alert_index"):
+            self.replay(TX)
+        self.assertEqual(self.store.get("cursor", "mainnet")["next_block"], 100)
 
     def test_retry_rechecks_source_and_skips_changed_transaction_without_double_counting(self):
         self.store.atomic(lambda txn: txn.put("events", 1, {**self.event, "id": 1}))

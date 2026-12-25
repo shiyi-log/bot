@@ -16,7 +16,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from botcore import local_process_lock
-from botcore.models import BotSettings, TelegramBot, TelegramUser, TronAddress, TronSubscription
+from botcore.models import BotSettings, NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramUser, TronAddress, TronSubscription
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.monitoring import poll_enabled_addresses
@@ -34,6 +34,7 @@ TRANSACTIONS = {"data": [{"txID": "ab" * 32}]}
 RESOURCES = {"EnergyLimit": "200", "EnergyUsed": 40, "freeNetLimit": 600}
 
 
+@patch("botcore.tron.providers.network_enabled_strict", new=lambda key: key == "tron")
 class SnapshotValidationTests(TestCase):
     def setUp(self):
         self.address = TronAddress.objects.create(address=ADDRESS)
@@ -86,6 +87,17 @@ class SnapshotValidationTests(TestCase):
                 self.assertEqual(self.address.last_error, "")
                 self.assertEqual(self.store.records("alerts"), [])
                 self.assertEqual(self.store.records("notifications"), [])
+
+    def test_request_network_database_error_reaches_monitor_retry_path(self):
+        with patch.object(
+            self.provider,
+            "get_snapshot",
+            side_effect=OperationalError("temporary network switch read failure"),
+        ):
+            with self.assertRaises(OperationalError):
+                poll_enabled_addresses(self.provider)
+        self.address.refresh_from_db()
+        self.assertIsNone(self.address.last_checked_at)
 
     def test_success_codes_allow_normal_snapshot_updates(self):
         for code in (0, "0", 200, "200", "SUCCESS"):
@@ -399,11 +411,11 @@ class MonitorCommandTests(TestCase):
             if len(waits) == 1:
                 BotSettings.objects.update(tron_monitor_enabled=False, tron_poll_interval=120)
             elif len(waits) == 2:
-                BotSettings.objects.update(tron_monitor_enabled=True, tron_poll_interval=10)
+                BotSettings.objects.update(tron_monitor_enabled=True, tron_poll_interval=10, updated_at=timezone.now())
             elif len(waits) == 3:
-                BotSettings.objects.update(tron_api_url="https://custom.test/")
+                BotSettings.objects.update(tron_api_url="https://custom.test/", updated_at=timezone.now())
             elif len(waits) == 4:
-                BotSettings.objects.update(tron_api_key="", tron_api_key_env_var="ALT_TRON_KEY")
+                BotSettings.objects.update(tron_api_key="", tron_api_key_env_var="ALT_TRON_KEY", updated_at=timezone.now())
             else:
                 raise KeyboardInterrupt
 
@@ -415,7 +427,7 @@ class MonitorCommandTests(TestCase):
             patch.object(threading.Event, "wait", side_effect=sleep),
         ):
             call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
-        self.assertEqual(waits, [5, 120, 10, 10, 10])
+        self.assertEqual(waits, [5, 5, 5, 5, 5])
         first, resumed, moved, rekeyed = [item.args[0] for item in poll.call_args_list]
         self.assertIs(first, resumed)
         self.assertIsNot(first, moved)
@@ -423,6 +435,36 @@ class MonitorCommandTests(TestCase):
         self.assertEqual(moved.api_keys, ["synthetic"])
         self.assertIsNot(moved, rekeyed)
         self.assertEqual(rekeyed.api_keys, ["next", "another"])
+
+    def test_wait_heartbeat_does_not_refresh_last_sample_result(self):
+        # 第 5 秒仅续心跳，第 6 秒完成下一次采样，不能被心跳写入限频吞掉。
+        BotSettings.objects.update(tron_poll_interval=6)
+        start = timezone.now()
+        for errors, state, field in ((0, "running", "last_success_at"), (1, "error", "last_error_at")):
+            NetworkHeartbeat.objects.filter(pk="monitor_tron").delete()
+            observed = []
+
+            def wait(seconds):
+                row = NetworkHeartbeat.objects.get(pk="monitor_tron")
+                observed.append((row.state, row.heartbeat_at - start, getattr(row, field) - start))
+                if len(observed) == 4:
+                    raise KeyboardInterrupt
+                clock.return_value += timedelta(seconds=seconds)
+
+            with (
+                self.subTest(state=state),
+                patch("django.utils.timezone.now", return_value=start) as clock,
+                patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
+                    "checked": 1, "updated": 1 - errors, "errors": errors,
+                }) as poll,
+                patch.object(threading.Event, "wait", side_effect=wait),
+            ):
+                call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
+                self.assertEqual(poll.call_count, 2)
+                self.assertEqual(observed, [
+                    (state, timedelta(seconds=beat), timedelta(seconds=result))
+                    for beat, result in ((0, 0), (5, 0), (6, 6), (11, 6))
+                ])
 
     def test_continuous_monitor_initially_disabled_waits_until_configured(self):
         BotSettings.objects.update(tron_monitor_enabled=False, tron_api_key="")
@@ -447,10 +489,10 @@ class MonitorCommandTests(TestCase):
         with (
             patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "0"}),
             patch.object(local_process_lock, "local_database_process_lock") as lock,
-            self.assertNumQueries(0),
+            self.assertNumQueries(2),  # 两次启动各读取一次网络许可，不读取密钥或地址。
         ):
             call_command("monitor_tron", "--local-launcher", stdout=stdout)
-            self.assertIn("ENABLE_TRON_NETWORK=1", stdout.getvalue())
+            self.assertIn("运行设置", stdout.getvalue())
             with self.assertRaises(CommandError):
                 call_command("monitor_tron", stdout=StringIO())
             with self.assertRaises(CommandError):
@@ -485,16 +527,44 @@ class MonitorCommandTests(TestCase):
             patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", side_effect=[
                 OperationalError("private"), {"checked": 1, "updated": 1, "errors": 0},
             ]) as poll,
-            patch.object(threading.Event, "wait", side_effect=[None, None, KeyboardInterrupt]) as wait,
+            patch.object(threading.Event, "wait", side_effect=[None] * 6 + [KeyboardInterrupt]) as wait,
         ):
             db.in_atomic_block = False
             call_command("monitor_tron", "--local-launcher", stdout=StringIO(), stderr=stderr)
         self.assertEqual(poll.call_count, 2)
-        self.assertEqual([item.args[0] for item in wait.call_args_list], [15, 15, 5])
+        self.assertEqual([item.args[0] for item in wait.call_args_list], [5] * 7)
         self.assertEqual(recycle.call_count, 3)
         self.assertEqual(db.close.call_count, 2)
         self.assertEqual(stderr.getvalue().count("暂时无法读写数据库"), 1)
         self.assertNotIn("private", stderr.getvalue())
+
+    def test_request_network_database_error_retries_monitor_after_provider_check(self):
+        stderr = StringIO()
+        waits = []
+
+        def wait(seconds):
+            waits.append(seconds)
+            if len(waits) == 4:
+                raise KeyboardInterrupt
+
+        with (
+            patch("botcore.tron.monitoring.get_tron_store", return_value=MemoryTronStore()),
+            patch.object(
+                TronGridProvider,
+                "get_snapshot",
+                side_effect=[
+                    OperationalError("temporary network switch read failure"),
+                    TronSnapshot(balance_sun=1),
+                ],
+            ) as fetch,
+            patch.object(threading.Event, "wait", side_effect=wait),
+        ):
+            call_command("monitor_tron", stdout=StringIO(), stderr=stderr)
+
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(waits, [5, 5, 5, 5])
+        self.assertIn("暂时无法读写数据库", stderr.getvalue())
+        self.assertNotIn("temporary network switch read failure", stderr.getvalue())
 
     def test_database_errors_in_one_pass_fail_without_leaking_details(self):
         for stage in ("configure_tron_provider", "poll_enabled_addresses"):
@@ -505,6 +575,104 @@ class MonitorCommandTests(TestCase):
             ):
                 call_command("monitor_tron", "--once", stdout=StringIO())
             self.assertNotIn("private", str(error.exception))
+
+    def test_transient_network_switch_read_retries_without_stopping_monitor(self):
+        original_filter = NetworkSwitch.objects.filter
+        switch_reads = 0
+        waits = []
+
+        def filter_switches(*args, **kwargs):
+            nonlocal switch_reads
+            if kwargs.get("pk") == "tron":
+                switch_reads += 1
+                if switch_reads == 2:
+                    raise OperationalError("temporary network switch read failure")
+            return original_filter(*args, **kwargs)
+
+        def wait(seconds):
+            waits.append(seconds)
+            if len(waits) == 4:
+                raise KeyboardInterrupt
+
+        with (
+            patch.object(NetworkSwitch.objects, "filter", side_effect=filter_switches),
+            patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
+                "checked": 1, "updated": 1, "errors": 0,
+            }) as poll,
+            patch.object(threading.Event, "wait", side_effect=wait),
+        ):
+            call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
+
+        self.assertEqual(switch_reads, 3)
+        poll.assert_called_once()
+        self.assertEqual(waits, [5, 5, 5, 5])
+        heartbeat = NetworkHeartbeat.objects.get(pk="monitor_tron")
+        self.assertEqual(heartbeat.state, "stopped")
+
+    def test_local_launcher_enters_retry_loop_after_initial_network_read_error(self):
+        original_filter = NetworkSwitch.objects.filter
+        switch_reads = 0
+
+        def filter_switches(*args, **kwargs):
+            nonlocal switch_reads
+            if kwargs.get("pk") == "tron":
+                switch_reads += 1
+                if switch_reads == 1:
+                    raise OperationalError("temporary network switch read failure")
+            return original_filter(*args, **kwargs)
+
+        waits = []
+
+        def wait(seconds):
+            waits.append(seconds)
+            if len(waits) == 2:
+                raise KeyboardInterrupt
+
+        with (
+            patch.object(NetworkSwitch.objects, "filter", side_effect=filter_switches),
+            patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
+                "checked": 1, "updated": 1, "errors": 0,
+            }) as poll,
+            patch.object(threading.Event, "wait", side_effect=wait),
+        ):
+            call_command("monitor_tron", "--local-launcher", stdout=StringIO(), stderr=StringIO())
+
+        self.assertGreaterEqual(switch_reads, 2)
+        self.assertEqual(poll.call_count, 2)
+        self.assertEqual(waits, [5, 5])
+
+    def test_direct_monitor_enters_retry_loop_after_initial_network_read_error(self):
+        original_filter = NetworkSwitch.objects.filter
+        switch_reads = 0
+
+        def filter_switches(*args, **kwargs):
+            nonlocal switch_reads
+            if kwargs.get("pk") == "tron":
+                switch_reads += 1
+                if switch_reads == 1:
+                    raise OperationalError("temporary network switch read failure")
+            return original_filter(*args, **kwargs)
+
+        waits = []
+
+        def wait(seconds):
+            waits.append(seconds)
+            if len(waits) == 2:
+                raise KeyboardInterrupt
+
+        with (
+            patch.object(local_process_lock, "fcntl", None),
+            patch.object(NetworkSwitch.objects, "filter", side_effect=filter_switches),
+            patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
+                "checked": 1, "updated": 1, "errors": 0,
+            }) as poll,
+            patch.object(threading.Event, "wait", side_effect=wait),
+        ):
+            call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
+
+        self.assertGreaterEqual(switch_reads, 2)
+        self.assertEqual(poll.call_count, 2)
+        self.assertEqual(waits, [5, 5])
 
     @skipUnless(local_process_lock.fcntl, "仅 Unix 使用本机进程锁。")
     def test_direct_and_local_monitors_share_lock_and_stop_before_next_address(self):

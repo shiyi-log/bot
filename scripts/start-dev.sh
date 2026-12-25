@@ -109,6 +109,7 @@ fi
 
 pids=()
 services=()
+network_pid=""
 cleanup() {
   trap - EXIT
   trap '' INT TERM
@@ -134,6 +135,10 @@ cleanup() {
     done <<< "${descendants}"
   fi
   wait 2>/dev/null || true
+  # 兜底清理仍留在监督器原进程组内的进程，包括已脱离父子关系的启动辅助进程。
+  if [[ -n "${network_pid}" ]]; then
+    kill -KILL -- "-${network_pid}" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -145,6 +150,10 @@ if is_loopback_host "${BACKEND_HOST}" && is_loopback_host "${FRONTEND_HOST}"; th
   LOOPBACK_WEB=1
   # Vite 代理保留前端 Host，Django 还需要接受直接访问的后端地址。
   loopback_hosts="${BACKEND_HOST},${frontend_url_host}"
+fi
+# 旧版显式参数只为本次启动提供默认值。Web 与监督器读取相同默认值，已保存的开关优先。
+if ((WITH_BOT || WITH_TRON_NOTIFICATIONS)); then
+  export ENABLE_TELEGRAM_NETWORK=1
 fi
 # 已保存的连接由下次整组启动读取，避免 Django 单独重载后与后台任务使用不同的连接。
 BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" BOT_DEV_LOOPBACK_HOSTS="${loopback_hosts}" \
@@ -175,61 +184,19 @@ debug_log launcher.child_started 'Vite 进程已创建。' 'service=Vite' "pid=$
 
 verbosity=1
 if ((DEBUG_LOGS)); then verbosity=2; fi
-if ((WITH_BOT || LOOPBACK_WEB)); then
-  runtime_log INFO launcher.bot_starting '正在启动 Telegram 轮询，日志将显示在本终端。'
-  ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py run_bot --local-launcher --verbosity "${verbosity}" &
-  pids+=("$!")
-  services+=(Telegram)
-  debug_log launcher.child_started 'Telegram 轮询进程已创建。' 'service=Telegram' "pid=${pids[2]}"
-else
-  runtime_log INFO launcher.bot_disabled '自动轮询要求两个 Web 服务均使用回环 IP。运行 python3 run.py --with-bot 可明确启动。'
-fi
-
-if ((WITH_BOT)); then
-  runtime_log INFO launcher.support_starting '正在启动 Telegram 私聊任务，将处理客服消息、实时查链、充值到账通知、+888 到价提醒和后台群发。'
-  ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py process_private_messages --verbosity "${verbosity}" &
-  pids+=("$!")
-  services+=(Telegram私聊)
-  debug_log launcher.child_started 'Telegram 私聊任务进程已创建。' 'service=Telegram私聊' "pid=$!"
-fi
-
-# 进程环境优先，本地配置文件交给 Django 读取。未启用时命令直接退出。
-if [[ "${ENABLE_PRIVATE_NOTICE_NETWORK:-}" == 1 ]] ||
-   [[ -z "${ENABLE_PRIVATE_NOTICE_NETWORK+x}" && "${PYTHON_DOTENV_DISABLED:-}" != 1 && -f .env ]]; then
-  "${PYTHON[@]}" -u manage.py deliver_private_notices --local-launcher --verbosity "${verbosity}" &
-  pids+=("$!")
-  services+=(私聊通知)
-  debug_log launcher.child_started '第三方私聊通知进程已创建。' 'service=私聊通知' "pid=$!"
-fi
-
-"${PYTHON[@]}" -u manage.py scan_tron_blocks --local-launcher --verbosity "${verbosity}" &
-pids+=("$!")
-services+=(TRON)
-debug_log launcher.child_started 'TRON 扫块进程已创建。' 'service=TRON' "pid=$!"
-
-"${PYTHON[@]}" -u manage.py monitor_tron --local-launcher --verbosity "${verbosity}" &
-pids+=("$!")
-services+=(TRON采样)
-debug_log launcher.child_started 'TRON 资源采样进程已创建。' 'service=TRON采样' "pid=$!"
-
-"${PYTHON[@]}" -u manage.py monitor_freeze_sources --local-launcher --verbosity "${verbosity}" &
-pids+=("$!")
-services+=(TRON冻结来源)
-debug_log launcher.child_started '冻结预警来源进程已创建。' 'service=TRON冻结来源' "pid=$!"
-
-if ((WITH_TRON_NOTIFICATIONS)); then
-  runtime_log INFO launcher.tron_delivery_starting '正在启动 TRON 通知投递，将处理已到期提醒。'
-  ENABLE_TELEGRAM_NETWORK=1 "${PYTHON[@]}" -u manage.py deliver_tron_notifications --verbosity "${verbosity}" &
-  pids+=("$!")
-  services+=(TRON通知)
-  debug_log launcher.child_started 'TRON 通知投递进程已创建。' 'service=TRON通知' "pid=$!"
-fi
-
-# 由 Django 加载本地环境文件并判断 Bark 开关，未启用时命令正常退出。
-"${PYTHON[@]}" -u manage.py deliver_bark_notifications --local-launcher --verbosity "${verbosity}" &
-pids+=("$!")
-services+=(Bark)
-debug_log launcher.child_started 'Bark 通知进程已创建。' 'service=Bark' "pid=$!"
+worker_options=(--local-launcher --verbosity "${verbosity}")
+if ((LOOPBACK_WEB)); then worker_options+=(--loopback-web); fi
+if ((WITH_BOT)); then worker_options+=(--with-bot); fi
+if ((WITH_TRON_NOTIFICATIONS)); then worker_options+=(--with-tron-notifications); fi
+runtime_log INFO launcher.supervisor_starting '正在启动网络任务监督进程，网络许可跟随运行设置。'
+# 监督器独占启动组。各业务命令由监督器另建进程组，监督器意外退出时由组长负责清理。
+set -m
+"${PYTHON[@]}" -u manage.py supervise_network_workers "${worker_options[@]}" &
+network_pid=$!
+set +m
+pids+=("${network_pid}")
+services+=(NetworkSupervisor)
+debug_log launcher.child_started '网络任务监督进程已创建。' 'service=NetworkSupervisor' "pid=${network_pid}"
 
 runtime_log INFO launcher.waiting '按 Ctrl+C 停止本次启动的服务。'
 
@@ -240,51 +207,6 @@ while true; do
     if ! kill -0 "${pid}" 2>/dev/null; then
       status=0
       wait "${pid}" || status=$?
-      if [[ "${services[i]}" == 私聊通知 ]]; then
-        if ((status)); then
-          runtime_log WARNING launcher.private_notice_exited '第三方私聊通知进程异常退出。' "exit_code=${status}" >&2
-        fi
-        unset 'pids[i]'
-        continue
-      fi
-      if [[ "${services[i]}" == TRON ]]; then
-        if ((status)); then
-          runtime_log WARNING launcher.tron_scan_exited 'TRON 扫块进程异常退出。' "exit_code=${status}" >&2
-        fi
-        unset 'pids[i]'
-        continue
-      fi
-      if [[ "${services[i]}" == TRON采样 ]]; then
-        if ((status)); then
-          runtime_log WARNING launcher.tron_monitor_exited 'TRON 资源采样进程异常退出。' "exit_code=${status}" >&2
-        fi
-        unset 'pids[i]'
-        continue
-      fi
-      if [[ "${services[i]}" == TRON冻结来源 ]]; then
-        if ((status)); then
-          runtime_log WARNING launcher.freeze_sources_exited '冻结预警来源进程异常退出。' "exit_code=${status}" >&2
-        fi
-        unset 'pids[i]'
-        continue
-      fi
-      if [[ "${services[i]}" == Telegram私聊 ]]; then
-        runtime_log WARNING launcher.support_exited 'Telegram 私聊任务进程已退出。' "exit_code=${status}" >&2
-        unset 'pids[i]'
-        continue
-      fi
-      if [[ "${services[i]}" == TRON通知 ]]; then
-        runtime_log WARNING launcher.tron_delivery_exited 'TRON 通知投递进程已退出。' "exit_code=${status}" >&2
-        unset 'pids[i]'
-        continue
-      fi
-      if [[ "${services[i]}" == Bark ]]; then
-        if ((status)); then
-          runtime_log WARNING launcher.bark_exited 'Bark 通知进程异常退出。' "exit_code=${status}" >&2
-        fi
-        unset 'pids[i]'
-        continue
-      fi
       if ((status)); then
         runtime_log ERROR launcher.child_failed '服务进程异常退出。' \
           "service=${services[i]}" "exit_code=${status}" >&2

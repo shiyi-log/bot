@@ -85,7 +85,7 @@ const menuOpen = ref(false);
 .list-search-toolbar > .management-search {
   flex: 1 1 14rem;
   width: 22rem;
-  min-width: 9rem;
+  min-width: min(9rem, 100%);
 }
 
 .list-search-toolbar > :deep(.ant-btn) {

@@ -99,7 +99,7 @@ class BuildFuwuReleaseTests(unittest.TestCase):
         self.assertEqual(json.loads((output / "manifest.json").read_bytes()), manifest)
         self.assertEqual(manifest["schemaVersion"], 1)
         self.assertEqual(manifest["project"], "bot")
-        self.assertEqual(manifest["repository"], "shiyi-log/bot")
+        self.assertEqual(manifest["repository"], "shiyi-work/bot")
         self.assertEqual(manifest["version"], VERSION)
         self.assertEqual(manifest["tag"], f"v{VERSION}")
         self.assertEqual(manifest["revision"], self.revision)
