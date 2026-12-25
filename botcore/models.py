@@ -523,6 +523,7 @@ class OperationLog(models.Model):
         MODULES = "modules", "模块管理"
         AWS_ACCOUNTS = "aws-accounts", "AWS 账号"
         LIGHTSAIL = "lightsail", "AWS 光帆"
+        STAFF = "staff", "员工与权限"
 
     class Action(models.TextChoices):
         CREATE = "create", "创建"

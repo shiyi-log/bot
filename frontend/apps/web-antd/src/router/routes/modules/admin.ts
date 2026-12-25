@@ -201,6 +201,18 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    name: 'StaffManagement',
+    path: '/admin/staff',
+    component: () => import('#/views/telegram/staff/index.vue'),
+    meta: {
+      authority: ['staff.manage'],
+      moduleKey: 'staff',
+      icon: Users,
+      order: 39,
+      title: '员工与权限',
+    },
+  },
+  {
     name: 'OperationLogs',
     path: '/admin/logs',
     component: () => import('#/views/telegram/operation-logs/index.vue'),

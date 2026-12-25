@@ -71,6 +71,7 @@ MODULES = {
     "settings": Module("运行设置", "系统", "运行配置、连接状态和安全设置常驻。", switchable=False),
     "logs": Module("日志管理", "系统", "日志查询常驻。操作日志和扫块日志分别在日志设置中控制。", switchable=False),
     "releases": Module("版本管理", "系统", "版本管理入口常驻。可用操作取决于托管环境和管理员权限。", switchable=False),
+    "staff": Module("员工与权限", "系统", "管理员可以创建、停用员工并分配后台角色。关闭后员工管理页面和接口不可用。"),
 }
 
 CORE_MODULES = frozenset(key for key, spec in MODULES.items() if not spec.switchable)
