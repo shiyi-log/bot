@@ -291,6 +291,9 @@ class SubscriptionCatalogTests(TestCase):
         self.assertEqual(self.edit(item, stock=0).status_code, 409)
         current = self.client.get(PRODUCTS).json()["results"][0]
         self.assertEqual(current["reserved_stock"], 1)
+        detail = self.client.get(f"{PRODUCTS}{item['id']}/").json()
+        self.assertEqual(detail["reserved_stock"], 1)
+        self.assertEqual(detail["version"], current["version"])
         self.assertEqual(self.edit(current, stock=0).status_code, 400)
         unlimited = self.edit(current, stock=None)
         self.assertEqual(unlimited.status_code, 200)

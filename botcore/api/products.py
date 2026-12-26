@@ -40,12 +40,14 @@ class ProductSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name")
     telegram_bot_id = serializers.CharField(source="bot.telegram_id", read_only=True, allow_null=True)
     price = AmountField(source="price_sun")
+    # 版本由当前商品快照计算，仅用于编辑冲突校验。
+    version = serializers.CharField(read_only=True)
 
     class Meta:
         model = ShopProduct
         fields = (
             "id", "bot", "bot_name", "telegram_bot_id", "name", "description", "currency", "price", "stock",
-            "sort_order", "row", "position", "subscription_days", "cdk_enabled", "enabled",
+            "sort_order", "row", "position", "subscription_days", "cdk_enabled", "enabled", "version",
         )
 
     def to_representation(self, product):
