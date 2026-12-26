@@ -352,7 +352,7 @@ def _delete_term_id(account_id: int, service_id: int, term: ShopOrder | None, no
 def _locked_scope(
     account_id: int, service_id: int, at: datetime | None, *,
     allow_expired: bool = False, expected_term_id: int | None = None,
-    preview: dict[int, ReminderPlan] | None = None,
+    preview: dict[int, ReminderPlan] | None = None, apply_terms_now: bool = True,
 ) -> tuple[datetime, ShopOrder | None]:
     account = lock_account(account_id)
     if module_revision("telegram", "subscriptions") is None or not owner_available(account, service_id):
@@ -363,7 +363,8 @@ def _locked_scope(
         raise ReminderError("订阅已失效，请先续订。")
     if expected_term_id is not None and expected_term_id != _delete_term_id(account_id, service_id, term, now):
         raise ReminderError("本期订阅已结束，请刷新后重试。")
-    apply_terms(account_id, service_id, now, preview=preview)
+    if apply_terms_now:
+        apply_terms(account_id, service_id, now, preview=preview)
     return now, term
 
 
@@ -424,7 +425,11 @@ def create_reminder(
     next_at = _validate(kind, next_at, text)
     if not isinstance(request_id, UUID):
         raise ReminderError("确认已过期，请重新创建提醒。")
-    now, term = _locked_scope(account_id, service_id, at, expected_term_id=expected_term_id)
+    # 先锁定并核对当前归属和有效期，再在同一账户锁内处理幂等请求。
+    # 已完成的请求必须直接返回，不能因重放触发新套餐结转或暂停其他提醒。
+    now, term = _locked_scope(
+        account_id, service_id, at, expected_term_id=expected_term_id, apply_terms_now=False,
+    )
     digest = salted_hmac(
         "reminder.create", f"{request_id}:{service_id}:{kind}:{next_at.isoformat()}:{text}", algorithm="sha256",
     ).hexdigest()
@@ -435,6 +440,7 @@ def create_reminder(
         return previous
     if next_at <= now:
         raise ReminderError("请选择未来的提醒时间。")
+    apply_terms(account_id, service_id, now)
     _check_space(account_id, service_id, term)
     return ReminderPlan.objects.create(
         account_id=account_id, service_id=service_id, request_id=request_id, request_digest=digest, kind=kind,

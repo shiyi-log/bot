@@ -87,6 +87,23 @@ class ReminderManagementTests(ReminderFixture, TestCase):
         self.assertFalse(ReminderPlan.objects.exists())
         self.assertEqual(self.create(text="字" * 1000).text, "字" * 1000)
 
+    def test_create_replay_does_not_apply_a_pending_term(self):
+        earlier = self.create(when=self.cutoff + timedelta(minutes=1))
+        request = uuid4()
+        plan = self.create(request=request, when=self.cutoff + timedelta(minutes=30))
+        renewal = self.term(self.cutoff, 1)
+        self.clock.return_value = self.cutoff
+
+        replay = create_reminder(
+            *self.scope, request_id=request, kind=plan.kind, next_at=plan.next_at, text=plan.text,
+        )
+
+        plan.refresh_from_db()
+        earlier.refresh_from_db()
+        self.assertEqual(replay.pk, plan.pk)
+        self.assertEqual((plan.status, earlier.status), (ReminderPlan.Status.ACTIVE, ReminderPlan.Status.ACTIVE))
+        self.assertFalse(ReminderSelection.objects.filter(order=renewal).exists())
+
     def test_ciphertext_replay_edit_delete_and_tombstone(self):
         request = uuid4()
         content = "fernet:测试个人内容"
