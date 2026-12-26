@@ -260,7 +260,7 @@ def place_order(
     ):
         raise ShopError("order_input", "购买确认无效，请重新选择商品。")
 
-    from botcore.subscriptions.holds import frozen_amount
+    from botcore.subscriptions.holds import frozen_amount, reserved_quantity
 
     if expected_service_id is not None:
         bots = TelegramBot.objects.filter(pk=owner.bot_id)
@@ -293,7 +293,7 @@ def place_order(
         raise ShopError("subscription_changed", "商品订阅天数已更新，请重新确认。")
     if (product.service_id, product.reminder_limit) != (expected_service_id, expected_reminder_limit):
         raise ShopError("service_changed", "订阅服务或提醒额度已变更，请重新确认。")
-    if product.stock is not None and product.stock < quantity:
+    if product.stock is not None and product.stock - reserved_quantity(product.pk) < quantity:
         raise ShopError("insufficient_stock", "库存不足，请重新选择数量。")
 
     total_sun = product.price_sun * quantity
