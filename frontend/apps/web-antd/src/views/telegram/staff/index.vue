@@ -1,12 +1,15 @@
 <script lang="ts" setup>
-import type { TableColumnsType } from 'ant-design-vue';
-import type { FormInstance } from 'ant-design-vue';
+import type { FormInstance, TableColumnsType } from 'ant-design-vue';
 
 import type { StaffMember, StaffPayload } from '#/api/staff';
 
 import { computed, onMounted, reactive, ref, shallowRef } from 'vue';
+import { RouterLink } from 'vue-router';
+
+import { LOGIN_PATH } from '@vben/constants';
 
 import {
+  Alert,
   Button,
   Card,
   Form,
@@ -36,6 +39,8 @@ import ManagementPage from '../components/management-page.vue';
 
 const auth = useAuthStore();
 const allowed = computed(() => auth.can('staff.manage'));
+const localAccess = computed(() => auth.session?.local_access === true);
+const hasActiveSuperuser = shallowRef<boolean>();
 const rows = shallowRef<StaffMember[]>([]);
 const loading = ref(false);
 const error = ref('');
@@ -58,7 +63,9 @@ async function load() {
   loading.value = true;
   error.value = '';
   try {
-    rows.value = (await getStaffApi({ page: 1, page_size: 100 })).results;
+    const data = await getStaffApi({ page: 1, page_size: 100 });
+    rows.value = data.results;
+    hasActiveSuperuser.value = data.has_active_superuser;
   } catch (cause) {
     error.value = botApiErrorMessage(cause, '无法读取员工列表。');
   } finally {
@@ -126,6 +133,31 @@ onMounted(load);
 
 <template>
   <ManagementPage title="员工与权限" description="创建和停用后台员工，并分配可用的后台角色。">
+    <Alert
+      v-if="allowed && localAccess && !loading && !error && hasActiveSuperuser !== undefined"
+      class="mb-4"
+      show-icon
+      :type="hasActiveSuperuser ? 'info' : 'warning'"
+    >
+      <template #message>
+        {{ hasActiveSuperuser ? '修改网络设置需要登录超级管理员账号' : '创建首个超级管理员' }}
+      </template>
+      <template #description>
+        <template v-if="!hasActiveSuperuser">
+          当前没有可用的员工超级管理员。请在项目根目录使用当前开发数据库运行
+          <code class="break-words">uv run --locked python manage.py createsuperuser</code>，
+          按提示设置用户名和密码，完成后刷新页面。
+        </template>
+        <template v-else>
+          本地开发身份只能查看超级管理员。普通角色不能授予超级管理员权限。
+          <RouterLink
+            :to="{ path: LOGIN_PATH, query: { redirect: '/admin/settings?tab=network' } }"
+          >
+            登录超级管理员并前往网络调用
+          </RouterLink>
+        </template>
+      </template>
+    </Alert>
     <Card v-if="allowed">
       <template #title>
         <div class="management-toolbar">
@@ -137,8 +169,9 @@ onMounted(load);
       <Table :columns="columns" :data-source="rows" :loading="loading" row-key="id" :pagination="false">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'roles'">
+            <Tag v-if="record.is_superuser" color="purple">超级管理员</Tag>
             <Tag v-for="role in record.roles" :key="role" color="blue">{{ role }}</Tag>
-            <span v-if="!record.roles.length">未分配</span>
+            <span v-if="!record.is_superuser && !record.roles.length">未分配</span>
           </template>
           <template v-else-if="column.key === 'is_active'">
             <Tag :color="record.is_active ? 'success' : 'default'">
@@ -146,7 +179,8 @@ onMounted(load);
             </Tag>
           </template>
           <template v-else-if="column.key === 'action'">
-            <Space>
+            <span v-if="record.is_superuser && localAccess">只读</span>
+            <Space v-else>
               <Button size="small" @click="openEdit(record as StaffMember)">编辑</Button>
               <Popconfirm
                 v-if="record.is_active && !record.is_superuser"

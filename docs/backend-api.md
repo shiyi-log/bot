@@ -1014,4 +1014,8 @@ The scan and delivery commands surface fixed Redis diagnostics for connection co
 
 ## 员工与权限管理
 
+`GET /api/staff/` 的分页对象增加 `has_active_superuser`。它表示全库中是否存在已启用、用户名非空的员工超级管理员，不受搜索或分页影响。客户端仅在本机开发身份收到明确的 `false` 时提示创建首个超级管理员。旧接口缺失该字段时不推断账号状态。
+
+员工记录的 `is_superuser` 只读，独立于普通角色组。首个账号由部署者在同一数据库执行 `uv run --locked python manage.py createsuperuser` 创建。本机免登录身份可以查看超级管理员，对其执行 `PUT`、`PATCH` 或 `DELETE` 返回 HTTP 403，不修改账号。修改网络许可仍需登录具名员工超级管理员。
+
 `GET /api/staff/` 返回具名后台员工分页列表。`POST /api/staff/` 创建员工，必须提供 `username`、至少 10 位 `password`，可选 `name`、`email` 和角色数组 `roles`。`PATCH /api/staff/{id}/` 可更新姓名、邮箱、启用状态、角色和密码，密码只写入不回显。`DELETE /api/staff/{id}/` 停用员工并保留历史记录。所有接口需要 `staff.manage` 能力并受 `staff` 模块开关保护。不能停用当前登录账号或最后一个启用的超级管理员。角色值为 `Bot 只读`、`Bot 运营` 和 `Bot 商城审核`，角色权限沿用现有后台能力矩阵。
