@@ -372,6 +372,22 @@ class GroupDeliveryTests(GroupFixtures):
         self.assertEqual(self.tick()["sent"], 1)
         self.api.send_message.assert_called_once()
 
+    def test_rate_limit_uses_recovery_delay_after_prior_failures(self):
+        self.new_hold()
+        notice = request_test(operator_id=self.admin.pk, **self.request_fields())[0]
+        Notice.objects.filter(pk=notice.pk).update(
+            attempts=3,
+            status=Notice.Status.PENDING,
+            next_attempt_at=self.now,
+            expires_at=self.now + timedelta(seconds=120),
+        )
+        self.api.get_me.side_effect = TelegramRateLimited(30)
+        self.assertEqual(self.tick()["retried"], 1)
+        notice.refresh_from_db()
+        self.assertEqual(notice.status, Notice.Status.PENDING)
+        self.assertEqual(notice.attempts, 3)
+        self.assertEqual(notice.next_attempt_at, self.now + timedelta(seconds=30))
+
     def test_identity_rate_limit_refunds_claimed_attempt_and_keeps_retry_budget(self):
         self.new_hold()
         self.api.get_me.side_effect = TelegramRateLimited(60)

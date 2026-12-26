@@ -33,13 +33,13 @@ def _summary_snapshot(notice, digest, now):
     return notice.created_at, summary["count"], summary["first"]
 
 
-def _message(notice, digest, now):
+def _message(notice, digest, now, expected_summary=None):
     prefix = f"来源机器人 #{notice.bot_id}"
     if notice.kind == Notice.Kind.TEST:
         return f"【管理群验收测试】{prefix}，请在后台核对测试状态。"
     orders = manual_orders(digest, now)
     if notice.kind == Notice.Kind.SUMMARY:
-        snapshot = _summary_snapshot(notice, digest, now)
+        snapshot = expected_summary if expected_summary is not None else _summary_snapshot(notice, digest, now)
         if snapshot is None:
             return None
         _, count, first = snapshot
@@ -91,7 +91,8 @@ def _retry(notice, detail, *, rate_limit=None, refund_attempt=False):
     if attempts > len(_BACKOFF):
         return _finish(notice, Notice.Status.FAILED, detail)
     backoff = _BACKOFF[min(max(notice.attempts - 1, 0), len(_BACKOFF) - 1)]
-    retry_at = now + timedelta(seconds=max(rate_limit or 0, backoff))
+    retry_delay = rate_limit if rate_limit is not None else backoff
+    retry_at = now + timedelta(seconds=retry_delay)
     if retry_at >= notice.expires_at:
         return _finish(notice, Notice.Status.FAILED, detail)
     update_fields = {"status": Notice.Status.PENDING, "detail": detail, "next_attempt_at": retry_at}
@@ -179,7 +180,7 @@ def _deliver(notice, transport_factory, revision, stopping):
         # 生成消息时的周期、数量和最早待办时间，避免把旧快照发到管理群。
         now = timezone.now()
         expected_summary = _summary_snapshot(notice, digest, now) if notice.kind == Notice.Kind.SUMMARY else None
-        text = _message(notice, digest, now)
+        text = _message(notice, digest, now, expected_summary)
         if not text or not allowed(expected_summary, check_summary=notice.kind == Notice.Kind.SUMMARY):
             return _blocked(notice, retry_at)
         sending = True

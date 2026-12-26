@@ -559,9 +559,9 @@ class ReminderBatchProgressTests(ReminderFixture, TestCase):
         self.assertIsNone(first.deliveries.get().requested_at)
         self.assertEqual(future.deliveries.get().status, "sent")
 
-    def _return_claim_at_millisecond_offset(self, *, due=None):
+    def _return_claim_at_millisecond_offset(self, *, due=None, kind="daily"):
         due = due or self.due
-        plan = self.create("daily", when=due)
+        plan = self.create(kind, when=due)
         self.clock.return_value = due
         initial = delivery._tick(lambda: False)
         token = plan.account.bot.resolve_token()
@@ -569,7 +569,8 @@ class ReminderBatchProgressTests(ReminderFixture, TestCase):
         self.assertIsNotNone(dispatch)
         persisted = type(plan).objects.get(pk=plan.pk)
         dispatch.refresh_from_db()
-        self.assertEqual((persisted.version, persisted.next_at), (2, due + timedelta(days=1)))
+        expected_next = due + timedelta(days=1) if kind != "once" else due
+        self.assertEqual((persisted.version, persisted.next_at), (2, expected_next))
         self.assertEqual((dispatch.status, dispatch.reserved_version, dispatch.checked_at), ("unknown", 2, due))
         self.clock.return_value = due + timedelta(milliseconds=250)
         self.assertEqual(delivery._current(plan, self.clock.return_value).pk, self.order.pk)
@@ -599,7 +600,7 @@ class ReminderBatchProgressTests(ReminderFixture, TestCase):
         self.assertEqual(self.attempts, [])
 
     def test_returned_once_is_retried_when_timely_batch_is_full(self):
-        returned = self._return_claim_at_millisecond_offset()
+        returned = self._return_claim_at_millisecond_offset(kind="once")
         timely = self.create("once", when=self.due + timedelta(milliseconds=500), text="当前窗口")
         self.response = b'{"ok":true,"result":{"message_id":53}}'
         with patch.object(delivery, "MAX_BATCH", 1):
@@ -607,6 +608,26 @@ class ReminderBatchProgressTests(ReminderFixture, TestCase):
         self.assertEqual(counts["sent"], 2)
         self.assertEqual(returned.deliveries.get().status, "sent")
         self.assertEqual(timely.deliveries.get().status, "sent")
+
+    def test_returned_claim_does_not_extend_original_poll_window(self):
+        returned = self._return_claim_at_millisecond_offset(kind="once")
+        self.response = b'{"ok":true,"result":{"message_id":53}}'
+        self.clock.return_value = self.due + MAX_POLL_GAP - timedelta(milliseconds=100)
+        original = delivery._permitted
+
+        def slow_final_permission(plan, token, tick, *, dispatch_id=None):
+            result = original(plan, token, tick, dispatch_id=dispatch_id)
+            if dispatch_id is not None and plan == returned:
+                self.clock.return_value += timedelta(milliseconds=200)
+            return result
+
+        with patch.object(delivery, "_permitted", side_effect=slow_final_permission):
+            counts = self.tick(self.clock.return_value)
+        self.assertEqual(counts["missed"], 1)
+        self.assertEqual(self.attempts, [])
+        receipt = returned.deliveries.get()
+        self.assertEqual(receipt.status, "missed")
+        self.assertIsNone(receipt.requested_at)
 
     def test_skip_history_does_not_probe_delivery_for_future_plan(self):
         future = self.create("daily", when=self.due + timedelta(hours=1))

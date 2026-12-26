@@ -313,7 +313,12 @@ def _deliver(plan: ReminderPlan, tick: _Tick, profiles: dict) -> str:
             term = _renew_permission(plan, token, tick, delivery.pk, term)
             now = timezone.now()
         # 最终许可事务提交也可能停顿。只在即将外发时记进展，拒绝或回执未知同样计入。
-        if not term or now >= term.subscription_expires_at or not tick.timely(now):
+        if (
+            not term
+            or now >= term.subscription_expires_at
+            or not tick.timely(now)
+            or not _continuous(delivery.checked_at, now)
+        ):
             return False
         delivery.requested_at = now
         tick.last_dispatch = now
@@ -376,19 +381,23 @@ def _due_plans(tick: _Tick) -> Iterator[tuple[int, int, int]]:
         deliveries__checked_at__gte=tick.now - MAX_POLL_GAP,
         deliveries__checked_at__lte=tick.now,
     ).order_by("next_at", "pk").values_list("pk", "account_id", "service_id")
-    yield from returned
+    returned_rows = list(returned)
+    yield from returned_rows
+    returned_ids = [row[0] for row in returned_rows]
     # 每日和每周计划要先由 _prepare 跳过停机期间，才知道是否进入本次窗口。
     # 在这次判定前不能把它们当成可丢弃的纯历史记录而受一次性批量上限限制。
     periodic = ReminderPlan.objects.filter(
         status=ReminderPlan.Status.ACTIVE, next_at__lt=tick.start, next_at__lte=tick.now,
         kind__in=(ReminderPlan.Kind.DAILY, ReminderPlan.Kind.WEEKLY),
     ).order_by("next_at", "pk").values_list("pk", "account_id", "service_id")
-    yield from periodic
+    # 使用数据库游标分块读取。周期计划仍全部推进，避免漏掉恢复窗口，
+    # 但不会把多账户的历史计划一次性缓存到进程内存。
+    yield from periodic.iterator(chunk_size=MAX_BATCH)
     # 仅对仍然纯历史的一次性计划使用首批空余容量，避免停机积压阻塞当前窗口。
     if spare:
         yield from list(due.filter(
             next_at__lt=tick.start, kind=ReminderPlan.Kind.ONCE,
-        ).order_by("next_at", "pk")[:spare])
+        ).exclude(pk__in=returned_ids).order_by("next_at", "pk")[:spare])
 
 
 def deliver_reminder_batch(*, stopping: Callable[[], bool] = lambda: False) -> dict[str, int]:
