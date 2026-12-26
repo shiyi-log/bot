@@ -742,6 +742,8 @@ Migration `0034` assigns deterministic `RCL<id>` numbers to existing requests. A
 
 多进程同时处理降额交接时，尚未确定能否保留的提醒暂缓发送。只有传输器确认没有发起请求且计划版本未变，才允许在原两秒轮询窗口内重新判定。投递记录分开保存领取时间和请求发起时间。若进程在写回结果前退出，请求发起时间可以为空，不能据此重发。
 
+停机恢复时，周期历史按数据库游标分块推进，并受单轮轮询预算限制。历史积压期间新到期的计划会先按当前轮询窗口扫描，剩余历史在后续轮询继续推进。已错过的触发仍记为 `missed`，不补发。
+
 ## Personal Bark notifications
 
 If the Bark network is disabled or its runtime status cannot be read, the device editor discards the device key draft and revokes local edit access. After recovery, it waits for any in-flight read or save to complete and reloads the device permissions. It never resubmits the previous save automatically.
