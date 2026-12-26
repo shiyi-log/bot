@@ -8,7 +8,7 @@ GitHub Release 提供可校验的正式制品。Fuwu 从项目绑定的仓库导
 
 ## 发布新版本
 
-1. 以组织 `main` 为基线，更新 `pyproject.toml` 和版本说明，运行 `uv lock` 同步锁文件。将个人功能分支提交到 `shiyi-work/bot` 审查、合并，等待组织 `main` 的 CI 通过。无需向个人主分支合并或推送。
+1. 核对两个远端，以 `shiyi-work/bot:main` 为基线同步本地和个人主分支。两边有独有提交时先核实差异，合并保留双方历史，避免强推。更新 `pyproject.toml` 和版本说明，运行 `uv lock` 同步锁文件。推送到 `shiyi-log/bot:main`，从该分支向 `shiyi-work/bot:main` 提交 PR。审查期间避免推入无关改动。核对 PR 的最新提交、审查和组织 CI 后使用合并提交保留历史，再将个人和本地主分支快进到组织合并提交。等待组织 `main` 的 CI 通过。
 2. 在[组织发行工作流](https://github.com/shiyi-work/bot/actions/workflows/fuwu-release.yml)选择 `main`，填入与 `pyproject.toml` 一致的三个单数字分量。首次组织发行为 `2.6.7`，对应 `v2.6.7`。命令行务必显式指定仓库，例如 `gh workflow run fuwu-release.yml --repo shiyi-work/bot --ref main -f version=2.6.7`。后续使用新的版本号。
 3. 等待工作流通过 Django 和 Vben 检查并打包。工作流核对标签提交和附件的大小、SHA256，再将 GitHub 草稿转为正式版。正式版携带下列三个同级附件。
 
