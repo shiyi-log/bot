@@ -134,7 +134,17 @@ class SubscriptionCatalogTests(TestCase):
         self.assertEqual((replay.status_code, replay.json()["reminder_limit"]), (200, 9))
         self.assertEqual(self.product(service, 10, request_id=request_id).status_code, 409)
         orphan = self.product(service, 0, service=None).json()
-        self.assertNotIn("service", orphan)
+        self.assertEqual(
+            {key: orphan[key] for key in (
+                "service", "service_name", "service_kind", "service_enabled",
+                "service_telegram_bot_id", "reminder_limit", "reserved_stock",
+            )},
+            {
+                "service": None, "service_name": None, "service_kind": None,
+                "service_enabled": None, "service_telegram_bot_id": None,
+                "reminder_limit": 0, "reserved_stock": 0,
+            },
+        )
         self.assertEqual(self.edit(orphan, service=service["id"], reminder_limit=9).status_code, 400)
 
     def test_batch_conflict_rolls_back_and_replay_preserves_sales_and_delisting(self):

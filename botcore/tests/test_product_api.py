@@ -60,6 +60,8 @@ class ProductAPITests(TestCase):
         self.assertEqual(product, {
             **expected, "cdk_enabled": False, "id": saved.pk, "bot_name": self.bot.name,
             "telegram_bot_id": str(self.bot.telegram_id), "version": product["version"],
+            "service": None, "service_name": None, "service_kind": None, "service_enabled": None,
+            "service_telegram_bot_id": None, "reminder_limit": 0, "reserved_stock": 0,
         })
         detail = reverse("shop-product-detail", args=[saved.pk])
         self.assertEqual(detail, f"{self.products}{saved.pk}/")

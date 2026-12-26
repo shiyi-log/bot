@@ -50,6 +50,10 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def to_representation(self, product):
         row = super().to_representation(product)
+        row.update(
+            service=None, service_name=None, service_kind=None, service_enabled=None,
+            service_telegram_bot_id=None, reminder_limit=0, reserved_stock=0,
+        )
         reserved = 0
         if product.service_id:
             quantities = self.context.get("reserved")

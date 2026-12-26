@@ -24,18 +24,28 @@ _LEASE = timedelta(seconds=90)
 _REQUEST_ERRORS = (HTTPException, OSError, RuntimeError, ValueError)
 
 
+def _summary_snapshot(notice, digest, now):
+    """读取汇总对应的周期、待办数量和最早待办时间。"""
+    orders = manual_orders(digest, now)
+    summary = orders.aggregate(count=Count("pk"), first=Min("manual_at"))
+    if not summary["count"] or not same_cycle(digest, summary["first"], notice.created_at):
+        return None
+    return notice.created_at, summary["count"], summary["first"]
+
+
 def _message(notice, digest, now):
     prefix = f"来源机器人 #{notice.bot_id}"
     if notice.kind == Notice.Kind.TEST:
         return f"【管理群验收测试】{prefix}，请在后台核对测试状态。"
     orders = manual_orders(digest, now)
     if notice.kind == Notice.Kind.SUMMARY:
-        summary = orders.aggregate(count=Count("pk"), first=Min("manual_at"))
-        if not summary["count"] or not same_cycle(digest, summary["first"], notice.created_at):
+        snapshot = _summary_snapshot(notice, digest, now)
+        if snapshot is None:
             return None
-        hours = (now - summary["first"]) // HOUR
+        _, count, first = snapshot
+        hours = (now - first) // HOUR
         return (
-            f"【订阅待办汇总】{prefix}，待处理 {summary['count']} 笔，最长等待 {hours} 小时。"
+            f"【订阅待办汇总】{prefix}，待处理 {count} 笔，最长等待 {hours} 小时。"
             "请登录后台核实。"
         )
     hold = orders.filter(pk=notice.hold_id).first()
@@ -67,7 +77,7 @@ def _finish(notice, status, detail):
 
 
 @transaction.atomic
-def _retry(notice, detail, *, rate_limit=None):
+def _retry(notice, detail, *, rate_limit=None, refund_attempt=False):
     now = timezone.now()
     if rate_limit:
         until = now + timedelta(seconds=rate_limit)
@@ -77,12 +87,20 @@ def _retry(notice, detail, *, rate_limit=None):
         TelegramBot.objects.filter(pk=notice.bot_id, telegram_id=notice.telegram_bot_id).filter(
             Q(private_support_retry_at__isnull=True) | Q(private_support_retry_at__lt=until),
         ).update(private_support_retry_at=until)
-    if notice.attempts > len(_BACKOFF):
+    attempts = notice.attempts - 1 if refund_attempt else notice.attempts
+    if attempts > len(_BACKOFF):
         return _finish(notice, Notice.Status.FAILED, detail)
-    retry_at = now + timedelta(seconds=max(rate_limit or 0, _BACKOFF[notice.attempts - 1]))
+    backoff = _BACKOFF[min(max(notice.attempts - 1, 0), len(_BACKOFF) - 1)]
+    retry_at = now + timedelta(seconds=max(rate_limit or 0, backoff))
     if retry_at >= notice.expires_at:
         return _finish(notice, Notice.Status.FAILED, detail)
-    updated = _owned(notice).update(status=Notice.Status.PENDING, detail=detail, next_attempt_at=retry_at)
+    update_fields = {"status": Notice.Status.PENDING, "detail": detail, "next_attempt_at": retry_at}
+    if refund_attempt:
+        update_fields["attempts"] = F("attempts") - 1
+        owned = _owned(notice).filter(attempts__gt=0)
+    else:
+        owned = _owned(notice)
+    updated = owned.update(**update_fields)
     return "retried" if updated else "skipped"
 
 
@@ -103,7 +121,7 @@ def _blocked(notice, retry_at, detail="当前绑定、订单或投递许可已�
 
 def _permitted_sender(notice, token, generation, now) -> Digest | None:
     if (
-        now >= notice.expires_at or now >= notice.next_attempt_at
+        now >= notice.expires_at
         or not _owned(notice).exists()
         or not SubscriptionGroup.objects.filter(pk=1, chat_id=notice.chat_id).exists()
     ):
@@ -132,7 +150,7 @@ def _deliver(notice, transport_factory, revision, stopping):
     token = digest.bot.resolve_token()
     retry_at = None
 
-    def allowed():
+    def allowed(expected_summary=None, *, check_summary=False):
         nonlocal retry_at
         if stopping() or revision != delivery_revision():
             return False
@@ -143,6 +161,8 @@ def _deliver(notice, transport_factory, revision, stopping):
         until = max(sender.retry_at or now, sender.bot.private_support_retry_at or now)
         if until > now:
             retry_at = until
+            return False
+        if check_summary and _summary_snapshot(notice, sender, now) != expected_summary:
             return False
         return True
 
@@ -155,14 +175,19 @@ def _deliver(notice, transport_factory, revision, stopping):
             client.polling_permitted = allowed
         if client.get_me().telegram_id != notice.telegram_bot_id:
             return _finish(notice, Notice.Status.FAILED, "Telegram 返回的机器人身份不符。")
-        # 外部核验可能耗时，重新查询待办和绑定后才允许提交。
-        text = _message(notice, digest, timezone.now())
-        if not text or not allowed():
+        # 外部核验可能耗时，重新查询待办和绑定后才允许提交。汇总还要核对
+        # 生成消息时的周期、数量和最早待办时间，避免把旧快照发到管理群。
+        now = timezone.now()
+        expected_summary = _summary_snapshot(notice, digest, now) if notice.kind == Notice.Kind.SUMMARY else None
+        text = _message(notice, digest, now)
+        if not text or not allowed(expected_summary, check_summary=notice.kind == Notice.Kind.SUMMARY):
             return _blocked(notice, retry_at)
         sending = True
         client.send_message(notice.chat_id, text)
     except TelegramRateLimited as exc:
-        return _retry(notice, "机器人发送频率受限。", rate_limit=exc.retry_after)
+        return _retry(
+            notice, "机器人发送频率受限。", rate_limit=exc.retry_after, refund_attempt=not sending,
+        )
     except TelegramNetworkDisabled:
         return _blocked(notice, retry_at, "投递条件已变更，未发出请求。")
     except TelegramCredentialsRejected:

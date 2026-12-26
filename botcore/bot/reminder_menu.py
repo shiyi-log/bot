@@ -74,7 +74,8 @@ def _downgrade(state: ReminderState) -> bool:
 
 
 def _list(user_id: int, account: int, service: int, page: int, state: ReminderState, note: str = "") -> Reply:
-    plans, more = read_page(state.plans, page)
+    # 计划列表只读取当前页的展示字段，正文密文由详情查询按需读取。
+    plans, more = state.plans.page(page, PAGE_SIZE)
     lines = [f"第 {page} 页 · 北京时间"]
     rows = []
     if note:
@@ -107,19 +108,24 @@ def _selection(user_id: int, callback: ReminderCallback, state: ReminderState) -
     upcoming = state.next_term
     if not _downgrade(state):
         return reminder_reply(user_id, STALE)
-    active = [plan for plan in state.plans if plan.status == "active"]
+    active = state.plans.active_queryset()
     page = callback.item
     if callback.action == "toggle":
-        index = next((i for i, plan in enumerate(active) if plan.pk == callback.item), None)
-        if upcoming.pk != callback.term_id or state.selection_version != callback.version or index is None:
+        if (
+            not upcoming or upcoming.pk != callback.term_id
+            or state.selection_version != callback.version
+            or not active.filter(pk=callback.item).exists()
+        ):
             return reminder_reply(user_id, STALE)
+        index = active.filter(pk__lt=callback.item).count()
         page = index // PAGE_SIZE + 1
         selected = set(state.selected_ids)
         selected.symmetric_difference_update({callback.item})
         select_reminders(account, service, order_id=upcoming.pk, plan_ids=sorted(selected), version=callback.version)
         state = reminder_state(account, service)
-        if not _downgrade(state) or state.next_term.pk != upcoming.pk:
+        if not _downgrade(state) or not state.next_term or state.next_term.pk != upcoming.pk:
             return reminder_reply(user_id, STALE)
+        active = state.plans.active_queryset()
     plans, more = read_page(active, page)
     rows = []
     for plan in plans:
@@ -179,7 +185,8 @@ def _action(owner: ShopOwner, callback: ReminderCallback, revisions: dict) -> Re
     if action in {"keep", "toggle"}:
         return _selection(user_id, callback, state)
 
-    plan = next((p for p in state.plans if p.pk == callback.item), None)
+    # 详情和写操作按主键重新读取，并始终绑定账户与服务归属。
+    plan = state.plans.get(callback.item) if callback.item else None
     if action == "show":
         return _detail(user_id, plan, state) if plan else reminder_reply(user_id, STALE)
     if callback.item and (not plan or plan.version != callback.version):

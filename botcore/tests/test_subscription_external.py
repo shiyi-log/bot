@@ -102,6 +102,17 @@ class ExternalProtocolTests(SimpleTestCase):
                 self.fake.changes = {field: value}
                 self.assertEqual(self.adapter.request(self.operation, query=True).state, expected)
 
+    def test_activation_observation_cannot_precede_effective_time(self):
+        effective = START + timedelta(seconds=5)
+        observed = effective - timedelta(microseconds=1)
+        self.fake.changes = {
+            "observed_at": _utc(observed),
+            "effective_at": _utc(effective),
+            "expires_at": _utc(effective + timedelta(seconds=self.operation.duration_seconds)),
+        }
+        with patch("django.utils.timezone.now", return_value=START + timedelta(seconds=10)):
+            self.assertEqual(self.adapter.request(self.operation, query=True).state, "invalid_term")
+
     def test_unsigned_rejection_error_status_and_transport_failure_stay_unknown(self):
         self.fake.state = "rejected"
         self.fake.changes = {"never_effective": False}

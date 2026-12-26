@@ -1,5 +1,6 @@
 """私人定时提醒。与购买共用账户锁，按已交付订单时段判定权益。"""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -26,18 +27,100 @@ class ReminderError(ValueError):
     """仅返回可展示给本人的错误，不拼接私聊输入。"""
 
 
+_REMINDER_PLAN_FIELDS = (
+    "pk", "account_id", "service_id", "kind", "next_at", "status", "pause_reason", "version",
+)
+
+
+def reminder_plan_queryset(account_id: int, service_id: int):
+    """按展示字段读取计划，正文密文只在详情或投递边界显式读取。"""
+    return (
+        ReminderPlan.objects.filter(account_id=account_id, service_id=service_id)
+        .exclude(status=ReminderPlan.Status.DELETED)
+        .order_by("pk")
+        .only(*_REMINDER_PLAN_FIELDS)
+    )
+
+
+class ReminderPlanCollection:
+    """保留列表式接口，但把计划查询延迟到访问、切片时执行。"""
+
+    def __init__(self, queryset, *, overrides: dict[int, ReminderPlan] | None = None):
+        self._queryset = queryset
+        self._overrides = overrides or {}
+
+    def _apply(self, plan: ReminderPlan) -> ReminderPlan:
+        return self._overrides.get(plan.pk, plan)
+
+    def __iter__(self) -> Iterator[ReminderPlan]:
+        for plan in self._queryset.iterator():
+            yield self._apply(plan)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self._apply(plan) for plan in self._queryset[index]]
+        if index < 0:
+            index += self._queryset.count()
+            if index < 0:
+                raise IndexError("提醒计划索引超出范围")
+        return self._apply(self._queryset[index])
+
+    def __len__(self) -> int:
+        return self._queryset.count()
+
+    def __bool__(self) -> bool:
+        return self._queryset.exists()
+
+    def __eq__(self, other) -> bool:
+        if isinstance(other, (list, tuple)):
+            return list(self) == list(other)
+        return NotImplemented
+
+    def page(self, page: int, page_size: int) -> tuple[list[ReminderPlan], bool]:
+        start = (page - 1) * page_size
+        entries = [self._apply(plan) for plan in self._queryset[start:start + page_size + 1]]
+        return entries[:page_size], len(entries) > page_size
+
+    def get(self, plan_id: int) -> ReminderPlan | None:
+        plan = self._queryset.filter(pk=plan_id).first()
+        return self._apply(plan) if plan else None
+
+    def active_queryset(self):
+        excluded = [
+            pk for pk, plan in self._overrides.items() if plan.status != ReminderPlan.Status.ACTIVE
+        ]
+        queryset = self._queryset.filter(status=ReminderPlan.Status.ACTIVE)
+        return queryset.exclude(pk__in=excluded) if excluded else queryset
+
+    def active_ids(self, ids: list[int]) -> list[int]:
+        if not ids:
+            return []
+        active = set(self.active_queryset().filter(pk__in=ids).values_list("pk", flat=True))
+        for pk, plan in self._overrides.items():
+            if pk not in ids:
+                continue
+            if plan.status == ReminderPlan.Status.ACTIVE:
+                active.add(pk)
+            else:
+                active.discard(pk)
+        return [pk for pk in ids if pk in active]
+
+
 @dataclass(frozen=True)
 class ReminderState:
-    plans: list[ReminderPlan]
+    plans: ReminderPlanCollection
     term: ShopOrder | None
     next_term: ShopOrder | None
     selected_ids: list[int]
     selection_version: int
     delete_term_id: int
+    used_count: int | None = None
 
     @property
     def used(self) -> int:
-        return sum(plan.status == ReminderPlan.Status.ACTIVE for plan in self.plans)
+        return self.used_count if self.used_count is not None else sum(
+            plan.status == ReminderPlan.Status.ACTIVE for plan in self.plans
+        )
 
     @property
     def limit(self) -> int:
@@ -108,8 +191,18 @@ def consume_trigger(plan: ReminderPlan, *, through: datetime, status: str, now: 
 
 def skip_history(
     plan: ReminderPlan, *, before: datetime, now: datetime, counts: dict[str, int] | None = None,
+    allow_returned: bool = False,
 ) -> None:
     """每个权益时段和空档分别记下首个历史触发点，不能拿恢复时的订阅状态代替历史。"""
+    # 传输器明确未放行时，原调度会把领取退回为 SKIPPED 并保留原定时刻。
+    # 同一连续轮询窗口内必须让它重新参与裁定，不能被历史推进直接记成 MISSED。
+    # 冷启动时 before 与 now 相同，仍遵循错过触发点不补发。
+    if allow_returned and ReminderDelivery.objects.filter(
+        plan=plan, scheduled_at=plan.next_at, status=ReminderDelivery.Status.SKIPPED,
+        reserved_version=plan.version, requested_at=None,
+        checked_at__gte=now - MAX_POLL_GAP, checked_at__lte=now,
+    ).exists():
+        return
     while plan.status == ReminderPlan.Status.ACTIVE and plan.next_at < before:
         scope = (plan.account_id, plan.service_id)
         term = terms.current_term(*scope, at=plan.next_at)
@@ -191,9 +284,10 @@ def apply_terms(
     account_id: int, service_id: int, now: datetime, *,
     counts: dict[str, int] | None = None, poll_start: datetime | None = None,
     preview: dict[int, ReminderPlan] | None = None, claiming: int | None = None,
+    allow_returned: bool = False,
 ) -> bool:
     """持有账户写锁逐段结转。返回 False 表示仍待原调度裁定，其他调度不能消费触发。"""
-    plans = ReminderPlan.objects.filter(account_id=account_id, service_id=service_id)
+    plans = ReminderPlan.objects.filter(account_id=account_id, service_id=service_id).only(*_REMINDER_PLAN_FIELDS)
     for order in pending_terms(now).filter(account_id=account_id, service_id=service_id):
         selection, _ = ReminderSelection.objects.get_or_create(order=order)
         selected = set(selection.plan_ids)
@@ -223,7 +317,7 @@ def apply_terms(
             return False
         for plan in active:
             # 过期重购时先去掉历史触发，避免过期的一次性计划占用新额度。
-            skip_history(plan, before=before, now=now, counts=counts)
+            skip_history(plan, before=before, now=now, counts=counts, allow_returned=allow_returned)
         active = [plan for plan in active if plan.status == ReminderPlan.Status.ACTIVE or plan.pk in reserved]
         # 菜单不知道上一轮轮询是否连续。若仍有待判定的旧触发参与降额，留给实际轮询
         # 或窗口结束后的下一次访问结转，避免重启跳过旧触发后永久占掉新套餐的名额。
@@ -274,16 +368,24 @@ def reminder_state(account_id: int, service_id: int, *, at=None) -> ReminderStat
     now, term = _locked_scope(account_id, service_id, at, allow_expired=True, preview=preview)
     upcoming = terms.next_term(account_id, service_id, at=now)
     choice = ReminderSelection.objects.filter(order=upcoming).first() if upcoming else None
-    plans = list(ReminderPlan.objects.filter(
-        account_id=account_id, service_id=service_id,
-    ).exclude(status=ReminderPlan.Status.DELETED).order_by("pk"))
+    plans = reminder_plan_queryset(account_id, service_id)
+    plan_collection = ReminderPlanCollection(plans, overrides=preview)
+    # 额度统计走聚合查询，避免为菜单加载所有计划正文。
+    used_count = ReminderPlan.objects.filter(
+        account_id=account_id, service_id=service_id, status=ReminderPlan.Status.ACTIVE,
+    ).count()
     if preview:
-        plans = [preview.get(plan.pk, plan) for plan in plans]
-    active = {plan.pk for plan in plans if plan.status == ReminderPlan.Status.ACTIVE}
-    selected = [pk for pk in choice.plan_ids if pk in active] if choice else []
+        # 预览只保存状态差异，按状态列校正额度，不重新读取正文。
+        persisted = dict(ReminderPlan.objects.filter(pk__in=preview).values_list("pk", "status"))
+        used_count += sum(
+            (persisted.get(pk) != ReminderPlan.Status.ACTIVE) - (plan.status != ReminderPlan.Status.ACTIVE)
+            for pk, plan in preview.items()
+            if pk in persisted
+        )
+    selected = plan_collection.active_ids(choice.plan_ids) if choice and choice.plan_ids else []
     return ReminderState(
-        plans, term, upcoming, selected, choice.version if choice else 0,
-        _delete_term_id(account_id, service_id, term, now),
+        plan_collection, term, upcoming, selected,
+        choice.version if choice else 0, _delete_term_id(account_id, service_id, term, now), used_count,
     )
 
 

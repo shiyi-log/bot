@@ -82,9 +82,12 @@ def _tick(stopping: Callable[[], bool]) -> _Tick:
 
 
 @transaction.atomic
-def _switch(account_id, service_id, counts, poll_start):
+def _switch(account_id, service_id, counts, poll_start, allow_returned=False):
     lock_account(account_id)
-    apply_terms(account_id, service_id, timezone.now(), counts=counts, poll_start=poll_start)
+    apply_terms(
+        account_id, service_id, timezone.now(), counts=counts, poll_start=poll_start,
+        allow_returned=allow_returned,
+    )
 
 
 def _current(plan: ReminderPlan, now: datetime) -> ShopOrder | None:
@@ -120,7 +123,10 @@ def _prepare(
 ) -> ReminderPlan | str | None:
     lock_account(account_id)
     now = timezone.now()
-    if not apply_terms(account_id, service_id, now, counts=counts, poll_start=tick.start):
+    if not apply_terms(
+        account_id, service_id, now, counts=counts, poll_start=tick.start,
+        allow_returned=tick.start < tick.now,
+    ):
         return Status.SKIPPED
     plan = ReminderPlan.objects.select_related("account__user", "account__bot").filter(
         pk=plan_id, status=ReminderPlan.Status.ACTIVE, next_at__lte=tick.now,
@@ -128,7 +134,10 @@ def _prepare(
     if plan is None:
         return Status.SKIPPED
     if plan.next_at < tick.start:
-        skip_history(plan, before=tick.start, now=now, counts=counts)
+        skip_history(
+            plan, before=tick.start, now=now, counts=counts,
+            allow_returned=tick.start < tick.now,
+        )
         if plan.status != ReminderPlan.Status.ACTIVE or plan.next_at > tick.now:
             return None
     if not _current(plan, now):
@@ -182,7 +191,10 @@ def _reserve(original: ReminderPlan, tick: _Tick, token: str, ready: bool) -> Re
     """网络预检后再次取锁。即使外发后崩溃，未知结果和下次触发时间也已共同提交。"""
     lock_account(original.account_id)
     now = timezone.now()
-    if not apply_terms(original.account_id, original.service_id, now, poll_start=tick.start):
+    if not apply_terms(
+        original.account_id, original.service_id, now, poll_start=tick.start,
+        allow_returned=tick.start < tick.now,
+    ):
         return None
     plan = ReminderPlan.objects.select_related("account__user", "account__bot").filter(
         pk=original.pk, version=original.version, status=ReminderPlan.Status.ACTIVE, next_at=original.next_at,
@@ -208,7 +220,8 @@ def _permitted(
         now = timezone.now()
         if pending_terms(now).filter(account_id=original.account_id, service_id=original.service_id).exists():
             if not apply_terms(
-                original.account_id, original.service_id, now, poll_start=tick.start, claiming=original.pk,
+                original.account_id, original.service_id, now, poll_start=tick.start,
+                claiming=original.pk, allow_returned=tick.start < tick.now,
             ):
                 raise _PendingQuota
         current = ReminderPlan.objects.select_related("account__user", "account__bot").filter(
@@ -339,7 +352,7 @@ def _deliver(plan: ReminderPlan, tick: _Tick, profiles: dict) -> str:
 
 
 def _due_plans(tick: _Tick) -> Iterator[tuple[int, int, int]]:
-    """按固定调度窗口取完准时计划，已处理的计划会移出查询结果，不能按偏移量翻页。"""
+    """先取当前窗口，再结转周期历史，最后才限制纯历史积压。"""
     due = ReminderPlan.objects.filter(
         status=ReminderPlan.Status.ACTIVE, next_at__lte=tick.now,
     ).values_list("pk", "account_id", "service_id")
@@ -351,9 +364,20 @@ def _due_plans(tick: _Tick) -> Iterator[tuple[int, int, int]]:
         if len(page) < MAX_BATCH or tick.stopping():
             break
         page = list(timely.filter(pk__gt=page[-1][0])[:MAX_BATCH])
-    # 仅使用第一批的空余容量处理历史积压，不让停机积压阻塞正常调度。
-    if spare and not tick.stopping():
-        yield from list(due.filter(next_at__lt=tick.start).order_by("next_at", "pk")[:spare])
+    if tick.stopping():
+        return
+    # 每日和每周计划要先由 _prepare 跳过停机期间，才知道是否进入本次窗口。
+    # 在这次判定前不能把它们当成可丢弃的纯历史记录而受一次性批量上限限制。
+    periodic = ReminderPlan.objects.filter(
+        status=ReminderPlan.Status.ACTIVE, next_at__lt=tick.start, next_at__lte=tick.now,
+        kind__in=(ReminderPlan.Kind.DAILY, ReminderPlan.Kind.WEEKLY),
+    ).order_by("next_at", "pk").values_list("pk", "account_id", "service_id")
+    yield from periodic
+    # 仅对仍然纯历史的一次性计划使用首批空余容量，避免停机积压阻塞当前窗口。
+    if spare:
+        yield from list(due.filter(
+            next_at__lt=tick.start, kind=ReminderPlan.Kind.ONCE,
+        ).order_by("next_at", "pk")[:spare])
 
 
 def deliver_reminder_batch(*, stopping: Callable[[], bool] = lambda: False) -> dict[str, int]:
@@ -364,7 +388,7 @@ def deliver_reminder_batch(*, stopping: Callable[[], bool] = lambda: False) -> d
     for account_id, service_id in list(pending_terms(tick.now).values_list("account_id", "service_id")[:MAX_BATCH]):
         if stopping():
             return counts
-        _switch(account_id, service_id, counts, tick.start)
+        _switch(account_id, service_id, counts, tick.start, tick.start < tick.now)
     for plan_id, account_id, service_id in _due_plans(tick):
         if stopping():
             return counts

@@ -85,7 +85,7 @@ def _validate(operation: Operation, payload: dict, now: datetime) -> Receipt:
         expiry = _parse_utc(payload["expires_at"])
         start = max(effective, operation.previous_expiry or effective)
         if (
-            operation.created_at <= effective <= now < expiry
+            operation.created_at <= effective <= min(observed_at, now) < expiry
             and expiry == start + timedelta(seconds=operation.duration_seconds)
         ):
             return Receipt("active", effective)

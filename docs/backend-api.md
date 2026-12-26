@@ -532,7 +532,7 @@ An edit returns `200`. The transaction rechecks staff privileges for authenticat
 
 ### 服务套餐和批量上架
 
-商品列表可按正整数 `service` 筛选。只有绑定服务的商品返回 `service`、`service_name`、`service_kind`、`service_enabled`、`service_telegram_bot_id`（十进制字符串）、`reminder_limit` 和 `reserved_stock`。旧商品的创建重放把 `service=null`、`reminder_limit=0` 视作省略。管理服务套餐另需登录具名员工超级管理员且 `subscriptions` 生效，本机免登录仍可维护未绑定服务的商品。Django Admin 不提供服务套餐编辑。
+商品列表可按正整数 `service` 筛选。所有商品都返回 `service`、`service_name`、`service_kind`、`service_enabled`、`service_telegram_bot_id`（十进制字符串或 `null`）、`reminder_limit` 和 `reserved_stock`。未绑定服务的普通商品使用 `null` 和 `0` 作为这些扩展字段的默认值。管理服务套餐另需登录具名员工超级管理员且 `subscriptions` 生效，本机免登录仍可维护未绑定服务的商品。Django Admin 不提供服务套餐编辑。
 
 有限库存的可售数量为 `stock - reserved_stock`。未决外部订阅预留库存，解冻时释放，结算时才扣库存。无限库存也统计预留，改成有限库存时不能低于预留数量。版本覆盖套餐配置、机器人身份、服务版本和预留数量。冲突后先重读当前商品。外部服务禁止开启商品码。
 

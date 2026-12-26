@@ -19,7 +19,9 @@ from botcore.models import (
 from botcore.subscriptions.group_models import (
     SubscriptionGroupDigest as Digest, SubscriptionGroupNotice as Notice,
 )
+from botcore.subscriptions import group_notices
 from botcore.subscriptions.group_notices import deliver_group_batch
+from botcore.subscriptions.group_queue import schedule_notifications
 from botcore.subscriptions.group_settings import GroupConflict, bind_group, read_group, request_test
 from botcore.subscriptions.hold_models import SubscriptionHold
 from botcore.subscriptions.models import SubscriptionService
@@ -170,6 +172,55 @@ class GroupDeliveryTests(GroupFixtures):
         self.assertEqual(self.tick()["sent"], 1)
         self.assertIn("1 笔，最长等待 25 小时", self.api.send_message.call_args.args[1])
 
+    def test_summary_is_cancelled_when_oldest_order_resolves_before_final_check(self):
+        first = self.new_hold()
+        self.new_hold()
+        self.now += DAY + HOUR
+        schedule_notifications(self.now)
+        Notice.objects.exclude(kind=Notice.Kind.SUMMARY).update(status=Notice.Status.SENT)
+
+        original = group_notices._message
+
+        def resolve_after_render(*args):
+            text = original(*args)
+            self.resolve(first)
+            return text
+
+        with patch.object(group_notices, "_message", side_effect=resolve_after_render):
+            result = self.tick()
+
+        self.assertEqual(result["cancelled"], 1)
+        self.api.send_message.assert_not_called()
+        summary = Notice.objects.get(kind=Notice.Kind.SUMMARY)
+        self.assertEqual(summary.status, Notice.Status.CANCELLED)
+
+    def test_summary_is_cancelled_when_a_new_cycle_replaces_the_old_one_before_final_check(self):
+        first = self.new_hold()
+        second = self.new_hold()
+        self.now += DAY + HOUR
+        schedule_notifications(self.now)
+        Notice.objects.exclude(kind=Notice.Kind.SUMMARY).update(status=Notice.Status.SENT)
+
+        original = group_notices._message
+
+        def replace_after_render(*args):
+            text = original(*args)
+            self.resolve(first)
+            self.resolve(second)
+            current = self.new_hold()
+            current.manual_at = self.now + HOUR
+            current.save(update_fields=["manual_at"])
+            self.now += HOUR
+            return text
+
+        with patch.object(group_notices, "_message", side_effect=replace_after_render):
+            result = self.tick()
+
+        self.assertEqual(result["cancelled"], 1)
+        self.api.send_message.assert_not_called()
+        summary = Notice.objects.get(kind=Notice.Kind.SUMMARY)
+        self.assertEqual(summary.status, Notice.Status.CANCELLED)
+
     def test_overlapping_hold_inherits_digest_clock_after_older_hold_is_resolved(self):
         old = self.new_hold()
         self.now += HOUR
@@ -289,6 +340,29 @@ class GroupDeliveryTests(GroupFixtures):
         self.now += timedelta(seconds=300)
         self.assertEqual(self.tick()["failed"], 1)
         self.assertEqual(self.api.send_message.call_count, 4)
+
+    def test_identity_rate_limit_refunds_claimed_attempt_and_keeps_retry_budget(self):
+        self.new_hold()
+        self.api.get_me.side_effect = TelegramRateLimited(60)
+
+        for attempt in range(4):
+            with self.subTest(attempt=attempt + 1):
+                self.assertEqual(self.tick()["retried"], 1)
+                notice = Notice.objects.get()
+                self.assertEqual(notice.attempts, 0)
+                self.assertEqual(notice.status, Notice.Status.PENDING)
+                if attempt == 0:
+                    deadline = self.now + timedelta(seconds=60)
+                    self.assertEqual(notice.next_attempt_at, deadline)
+                    self.assertEqual(Digest.objects.get(bot=self.bot).retry_at, deadline)
+                    self.bot.refresh_from_db()
+                    self.assertEqual(self.bot.private_support_retry_at, deadline)
+                self.now += timedelta(seconds=60)
+
+        self.api.get_me.side_effect = None
+        self.assertEqual(self.tick()["sent"], 1)
+        self.api.send_message.assert_called_once()
+        self.assertEqual(Notice.objects.get().attempts, 1)
 
     def test_switch_and_shutdown_prevent_outbound_requests(self):
         self.new_hold()

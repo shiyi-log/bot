@@ -557,3 +557,50 @@ class ReminderBatchProgressTests(ReminderFixture, TestCase):
         self.assertEqual(first.deliveries.get().status, "unknown")
         self.assertIsNone(first.deliveries.get().requested_at)
         self.assertEqual(future.deliveries.get().status, "sent")
+
+    def _return_claim_at_millisecond_offset(self, *, due=None):
+        due = due or self.due
+        plan = self.create("daily", when=due)
+        self.clock.return_value = due
+        initial = delivery._tick(lambda: False)
+        token = plan.account.bot.resolve_token()
+        dispatch = delivery._reserve(plan, initial, token, ready=True)
+        self.assertIsNotNone(dispatch)
+        persisted = type(plan).objects.get(pk=plan.pk)
+        dispatch.refresh_from_db()
+        self.assertEqual((persisted.version, persisted.next_at), (2, due + timedelta(days=1)))
+        self.assertEqual((dispatch.status, dispatch.reserved_version, dispatch.checked_at), ("unknown", 2, due))
+        self.clock.return_value = due + timedelta(milliseconds=250)
+        self.assertEqual(delivery._current(plan, self.clock.return_value).pk, self.order.pk)
+        self.assertTrue(initial.timely(self.clock.return_value))
+        self.assertTrue(delivery._yield_claim(plan, dispatch.pk, initial))
+        delivery._scheduler.previous = delivery._Tick(
+            self.clock.return_value, due, initial.revision, lambda: False,
+        )
+        return plan
+
+    def test_returned_claim_with_millisecond_offset_retries_in_same_poll_window(self):
+        plan = self._return_claim_at_millisecond_offset()
+        self.response = b'{"ok":true,"result":{"message_id":53}}'
+        counts = self.tick(self.due + timedelta(milliseconds=500))
+        self.assertEqual(counts["sent"], 1)
+        receipt = plan.deliveries.get()
+        self.assertEqual(receipt.status, "sent")
+        self.assertEqual(receipt.scheduled_at, self.due)
+        self.assertEqual(self.attempts, [(self.user.telegram_id, self.due + timedelta(milliseconds=500))])
+
+    def test_returned_claim_after_restart_does_not_replay_past_trigger(self):
+        plan = self._return_claim_at_millisecond_offset()
+        delivery.reset_reminder_scheduler()
+        self.assertEqual(self.tick(self.due + timedelta(milliseconds=500))["missed"], 1)
+        receipt = plan.deliveries.get()
+        self.assertEqual(receipt.status, "missed")
+        self.assertEqual(self.attempts, [])
+
+    def test_returned_claim_survives_term_handoff_in_same_poll_window(self):
+        self.term(self.cutoff, 5)
+        due = self.cutoff - timedelta(milliseconds=500)
+        plan = self._return_claim_at_millisecond_offset(due=due)
+        self.response = b'{"ok":true,"result":{"message_id":53}}'
+        self.assertEqual(self.tick(self.cutoff + timedelta(milliseconds=250))["sent"], 1)
+        self.assertEqual(plan.deliveries.get().status, "sent")
