@@ -197,11 +197,16 @@ def skip_history(
     # 传输器明确未放行时，原调度会把领取退回为 SKIPPED 并保留原定时刻。
     # 同一连续轮询窗口内必须让它重新参与裁定，不能被历史推进直接记成 MISSED。
     # 冷启动时 before 与 now 相同，仍遵循错过触发点不补发。
-    if allow_returned and ReminderDelivery.objects.filter(
-        plan=plan, scheduled_at=plan.next_at, status=ReminderDelivery.Status.SKIPPED,
-        reserved_version=plan.version, requested_at=None,
-        checked_at__gte=now - MAX_POLL_GAP, checked_at__lte=now,
-    ).exists():
+    if (
+        allow_returned
+        and plan.status == ReminderPlan.Status.ACTIVE
+        and plan.next_at < before
+        and ReminderDelivery.objects.filter(
+            plan=plan, scheduled_at=plan.next_at, status=ReminderDelivery.Status.SKIPPED,
+            reserved_version=plan.version, requested_at=None,
+            checked_at__gte=now - MAX_POLL_GAP, checked_at__lte=now,
+        ).exists()
+    ):
         return
     while plan.status == ReminderPlan.Status.ACTIVE and plan.next_at < before:
         scope = (plan.account_id, plan.service_id)

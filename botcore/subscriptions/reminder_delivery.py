@@ -7,7 +7,7 @@ from threading import local
 from urllib.error import HTTPError
 
 from django.db import transaction
-from django.db.models import Exists, Q
+from django.db.models import Exists, F, Q
 from django.utils import timezone
 
 from botcore.bot.private_support_delivery import NETWORK_ERRORS
@@ -366,6 +366,17 @@ def _due_plans(tick: _Tick) -> Iterator[tuple[int, int, int]]:
         page = list(timely.filter(pk__gt=page[-1][0])[:MAX_BATCH])
     if tick.stopping():
         return
+    # 传输器明确未放行后退回的单次触发，仍属于当前连续轮询窗口。
+    # 即使本轮已有 MAX_BATCH 条准时提醒，也必须优先重新参与额度裁定，不能被历史容量吞掉。
+    returned = ReminderPlan.objects.filter(
+        status=ReminderPlan.Status.ACTIVE, next_at__lt=tick.start, next_at__lte=tick.now,
+        kind=ReminderPlan.Kind.ONCE,
+        deliveries__scheduled_at=F("next_at"), deliveries__status=Status.SKIPPED,
+        deliveries__reserved_version=F("version"), deliveries__requested_at=None,
+        deliveries__checked_at__gte=tick.now - MAX_POLL_GAP,
+        deliveries__checked_at__lte=tick.now,
+    ).order_by("next_at", "pk").values_list("pk", "account_id", "service_id")
+    yield from returned
     # 每日和每周计划要先由 _prepare 跳过停机期间，才知道是否进入本次窗口。
     # 在这次判定前不能把它们当成可丢弃的纯历史记录而受一次性批量上限限制。
     periodic = ReminderPlan.objects.filter(

@@ -15,6 +15,7 @@ from botcore.models import (
     ShopAccount, ShopOrder, ShopProduct, SubscriptionService, TelegramBot, TelegramBotUser, TelegramUser,
 )
 from botcore.subscriptions import reminder_delivery as delivery
+from botcore.subscriptions.reminder_models import ReminderDelivery
 from botcore.subscriptions.reminders import MAX_POLL_GAP, create_reminder, pause_reminder, select_reminders
 from botcore.tests.test_subscription_reminders import ReminderFixture
 
@@ -596,6 +597,23 @@ class ReminderBatchProgressTests(ReminderFixture, TestCase):
         receipt = plan.deliveries.get()
         self.assertEqual(receipt.status, "missed")
         self.assertEqual(self.attempts, [])
+
+    def test_returned_once_is_retried_when_timely_batch_is_full(self):
+        returned = self._return_claim_at_millisecond_offset()
+        timely = self.create("once", when=self.due + timedelta(milliseconds=500), text="当前窗口")
+        self.response = b'{"ok":true,"result":{"message_id":53}}'
+        with patch.object(delivery, "MAX_BATCH", 1):
+            counts = self.tick(self.due + timedelta(milliseconds=500))
+        self.assertEqual(counts["sent"], 2)
+        self.assertEqual(returned.deliveries.get().status, "sent")
+        self.assertEqual(timely.deliveries.get().status, "sent")
+
+    def test_skip_history_does_not_probe_delivery_for_future_plan(self):
+        future = self.create("daily", when=self.due + timedelta(hours=1))
+        with patch.object(ReminderDelivery.objects, "filter", side_effect=AssertionError("unexpected delivery query")):
+            delivery.skip_history(
+                future, before=self.due, now=self.due, allow_returned=True,
+            )
 
     def test_returned_claim_survives_term_handoff_in_same_poll_window(self):
         self.term(self.cutoff, 5)

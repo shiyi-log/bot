@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
@@ -348,6 +349,19 @@ class GroupDeliveryTests(GroupFixtures):
     def test_identity_reply_rate_limit_refunds_claimed_attempt(self):
         self.new_hold()
         self.api.get_me.side_effect = TelegramReplyRejected(429)
+
+        self.assertEqual(self.tick()["retried"], 1)
+        notice = Notice.objects.get()
+        self.assertEqual(notice.attempts, 0)
+        self.assertEqual(notice.status, Notice.Status.PENDING)
+        self.api.get_me.side_effect = None
+        self.now += timedelta(seconds=30)
+        self.assertEqual(self.tick()["sent"], 1)
+        self.api.send_message.assert_called_once()
+
+    def test_identity_http_429_refunds_claimed_attempt(self):
+        self.new_hold()
+        self.api.get_me.side_effect = HTTPError("https://telegram.test", 429, "rate limited", {}, None)
 
         self.assertEqual(self.tick()["retried"], 1)
         notice = Notice.objects.get()
