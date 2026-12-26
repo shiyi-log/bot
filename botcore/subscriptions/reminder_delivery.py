@@ -414,6 +414,9 @@ def _due_plans(tick: _Tick) -> Iterator[tuple[int, int, int]]:
             ).order_by("next_at", "pk").values_list("pk", "account_id", "service_id")
             tick.history_started = None
             yield from fresh
+            # 保留预算耗尽前的轮询水位。新鲜计划已按推进后的时刻处理，
+            # 尚未扫描的周期计划则必须在下一轮沿用原连续窗口推进到当前触发点。
+            tick.now = previous_now
             return
         yield row
     tick.history_started = None

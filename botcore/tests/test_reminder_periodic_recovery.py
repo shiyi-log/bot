@@ -199,3 +199,38 @@ class ReminderPeriodicRecoveryTests(ReminderFixture, TestCase):
             0,
         )
         self.assertEqual(self.send.call_count, 1)
+
+    def test_budget_recovery_keeps_unscanned_periodic_trigger_in_window(self):
+        ShopOrder.objects.filter(pk=self.order.pk).update(reminder_limit=5)
+        ReminderSelection.objects.create(order=self.order, applied_at=self.start)
+        historical = self.create("daily", when=self.due, text="历史模板")
+        unscanned = self.create("daily", when=self.due, text="未扫描模板")
+        ReminderPlan.objects.filter(pk__in=[historical.pk, unscanned.pk]).update(
+            next_at=self.due - timedelta(days=1),
+        )
+
+        self.clock.return_value = self.due - timedelta(seconds=1)
+        original_prepare = delivery._prepare
+        delayed = False
+
+        def slow_first(plan_id, *args, **kwargs):
+            nonlocal delayed
+            result = original_prepare(plan_id, *args, **kwargs)
+            if plan_id == historical.pk and not delayed:
+                delayed = True
+                self.clock.return_value += delivery.HISTORY_BUDGET + timedelta(milliseconds=100)
+            return result
+
+        with patch.object(delivery, "_prepare", side_effect=slow_first):
+            delivery.deliver_reminder_batch()
+
+        unscanned.refresh_from_db()
+        self.assertFalse(unscanned.deliveries.exists())
+        self.assertEqual(self.send.call_count, 1)
+
+        self.clock.return_value += timedelta(milliseconds=100)
+        delivery.deliver_reminder_batch()
+
+        unscanned.refresh_from_db()
+        self.assertTrue(unscanned.deliveries.filter(status=delivery.Status.SENT).exists())
+        self.assertEqual(self.send.call_count, 2)
