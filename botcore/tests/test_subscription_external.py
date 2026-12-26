@@ -110,6 +110,22 @@ class ExternalProtocolTests(SimpleTestCase):
         }
         self.assertEqual(self.adapter.request(self.operation, query=False).state, "unverified")
 
+    def test_rejection_received_after_deadline_is_not_verified(self):
+        self.fake.state = "rejected"
+        self.fake.changes = {
+            "observed_at": _utc(self.operation.deadline),
+            "never_effective": True,
+        }
+        with patch(
+            "django.utils.timezone.now",
+            side_effect=[
+                self.operation.deadline - timedelta(seconds=1),
+                self.operation.deadline - timedelta(seconds=1),
+                self.operation.deadline + timedelta(seconds=1),
+            ],
+        ):
+            self.assertEqual(self.adapter.request(self.operation, query=True).state, "unverified")
+
     def test_activation_observation_cannot_precede_effective_time(self):
         effective = START + timedelta(seconds=5)
         observed = effective - timedelta(microseconds=1)

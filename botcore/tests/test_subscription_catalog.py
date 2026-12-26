@@ -5,13 +5,14 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
-from django.db.models import QuerySet
+from django.db.models import CharField, IntegerField, QuerySet, Value
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from botcore.commerce.models import ShopAccount, ShopOrder, ShopProduct
+from botcore.api.products import SubscriptionSerializer
+from botcore.commerce.models import ShopAccount, ShopOrder, ShopProduct, ShopSubscription
 from botcore.models import ModuleSwitch, TelegramBot, TelegramUser
 from botcore.subscriptions.hold_models import SubscriptionHold
 from botcore.subscriptions.models import ProductPublication, SubscriptionService
@@ -329,3 +330,20 @@ class SubscriptionCatalogTests(TestCase):
             expired = self.client.get(SUBSCRIPTIONS, params).json()["results"][0]
             self.assertEqual(expired["status"], "expired")
             self.assertIsNone(expired["current_expires_at"])
+
+    def test_subscription_serializer_without_terms_context_uses_empty_snapshots(self):
+        service = self.service().json()
+        item = self.product(service).json()
+        self.order(item)
+        subscription = ShopSubscription.objects.annotate(
+            status=Value("active", output_field=CharField()),
+            current_id=Value(None, output_field=IntegerField()),
+            next_id=Value(None, output_field=IntegerField()),
+        ).get(service_id=service["id"])
+
+        row = SubscriptionSerializer(subscription).data
+
+        self.assertEqual(row["current_product_name"], None)
+        self.assertEqual(row["next_product_name"], None)
+        self.assertEqual(row["current_reminder_limit"], 0)
+        self.assertEqual(row["next_reminder_limit"], 0)

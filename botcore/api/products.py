@@ -223,7 +223,7 @@ class SubscriptionSerializer(serializers.ModelSerializer):
             service_kind=subscription.service.kind, reminder_limit=subscription.latest_order.reminder_limit,
         )
         for prefix in ("current", "next"):
-            term = self.context["terms"].get(getattr(subscription, f"{prefix}_id"))
+            term = self.context.get("terms", {}).get(getattr(subscription, f"{prefix}_id"))
             row[f"{prefix}_product_name"] = term.product_name if term else None
             row[f"{prefix}_reminder_limit"] = term.reminder_limit if term else 0
             row[f"{prefix}_starts_at"] = self.fields["starts_at"].to_representation(
