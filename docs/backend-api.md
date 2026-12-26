@@ -740,6 +740,8 @@ Migration `0034` assigns deterministic `RCL<id>` numbers to existing requests. A
 
 同一计划和计划触发时刻只记录一次。连续轮询跨过无空档的续订点时，首次正常调度仍可投递，发送前先复核新额度。网络中断或重启错过的触发记为 `missed`，到期拦截记为 `expired`，均不补发。发送结果未知记为 `unknown`，不重发。周期提醒仍按原定星期和时分计算下一次。Telegram 受理时间与买家实际收件时间应分别核对。
 
+多进程同时处理降额交接时，尚未确定能否保留的提醒暂缓发送。只有传输器确认没有发起请求且计划版本未变，才允许在原两秒轮询窗口内重新判定。投递记录分开保存领取时间和请求发起时间。若进程在写回结果前退出，请求发起时间可以为空，不能据此重发。
+
 ## Personal Bark notifications
 
 If the Bark network is disabled or its runtime status cannot be read, the device editor discards the device key draft and revokes local edit access. After recovery, it waits for any in-flight read or save to complete and reloads the device permissions. It never resubmits the previous save automatically.

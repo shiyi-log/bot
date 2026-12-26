@@ -79,14 +79,22 @@ def following_time(plan: ReminderPlan, after: datetime) -> datetime | None:
 
 def consume_trigger(plan: ReminderPlan, *, through: datetime, status: str, now: datetime) -> ReminderDelivery | None:
     """持有账户写锁，记录与推进在同一事务内完成。"""
+    reserved = plan.version + 1 if status == ReminderDelivery.Status.UNKNOWN else None
     delivery, created = ReminderDelivery.objects.get_or_create(
         plan=plan, scheduled_at=plan.next_at,
-        defaults={
-            "status": status, "checked_at": now,
-            "reserved_version": plan.version + 1 if status == ReminderDelivery.Status.UNKNOWN else None,
-            "requested_at": now if status == ReminderDelivery.Status.UNKNOWN else None,
-        },
+        defaults={"status": status, "checked_at": now, "reserved_version": reserved},
     )
+    # 只有传输器明确未放行、原子退回且版本未变的触发可以再次判定，未知结果一律不能重试。
+    if (
+        not created and delivery.status == ReminderDelivery.Status.SKIPPED
+        and delivery.reserved_version == plan.version and delivery.requested_at is None
+    ):
+        # 沿用首次检查时间，不能因多次让出而延长原轮询窗口。
+        if reserved and not timedelta(0) <= now - delivery.checked_at <= MAX_POLL_GAP:
+            status, reserved = ReminderDelivery.Status.MISSED, None
+        delivery.status, delivery.reserved_version = status, reserved
+        delivery.save(update_fields=["status", "reserved_version"])
+        created = True
     next_at = following_time(plan, through)
     if next_at is None:
         plan.status = ReminderPlan.Status.ENDED
@@ -132,13 +140,24 @@ def pending_terms(now: datetime):
     ).order_by("subscription_starts_at", "pk")
 
 
-def _reserved_times(order: ShopOrder, now: datetime) -> dict[int, datetime]:
-    """只纳入仍可发起请求且未经买家变更的领取，旧版本和失去时效的任务不能占额。"""
-    return dict(ReminderDelivery.objects.filter(
+def _recent_claims(order: ShopOrder, now: datetime) -> tuple[dict[int, datetime], set[int]]:
+    """旧期已发的请求不占额。保留新期已发的原定时刻，并单独列出仍待判定的旧领取。"""
+    start = order.subscription_starts_at
+    pending = Q(
+        status=ReminderDelivery.Status.UNKNOWN, requested_at=None, checked_at__gte=now - MAX_POLL_GAP,
+    ) & (Q(reserved_version=None) | Q(reserved_version=F("plan__version")))
+    claims = ReminderDelivery.objects.filter(
+        pending | Q(requested_at__gte=start),
         plan__account_id=order.account_id, plan__service_id=order.service_id,
-        status=ReminderDelivery.Status.UNKNOWN, reserved_version=F("plan__version"),
-        checked_at__gte=now - MAX_POLL_GAP, checked_at__lt=order.subscription_starts_at,
-    ).values_list("plan_id", "scheduled_at"))
+        plan__status__in=[ReminderPlan.Status.ACTIVE, ReminderPlan.Status.ENDED],
+        checked_at__gte=start - MAX_POLL_GAP, checked_at__lt=start,
+    ).values_list("plan_id", "scheduled_at", "requested_at")
+    reserved, unsettled = {}, set()
+    for plan_id, scheduled_at, requested_at in claims:
+        reserved[plan_id] = scheduled_at
+        if requested_at is None:
+            unsettled.add(plan_id)
+    return reserved, unsettled
 
 
 def _over_quota(
@@ -171,9 +190,9 @@ def _preview_quota(
 def apply_terms(
     account_id: int, service_id: int, now: datetime, *,
     counts: dict[str, int] | None = None, poll_start: datetime | None = None,
-    preview: dict[int, ReminderPlan] | None = None,
-) -> None:
-    """持有账户写锁。逐段结转，避免重启跨过低档后恢复本应暂停的计划。"""
+    preview: dict[int, ReminderPlan] | None = None, claiming: int | None = None,
+) -> bool:
+    """持有账户写锁逐段结转。返回 False 表示仍待原调度裁定，其他调度不能消费触发。"""
     plans = ReminderPlan.objects.filter(account_id=account_id, service_id=service_id)
     for order in pending_terms(now).filter(account_id=account_id, service_id=service_id):
         selection, _ = ReminderSelection.objects.get_or_create(order=order)
@@ -182,17 +201,26 @@ def apply_terms(
         # 续期可能落在两次轮询之间。菜单也会结转额度，须给调度器留出尚未判定的触发点。
         # 只有调度器能确定本轮是否连续，重启、断网仍按实际窗口跳过历史。
         earliest = poll_start if poll_start is not None else now - MAX_POLL_GAP
-        reserved = {}
-        if earliest < before or now - before <= MAX_POLL_GAP:
-            previous = terms.terms_for(account_id, service_id).filter(
-                subscription_expires_at=before, reminder_limit__gt=0,
-            ).first()
-            if previous:
-                if previous.reminder_limit > order.reminder_limit:
-                    reserved = _reserved_times(order, now)
-                before = min(earliest, before)
+        reserved, unsettled = {}, set()
+        previous = terms.terms_for(account_id, service_id).filter(
+            subscription_expires_at=before, reminder_limit__gt=0,
+        ).first()
+        if previous:
+            if previous.reminder_limit > order.reminder_limit:
+                reserved, unsettled = _recent_claims(order, now)
+            before = min(earliest, before)
         # 领取使一次性计划暂时显示为结束，周期计划已指向下一次。两者都按原时刻排序。
         active = list(plans.filter(Q(status=ReminderPlan.Status.ACTIVE) | Q(pk__in=reserved)))
+        # 菜单和旁路调度都不能代替领取者判定旧期是否已发。多个领取者同刻跨期时，
+        # 即使全部按原时刻参与排序仍能入选的可以先发，等其余领取明确后再永久结转。
+        if unsettled and unsettled != {claiming}:
+            if claiming in unsettled:
+                excluded = _over_quota(active, selected, reserved, order.reminder_limit)
+                return all(plan.pk != claiming for plan in excluded)
+            if preview is not None:
+                confirmed = {pk: at for pk, at in reserved.items() if pk not in unsettled}
+                preview.update(_preview_quota(active, selected, confirmed, order))
+            return False
         for plan in active:
             # 过期重购时先去掉历史触发，避免过期的一次性计划占用新额度。
             skip_history(plan, before=before, now=now, counts=counts)
@@ -204,11 +232,12 @@ def apply_terms(
         ):
             if preview is not None:
                 preview.update(_preview_quota(active, selected, reserved, order))
-            return
+            return False
         for plan in _over_quota(active, selected, reserved, order.reminder_limit):
             _pause(plan, ReminderPlan.PauseReason.QUOTA)
         selection.applied_at = now
         selection.save(update_fields=["applied_at"])
+    return True
 
 
 def _delete_term_id(account_id: int, service_id: int, term: ShopOrder | None, now: datetime) -> int:
