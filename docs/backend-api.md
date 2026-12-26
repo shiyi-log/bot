@@ -1011,3 +1011,7 @@ After Redis confirms a notice as sent, the worker writes one `tron.delivery_sent
 The worker reserves an attempt before sending. A confirmed bot-wide throttle or credential rejection restores that attempt to the notice's budget. After committing a failure state for the current lease, the command logs the local bot and notice IDs, the outcome, the exception type and any known HTTP status. Identity lookup failures use `tron.delivery_identity_failed` and send failures use `tron.delivery_send_failed`. Send failures also include `recipient` and `notice_event`. Repeated identity failures and send retry warnings are rate-limited.
 
 The scan and delivery commands surface fixed Redis diagnostics for connection configuration, service availability, permissions, initialization and unconfirmed commits. They omit connection URIs and raw error text. If the Redis connection drops at commit and the revision cannot be checked, the worker reports an unconfirmed commit. It resumes from persisted state on the next pass.
+
+## 员工与权限管理
+
+`GET /api/staff/` 返回具名后台员工分页列表。`POST /api/staff/` 创建员工，必须提供 `username`、至少 10 位 `password`，可选 `name`、`email` 和角色数组 `roles`。`PATCH /api/staff/{id}/` 可更新姓名、邮箱、启用状态、角色和密码，密码只写入不回显。`DELETE /api/staff/{id}/` 停用员工并保留历史记录。所有接口需要 `staff.manage` 能力并受 `staff` 模块开关保护。不能停用当前登录账号或最后一个启用的超级管理员。角色值为 `Bot 只读`、`Bot 运营` 和 `Bot 商城审核`，角色权限沿用现有后台能力矩阵。

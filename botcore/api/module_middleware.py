@@ -19,6 +19,7 @@ _RESOURCES = {
     "shop-cdk": "commerce",
     "tron-address": "tron",
     "tron-transfer-event": "tron",
+    "staff": "staff",
     "tron-alert": "tron",
 }
 _VIEWS = {

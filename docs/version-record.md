@@ -1,12 +1,21 @@
 # 版本记录
 
-## 未发布 — 历史工具栏修复与中文注释整理
+## v2.7.5 — 2026-12-25 · 历史工具栏修复与中文注释整理
 
 将历史工具栏修复适配到当前管理页。搜索控件最小宽度随容器收缩，卡片标题允许完整显示操作控件和键盘焦点描边。中文注释按当前 Django、Vben 与共享组件的位置合入，保留已经更新的权限、网络许可、日志与持久化边界说明，不恢复旧实现。
 
 本次不调整接口、配置值、迁移操作或外部网络默认开关。Python 去除文档字符串后的 AST 与改动前一致，配置模板的非注释行保持一致。回退时撤销本次代码与文档提交即可，无需逆迁移或改写业务数据。
 
 验证通过 184 项定向 Django 离线测试、系统检查、迁移漂移检查，以及 935 项前端单元测试、Vben 类型检查和生产构建。隔离 Chromium 在 280、320、390、768 和 1280 像素视口、浅色与深色偏好、鼠标与触控设置下完成 20 组工具栏布局及搜索交互检查，另有 4 组 120 像素窄容器对照，旧最小宽度规则会溢出，修复后可收缩。测试使用假传输与隔离数据库，未执行真实 Telegram、TRON 或生产验收。
+
+### 生产部署与上线核验
+
+- 生产站点 `https://bot.ylwg.me` 已由 `2.7.4` 平滑升级到 `2.7.5`。目标 revision 为 `361ab6e1379271ae8212d75d35d1a639ec0697fe`，Fuwu stable 制品为 `2.7.5`，manifest SHA256 为 `12f569139a7f68fac059f536ea4954332c0e5f4ef353a15153608b13c7e2b812`，Bot 归档 SHA256 为 `c4cd736836d434a008962d18f8cf1e59afcb7063ec30fbdfbbd56f8da088bcdd`。
+- 托管任务 `0cb77215e68d4222872c02cca6a48ef2` 状态为 `succeeded`，目标版本通过 HTTP 健康检查并完成平滑切换。当前发布指针为 `/var/lib/bot/releases/2.7.5`，上一版本 `2.7.4` 仍保留，生产 `.installed.json` 中的版本、revision 和 manifest SHA256 与 Fuwu stable 一致。
+- 任务生成的 SQLite 备份为 `/var/lib/bot/backups/0cb77215e68d4222872c02cca6a48ef2.sqlite3`，大小 `1,196,032` 字节、权限 `0600`、SHA256 为 `0eb30fc4214f5e44bf040cd9baa17643715fe45581069bed231d3a476a50ef2a`，备份与线上数据库 `quick_check` 均为 `ok`。本版本没有新增数据库迁移，已核验现有 `botcore.0062_telegrambot_polling_generation` 和 `polling_generation` 列，`makemigrations --check --dry-run` 返回 `No changes detected`。
+- `/deployment-health/` 连续 5 次返回 `200` 且版本为 `2.7.5`、状态为 `ok`，短时稳定性复查连续 3 次通过。生产容器为 `running/healthy`、重启次数为 `0`，`bot_deploy health` 退出码为 `0`。数据库与 Redis 连接正常，Redis PING 成功，AOF 已启用且最近写入为 `ok`，淘汰策略为 `noeviction`。两个机器人均为 `running`，监督器、Bot polling、私聊、TRON 只读监控、充值核验、通知和 Bark 任务按既有配置运行，freeze 相关任务为 `waiting/no_sources`，待发消息和活动充值均为 `0`。
+- HTTP 入口返回 `308` 并跳转 HTTPS，HTTPS 首页返回 `200`，HSTS 为 `max-age=86400`，静态入口和 JS 资源请求正常，注销后匿名 Bot API 返回预期 `401`。`manage.py check --deploy` 退出码为 `0`，仍报告既有 `security.W004` 和 `security.W008`，公网入口已实际核验 HTTP 308、HTTPS 与 HSTS。本次没有另外生成专属 Redis RDB 文件，已核验线上 Redis 持久化、AOF 和淘汰策略。
+- 本次完成公网 HTTP、静态资源、认证、关键只读 API 和后台任务核验，未执行完整逐页浏览器回归，也未执行真实 Telegram 消息发送、真实充值到账或链上写入验收。TRON 始终保持只读，没有签名、转账、支付或钱包授权。
 
 ## v2.7.4 — 2026-12-25 · 机器人启停、投递与后台会话
 
@@ -978,3 +987,7 @@ Telegram 首次私聊欢迎改为按机器人判断，群组发言成员也带�
 首个可运行半成品版本。后端提供 Telegram 用户、群组、设置与 TRON 地址 REST API；机器人运行时支持欢迎消息及 ID 查询；TRON 运行时提供只读余额和最近交易轮询。前端基于 Shop 使用的 Vben 5.7.0 基线完成四个管理页面。
 
 验证范围：Django 离线单元测试、系统检查、迁移漂移检查、Vben 类型检查和生产构建。未执行真实 Telegram 长轮询或 TRONGrid 请求；为方便模板直接运行，当前采用本地开放身份和 `AllowAny`，生产认证尚未接入。
+
+## 未发布 — 员工与权限管理
+
+新增 `/api/staff/` 员工管理接口和 Vben「员工与权限」页面，沿用 `auth.User` 与既有三类后台角色组。关闭 `staff` 模块时，页面和接口均返回模块停用状态。接口写入使用事务，员工停用为可审计的软停用，密码只接收写入且不回显。
