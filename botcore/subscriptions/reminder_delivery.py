@@ -118,7 +118,7 @@ def _deferred_claim_started_at(account_id: int, service_id: int, now: datetime) 
             plan__status__in=(ReminderPlan.Status.ACTIVE, ReminderPlan.Status.ENDED),
             status=Status.UNKNOWN,
             requested_at=None,
-            checked_at__gte=order.subscription_starts_at - MAX_POLL_GAP,
+            checked_at__gte=max(now - MAX_POLL_GAP, order.subscription_starts_at - MAX_POLL_GAP),
             checked_at__lt=order.subscription_starts_at,
         ).filter(
             Q(reserved_version=None) | Q(reserved_version=F("plan__version")),
