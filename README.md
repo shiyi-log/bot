@@ -281,15 +281,15 @@ uv run --no-sync python run.py
 DATABASE_URL='' uv run --no-sync python manage.py shell -c 'from django.conf import settings; print(settings.TRON_REDIS_PREFIX)'
 ```
 
-在 MySQL 配置生效且目标库为空的情况下，执行以下命令复制业务数据。导出文件包含业务配置，放在权限受限的目录中。`SQLITE_NAME` 可指定备份后的 SQLite 副本。
+在 MySQL 配置生效且目标库为空的情况下，执行以下命令复制业务数据。迁库时显式指定 `transfer_json`，保留订阅起止时刻和结算回执的六位小数。原生 JSON 导出会截断到毫秒。导入仍用标准 `loaddata` 读取 `.json` 文件。导出文件包含业务配置，放在权限受限的目录中。`SQLITE_NAME` 可指定备份后的 SQLite 副本。
 
 ```bash
 umask 077
 transfer_dir=$(mktemp -d)
 DATABASE_URL='' uv run --no-sync python manage.py migrate
-DATABASE_URL='' uv run --no-sync python manage.py dumpdata auth.Group --all --natural-foreign \
+DATABASE_URL='' uv run --no-sync python manage.py dumpdata auth.Group --format transfer_json --all --natural-foreign \
   --natural-primary --output "$transfer_dir/groups.json"
-DATABASE_URL='' uv run --no-sync python manage.py dumpdata --all --natural-foreign \
+DATABASE_URL='' uv run --no-sync python manage.py dumpdata --format transfer_json --all --natural-foreign \
   --exclude contenttypes --exclude auth.permission --exclude auth.group --output "$transfer_dir/bot.json"
 uv run --no-sync python manage.py migrate
 BOT_GROUPS_FIXTURE="$transfer_dir/groups.json" BOT_DATA_FIXTURE="$transfer_dir/bot.json" \
