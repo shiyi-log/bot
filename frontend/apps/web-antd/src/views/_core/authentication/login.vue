@@ -45,7 +45,6 @@ async function handleLogin() {
 
       <Alert
         v-if="errorMessage || authStore.sessionError"
-        class="mb-4"
         show-icon
         type="error"
         :message="errorMessage || authStore.sessionError"
@@ -54,7 +53,6 @@ async function handleLogin() {
       <Input
         v-model:value="form.username"
         aria-label="用户名"
-        class="mb-4"
         autocomplete="username"
         name="username"
         placeholder="用户名"
@@ -63,7 +61,6 @@ async function handleLogin() {
       <InputPassword
         v-model:value="form.password"
         aria-label="密码"
-        class="mb-4"
         autocomplete="current-password"
         name="password"
         placeholder="密码"
@@ -89,11 +86,14 @@ async function handleLogin() {
 }
 
 .password-login-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 16px;
   text-align: center;
 }
 
 .password-login-title {
-  margin-bottom: 24px;
+  margin: 0 0 8px;
   font-size: 24px;
   font-weight: 600;
 }

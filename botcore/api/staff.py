@@ -3,11 +3,14 @@
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.db import transaction
+from django.db.models.functions import Trim
 from rest_framework import serializers, viewsets
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
 
+from botcore.api.operator_access import BACKOFFICE_ROLE_PERMISSIONS, has_superuser_session
 from botcore.api.pagination import StandardPagination
-from botcore.api.operator_access import BACKOFFICE_ROLE_PERMISSIONS
 
 
 ROLE_NAMES = tuple(BACKOFFICE_ROLE_PERMISSIONS)
@@ -105,6 +108,20 @@ class StaffViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         return get_user_model().objects.filter(is_staff=True).prefetch_related("groups").order_by("username")
+
+    def get_paginated_response(self, data):
+        response = super().get_paginated_response(data)
+        # 首次创建提示取决于全体员工，不能随搜索结果或当前页改变。
+        response.data["has_active_superuser"] = (
+            self.get_queryset().filter(is_active=True, is_superuser=True)
+            .alias(login_name=Trim("username")).exclude(login_name="").exists()
+        )
+        return response
+
+    def check_object_permissions(self, request, obj):
+        super().check_object_permissions(request, obj)
+        if obj.is_superuser and request.method not in SAFE_METHODS and not has_superuser_session(request._request):
+            raise PermissionDenied("请登录员工超级管理员账号后再修改或停用超级管理员。")
 
     def destroy(self, request, *args, **kwargs):
         user = self.get_object()

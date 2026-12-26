@@ -27,8 +27,12 @@ export interface StaffPayload {
   username: string;
 }
 
-export function getStaffApi(params: PaginatedQuery & { search?: string }) {
-  return requestBotApi<DrfPaginatedResponse<StaffMember>>('/staff/', {
+interface StaffListResponse extends DrfPaginatedResponse<StaffMember> {
+  has_active_superuser?: boolean;
+}
+
+export function getStaffApi(params: PaginatedQuery) {
+  return requestBotApi<StaffListResponse>('/staff/', {
     params,
   });
 }
