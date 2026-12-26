@@ -63,12 +63,19 @@ def _unique_fields(pairs):
 
 
 def _validate(operation: Operation, payload: dict, now: datetime) -> Receipt:
+    observed_at = _parse_utc(payload["observed_at"])
+    if abs(now - observed_at) > timedelta(seconds=30):
+        return Receipt("stale")
     state = payload.get("state")
     if state in ("accepted", "missing"):
         return Receipt(state)
     if operation.action == "stop":
-        # 仅凭停用请求已受理，不能证明买家实际失权。
-        if state == "stopped" and payload.get("has_access") is False and now >= operation.previous_expiry:
+        # 即使回执足够新，到期前的观察也不能证明到期后已失权。
+        expiry = operation.previous_expiry
+        if (
+            state == "stopped" and payload.get("has_access") is False
+            and expiry is not None and min(observed_at, now) >= expiry
+        ):
             return Receipt("stopped")
         return Receipt("unverified")
     if state == "rejected" and payload.get("never_effective") is True:
@@ -140,9 +147,6 @@ class SubscriptionProvider:
             payload = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
             if not isinstance(payload, dict) or any(payload.get(k) != v for k, v in stamp.items()):
                 return Receipt("mismatch")
-            now = timezone.now()
-            if abs(now - _parse_utc(payload["observed_at"])) > timedelta(seconds=30):
-                return Receipt("stale")
-            return _validate(operation, payload, now)
+            return _validate(operation, payload, timezone.now())
         except (KeyError, ValueError, TypeError, OverflowError, RecursionError):
             return Receipt("invalid_response")

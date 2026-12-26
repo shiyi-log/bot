@@ -126,6 +126,26 @@ class ExternalProtocolTests(SimpleTestCase):
             self.assertEqual(self.adapter.request(self.operation, query=False).state, "expired")
         self.assertFalse(self.fake.sent)
 
+    def test_stop_requires_both_provider_observation_and_local_clock_to_reach_expiry(self):
+        expiry = START + timedelta(days=1)
+        stop = Operation(uuid4(), "stop", "demo", 42, 17, 86400, expiry, START, expiry + timedelta(hours=2))
+        self.fake.state = "stopped"
+        tick = timedelta(microseconds=1)
+        for received, observed, expected in [
+            (expiry + timedelta(seconds=5), expiry - tick, "unverified"),
+            (expiry - tick, expiry, "unverified"),
+            (expiry, expiry, "stopped"),
+            (expiry + timedelta(seconds=5), expiry + tick, "stopped"),
+            (expiry + timedelta(seconds=30), expiry, "stopped"),
+            (expiry + timedelta(seconds=30) + tick, expiry, "stale"),
+        ]:
+            with (
+                self.subTest(received=received, observed=observed),
+                patch("django.utils.timezone.now", return_value=received),
+            ):
+                self.fake.changes = {"observed_at": _utc(observed)}
+                self.assertEqual(self.adapter.request(stop, query=True).state, expected)
+
 
 class ExternalOperationTests(TransactionTestCase):
     def setUp(self):
@@ -456,6 +476,28 @@ class ExternalOperationTests(TransactionTestCase):
         external.process_external_batch()
         self.assertEqual(self.fake.actions, ["open", "renew", "stop", "query", "resume"])
         self.assertEqual(ShopSubscription.objects.get().starts_at, self.now)
+
+    def test_pre_expiry_stop_receipt_keeps_querying_the_same_operation(self):
+        self.fake.state = "active"
+        self.place()
+        external.process_external_batch()
+        stop = SubscriptionOperation.objects.get(action="stop")
+        self.now = stop.previous_expiry + timedelta(seconds=5)
+        self.fake.state = "stopped"
+        self.fake.changes = {"observed_at": _utc(stop.previous_expiry - timedelta(seconds=5))}
+        external.process_external_batch()
+        stop.refresh_from_db()
+        self.assertEqual((stop.status, stop.last_result, stop.query_only), ("pending", "unverified", True))
+        self.assertEqual(stop.next_attempt_at, self.now + timedelta(seconds=10))
+
+        self.now = stop.next_attempt_at
+        self.fake.changes = {"observed_at": _utc(stop.previous_expiry)}
+        external.process_external_batch()
+        stop.refresh_from_db()
+        self.assertEqual((stop.status, stop.last_result), ("verified", "stopped"))
+        self.assertEqual(self.fake.actions, ["open", "stop", "query"])
+        self.assertEqual({p[2]["operation_id"] for p in self.fake.sent[1:]}, {str(stop.operation_id)})
+        self.assertEqual(ShopLedgerEntry.objects.get().amount_sun, -10_000_000)
 
     def test_failed_renewal_leaves_original_term_and_stop_alerts_after_timeout(self):
         self.place()

@@ -55,7 +55,10 @@ def _current(notice):
 
 
 def _owned(notice):
-    return Notice.objects.filter(pk=notice.pk, attempts=notice.attempts, status=Notice.Status.SENDING)
+    # 限流退回后可能沿用相同尝试次数，旧租约不能覆盖再次领取的任务。
+    return Notice.objects.filter(
+        pk=notice.pk, attempts=notice.attempts, status=Notice.Status.SENDING, next_attempt_at=notice.next_attempt_at,
+    )
 
 
 def _finish(notice, status, detail):
@@ -83,27 +86,40 @@ def _retry(notice, detail, *, rate_limit=None):
     return "retried" if updated else "skipped"
 
 
-def _permitted(notice, token, generation):
-    now = timezone.now()
+def _delayed(now):
+    return Digest.objects.filter(Q(retry_at__gt=now) | Q(bot__private_support_retry_at__gt=now))
+
+
+def _blocked(notice, retry_at, detail="当前绑定、订单或投递许可已失效。"):
+    if retry_at is None:
+        return _finish(notice, Notice.Status.CANCELLED, detail)
+    # 传输器最后一次检查也可能遇到其他队列的限流。消息尚未发出，不消耗失败重试次数。
+    updated = _owned(notice).update(
+        status=Notice.Status.PENDING, next_attempt_at=retry_at, attempts=F("attempts") - 1,
+        detail="机器人发送频率受限，等待恢复。",
+    )
+    return "retried" if updated else "skipped"
+
+
+def _permitted_sender(notice, token, generation, now) -> Digest | None:
     if (
         now >= notice.expires_at or now >= notice.next_attempt_at
         or not _owned(notice).exists()
         or not SubscriptionGroup.objects.filter(pk=1, chat_id=notice.chat_id).exists()
     ):
-        return False
+        return None
     sender = _current(notice)
     if (
         not sender or not sender.bot.enabled or sender.bot.polling_generation != generation
         or sender.bot.resolve_token() != token
-        or (sender.bot.private_support_retry_at and sender.bot.private_support_retry_at > now)
     ):
-        return False
+        return None
     if notice.kind == Notice.Kind.TEST:
-        return True
+        return sender
     orders = manual_orders(sender, now)
     if notice.hold_id:
         orders = orders.filter(pk=notice.hold_id)
-    return orders.exists()
+    return sender if orders.exists() else None
 
 
 def _deliver(notice, transport_factory, revision, stopping):
@@ -114,18 +130,27 @@ def _deliver(notice, transport_factory, revision, stopping):
     if problem:
         return _finish(notice, Notice.Status.FAILED, problem)
     token = digest.bot.resolve_token()
+    retry_at = None
 
     def allowed():
-        return (
-            not stopping() and revision == delivery_revision()
-            and _permitted(notice, token, digest.bot.polling_generation)
-        )
+        nonlocal retry_at
+        if stopping() or revision != delivery_revision():
+            return False
+        now = timezone.now()
+        sender = _permitted_sender(notice, token, digest.bot.polling_generation, now)
+        if not sender:
+            return False
+        until = max(sender.retry_at or now, sender.bot.private_support_retry_at or now)
+        if until > now:
+            retry_at = until
+            return False
+        return True
 
     sending = False
     try:
         client = transport_factory(token)
         if not allowed():
-            return _finish(notice, Notice.Status.CANCELLED, "当前绑定、订单或投递许可已失效。")
+            return _blocked(notice, retry_at)
         if hasattr(client, "polling_permitted"):
             client.polling_permitted = allowed
         if client.get_me().telegram_id != notice.telegram_bot_id:
@@ -133,13 +158,13 @@ def _deliver(notice, transport_factory, revision, stopping):
         # 外部核验可能耗时，重新查询待办和绑定后才允许提交。
         text = _message(notice, digest, timezone.now())
         if not text or not allowed():
-            return _finish(notice, Notice.Status.CANCELLED, "当前绑定、订单或投递许可已失效。")
+            return _blocked(notice, retry_at)
         sending = True
         client.send_message(notice.chat_id, text)
     except TelegramRateLimited as exc:
         return _retry(notice, "机器人发送频率受限。", rate_limit=exc.retry_after)
     except TelegramNetworkDisabled:
-        return _finish(notice, Notice.Status.CANCELLED, "投递条件已变更，未发出请求。")
+        return _blocked(notice, retry_at, "投递条件已变更，未发出请求。")
     except TelegramCredentialsRejected:
         return _finish(notice, Notice.Status.FAILED, "机器人凭据已失效。")
     except (HTTPError, TelegramReplyRejected) as exc:
@@ -181,15 +206,15 @@ def deliver_group_batch(*, transport_factory=_transport, stopping=lambda: False)
         )
     schedule_notifications(now)
     due = Notice.objects.filter(status=Notice.Status.PENDING, next_attempt_at__lte=now)
-    delayed = Digest.objects.filter(Q(retry_at__gt=now) | Q(bot__private_support_retry_at__gt=now)).values("binding")
+    delayed = _delayed(now).values("binding")
     candidates = due.exclude(binding__in=delayed).order_by("next_attempt_at", "pk")[:BATCH_SIZE]
     for notice in candidates:
         if stopping() or revision != delivery_revision():
             break
         now = timezone.now()
-        if Digest.objects.filter(binding=notice.binding, retry_at__gt=now).exists():
+        if _delayed(now).filter(binding=notice.binding).exists():
             continue
-        # 条件更新唯一领取，次数标识当前尝试。崩溃后即使过期也不重新抢发。
+        # 条件更新唯一领取，次数和租约共同标识当前尝试。崩溃后即使过期也不重新抢发。
         notice.next_attempt_at = now + _LEASE
         if not due.filter(pk=notice.pk, attempts=notice.attempts, expires_at__gt=now).update(
             status=Notice.Status.SENDING, next_attempt_at=notice.next_attempt_at, attempts=F("attempts") + 1,

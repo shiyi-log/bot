@@ -74,7 +74,7 @@ HTTP 200 的响应需要通过认证，并原样返回请求中的 version、ope
 | active | has_access 必须为 true。effective_at 为实际确认开通或延期成功的时间，不早于冻结且不晚于接收时刻。expires_at 须严格匹配套餐计算值，且仍有效。核实后一次性结算。 |
 | rejected | 只有接入方保证本单未生效且将来也不会生效，返回 never_effective 为 true 时，才可在自动核实期内释放金额与库存。 |
 | missing | 仅对查询有意义。接入方明确确认原操作不存在时，可在期限内复用同一操作号和业务参数再请求，仍须幂等。普通 404 不代表 missing。 |
-| stopped | 仅限指定到期版本，须同时确认 has_access 为 false。停服请求只返回 accepted 时继续查证。 |
+| stopped | 仅限指定到期版本，须确认 `has_access` 为 `false`，且接入方的 `observed_at` 与平台接收时刻均不早于该版本的 `previous_expiry`。即使时差在 30 秒内，到期前的观察也不能确认失权。此时或仅收到 `accepted` 时，平台按原停服操作号继续回查。 |
 
 HTTP 400 表示字段或版本错误，401 或 403 表示认证或权限异常，409 表示业务参数或版本冲突，429 表示限流，5xx 表示接入方异常。所有非 200 响应、超时、届时无法验签或无明确结果均不触发结算或解冻。平台只记录有限错误类别，如 transport_error、http_error、invalid_mac、mismatch、stale、invalid_term、invalid_response 和 unverified。
 

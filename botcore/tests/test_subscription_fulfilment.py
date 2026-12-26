@@ -107,6 +107,28 @@ class ReminderFulfilmentTests(TransactionTestCase):
         self.account.refresh_from_db()
         self.assertEqual((self.account.trx_balance_sun, self.account.usdt_balance_sun), (999_997, 499_999))
 
+    def assert_renewal_boundary(self, gap):
+        self.click(2, self.quote(1, self.product))
+        first = ShopOrder.objects.get()
+        boundary = first.subscription_expires_at
+        self.clock.return_value = boundary + gap
+        self.click(4, self.quote(3, self.product))
+
+        subscription = ShopSubscription.objects.get()
+        renewal = subscription.latest_order
+        self.assertEqual(renewal.subscription_starts_at, boundary + gap)
+        self.assertEqual(subscription.expires_at, boundary + gap + timedelta(days=1))
+        scope = self.account.pk, self.service.pk
+        self.assertEqual(current_term(*scope, at=boundary), None if gap else renewal)
+        self.assertEqual(current_term(*scope, at=boundary + gap), renewal)
+        self.assertEqual(subscription.starts_at, boundary + gap if gap else self.start)
+
+    def test_renewal_exactly_at_expiry_preserves_continuous_start(self):
+        self.assert_renewal_boundary(timedelta(0))
+
+    def test_repurchase_one_microsecond_after_expiry_starts_new_period(self):
+        self.assert_renewal_boundary(timedelta(microseconds=1))
+
     def assert_retry_after_write(self, model, field, expected):
         callback = self.quote(1, self.product)
         quote = ShopQuote.objects.get()

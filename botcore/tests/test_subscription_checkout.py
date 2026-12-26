@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.db import connection, connections
@@ -110,8 +110,34 @@ class ConfirmServiceCheckoutTests(TransactionTestCase):
 
     @skipUnlessDBFeature("has_select_for_update")
     def test_two_private_confirmations_share_the_last_unit(self):
-        start = Barrier(2)
         actions = [(buyer, self.quote(buyer), 730 + i) for i, buyer in enumerate(self.buyers)]
+        self.assert_last_unit(actions, self.concurrent_clicks(actions))
+
+    @skipUnlessDBFeature("has_select_for_update")
+    def test_two_renewals_at_exact_expiry_append_disjoint_terms_once(self):
+        ShopProduct.objects.filter(pk=self.product.pk).update(stock=3)
+        self.click(831, self.quote(831), 750)
+        first = ShopOrder.objects.get()
+        boundary = first.subscription_expires_at
+        with patch("django.utils.timezone.now", return_value=boundary):
+            actions = [(831, self.quote(831), 751 + i) for i in range(2)]
+            results = self.concurrent_clicks(actions)
+            for index, (_, callback, _) in enumerate(actions):
+                self.assertEqual(self.click(831, callback, 760 + index), results[index])
+        orders = list(ShopOrder.objects.order_by("subscription_starts_at"))
+        self.assertEqual(len(orders), 3)
+        for previous, following in zip(orders, orders[1:]):
+            self.assertEqual(previous.subscription_expires_at, following.subscription_starts_at)
+        subscription = ShopSubscription.objects.get()
+        self.assertEqual(subscription.starts_at, first.subscription_starts_at)
+        self.assertEqual(subscription.expires_at, boundary + timedelta(days=2))
+        self.assertEqual(subscription.latest_order, orders[-1])
+        self.assertEqual(ShopLedgerEntry.objects.filter(kind="order").count(), 3)
+        self.assertEqual(ShopAccount.objects.get(user__telegram_id=831).trx_balance_sun, 0)
+        self.assertEqual(ShopProduct.objects.get().stock, 0)
+
+    def concurrent_clicks(self, actions):
+        start = Barrier(2)
 
         def run(args):
             try:
@@ -121,5 +147,4 @@ class ConfirmServiceCheckoutTests(TransactionTestCase):
                 connections.close_all()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(run, actions))
-        self.assert_last_unit(actions, results)
+            return list(pool.map(run, actions))
