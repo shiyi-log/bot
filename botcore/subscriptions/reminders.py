@@ -141,9 +141,37 @@ def _reserved_times(order: ShopOrder, now: datetime) -> dict[int, datetime]:
     ).values_list("plan_id", "scheduled_at"))
 
 
+def _over_quota(
+    active: list[ReminderPlan], selected: set[int], reserved: dict[int, datetime], limit: int,
+) -> list[ReminderPlan]:
+    active.sort(key=lambda plan: (plan.pk not in selected, reserved.get(plan.pk, plan.next_at), plan.pk))
+    return active[limit:]
+
+
+def _preview_quota(
+    active: list[ReminderPlan], selected: set[int], reserved: dict[int, datetime], order: ShopOrder,
+) -> dict[int, ReminderPlan]:
+    """菜单只预览新时段内的未来计划，保留库中旧触发点及版本供调度和买家修改。"""
+    cutoff = order.subscription_starts_at - timedelta(microseconds=1)
+    for plan in active:
+        if plan.pk in reserved or plan.next_at > cutoff:
+            continue
+        future = following_time(plan, cutoff)
+        if future is None:
+            plan.status = ReminderPlan.Status.ENDED
+        else:
+            plan.next_at = future
+    eligible = [plan for plan in active if plan.status == ReminderPlan.Status.ACTIVE or plan.pk in reserved]
+    for plan in _over_quota(eligible, selected, reserved, order.reminder_limit):
+        plan.status = ReminderPlan.Status.PAUSED
+        plan.pause_reason = ReminderPlan.PauseReason.QUOTA
+    return {plan.pk: plan for plan in active}
+
+
 def apply_terms(
     account_id: int, service_id: int, now: datetime, *,
     counts: dict[str, int] | None = None, poll_start: datetime | None = None,
+    preview: dict[int, ReminderPlan] | None = None,
 ) -> None:
     """持有账户写锁。逐段结转，避免重启跨过低档后恢复本应暂停的计划。"""
     plans = ReminderPlan.objects.filter(account_id=account_id, service_id=service_id)
@@ -169,8 +197,15 @@ def apply_terms(
             # 过期重购时先去掉历史触发，避免过期的一次性计划占用新额度。
             skip_history(plan, before=before, now=now, counts=counts)
         active = [plan for plan in active if plan.status == ReminderPlan.Status.ACTIVE or plan.pk in reserved]
-        active.sort(key=lambda plan: (plan.pk not in selected, reserved.get(plan.pk, plan.next_at), plan.pk))
-        for plan in active[order.reminder_limit:]:
+        # 菜单不知道上一轮轮询是否连续。若仍有待判定的旧触发参与降额，留给实际轮询
+        # 或窗口结束后的下一次访问结转，避免重启跳过旧触发后永久占掉新套餐的名额。
+        if poll_start is None and len(active) > order.reminder_limit and any(
+            plan.pk not in reserved and plan.next_at < order.subscription_starts_at for plan in active
+        ):
+            if preview is not None:
+                preview.update(_preview_quota(active, selected, reserved, order))
+            return
+        for plan in _over_quota(active, selected, reserved, order.reminder_limit):
             _pause(plan, ReminderPlan.PauseReason.QUOTA)
         selection.applied_at = now
         selection.save(update_fields=["applied_at"])
@@ -189,6 +224,7 @@ def _delete_term_id(account_id: int, service_id: int, term: ShopOrder | None, no
 def _locked_scope(
     account_id: int, service_id: int, at: datetime | None, *,
     allow_expired: bool = False, expected_term_id: int | None = None,
+    preview: dict[int, ReminderPlan] | None = None,
 ) -> tuple[datetime, ShopOrder | None]:
     account = lock_account(account_id)
     if module_revision("telegram", "subscriptions") is None or not owner_available(account, service_id):
@@ -199,18 +235,21 @@ def _locked_scope(
         raise ReminderError("订阅已失效，请先续订。")
     if expected_term_id is not None and expected_term_id != _delete_term_id(account_id, service_id, term, now):
         raise ReminderError("本期订阅已结束，请刷新后重试。")
-    apply_terms(account_id, service_id, now)
+    apply_terms(account_id, service_id, now, preview=preview)
     return now, term
 
 
 @transaction.atomic
 def reminder_state(account_id: int, service_id: int, *, at=None) -> ReminderState:
-    now, term = _locked_scope(account_id, service_id, at, allow_expired=True)
+    preview = {}
+    now, term = _locked_scope(account_id, service_id, at, allow_expired=True, preview=preview)
     upcoming = terms.next_term(account_id, service_id, at=now)
     choice = ReminderSelection.objects.filter(order=upcoming).first() if upcoming else None
     plans = list(ReminderPlan.objects.filter(
         account_id=account_id, service_id=service_id,
     ).exclude(status=ReminderPlan.Status.DELETED).order_by("pk"))
+    if preview:
+        plans = [preview.get(plan.pk, plan) for plan in plans]
     active = {plan.pk for plan in plans if plan.status == ReminderPlan.Status.ACTIVE}
     selected = [pk for pk in choice.plan_ids if pk in active] if choice else []
     return ReminderState(

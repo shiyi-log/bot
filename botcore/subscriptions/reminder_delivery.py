@@ -54,9 +54,9 @@ class _Tick:
     stopping: Callable[[], bool]
     last_dispatch: datetime | None = None
 
-    def timely(self) -> bool:
+    def timely(self, at: datetime | None = None) -> bool:
         # 同批顺序投递可能持续多轮。按最近一次发起请求的时刻判断停顿，迟到回执不能续期。
-        return _continuous(self.last_dispatch or self.now, timezone.now())
+        return _continuous(self.last_dispatch or self.now, at or timezone.now())
 
     def valid(self) -> bool:
         return self.revision is not None and not self.stopping() and self.revision == _revision() and self.timely()
@@ -193,7 +193,9 @@ def _reserve(original: ReminderPlan, tick: _Tick, token: str, ready: bool) -> Re
 
 
 @transaction.atomic
-def _permitted(original: ReminderPlan, token: str, tick: _Tick, *, dispatch_id: int | None = None) -> bool:
+def _permitted(
+    original: ReminderPlan, token: str, tick: _Tick, *, dispatch_id: int | None = None,
+) -> ShopOrder | None:
     lock_account(original.account_id)
     # 查额度期间也可能跨期。只允许在相同有效时段内完成复核，跨期时重新取一次。
     for _ in range(2):
@@ -204,19 +206,39 @@ def _permitted(original: ReminderPlan, token: str, tick: _Tick, *, dispatch_id: 
             pk=original.pk, version=original.version + 1,
         ).first()
         if not current or not _unchanged(current, original, token, tick, now):
-            return False
+            return None
         term = _current(original, now)
         if not term or not tick.timely():
-            return False
+            return None
         if timezone.now() >= term.subscription_expires_at:
             continue
-        if dispatch_id is None:
-            return True
         # 传输器的最后一次检查标记请求已发起。后续迟到或未知回执不应再占用下一期额度。
-        return bool(ReminderDelivery.objects.filter(
+        if dispatch_id is not None and not ReminderDelivery.objects.filter(
             pk=dispatch_id, status=Status.UNKNOWN, reserved_version=current.version,
-        ).update(reserved_version=None))
-    return False
+        ).update(reserved_version=None):
+            return None
+        return term
+    return None
+
+
+@transaction.atomic
+def _renew_permission(
+    plan: ReminderPlan, token: str, tick: _Tick, dispatch_id: int, previous: ShopOrder,
+) -> ShopOrder | None:
+    """仅在最终许可提交跨期、传输器尚未发起请求时，按原领取时间重新参与新期选择。"""
+    lock_account(plan.account_id)
+    now = timezone.now()
+    term = _current(plan, now)
+    if not term or not tick.timely():
+        return None
+    # 另一事务已结转降额时，原领取未参与排序，不能覆盖既有结果或额外发送。
+    if term.reminder_limit < previous.reminder_limit and not pending_terms(now).filter(pk=term.pk).exists():
+        return None
+    if not ReminderDelivery.objects.filter(
+        pk=dispatch_id, plan=plan, status=Status.UNKNOWN, reserved_version=None,
+    ).update(reserved_version=plan.version + 1):
+        return None
+    return _permitted(plan, token, tick, dispatch_id=dispatch_id)
 
 
 def record_acceptance(delivery_id: int, message_id: int) -> bool:
@@ -237,8 +259,21 @@ def _deliver(plan: ReminderPlan, tick: _Tick, profiles: dict) -> str:
         return Status.SKIPPED
     if delivery.status != Status.UNKNOWN:
         return delivery.status
+
+    def permit_dispatch() -> bool:
+        term = _permitted(plan, token, tick, dispatch_id=delivery.pk)
+        now = timezone.now()
+        if term and now >= term.subscription_expires_at and tick.timely(now):
+            term = _renew_permission(plan, token, tick, delivery.pk, term)
+            now = timezone.now()
+        # 最终许可事务提交也可能停顿。只在即将外发时记进展，拒绝或回执未知同样计入。
+        if not term or now >= term.subscription_expires_at or not tick.timely(now):
+            return False
+        tick.last_dispatch = now
+        return True
+
     try:
-        transport.polling_permitted = lambda: _permitted(plan, token, tick, dispatch_id=delivery.pk)
+        transport.polling_permitted = permit_dispatch
         if not _permitted(plan, token, tick):
             raise TelegramNetworkDisabled()
         dispatched_at = timezone.now()
@@ -255,7 +290,9 @@ def _deliver(plan: ReminderPlan, tick: _Tick, profiles: dict) -> str:
         # 异常可能含令牌、网址和私聊内容。任何不确定的发送结果都不能重试。
         status = Status.UNKNOWN
     else:
-        tick.last_dispatch = dispatched_at
+        # 未提供最终回调的传输器只能用调用开始时刻，不能覆盖更晚的实际发起时间。
+        if tick.last_dispatch is None or tick.last_dispatch < dispatched_at:
+            tick.last_dispatch = dispatched_at
         if record_acceptance(delivery.pk, message_id):
             return Status.SENT
         status = Status.UNKNOWN

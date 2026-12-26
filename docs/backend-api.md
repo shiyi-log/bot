@@ -590,6 +590,8 @@ The database stores only a SHA-256 digest and the display suffix. Generated plai
 | `starts_at`, `expires_at`, `status` | ISO 8601 start and exclusive end of the latest continuous period, and its computed status |
 | `latest_order`, `product_name`, `latest_quantity`, `subscription_days` | Public order UUID string, name, integer quantity and integer days per unit from the latest purchase. Later catalog edits preserve these values. |
 
+前后两期首尾相接时，订阅的 `starts_at` 保留连续生效的起点。只有新一期实际生效时间晚于原到期时间时，才从重购生效时刻重新计起。每笔订单仍保留自己的起止时间。
+
 服务订阅额外返回 `service`、`service_name`、`service_kind` 和最近一笔已交付订单的 `reminder_limit`。顶层 `product` 和最近订单字段可能指向尚未开始的套餐。前端按以下两组订单快照展示实际生效和下一期的权益。
 
 | 时段 | 套餐名和额度 | 起止时间 |
@@ -638,6 +640,8 @@ The database stores only a SHA-256 digest and the display suffix. Generated plai
 - `POST /api/commerce/subscription-group/test/` 仅提交 `version`、本地正整数 `bot`、正十进制字符串 `telegram_bot_id` 和 UUID `request_id`。试发使用固定内容，有效期 10 分钟。首次排队返回 `202` 和投递记录，同号同绑定重放返回 `200` 和原记录。字段错误返回 `400`。版本或绑定变化、同号不同目标、同一绑定已有其他未完成试发或当前无法发送时返回 `409`，先刷新配置核对。
 
 投递记录含 `request_id`、`kind`（`test`、`initial`、`hour`、`summary`）、`status`、`detail`、`created_at`、`finished_at` 和 `attempts`。`ready` 只表示当前配置满足发送条件。`pending`、`sending` 表示排队和发送中，`sent` 表示 Telegram 已受理，实际收件需在群内核对。明确失败或取消分别记为 `failed`、`cancelled`。结果不明记为 `unknown`，不自动重发。可确认的临时失败最多按 30、120、300 秒退避重试三次，同时遵守限流和各阶段截止时间。
+
+领取前和实际发送前均复核机器人共享限流及管理群限流。若仅因限流无法发出，保留原通知，等两处限流都解除后再按阶段时限和待办状态决定是否发送。这次等待不消耗失败重试次数。
 
 转人工时逐单首次通知，仍未处理则满 1 小时再次提醒，之后每台机器人每 24 小时汇总一次。待办清零即停止，停机多日仅发送最近一期汇总。逐单消息只显示来源机器人编号和订单尾四位，汇总只列来源、待办数和最长等待时长。群消息不包含买家身份、金额或处理依据。
 
@@ -732,7 +736,7 @@ Migration `0034` assigns deterministic `RCL<id>` numbers to existing requests. A
 
 选择频率后由本人直接回复机器人提示，在 10 分钟内确认或发送 `/cancel` 取消。时间按北京时间解析，正文为 1–1000 个字符的纯文本。一次性提醒可输入 `2030-12-31 18:30 整理月报`，每日可输入 `08:30 查看日程`，每周可输入 `周一 08:30 整理周报`。转发内容不能提交，过期草稿会清除正文。提醒和草稿正文加密存储，删除提醒时清除正文。确认时复核归属、时段与计划版本，旧确认不能跨期生效。
 
-当前时段的 `reminder_limit` 限制同时启用的条数。下一期额度降低时可预选保留项，生效时优先保留仍启用的已选项。未选满的部分按下次触发时间、计划 ID 升序补足，超额自动暂停。额度回升后须由买家手动恢复。
+当前时段的 `reminder_limit` 限制同时启用的条数。下一期额度降低时可预选保留项，生效时优先保留仍启用的已选项。未选满的部分按下次触发时间、计划 ID 升序补足，超额自动暂停。交接时若上一期的触发仍有可能发送，由调度器根据实际轮询窗口确认保留项。提前打开菜单不会让已错过的一次性提醒占用下一期名额。额度回升后须由买家手动恢复。
 
 同一计划和计划触发时刻只记录一次。连续轮询跨过无空档的续订点时，首次正常调度仍可投递，发送前先复核新额度。网络中断或重启错过的触发记为 `missed`，到期拦截记为 `expired`，均不补发。发送结果未知记为 `unknown`，不重发。周期提醒仍按原定星期和时分计算下一次。Telegram 受理时间与买家实际收件时间应分别核对。
 
