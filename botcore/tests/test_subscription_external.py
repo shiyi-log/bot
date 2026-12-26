@@ -113,6 +113,20 @@ class ExternalProtocolTests(SimpleTestCase):
         with patch("django.utils.timezone.now", return_value=START + timedelta(seconds=10)):
             self.assertEqual(self.adapter.request(self.operation, query=True).state, "invalid_term")
 
+    def test_activation_receipt_local_observation_after_expiry_is_invalid(self):
+        operation = Operation(
+            uuid4(), "open", "demo", 42, 17, 5, None, START, START + timedelta(hours=2),
+        )
+        effective = START + timedelta(seconds=1)
+        expires = effective + timedelta(seconds=operation.duration_seconds)
+        self.fake.changes = {
+            "effective_at": _utc(effective),
+            "observed_at": _utc(effective),
+            "expires_at": _utc(expires),
+        }
+        with patch("django.utils.timezone.now", return_value=expires + timedelta(seconds=1)):
+            self.assertEqual(self.adapter.request(operation, query=True).state, "invalid_term")
+
     def test_unsigned_rejection_error_status_and_transport_failure_stay_unknown(self):
         self.fake.state = "rejected"
         self.fake.changes = {"never_effective": False}
