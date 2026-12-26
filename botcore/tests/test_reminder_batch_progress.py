@@ -573,6 +573,30 @@ class ReminderBatchProgressTests(ReminderFixture, TestCase):
         self.assertEqual(current.deliveries.get().status, "sent")
         self.assertEqual(self.attempts, [(self.user.telegram_id, self.cutoff + timedelta(milliseconds=300))])
 
+    def test_delayed_term_adjudication_expires_after_poll_window(self):
+        renewal = self.term(self.cutoff, 1)
+        old_due = self.cutoff - timedelta(seconds=1)
+        old = self.create("once", when=old_due, text="旧期")
+        current = self.create("daily", when=self.cutoff, text="新期")
+        select_reminders(*self.scope, order_id=renewal.pk, plan_ids=[current.pk], version=0)
+
+        self.clock.return_value = old_due
+        initial = delivery._tick(lambda: False)
+        dispatch = delivery._reserve(old, initial, old.account.bot.resolve_token(), ready=True)
+        self.assertIsNotNone(dispatch)
+        delivery._scheduler.previous = delivery._Tick(
+            self.cutoff + timedelta(milliseconds=100), old_due, initial.revision, lambda: False,
+        )
+        self.clock.return_value = self.cutoff + timedelta(milliseconds=200)
+        self.assertEqual(self.tick(self.clock.return_value)["skipped"], 1)
+        self.assertTrue(delivery.record_acceptance(dispatch.pk, 101))
+
+        self.clock.return_value = self.cutoff + MAX_POLL_GAP + timedelta(milliseconds=300)
+        self.assertEqual(self.tick(self.clock.return_value)["missed"], 1)
+        current.refresh_from_db()
+        self.assertEqual(current.deliveries.get().status, "missed")
+        self.assertEqual(self.attempts, [])
+
     def test_crash_before_final_permission_does_not_evict_future_plan(self):
         self.term(self.cutoff, 1)
         due = self.cutoff - timedelta(milliseconds=500)
