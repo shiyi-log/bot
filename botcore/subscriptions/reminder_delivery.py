@@ -60,6 +60,7 @@ class _Tick:
     revision: tuple | None
     stopping: Callable[[], bool]
     last_dispatch: datetime | None = None
+    batch_started: datetime | None = None
     history_started: datetime | None = None
 
     def timely(self, at: datetime | None = None) -> bool:
@@ -82,7 +83,7 @@ def _tick(stopping: Callable[[], bool]) -> _Tick:
         and _continuous(previous.now, now)
     ):
         start = previous.now
-    return _Tick(now, start, revision, stopping)
+    return _Tick(now, start, revision, stopping, batch_started=now)
 
 
 @transaction.atomic
@@ -396,7 +397,8 @@ def _due_plans(tick: _Tick) -> Iterator[tuple[int, int, int]]:
     ).order_by("next_at", "pk").values_list("pk", "account_id", "service_id")
     # 使用数据库游标分块读取。周期计划仍持续推进，避免漏掉恢复窗口，
     # 但每轮最多占用半个轮询窗口，给处理期间新到期的计划留出实时扫描机会。
-    tick.history_started = timezone.now()
+    budget_started = tick.batch_started or timezone.now()
+    tick.history_started = budget_started
     for row in periodic.iterator(chunk_size=MAX_BATCH):
         if tick.stopping():
             return
