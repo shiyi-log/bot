@@ -80,6 +80,8 @@ class ReminderDelivery(models.Model):
     plan = models.ForeignKey(ReminderPlan, on_delete=models.PROTECT, related_name="deliveries")
     scheduled_at = models.DateTimeField()
     checked_at = models.DateTimeField(default=timezone.now)
+    # 领取时计划已前移。首次发出请求前，用领取版本和原定时刻参加跨期额度选择。
+    reserved_version = models.PositiveBigIntegerField(null=True)
     requested_at = models.DateTimeField(null=True)
     accepted_at = models.DateTimeField(null=True)
     message_id = models.PositiveBigIntegerField(null=True)

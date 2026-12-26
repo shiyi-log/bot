@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from django.db import transaction
+from django.db.models import F, Q
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
@@ -82,6 +83,7 @@ def consume_trigger(plan: ReminderPlan, *, through: datetime, status: str, now: 
         plan=plan, scheduled_at=plan.next_at,
         defaults={
             "status": status, "checked_at": now,
+            "reserved_version": plan.version + 1 if status == ReminderDelivery.Status.UNKNOWN else None,
             "requested_at": now if status == ReminderDelivery.Status.UNKNOWN else None,
         },
     )
@@ -130,6 +132,15 @@ def pending_terms(now: datetime):
     ).order_by("subscription_starts_at", "pk")
 
 
+def _reserved_times(order: ShopOrder, now: datetime) -> dict[int, datetime]:
+    """只纳入仍可发起请求且未经买家变更的领取，旧版本和失去时效的任务不能占额。"""
+    return dict(ReminderDelivery.objects.filter(
+        plan__account_id=order.account_id, plan__service_id=order.service_id,
+        status=ReminderDelivery.Status.UNKNOWN, reserved_version=F("plan__version"),
+        checked_at__gte=now - MAX_POLL_GAP, checked_at__lt=order.subscription_starts_at,
+    ).values_list("plan_id", "scheduled_at"))
+
+
 def apply_terms(
     account_id: int, service_id: int, now: datetime, *,
     counts: dict[str, int] | None = None, poll_start: datetime | None = None,
@@ -139,21 +150,26 @@ def apply_terms(
     for order in pending_terms(now).filter(account_id=account_id, service_id=service_id):
         selection, _ = ReminderSelection.objects.get_or_create(order=order)
         selected = set(selection.plan_ids)
-        active = list(plans.filter(status=ReminderPlan.Status.ACTIVE))
         before = order.subscription_starts_at
         # 续期可能落在两次轮询之间。菜单也会结转额度，须给调度器留出尚未判定的触发点。
         # 只有调度器能确定本轮是否连续，重启、断网仍按实际窗口跳过历史。
         earliest = poll_start if poll_start is not None else now - MAX_POLL_GAP
-        if earliest < before and any(plan.next_at < before for plan in active):
-            if terms.terms_for(account_id, service_id).filter(
+        reserved = {}
+        if earliest < before or now - before <= MAX_POLL_GAP:
+            previous = terms.terms_for(account_id, service_id).filter(
                 subscription_expires_at=before, reminder_limit__gt=0,
-            ).exists():
-                before = earliest
+            ).first()
+            if previous:
+                if previous.reminder_limit > order.reminder_limit:
+                    reserved = _reserved_times(order, now)
+                before = min(earliest, before)
+        # 领取使一次性计划暂时显示为结束，周期计划已指向下一次。两者都按原时刻排序。
+        active = list(plans.filter(Q(status=ReminderPlan.Status.ACTIVE) | Q(pk__in=reserved)))
         for plan in active:
             # 过期重购时先去掉历史触发，避免过期的一次性计划占用新额度。
             skip_history(plan, before=before, now=now, counts=counts)
-        active = [plan for plan in active if plan.status == ReminderPlan.Status.ACTIVE]
-        active.sort(key=lambda plan: (plan.pk not in selected, plan.next_at, plan.pk))
+        active = [plan for plan in active if plan.status == ReminderPlan.Status.ACTIVE or plan.pk in reserved]
+        active.sort(key=lambda plan: (plan.pk not in selected, reserved.get(plan.pk, plan.next_at), plan.pk))
         for plan in active[order.reminder_limit:]:
             _pause(plan, ReminderPlan.PauseReason.QUOTA)
         selection.applied_at = now

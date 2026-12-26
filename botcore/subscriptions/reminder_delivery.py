@@ -15,6 +15,7 @@ from botcore.bot.transport import (
     DEFAULT_RATE_LIMIT_SECONDS, TelegramBotAPITransport, TelegramCredentialsRejected,
     TelegramNetworkDisabled, TelegramReplyRejected, is_valid_update_id, telegram_bot_id_from_token,
 )
+from botcore.commerce.models import ShopOrder
 from botcore.models import TelegramBot, TelegramBotUser
 from botcore.modules import module_revision
 from botcore.network import network_snapshot
@@ -82,17 +83,18 @@ def _switch(account_id, service_id, counts, poll_start):
     apply_terms(account_id, service_id, timezone.now(), counts=counts, poll_start=poll_start)
 
 
-def _current(plan: ReminderPlan, now: datetime) -> bool:
+def _current(plan: ReminderPlan, now: datetime) -> ShopOrder | None:
     term = terms.current_term(plan.account_id, plan.service_id, at=now)
     if not term or not term.reminder_limit:
-        return False
+        return None
     if term.subscription_starts_at <= plan.next_at:
-        return True
+        return term
     # 首次正常调度可跨越连续续订点。即使只有一微秒空档也不能跨期发送。
-    return terms.terms_for(plan.account_id, plan.service_id).filter(
+    continuous = terms.terms_for(plan.account_id, plan.service_id).filter(
         subscription_starts_at__lte=plan.next_at, subscription_expires_at=term.subscription_starts_at,
         reminder_limit__gt=0,
     ).exists()
+    return term if continuous else None
 
 
 def _recipient(plan: ReminderPlan, now: datetime) -> bool:
@@ -190,19 +192,31 @@ def _reserve(original: ReminderPlan, tick: _Tick, token: str, ready: bool) -> Re
     return consume_trigger(plan, through=tick.now, status=status, now=now)
 
 
-def _permitted(original: ReminderPlan, token: str, tick: _Tick) -> bool:
-    # 领取提交后也可能刚好降额。先结转，再用版本确认该计划仍可发送。
-    if pending_terms(timezone.now()).filter(account_id=original.account_id, service_id=original.service_id).exists():
-        _switch(original.account_id, original.service_id, None, tick.start)
-    # 在传输器真正发请求前再检查已推进一次的版本，拦截刚暂停、改期或删除的计划。
-    current = ReminderPlan.objects.select_related("account__user", "account__bot").filter(
-        pk=original.pk, version=original.version + 1,
-    ).first()
-    now = timezone.now()
-    return bool(
-        current and _unchanged(current, original, token, tick, now)
-        and _current(original, timezone.now()) and tick.timely()
-    )
+@transaction.atomic
+def _permitted(original: ReminderPlan, token: str, tick: _Tick, *, dispatch_id: int | None = None) -> bool:
+    lock_account(original.account_id)
+    # 查额度期间也可能跨期。只允许在相同有效时段内完成复核，跨期时重新取一次。
+    for _ in range(2):
+        now = timezone.now()
+        if pending_terms(now).filter(account_id=original.account_id, service_id=original.service_id).exists():
+            apply_terms(original.account_id, original.service_id, now, poll_start=tick.start)
+        current = ReminderPlan.objects.select_related("account__user", "account__bot").filter(
+            pk=original.pk, version=original.version + 1,
+        ).first()
+        if not current or not _unchanged(current, original, token, tick, now):
+            return False
+        term = _current(original, now)
+        if not term or not tick.timely():
+            return False
+        if timezone.now() >= term.subscription_expires_at:
+            continue
+        if dispatch_id is None:
+            return True
+        # 传输器的最后一次检查标记请求已发起。后续迟到或未知回执不应再占用下一期额度。
+        return bool(ReminderDelivery.objects.filter(
+            pk=dispatch_id, status=Status.UNKNOWN, reserved_version=current.version,
+        ).update(reserved_version=None))
+    return False
 
 
 def record_acceptance(delivery_id: int, message_id: int) -> bool:
@@ -210,7 +224,7 @@ def record_acceptance(delivery_id: int, message_id: int) -> bool:
     if not is_valid_update_id(message_id):
         return False
     return bool(ReminderDelivery.objects.filter(pk=delivery_id, status=Status.UNKNOWN).update(
-        status=Status.SENT, accepted_at=timezone.now(), message_id=message_id,
+        status=Status.SENT, accepted_at=timezone.now(), message_id=message_id, reserved_version=None,
     ))
 
 
@@ -224,8 +238,8 @@ def _deliver(plan: ReminderPlan, tick: _Tick, profiles: dict) -> str:
     if delivery.status != Status.UNKNOWN:
         return delivery.status
     try:
-        transport.polling_permitted = lambda: _permitted(plan, token, tick)
-        if not transport.polling_permitted():
+        transport.polling_permitted = lambda: _permitted(plan, token, tick, dispatch_id=delivery.pk)
+        if not _permitted(plan, token, tick):
             raise TelegramNetworkDisabled()
         dispatched_at = timezone.now()
         message_id = transport.send_message_with_id(plan.account.user.telegram_id, f"【私人定时提醒】\n{text}")
@@ -242,11 +256,13 @@ def _deliver(plan: ReminderPlan, tick: _Tick, profiles: dict) -> str:
         status = Status.UNKNOWN
     else:
         tick.last_dispatch = dispatched_at
-        return Status.SENT if record_acceptance(delivery.pk, message_id) else Status.UNKNOWN
-    if status != Status.UNKNOWN:
-        ReminderDelivery.objects.filter(pk=delivery.pk, status=Status.UNKNOWN).update(
-            status=status, requested_at=delivery.requested_at if status == Status.FAILED else None,
-        )
+        if record_acceptance(delivery.pk, message_id):
+            return Status.SENT
+        status = Status.UNKNOWN
+    ReminderDelivery.objects.filter(pk=delivery.pk, status=Status.UNKNOWN).update(
+        status=status, requested_at=None if status in (Status.MISSED, Status.EXPIRED) else delivery.requested_at,
+        reserved_version=None,
+    )
     return status
 
 

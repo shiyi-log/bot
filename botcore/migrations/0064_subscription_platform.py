@@ -58,6 +58,7 @@ class Migration(migrations.Migration):
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('scheduled_at', models.DateTimeField()),
                 ('checked_at', models.DateTimeField(default=django.utils.timezone.now)),
+                ('reserved_version', models.PositiveBigIntegerField(null=True)),
                 ('requested_at', models.DateTimeField(null=True)),
                 ('accepted_at', models.DateTimeField(null=True)),
                 ('message_id', models.PositiveBigIntegerField(null=True)),

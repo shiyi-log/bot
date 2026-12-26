@@ -10,7 +10,7 @@ from uuid import uuid4
 from django.db import OperationalError, connections
 from django.test import TestCase, TransactionTestCase
 
-from botcore.bot.transport import TelegramBotIdentity, TelegramRateLimited, TelegramReplyRejected
+from botcore.bot.transport import TelegramBotIdentity, TelegramNetworkDisabled, TelegramRateLimited, TelegramReplyRejected
 from botcore.crypto import encrypt_text
 from botcore.models import (
     ModuleSwitch, NetworkSwitch, ShopAccount, ShopOrder, ShopProduct, SubscriptionService, TelegramBot,
@@ -334,24 +334,79 @@ class ReminderRenewalTests(ReminderFixture, TestCase):
         self.assertEqual(retained.deliveries.get().status, "sent")
         self.send.assert_called_once()
 
-    def test_quota_is_rechecked_when_term_switches_after_reservation(self):
+    def _switch_after_reservation(self, kind, *, selected, open_menu=False):
         renewal = self.term(self.cutoff, 1)
-        excluded, retained = self.create(), self.create()
-        select_reminders(*self.scope, order_id=renewal.pk, plan_ids=[retained.pk], version=0)
+        first, second = self.create(kind), self.create()
+        if selected:
+            select_reminders(*self.scope, order_id=renewal.pk, plan_ids=[second.pk], version=0)
         reserve = delivery._reserve
 
         def cross_boundary(*args):
             result = reserve(*args)
             self.clock.return_value = self.cutoff
+            if open_menu:
+                self.state()
             return result
 
         with patch.object(delivery, "_reserve", side_effect=cross_boundary):
             self.assertEqual(self.tick(self.due)["sent"], 1)
+        excluded, retained = (first, second) if selected else (second, first)
         excluded.refresh_from_db()
         self.assertEqual(excluded.pause_reason, "quota")
-        self.assertIsNone(excluded.deliveries.get().requested_at)
+        self.assertFalse(excluded.deliveries.filter(requested_at__isnull=False).exists())
         self.assertEqual(retained.deliveries.get().status, "sent")
+        self.tick(self.cutoff + timedelta(seconds=1))
         self.send.assert_called_once()
+
+    def test_quota_is_rechecked_when_term_switches_after_reservation(self):
+        self._switch_after_reservation("daily", selected=True)
+
+    def test_claimed_once_does_not_bypass_explicit_choice(self):
+        self._switch_after_reservation("once", selected=True, open_menu=True)
+
+    def test_unselected_tie_uses_scheduled_time_before_claim(self):
+        self._switch_after_reservation("daily", selected=False)
+
+    def test_claimed_once_can_still_win_default_order(self):
+        self._switch_after_reservation("once", selected=False)
+
+    def test_attempted_once_with_unknown_result_no_longer_occupies_quota(self):
+        self.term(self.cutoff, 1)
+        first = self.create("once")
+        second = self.create(when=self.due + timedelta(minutes=1))
+        self.send.side_effect = TimeoutError()
+        self.assertEqual(self.tick(self.due)["unknown"], 1)
+        self.assertIsNone(first.deliveries.get().reserved_version)
+        self.send.side_effect = None
+        self.tick(self.cutoff)
+        self.assertEqual(self.tick(second.next_at)["sent"], 1)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_last_transport_check_crossing_boundary_reapplies_quota_before_issue(self):
+        renewal = self.term(self.cutoff, 1)
+        first, second = self.create(), self.create()
+        select_reminders(*self.scope, order_id=renewal.pk, plan_ids=[second.pk], version=0)
+        pending = delivery.pending_terms
+        issued = []
+
+        def during_lookup(now):
+            result = pending(now)
+            self.clock.return_value = self.cutoff
+            return result
+
+        def transmit(*_args):
+            with patch.object(delivery, "pending_terms", side_effect=during_lookup):
+                if not self.transport.polling_permitted():
+                    raise TelegramNetworkDisabled()
+            issued.append(self.clock.return_value)
+            return 53
+
+        self.send.side_effect = transmit
+        self.tick(self.due - timedelta(milliseconds=250))
+        self.assertEqual(self.tick(self.cutoff - timedelta(milliseconds=1))["sent"], 1)
+        self.assertEqual(issued, [self.cutoff])
+        self.assertEqual(first.deliveries.get().status, "missed")
+        self.assertEqual(second.deliveries.get().status, "sent")
 
 
 class ReminderDeliveryTests(ReminderFixture, TestCase):
