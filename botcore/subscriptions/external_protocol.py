@@ -83,7 +83,11 @@ def _validate(operation: Operation, payload: dict, now: datetime) -> Receipt:
     if state == "rejected" and payload.get("never_effective") is True:
         # 冻结操作创建前的观察不能证明本次操作从未生效。
         # 本地在截止时刻之后才收到的拒绝同样不能自动解冻，必须转人工核实。
-        if observed_at < operation.created_at or now > operation.deadline:
+        if (
+            observed_at < operation.created_at
+            or observed_at > operation.deadline
+            or now > operation.deadline
+        ):
             return Receipt("unverified")
         return Receipt("rejected")
     if state == "active" and payload.get("has_access") is True:
