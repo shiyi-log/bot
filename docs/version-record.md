@@ -4,6 +4,10 @@
 
 后端将 Django 的最低版本提高到 5.2.20，通过 uv 约束传递依赖 sqlparse 不低于 0.6.1。对应 GitHub 个人仓库 15 条 Django 告警和 1 条 sqlparse 告警。新环境使用 `uv sync --locked` 安装，保留现有数据库迁移和网络许可。若兼容性检查异常，应将 `pyproject.toml` 与 `uv.lock` 配套处理，并重新评估旧版本的安全风险。
 
+前端修复涉及共享工具、文档构建、SVG 优化和 Vue 样式解析的 11 条告警。共享工具和文档插件统一使用 es-toolkit 1.54.0。ImportMap 插件直接使用 parse5 8.1.1 处理外部模块脚本，移除 Cheerio 及其旧选择器依赖。仅为 SVGO 指定兼容的 css-select 7 与 css-what 8.1，为 htmlparser2 8 指定 domutils 4.1.2。上游约束允许锁定修复版时，可逐条移除覆盖并重跑验证。
+
+在 `frontend/` 下运行 `pnpm install --frozen-lockfile`，再运行 `pnpm exec vitest run internal/vite-config/src/plugins/importmap.test.ts`。该插件默认关闭，日常构建不覆盖入口脚本转换。另需检查共享工具、SVG 优化、Vue 样式解析、Vben 类型与生产构建。回退时配套恢复工作区声明、构建插件和锁文件，避免混用旧依赖树。
+
 ## v2.7.7 — 2026-12-26 · 员工超级管理员标识与本地初始化
 
 后台登录表单统一使用 16 像素的行间距，避免用户名和密码输入框边框重叠。保留原有登录校验、自动填充及回跳逻辑。
