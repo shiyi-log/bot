@@ -540,6 +540,39 @@ class ReminderBatchProgressTests(ReminderFixture, TestCase):
     def test_restart_after_quota_deferral_never_replays_a_past_trigger(self):
         self.during_old_request(stop=True)
 
+    def test_delayed_term_adjudication_rechecks_selected_plan_in_same_poll_window(self):
+        renewal = self.term(self.cutoff, 1)
+        old_due = self.cutoff - timedelta(seconds=1)
+        old = self.create("once", when=old_due, text="旧期")
+        current = self.create("daily", when=self.cutoff, text="新期")
+        select_reminders(*self.scope, order_id=renewal.pk, plan_ids=[current.pk], version=0)
+
+        self.clock.return_value = old_due
+        initial = delivery._tick(lambda: False)
+        dispatch = delivery._reserve(old, initial, old.account.bot.resolve_token(), ready=True)
+        self.assertIsNotNone(dispatch)
+        dispatch.refresh_from_db()
+        self.assertEqual((dispatch.status, dispatch.requested_at), ("unknown", None))
+
+        # 模拟同一连续轮询批次中的其它工作已推进调度水位，旧领取仍在窗口内。
+        delivery._scheduler.previous = delivery._Tick(
+            self.cutoff + timedelta(milliseconds=100), old_due, initial.revision, lambda: False,
+        )
+        self.clock.return_value = self.cutoff + timedelta(milliseconds=200)
+        first = self.tick(self.clock.return_value)
+        self.assertEqual(first["skipped"], 1)
+        self.assertEqual(current.deliveries.get().status, "skipped")
+
+        # 旧期请求随后收到回执，新期保留项应重新参与裁定并实际投递。
+        self.assertTrue(delivery.record_acceptance(dispatch.pk, 101))
+        self.response = b'{"ok":true,"result":{"message_id":31}}'
+        self.clock.return_value = self.cutoff + timedelta(milliseconds=300)
+        second = self.tick(self.clock.return_value)
+        self.assertEqual(second["sent"], 1)
+        current.refresh_from_db()
+        self.assertEqual(current.deliveries.get().status, "sent")
+        self.assertEqual(self.attempts, [(self.user.telegram_id, self.cutoff + timedelta(milliseconds=300))])
+
     def test_crash_before_final_permission_does_not_evict_future_plan(self):
         self.term(self.cutoff, 1)
         due = self.cutoff - timedelta(milliseconds=500)

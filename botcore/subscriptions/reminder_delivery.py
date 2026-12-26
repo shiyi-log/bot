@@ -109,6 +109,46 @@ def _current(plan: ReminderPlan, now: datetime) -> ShopOrder | None:
     return term if continuous else None
 
 
+def _deferred_claim_started_at(account_id: int, service_id: int, now: datetime) -> datetime | None:
+    """读取本次额度交接仍未裁定领取的原始检查时间。"""
+    for order in pending_terms(now).filter(account_id=account_id, service_id=service_id):
+        claim = ReminderDelivery.objects.filter(
+            plan__account_id=account_id,
+            plan__service_id=service_id,
+            plan__status__in=(ReminderPlan.Status.ACTIVE, ReminderPlan.Status.ENDED),
+            status=Status.UNKNOWN,
+            requested_at=None,
+            checked_at__gte=order.subscription_starts_at - MAX_POLL_GAP,
+            checked_at__lt=order.subscription_starts_at,
+        ).filter(
+            Q(reserved_version=None) | Q(reserved_version=F("plan__version")),
+        ).order_by("checked_at").values_list("checked_at", flat=True).first()
+        if claim is not None:
+            return claim
+    return None
+
+
+@transaction.atomic
+def _defer_term_handoff(plan_id: int, checked_at: datetime) -> None:
+    """记录额度交接期间的待裁定触发，保留同一连续轮询窗口的复核入口。"""
+    plan = ReminderPlan.objects.filter(
+        pk=plan_id, status=ReminderPlan.Status.ACTIVE,
+    ).first()
+    if plan is None:
+        return
+    # 不推进计划指针。下一轮确认旧领取结束后，consume_trigger 会把这条记录
+    # 从 SKIPPED 重新转为 UNKNOWN 并推进原触发点。
+    ReminderDelivery.objects.get_or_create(
+        plan=plan,
+        scheduled_at=plan.next_at,
+        defaults={
+            "checked_at": checked_at,
+            "reserved_version": plan.version,
+            "status": Status.SKIPPED,
+        },
+    )
+
+
 def _recipient(plan: ReminderPlan, now: datetime) -> bool:
     account = plan.account
     if not owner_available(account, plan.service_id):
@@ -132,6 +172,12 @@ def _prepare(
         account_id, service_id, now, counts=counts, poll_start=tick.start,
         allow_returned=tick.start < tick.now,
     ):
+        # 额度交接被旧期未决领取暂时阻塞时，先留下可重判定的领取记录。
+        # 冷启动或超出连续轮询窗口不保留，后续按历史错过处理。
+        if tick.start < tick.now:
+            checked_at = _deferred_claim_started_at(account_id, service_id, now)
+            if checked_at is not None:
+                _defer_term_handoff(plan_id, checked_at)
         return Status.SKIPPED
     plan = ReminderPlan.objects.select_related("account__user", "account__bot").filter(
         pk=plan_id, status=ReminderPlan.Status.ACTIVE, next_at__lte=tick.now,
