@@ -1,0 +1,336 @@
+"""私人定时提醒。与购买共用账户锁，按已交付订单时段判定权益。"""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+from django.db import transaction
+from django.utils import timezone
+from django.utils.crypto import salted_hmac
+
+from botcore.bot.transport import is_valid_update_id
+from botcore.commerce.models import ShopAccount, ShopOrder
+from botcore.crypto import encrypt_text
+from botcore.modules import module_revision
+from botcore.subscriptions import terms
+from botcore.subscriptions.models import SubscriptionService
+from botcore.subscriptions.reminder_models import ReminderDelivery, ReminderPlan, ReminderSelection
+from botcore.tron.persistence import reserve_sqlite_write
+
+
+class ReminderError(ValueError):
+    """仅返回可展示给本人的错误，不拼接私聊输入。"""
+
+
+@dataclass(frozen=True)
+class ReminderState:
+    plans: list[ReminderPlan]
+    term: ShopOrder | None
+    next_term: ShopOrder | None
+    selected_ids: list[int]
+    selection_version: int
+    delete_term_id: int
+
+    @property
+    def used(self) -> int:
+        return sum(plan.status == ReminderPlan.Status.ACTIVE for plan in self.plans)
+
+    @property
+    def limit(self) -> int:
+        return self.term.reminder_limit if self.term else 0
+
+
+def lock_account(account_id: int) -> ShopAccount:
+    accounts = ShopAccount.objects.filter(pk=account_id)
+    reserve_sqlite_write(accounts, "trx_balance_sun")
+    account = accounts.select_for_update().first()
+    if account is None:
+        raise ReminderError("请重新打开我的订阅。")
+    return account
+
+
+def owner_available(account: ShopAccount, service_id: int) -> bool:
+    # 服务下架不影响已售权益。机器人重绑后，旧账户不可随新身份访问。
+    return (
+        account.bot.enabled and account.bot.telegram_id == account.telegram_bot_id
+        and account.user.is_active and not account.user.is_bot and is_valid_update_id(account.user.telegram_id)
+        and SubscriptionService.objects.filter(
+            pk=service_id, kind="reminder", bot_id=account.bot_id, telegram_bot_id=account.telegram_bot_id,
+        ).exists()
+    )
+
+
+def following_time(plan: ReminderPlan, after: datetime) -> datetime | None:
+    """首版使用北京时间，保留原时分和星期，不按本次实际处理时间顺延。"""
+    if plan.next_at > after:
+        return plan.next_at
+    if plan.kind == ReminderPlan.Kind.ONCE:
+        return None
+    step = timedelta(days=1 if plan.kind == ReminderPlan.Kind.DAILY else 7)
+    try:
+        return plan.next_at + ((after - plan.next_at) // step + 1) * step
+    except OverflowError:
+        return None
+
+
+def consume_trigger(plan: ReminderPlan, *, through: datetime, status: str, now: datetime) -> ReminderDelivery | None:
+    """持有账户写锁，记录与推进在同一事务内完成。"""
+    delivery, created = ReminderDelivery.objects.get_or_create(
+        plan=plan, scheduled_at=plan.next_at,
+        defaults={
+            "status": status, "checked_at": now,
+            "requested_at": now if status == ReminderDelivery.Status.UNKNOWN else None,
+        },
+    )
+    next_at = following_time(plan, through)
+    if next_at is None:
+        plan.status = ReminderPlan.Status.ENDED
+    else:
+        plan.next_at = next_at
+    plan.version += 1
+    plan.save(update_fields=["status", "next_at", "version"])
+    # 即使误恢复了旧计划指针，已领取的任务也不能再发。
+    return delivery if created else None
+
+
+def skip_history(
+    plan: ReminderPlan, *, before: datetime, now: datetime, counts: dict[str, int] | None = None,
+) -> None:
+    """每个权益时段和空档分别记下首个历史触发点，不能拿恢复时的订阅状态代替历史。"""
+    while plan.status == ReminderPlan.Status.ACTIVE and plan.next_at < before:
+        scope = (plan.account_id, plan.service_id)
+        term = terms.current_term(*scope, at=plan.next_at)
+        if term:
+            boundary = term.subscription_expires_at
+        else:
+            following = terms.next_term(*scope, at=plan.next_at)
+            boundary = following.subscription_starts_at if following else before
+        status = ReminderDelivery.Status.MISSED if term and term.reminder_limit else ReminderDelivery.Status.EXPIRED
+        recorded = consume_trigger(
+            plan, through=min(before, boundary) - timedelta(microseconds=1), now=now, status=status,
+        )
+        if recorded and counts is not None:
+            counts[status] += 1
+
+
+def _pause(plan: ReminderPlan, reason: str) -> None:
+    plan.status = ReminderPlan.Status.PAUSED
+    plan.pause_reason = reason
+    plan.version += 1
+    plan.save(update_fields=["status", "pause_reason", "version"])
+
+
+def pending_terms(now: datetime):
+    return ShopOrder.objects.filter(
+        status=ShopOrder.Status.DELIVERED, reminder_limit__gt=0, subscription_starts_at__lte=now,
+        service__kind="reminder", reminder_selection__applied_at__isnull=True,
+    ).order_by("subscription_starts_at", "pk")
+
+
+def apply_terms(account_id: int, service_id: int, now: datetime, *, counts: dict[str, int] | None = None) -> None:
+    """持有账户写锁。逐段结转，避免重启跨过低档后恢复本应暂停的计划。"""
+    plans = ReminderPlan.objects.filter(account_id=account_id, service_id=service_id)
+    for order in pending_terms(now).filter(account_id=account_id, service_id=service_id):
+        selection, _ = ReminderSelection.objects.get_or_create(order=order)
+        selected = set(selection.plan_ids)
+        active = list(plans.filter(status=ReminderPlan.Status.ACTIVE))
+        for plan in active:
+            # 过期重购时先去掉历史触发，避免过期的一次性计划占用新额度。
+            skip_history(plan, before=order.subscription_starts_at, now=now, counts=counts)
+        active = [plan for plan in active if plan.status == ReminderPlan.Status.ACTIVE]
+        active.sort(key=lambda plan: (plan.pk not in selected, plan.next_at, plan.pk))
+        for plan in active[order.reminder_limit:]:
+            _pause(plan, ReminderPlan.PauseReason.QUOTA)
+        selection.applied_at = now
+        selection.save(update_fields=["applied_at"])
+
+
+def _delete_term_id(account_id: int, service_id: int, term: ShopOrder | None, now: datetime) -> int:
+    if term:
+        return term.pk
+    # 每段到期窗口独立绑定，重购后再次到期不能复用上一次的删除确认。
+    last_id = terms.terms_for(account_id, service_id).filter(
+        subscription_expires_at__lte=now,
+    ).order_by("-subscription_expires_at", "-pk").values_list("pk", flat=True).first()
+    return -(last_id or 0)
+
+
+def _locked_scope(
+    account_id: int, service_id: int, at: datetime | None, *,
+    allow_expired: bool = False, expected_term_id: int | None = None,
+) -> tuple[datetime, ShopOrder | None]:
+    account = lock_account(account_id)
+    if module_revision("telegram", "subscriptions") is None or not owner_available(account, service_id):
+        raise ReminderError("提醒服务暂不可用，请重新打开我的订阅。")
+    now = at or timezone.now()
+    term = terms.current_term(account_id, service_id, at=now)
+    if not allow_expired and not (term and term.reminder_limit > 0):
+        raise ReminderError("订阅已失效，请先续订。")
+    if expected_term_id is not None and expected_term_id != _delete_term_id(account_id, service_id, term, now):
+        raise ReminderError("本期订阅已结束，请刷新后重试。")
+    apply_terms(account_id, service_id, now)
+    return now, term
+
+
+@transaction.atomic
+def reminder_state(account_id: int, service_id: int, *, at=None) -> ReminderState:
+    now, term = _locked_scope(account_id, service_id, at, allow_expired=True)
+    upcoming = terms.next_term(account_id, service_id, at=now)
+    choice = ReminderSelection.objects.filter(order=upcoming).first() if upcoming else None
+    plans = list(ReminderPlan.objects.filter(
+        account_id=account_id, service_id=service_id,
+    ).exclude(status=ReminderPlan.Status.DELETED).order_by("pk"))
+    active = {plan.pk for plan in plans if plan.status == ReminderPlan.Status.ACTIVE}
+    selected = [pk for pk in choice.plan_ids if pk in active] if choice else []
+    return ReminderState(
+        plans, term, upcoming, selected, choice.version if choice else 0,
+        _delete_term_id(account_id, service_id, term, now),
+    )
+
+
+def _check_space(account_id, service_id, term):
+    used = ReminderPlan.objects.filter(
+        account_id=account_id, service_id=service_id, status=ReminderPlan.Status.ACTIVE,
+    ).count()
+    if used >= term.reminder_limit:
+        raise ReminderError("启用的提醒已达当前套餐上限，请先暂停或删除其他提醒。")
+
+
+def _validate(kind, next_at, text):
+    if kind not in ReminderPlan.Kind.values:
+        raise ReminderError("请选择一次性、每日或每周提醒。")
+    if not isinstance(next_at, datetime) or timezone.is_naive(next_at):
+        raise ReminderError("请重新填写提醒时间。")
+    if not isinstance(text, str) or not text.strip() or len(text) > 1000:
+        raise ReminderError("请输入 1 至 1000 字的提醒正文。")
+    try:
+        timezone.localtime(next_at, timezone.get_default_timezone())
+        return next_at.astimezone(UTC)
+    except (ValueError, OverflowError):
+        raise ReminderError("提醒时间超出支持范围。") from None
+
+
+@transaction.atomic
+def create_reminder(
+    account_id: int, service_id: int, *, request_id: UUID, kind: str, next_at: datetime, text: str, at=None,
+    expected_term_id: int | None = None,
+) -> ReminderPlan:
+    next_at = _validate(kind, next_at, text)
+    if not isinstance(request_id, UUID):
+        raise ReminderError("确认已过期，请重新创建提醒。")
+    now, term = _locked_scope(account_id, service_id, at, expected_term_id=expected_term_id)
+    digest = salted_hmac(
+        "reminder.create", f"{request_id}:{service_id}:{kind}:{next_at.isoformat()}:{text}", algorithm="sha256",
+    ).hexdigest()
+    previous = ReminderPlan.objects.filter(account_id=account_id, request_id=request_id).first()
+    if previous:
+        if previous.request_digest != digest:
+            raise ReminderError("这次确认已用于其他内容，请重新创建提醒。")
+        return previous
+    if next_at <= now:
+        raise ReminderError("请选择未来的提醒时间。")
+    _check_space(account_id, service_id, term)
+    return ReminderPlan.objects.create(
+        account_id=account_id, service_id=service_id, request_id=request_id, request_digest=digest, kind=kind,
+        next_at=next_at, ciphertext=encrypt_text(">" + text), created_at=now,
+    )
+
+
+def _owned_plan(account_id, service_id, plan_id, version):
+    plan = ReminderPlan.objects.filter(pk=plan_id, account_id=account_id, service_id=service_id).first()
+    if not plan or plan.status == ReminderPlan.Status.DELETED or plan.version != version:
+        raise ReminderError("提醒已变化，请刷新后重试。")
+    return plan
+
+
+@transaction.atomic
+def edit_reminder(
+    account_id: int, service_id: int, plan_id: int, *, version: int, kind: str, next_at: datetime, text: str, at=None,
+    expected_term_id: int | None = None,
+) -> ReminderPlan:
+    now, _ = _locked_scope(account_id, service_id, at, expected_term_id=expected_term_id)
+    plan = _owned_plan(account_id, service_id, plan_id, version)
+    if plan.status == ReminderPlan.Status.ENDED:
+        raise ReminderError("该提醒已结束，请重新创建。")
+    plan.next_at = _validate(kind, next_at, text)
+    if plan.next_at <= now:
+        raise ReminderError("请选择未来的提醒时间。")
+    plan.kind = kind
+    plan.ciphertext = encrypt_text(">" + text)
+    plan.version += 1
+    plan.save(update_fields=["kind", "next_at", "ciphertext", "version"])
+    return plan
+
+
+@transaction.atomic
+def pause_reminder(
+    account_id: int, service_id: int, plan_id: int, *, version: int, at=None, expected_term_id: int | None = None,
+) -> ReminderPlan:
+    _locked_scope(account_id, service_id, at, expected_term_id=expected_term_id)
+    plan = _owned_plan(account_id, service_id, plan_id, version)
+    if plan.status != ReminderPlan.Status.ACTIVE:
+        raise ReminderError("只能暂停已启用的提醒。")
+    _pause(plan, ReminderPlan.PauseReason.BUYER)
+    return plan
+
+
+@transaction.atomic
+def resume_reminder(
+    account_id: int, service_id: int, plan_id: int, *, version: int, at=None, expected_term_id: int | None = None,
+) -> ReminderPlan:
+    now, term = _locked_scope(account_id, service_id, at, expected_term_id=expected_term_id)
+    plan = _owned_plan(account_id, service_id, plan_id, version)
+    if plan.status != ReminderPlan.Status.PAUSED:
+        raise ReminderError("只能恢复已暂停的提醒。")
+    _check_space(account_id, service_id, term)
+    next_at = following_time(plan, now)
+    if next_at is None:
+        raise ReminderError("原定时间已过，请先修改提醒时间。")
+    plan.status = ReminderPlan.Status.ACTIVE
+    plan.pause_reason = ""
+    plan.next_at = next_at
+    plan.version += 1
+    plan.save(update_fields=["status", "pause_reason", "next_at", "version"])
+    return plan
+
+
+@transaction.atomic
+def delete_reminder(
+    account_id: int, service_id: int, plan_id: int, *, version: int, at=None, expected_term_id: int | None = None,
+) -> ReminderPlan:
+    _locked_scope(account_id, service_id, at, allow_expired=True, expected_term_id=expected_term_id)
+    plan = _owned_plan(account_id, service_id, plan_id, version)
+    plan.status = ReminderPlan.Status.DELETED
+    plan.pause_reason = ""
+    plan.ciphertext = ""
+    plan.version += 1
+    plan.save(update_fields=["status", "pause_reason", "ciphertext", "version"])
+    return plan
+
+
+@transaction.atomic
+def select_reminders(
+    account_id: int, service_id: int, *, order_id: int, plan_ids: list[int], version: int, at=None,
+) -> None:
+    now, term = _locked_scope(account_id, service_id, at)
+    upcoming = terms.next_term(account_id, service_id, at=now)
+    if not upcoming or upcoming.pk != order_id or not 0 < upcoming.reminder_limit < term.reminder_limit:
+        raise ReminderError("本次选择已失效，请查看最新套餐。")
+    if (
+        not isinstance(plan_ids, list) or not all(is_valid_update_id(pk) for pk in plan_ids)
+        or len(plan_ids) != len(set(plan_ids)) or len(plan_ids) > upcoming.reminder_limit
+    ):
+        raise ReminderError("请在新套餐额度内选择保留的提醒。")
+    active = ReminderPlan.objects.filter(
+        account_id=account_id, service_id=service_id, pk__in=plan_ids, status=ReminderPlan.Status.ACTIVE,
+    )
+    if active.count() != len(plan_ids):
+        raise ReminderError("可选提醒已变化，请刷新后重试。")
+    choice, _ = ReminderSelection.objects.get_or_create(order=upcoming)
+    if choice.version != version or choice.applied_at:
+        if not choice.applied_at and choice.plan_ids == sorted(plan_ids):
+            return
+        raise ReminderError("选择已更新，请刷新后重试。")
+    choice.plan_ids = sorted(plan_ids)
+    choice.version += 1
+    choice.save(update_fields=["version", "plan_ids"])
