@@ -277,6 +277,83 @@ class ReminderDowngradeTests(ReminderFixture, TestCase):
         self.send.assert_not_called()
 
 
+class ReminderRenewalTests(ReminderFixture, TestCase):
+    # 买家下单时间精确到微秒，提醒按整分钟触发，两次正常轮询可能跨过交接点。
+    start = ReminderFixture.start + timedelta(milliseconds=500)
+    cutoff = start + timedelta(days=1)
+    due = cutoff - timedelta(milliseconds=500)
+
+    def test_continuous_renewal_preserves_first_poll_across_boundary(self):
+        self.term(self.cutoff, 5)
+        plans = [self.create(kind) for kind in ("once", "daily", "weekly")]
+        self.tick(self.due - timedelta(milliseconds=250))
+        result = self.tick(self.due + timedelta(milliseconds=750))
+        self.assertEqual((result["sent"], result["missed"]), (3, 0))
+        self.tick(self.due + timedelta(seconds=1, milliseconds=750))
+        self.assertEqual(self.send.call_count, 3)
+        for plan in plans:
+            self.assertEqual(plan.deliveries.get().scheduled_at, self.due)
+
+    def test_menu_does_not_consume_trigger_during_continuous_renewal(self):
+        self.term(self.cutoff, 5)
+        self.create()
+        self.tick(self.due - timedelta(milliseconds=250))
+        self.clock.return_value = self.cutoff
+        self.assertEqual(self.state().used, 1)
+        self.assertEqual(self.tick(self.cutoff + timedelta(milliseconds=250))["sent"], 1)
+
+    def test_repurchase_after_one_microsecond_gap_never_bridges_terms(self):
+        self.term(self.cutoff + timedelta(microseconds=1), 5)
+        self.create()
+        self.tick(self.due - timedelta(milliseconds=250))
+        self.tick(self.cutoff + timedelta(milliseconds=250))
+        self.send.assert_not_called()
+        self.assertEqual(ReminderDelivery.objects.get().status, "missed")
+
+    def test_restart_at_boundary_still_skips_previous_trigger(self):
+        self.term(self.cutoff, 5)
+        self.create("once")
+        self.tick(self.due - timedelta(milliseconds=250))
+        delivery.reset_reminder_scheduler()
+        self.assertEqual(self.tick(self.cutoff)["missed"], 1)
+        self.send.assert_not_called()
+
+    def test_downgrade_during_preflight_only_sends_retained_plan(self):
+        renewal = self.term(self.cutoff, 1)
+        excluded, retained = self.create(), self.create()
+        select_reminders(*self.scope, order_id=renewal.pk, plan_ids=[retained.pk], version=0)
+
+        def cross_boundary():
+            self.clock.return_value = self.cutoff
+            return TelegramBotIdentity(301, "合成机器人", None)
+
+        self.transport.get_me.side_effect = cross_boundary
+        self.assertEqual(self.tick(self.due)["sent"], 1)
+        excluded.refresh_from_db()
+        self.assertEqual(excluded.pause_reason, "quota")
+        self.assertEqual(retained.deliveries.get().status, "sent")
+        self.send.assert_called_once()
+
+    def test_quota_is_rechecked_when_term_switches_after_reservation(self):
+        renewal = self.term(self.cutoff, 1)
+        excluded, retained = self.create(), self.create()
+        select_reminders(*self.scope, order_id=renewal.pk, plan_ids=[retained.pk], version=0)
+        reserve = delivery._reserve
+
+        def cross_boundary(*args):
+            result = reserve(*args)
+            self.clock.return_value = self.cutoff
+            return result
+
+        with patch.object(delivery, "_reserve", side_effect=cross_boundary):
+            self.assertEqual(self.tick(self.due)["sent"], 1)
+        excluded.refresh_from_db()
+        self.assertEqual(excluded.pause_reason, "quota")
+        self.assertIsNone(excluded.deliveries.get().requested_at)
+        self.assertEqual(retained.deliveries.get().status, "sent")
+        self.send.assert_called_once()
+
+
 class ReminderDeliveryTests(ReminderFixture, TestCase):
     def test_more_than_one_batch_at_same_tick_is_fully_delivered_before_next_poll(self):
         size = delivery.MAX_BATCH + 1

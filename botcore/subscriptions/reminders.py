@@ -18,6 +18,9 @@ from botcore.subscriptions.reminder_models import ReminderDelivery, ReminderPlan
 from botcore.tron.persistence import reserve_sqlite_write
 
 
+MAX_POLL_GAP = timedelta(seconds=2)
+
+
 class ReminderError(ValueError):
     """仅返回可展示给本人的错误，不拼接私聊输入。"""
 
@@ -127,16 +130,28 @@ def pending_terms(now: datetime):
     ).order_by("subscription_starts_at", "pk")
 
 
-def apply_terms(account_id: int, service_id: int, now: datetime, *, counts: dict[str, int] | None = None) -> None:
+def apply_terms(
+    account_id: int, service_id: int, now: datetime, *,
+    counts: dict[str, int] | None = None, poll_start: datetime | None = None,
+) -> None:
     """持有账户写锁。逐段结转，避免重启跨过低档后恢复本应暂停的计划。"""
     plans = ReminderPlan.objects.filter(account_id=account_id, service_id=service_id)
     for order in pending_terms(now).filter(account_id=account_id, service_id=service_id):
         selection, _ = ReminderSelection.objects.get_or_create(order=order)
         selected = set(selection.plan_ids)
         active = list(plans.filter(status=ReminderPlan.Status.ACTIVE))
+        before = order.subscription_starts_at
+        # 续期可能落在两次轮询之间。菜单也会结转额度，须给调度器留出尚未判定的触发点。
+        # 只有调度器能确定本轮是否连续，重启、断网仍按实际窗口跳过历史。
+        earliest = poll_start if poll_start is not None else now - MAX_POLL_GAP
+        if earliest < before and any(plan.next_at < before for plan in active):
+            if terms.terms_for(account_id, service_id).filter(
+                subscription_expires_at=before, reminder_limit__gt=0,
+            ).exists():
+                before = earliest
         for plan in active:
             # 过期重购时先去掉历史触发，避免过期的一次性计划占用新额度。
-            skip_history(plan, before=order.subscription_starts_at, now=now, counts=counts)
+            skip_history(plan, before=before, now=now, counts=counts)
         active = [plan for plan in active if plan.status == ReminderPlan.Status.ACTIVE]
         active.sort(key=lambda plan: (plan.pk not in selected, plan.next_at, plan.pk))
         for plan in active[order.reminder_limit:]:

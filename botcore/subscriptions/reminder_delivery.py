@@ -21,7 +21,7 @@ from botcore.network import network_snapshot
 from botcore.subscriptions import terms
 from botcore.subscriptions.reminder_models import ReminderDelivery, ReminderPlan
 from botcore.subscriptions.reminders import (
-    apply_terms, consume_trigger, lock_account, owner_available, pending_terms, skip_history,
+    MAX_POLL_GAP, apply_terms, consume_trigger, lock_account, owner_available, pending_terms, skip_history,
 )
 
 
@@ -42,7 +42,7 @@ def _revision():
 
 
 def _continuous(start: datetime, end: datetime) -> bool:
-    return timedelta(0) <= end - start <= timedelta(seconds=2)
+    return timedelta(0) <= end - start <= MAX_POLL_GAP
 
 
 @dataclass
@@ -77,14 +77,22 @@ def _tick(stopping: Callable[[], bool]) -> _Tick:
 
 
 @transaction.atomic
-def _switch(account_id, service_id, counts):
+def _switch(account_id, service_id, counts, poll_start):
     lock_account(account_id)
-    apply_terms(account_id, service_id, timezone.now(), counts=counts)
+    apply_terms(account_id, service_id, timezone.now(), counts=counts, poll_start=poll_start)
 
 
 def _current(plan: ReminderPlan, now: datetime) -> bool:
     term = terms.current_term(plan.account_id, plan.service_id, at=now)
-    return bool(term and term.subscription_starts_at <= plan.next_at and term.reminder_limit > 0)
+    if not term or not term.reminder_limit:
+        return False
+    if term.subscription_starts_at <= plan.next_at:
+        return True
+    # 首次正常调度可跨越连续续订点。即使只有一微秒空档也不能跨期发送。
+    return terms.terms_for(plan.account_id, plan.service_id).filter(
+        subscription_starts_at__lte=plan.next_at, subscription_expires_at=term.subscription_starts_at,
+        reminder_limit__gt=0,
+    ).exists()
 
 
 def _recipient(plan: ReminderPlan, now: datetime) -> bool:
@@ -106,7 +114,7 @@ def _prepare(
 ) -> ReminderPlan | str | None:
     lock_account(account_id)
     now = timezone.now()
-    apply_terms(account_id, service_id, now, counts=counts)
+    apply_terms(account_id, service_id, now, counts=counts, poll_start=tick.start)
     plan = ReminderPlan.objects.select_related("account__user", "account__bot").filter(
         pk=plan_id, status=ReminderPlan.Status.ACTIVE, next_at__lte=tick.now,
     ).first()
@@ -167,7 +175,7 @@ def _reserve(original: ReminderPlan, tick: _Tick, token: str, ready: bool) -> Re
     """网络预检后再次取锁。即使外发后崩溃，未知结果和下次触发时间也已共同提交。"""
     lock_account(original.account_id)
     now = timezone.now()
-    apply_terms(original.account_id, original.service_id, now)
+    apply_terms(original.account_id, original.service_id, now, poll_start=tick.start)
     plan = ReminderPlan.objects.select_related("account__user", "account__bot").filter(
         pk=original.pk, version=original.version, status=ReminderPlan.Status.ACTIVE, next_at=original.next_at,
     ).first()
@@ -183,6 +191,9 @@ def _reserve(original: ReminderPlan, tick: _Tick, token: str, ready: bool) -> Re
 
 
 def _permitted(original: ReminderPlan, token: str, tick: _Tick) -> bool:
+    # 领取提交后也可能刚好降额。先结转，再用版本确认该计划仍可发送。
+    if pending_terms(timezone.now()).filter(account_id=original.account_id, service_id=original.service_id).exists():
+        _switch(original.account_id, original.service_id, None, tick.start)
     # 在传输器真正发请求前再检查已推进一次的版本，拦截刚暂停、改期或删除的计划。
     current = ReminderPlan.objects.select_related("account__user", "account__bot").filter(
         pk=original.pk, version=original.version + 1,
@@ -265,7 +276,7 @@ def deliver_reminder_batch(*, stopping: Callable[[], bool] = lambda: False) -> d
     for account_id, service_id in list(pending_terms(tick.now).values_list("account_id", "service_id")[:MAX_BATCH]):
         if stopping():
             return counts
-        _switch(account_id, service_id, counts)
+        _switch(account_id, service_id, counts, tick.start)
     for plan_id, account_id, service_id in _due_plans(tick):
         if stopping():
             return counts

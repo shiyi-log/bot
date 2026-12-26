@@ -734,7 +734,7 @@ Migration `0034` assigns deterministic `RCL<id>` numbers to existing requests. A
 
 当前时段的 `reminder_limit` 限制同时启用的条数。下一期额度降低时可预选保留项，生效时优先保留仍启用的已选项。未选满的部分按下次触发时间、计划 ID 升序补足，超额自动暂停。额度回升后须由买家手动恢复。
 
-同一计划和计划触发时刻只记录一次。网络中断或重启错过的触发记为 `missed`，到期拦截记为 `expired`，均不补发。发送结果未知记为 `unknown`，不重发。周期提醒仍按原定星期和时分计算下一次。Telegram 受理时间与买家实际收件时间应分别核对。
+同一计划和计划触发时刻只记录一次。连续轮询跨过无空档的续订点时，首次正常调度仍可投递，发送前先复核新额度。网络中断或重启错过的触发记为 `missed`，到期拦截记为 `expired`，均不补发。发送结果未知记为 `unknown`，不重发。周期提醒仍按原定星期和时分计算下一次。Telegram 受理时间与买家实际收件时间应分别核对。
 
 ## Personal Bark notifications
 
