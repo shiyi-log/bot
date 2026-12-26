@@ -396,7 +396,7 @@ def smoke(
                     recharge = ShopRechargeRequest.objects.create(account=account, tx_id=tx_id, receiving_address=address)
                     # 旧库由 0034 迁移生成单号。在已应用 0034 的基线上模拟同结构的历史申请。
                     if hasattr(recharge, "order_number"):
-                        recharge.order_number = f"RCL{{recharge.pk}}"
+                        recharge.order_number = "RCL" + str(recharge.pk)
                         recharge.save(update_fields=["order_number"])
                     TronTransferEvent.objects.create(
                         tx_id=tx_id, event_index=4, block_number=100, currency="TRX",
@@ -505,7 +505,7 @@ def smoke(
                 from botcore.models import TelegramBotUser
 
                 legacy = ShopRechargeRequest.objects.get(tx_id="ab" * 32)
-                assert legacy.order_number == f"RCL{{legacy.pk}}" and not legacy.is_automatic
+                assert legacy.order_number == "RCL" + str(legacy.pk) and not legacy.is_automatic
                 assert legacy.status == ShopRechargeRequest.Status.CREDITED
                 order = ShopRechargeRequest.objects.get(tx_id="cd" * 32)
                 assert order.status == ShopRechargeRequest.Status.CREDITED and order.is_automatic
