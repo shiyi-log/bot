@@ -353,6 +353,7 @@ def _locked_scope(
     account_id: int, service_id: int, at: datetime | None, *,
     allow_expired: bool = False, expected_term_id: int | None = None,
     preview: dict[int, ReminderPlan] | None = None, apply_terms_now: bool = True,
+    allow_returned: bool = True,
 ) -> tuple[datetime, ShopOrder | None]:
     account = lock_account(account_id)
     if module_revision("telegram", "subscriptions") is None or not owner_available(account, service_id):
@@ -364,7 +365,9 @@ def _locked_scope(
     if expected_term_id is not None and expected_term_id != _delete_term_id(account_id, service_id, term, now):
         raise ReminderError("本期订阅已结束，请刷新后重试。")
     if apply_terms_now:
-        apply_terms(account_id, service_id, now, preview=preview)
+        # 用户侧操作不能抢先消费同一连续轮询窗口内、尚未实际外发的退回领取。
+        # 调度器会显式传入自己的连续窗口，重启或超窗时仍按错过处理。
+        apply_terms(account_id, service_id, now, allow_returned=allow_returned, preview=preview)
     return now, term
 
 
@@ -440,7 +443,7 @@ def create_reminder(
         return previous
     if next_at <= now:
         raise ReminderError("请选择未来的提醒时间。")
-    apply_terms(account_id, service_id, now)
+    apply_terms(account_id, service_id, now, allow_returned=True)
     _check_space(account_id, service_id, term)
     return ReminderPlan.objects.create(
         account_id=account_id, service_id=service_id, request_id=request_id, request_digest=digest, kind=kind,

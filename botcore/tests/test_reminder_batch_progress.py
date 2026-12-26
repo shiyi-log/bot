@@ -643,3 +643,40 @@ class ReminderBatchProgressTests(ReminderFixture, TestCase):
         self.response = b'{"ok":true,"result":{"message_id":53}}'
         self.assertEqual(self.tick(self.cutoff + timedelta(milliseconds=250))["sent"], 1)
         self.assertEqual(plan.deliveries.get().status, "sent")
+
+    def _returned_claim_before_menu(self):
+        ShopOrder.objects.filter(pk=self.order.pk).update(reminder_limit=2)
+        self.term(self.cutoff, 1)
+        due = self.cutoff - timedelta(seconds=2, milliseconds=500)
+        plan = self.create("once", when=due)
+        self.clock.return_value = due
+        tick = delivery._tick(lambda: False)
+        self.clock.return_value = due + timedelta(milliseconds=900)
+        dispatch = delivery._reserve(plan, tick, plan.account.bot.resolve_token(), ready=True)
+        self.assertIsNotNone(dispatch)
+        self.assertTrue(delivery._yield_claim(plan, dispatch.pk, tick))
+        return plan, dispatch, due
+
+    def test_menu_preserves_returned_claim_in_same_poll_window(self):
+        plan, dispatch, due = self._returned_claim_before_menu()
+        self.clock.return_value = self.cutoff + timedelta(milliseconds=400)
+
+        state = self.state()
+
+        plan.refresh_from_db()
+        dispatch.refresh_from_db()
+        self.assertEqual(dispatch.status, "skipped")
+        self.assertEqual((plan.status, plan.next_at), ("active", due))
+        self.assertEqual((state.used, state.limit), (1, 1))
+
+    def test_restart_after_menu_preservation_does_not_replay_returned_claim(self):
+        plan, dispatch, due = self._returned_claim_before_menu()
+        self.clock.return_value = self.cutoff + timedelta(milliseconds=400)
+        self.state()
+
+        delivery.reset_reminder_scheduler()
+        self.assertEqual(self.tick(self.clock.return_value)["missed"], 1)
+        plan.refresh_from_db()
+        dispatch.refresh_from_db()
+        self.assertEqual((dispatch.status, plan.status), ("missed", "ended"))
+        self.send.assert_not_called()
