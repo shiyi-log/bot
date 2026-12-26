@@ -185,8 +185,9 @@ def _deliver(notice, transport_factory, revision, stopping):
         sending = True
         client.send_message(notice.chat_id, text)
     except TelegramRateLimited as exc:
+        # 429 是 Telegram 明确拒绝本次请求，未受理消息，不应消耗投递重试预算。
         return _retry(
-            notice, "机器人发送频率受限。", rate_limit=exc.retry_after, refund_attempt=not sending,
+            notice, "机器人发送频率受限。", rate_limit=exc.retry_after, refund_attempt=True,
         )
     except TelegramNetworkDisabled:
         return _blocked(notice, retry_at, "投递条件已变更，未发出请求。")
@@ -199,7 +200,10 @@ def _deliver(notice, transport_factory, revision, stopping):
         if code == 401:
             return _finish(notice, Notice.Status.FAILED, "机器人凭据已失效。")
         if not sending or code == 429:
-            return _retry(notice, "Telegram 暂时无法受理。", rate_limit=30 if code == 429 else None)
+            return _retry(
+                notice, "Telegram 暂时无法受理。", rate_limit=30 if code == 429 else None,
+                refund_attempt=code == 429,
+            )
         return _finish(notice, Notice.Status.UNKNOWN, "请求结果未知，需核实管理群实收。")
     except _REQUEST_ERRORS:
         if not sending:

@@ -324,22 +324,39 @@ class GroupDeliveryTests(GroupFixtures):
         self.assertEqual(self.tick()["sent"], 0)
         self.api.send_message.assert_called_once()
 
-    def test_rate_limit_is_per_sender_and_definite_failures_have_finite_retries(self):
+    def test_rate_limit_is_per_sender_and_does_not_consume_retry_budget(self):
         self.new_hold()
         self.new_hold(self.peer)
         self.api.send_message.side_effect = TelegramRateLimited(60)
         counts = self.tick()
         self.assertEqual((counts["sent"], counts["retried"]), (1, 1))
+        self.assertEqual(Notice.objects.get(bot=self.bot).attempts, 0)
         self.now += timedelta(seconds=59)
         self.tick()
         self.api.send_message.assert_called_once()
         self.now += timedelta(seconds=1)
         self.assertEqual(self.tick()["retried"], 1)
+        self.assertEqual(Notice.objects.get(bot=self.bot).attempts, 0)
         self.now += timedelta(seconds=120)
         self.assertEqual(self.tick()["retried"], 1)
+        self.assertEqual(Notice.objects.get(bot=self.bot).attempts, 0)
+        self.api.send_message.side_effect = None
         self.now += timedelta(seconds=300)
-        self.assertEqual(self.tick()["failed"], 1)
+        self.assertEqual(self.tick()["sent"], 1)
         self.assertEqual(self.api.send_message.call_count, 4)
+
+    def test_identity_reply_rate_limit_refunds_claimed_attempt(self):
+        self.new_hold()
+        self.api.get_me.side_effect = TelegramReplyRejected(429)
+
+        self.assertEqual(self.tick()["retried"], 1)
+        notice = Notice.objects.get()
+        self.assertEqual(notice.attempts, 0)
+        self.assertEqual(notice.status, Notice.Status.PENDING)
+        self.api.get_me.side_effect = None
+        self.now += timedelta(seconds=30)
+        self.assertEqual(self.tick()["sent"], 1)
+        self.api.send_message.assert_called_once()
 
     def test_identity_rate_limit_refunds_claimed_attempt_and_keeps_retry_budget(self):
         self.new_hold()
