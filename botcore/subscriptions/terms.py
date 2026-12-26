@@ -42,8 +42,10 @@ def activate(order: ShopOrder, *, effective_at: datetime) -> ShopSubscription:
         subscription = ShopSubscription(
             account_id=order.account_id, service_id=order.service_id, starts_at=effective_at,
         )
-    elif subscription.expires_at < effective_at:
-        # 首尾相接仍是同一段连续权益，只有实际断档才重置起点。
+    elif subscription.expires_at < effective_at or (
+        order.service_id is None and subscription.expires_at == effective_at
+    ):
+        # 服务套餐首尾相接仍连续。旧商品沿用到期即重新起算的规则。
         subscription.starts_at = effective_at
 
     start = max(effective_at, subscription.expires_at or effective_at)

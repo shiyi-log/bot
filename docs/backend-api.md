@@ -590,7 +590,7 @@ The database stores only a SHA-256 digest and the display suffix. Generated plai
 | `starts_at`, `expires_at`, `status` | ISO 8601 start and exclusive end of the latest continuous period, and its computed status |
 | `latest_order`, `product_name`, `latest_quantity`, `subscription_days` | Public order UUID string, name, integer quantity and integer days per unit from the latest purchase. Later catalog edits preserve these values. |
 
-前后两期首尾相接时，订阅的 `starts_at` 保留连续生效的起点。只有新一期实际生效时间晚于原到期时间时，才从重购生效时刻重新计起。每笔订单仍保留自己的起止时间。
+服务套餐前后两期首尾相接时，`starts_at` 保留连续生效的起点。新一期实际生效时间晚于原到期时间时，从重购生效时刻重新计起。未绑定服务的旧商品沿用原规则，恰好到期时重购也重置起点。每笔订单仍保留自己的起止时间。
 
 服务订阅额外返回 `service`、`service_name`、`service_kind` 和最近一笔已交付订单的 `reminder_limit`。顶层 `product` 和最近订单字段可能指向尚未开始的套餐。前端按以下两组订单快照展示实际生效和下一期的权益。
 
