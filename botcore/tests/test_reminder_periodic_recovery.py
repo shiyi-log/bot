@@ -116,3 +116,86 @@ class ReminderPeriodicRecoveryTests(ReminderFixture, TestCase):
         fresh.refresh_from_db()
         self.assertEqual(fresh.deliveries.get().status, delivery.Status.SENT)
         self.assertEqual(self.send.call_count, 1)
+
+    def test_history_budget_includes_pending_term_work_before_recovery(self):
+        ShopOrder.objects.filter(pk=self.order.pk).update(reminder_limit=1000)
+        ReminderSelection.objects.create(order=self.order, applied_at=self.start)
+        template = self.create("daily", when=self.due, text="历史模板")
+        ReminderPlan.objects.bulk_create([
+            ReminderPlan(
+                account=self.account,
+                service=self.service,
+                request_id=uuid4(),
+                request_digest="test",
+                kind=ReminderPlan.Kind.DAILY,
+                next_at=self.due,
+                ciphertext=template.ciphertext,
+            )
+            for _ in range(250)
+        ])
+
+        other_user = TelegramUser.objects.create(telegram_id=2**53 + 3)
+        TelegramBotUser.objects.create(
+            bot=self.bot, user=other_user, private_seen=True, private_telegram_bot_id=self.bot.telegram_id,
+        )
+        other_account = ShopAccount.objects.create(
+            bot=self.bot, user=other_user, telegram_bot_id=self.bot.telegram_id,
+        )
+        pending_order = ShopOrder.objects.create(
+            account=other_account,
+            request_id=uuid4(),
+            service=self.service,
+            product=self.product,
+            product_name=self.product.name,
+            quantity=1,
+            currency="TRX",
+            unit_price_sun=1,
+            total_sun=1,
+            subscription_days=1,
+            subscription_starts_at=self.start,
+            subscription_expires_at=self.cutoff,
+            reminder_limit=1,
+            status="delivered",
+            created_at=self.start,
+            delivered_at=self.start,
+        )
+        fresh = create_reminder(
+            other_account.pk,
+            self.service.pk,
+            request_id=uuid4(),
+            kind="once",
+            next_at=self.due + timedelta(seconds=4),
+            text="实时提醒",
+        )
+        # 让本轮的结转工作在历史恢复之前实际执行，模拟慢速待生效套餐处理。
+        ReminderSelection.objects.filter(order=pending_order).delete()
+
+        self.clock.return_value = self.due + timedelta(seconds=3)
+        original_switch = delivery._switch
+        original_prepare = delivery._prepare
+
+        def slow_switch(*args, **kwargs):
+            result = original_switch(*args, **kwargs)
+            self.clock.return_value += delivery.HISTORY_BUDGET + timedelta(milliseconds=100)
+            return result
+
+        def slow_history(plan_id, *args, **kwargs):
+            result = original_prepare(plan_id, *args, **kwargs)
+            if plan_id != fresh.pk:
+                self.clock.return_value += timedelta(milliseconds=20)
+            return result
+
+        with patch.object(delivery, "_switch", side_effect=slow_switch), patch.object(
+            delivery, "_prepare", side_effect=slow_history,
+        ):
+            delivery.deliver_reminder_batch()
+
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.deliveries.get().status, delivery.Status.SENT)
+        self.assertEqual(
+            ReminderDelivery.objects.filter(
+                plan__account=self.account, plan__kind=ReminderPlan.Kind.DAILY,
+            ).count(),
+            0,
+        )
+        self.assertEqual(self.send.call_count, 1)
