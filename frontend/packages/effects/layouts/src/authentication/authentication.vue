@@ -82,11 +82,11 @@ const logoSrc = computed(() => {
       <!-- 头部 Logo 和应用名称 -->
       <div
         v-if="logoSrc || appName"
-        class="absolute top-0 left-0 z-10 flex flex-1"
+        class="pointer-events-none absolute top-0 left-0 z-10 flex max-w-[calc(100vw-5rem)] flex-1"
         @click="clickLogo"
       >
         <div
-          class="mt-4 ml-4 flex flex-1 items-center text-foreground sm:top-6 sm:left-6 lg:text-foreground"
+          class="pointer-events-auto mt-4 ml-4 flex min-w-0 max-w-full flex-1 items-center text-foreground sm:top-6 sm:left-6 lg:text-foreground"
         >
           <img
             v-if="logoSrc"
@@ -96,7 +96,10 @@ const logoSrc = computed(() => {
             class="mr-2"
             width="42"
           />
-          <p v-if="appName" class="m-0 text-xl font-medium">
+          <p
+            v-if="appName"
+            class="m-0 min-w-0 max-w-[calc(100vw-5rem)] truncate text-xl font-medium"
+          >
             {{ appName }}
           </p>
         </div>
