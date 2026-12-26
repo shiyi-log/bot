@@ -74,11 +74,16 @@ def _validate(operation: Operation, payload: dict, now: datetime) -> Receipt:
         expiry = operation.previous_expiry
         if (
             state == "stopped" and payload.get("has_access") is False
-            and expiry is not None and min(observed_at, now) >= expiry
+            and expiry is not None
+            and operation.deadline >= observed_at >= expiry
+            and expiry <= now <= operation.deadline
         ):
             return Receipt("stopped")
         return Receipt("unverified")
     if state == "rejected" and payload.get("never_effective") is True:
+        # 冻结操作创建前的观察不能证明本次操作从未生效。
+        if observed_at < operation.created_at:
+            return Receipt("unverified")
         return Receipt("rejected")
     if state == "active" and payload.get("has_access") is True:
         effective = _parse_utc(payload["effective_at"])

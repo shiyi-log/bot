@@ -102,6 +102,14 @@ class ExternalProtocolTests(SimpleTestCase):
                 self.fake.changes = {field: value}
                 self.assertEqual(self.adapter.request(self.operation, query=True).state, expected)
 
+    def test_rejection_observation_cannot_precede_operation_creation(self):
+        self.fake.state = "rejected"
+        self.fake.changes = {
+            "observed_at": _utc(START - timedelta(seconds=1)),
+            "never_effective": True,
+        }
+        self.assertEqual(self.adapter.request(self.operation, query=False).state, "unverified")
+
     def test_activation_observation_cannot_precede_effective_time(self):
         effective = START + timedelta(seconds=5)
         observed = effective - timedelta(microseconds=1)
@@ -126,6 +134,17 @@ class ExternalProtocolTests(SimpleTestCase):
         }
         with patch("django.utils.timezone.now", return_value=expires + timedelta(seconds=1)):
             self.assertEqual(self.adapter.request(operation, query=True).state, "invalid_term")
+
+    def test_stop_receipt_after_deadline_is_not_verified(self):
+        expiry = START + timedelta(days=1)
+        stop = Operation(uuid4(), "stop", "demo", 42, 17, 86400, expiry, START, expiry + timedelta(hours=2))
+        self.fake.state = "stopped"
+        self.fake.changes = {"observed_at": _utc(stop.deadline)}
+        with patch(
+            "django.utils.timezone.now",
+            side_effect=[stop.deadline - timedelta(seconds=1), START, stop.deadline + timedelta(seconds=1)],
+        ):
+            self.assertEqual(self.adapter.request(stop, query=True).state, "unverified")
 
     def test_unsigned_rejection_error_status_and_transport_failure_stay_unknown(self):
         self.fake.state = "rejected"
