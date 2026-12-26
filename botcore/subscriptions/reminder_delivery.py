@@ -28,6 +28,9 @@ from botcore.subscriptions.reminders import (
 
 Status = ReminderDelivery.Status
 MAX_BATCH = 100
+# 历史周期提醒不能无限占用同一轮调度。保留一半轮询窗口给实时到期扫描，
+# 这样停机恢复仍会继续推进历史，而新到期提醒不会因为历史积压跨过整段窗口。
+HISTORY_BUDGET = MAX_POLL_GAP / 2
 _scheduler = local()
 
 
@@ -57,6 +60,7 @@ class _Tick:
     revision: tuple | None
     stopping: Callable[[], bool]
     last_dispatch: datetime | None = None
+    history_started: datetime | None = None
 
     def timely(self, at: datetime | None = None) -> bool:
         # 同批顺序投递可能持续多轮。按最近一次发起请求的时刻判断停顿，迟到回执不能续期。
@@ -390,9 +394,27 @@ def _due_plans(tick: _Tick) -> Iterator[tuple[int, int, int]]:
         status=ReminderPlan.Status.ACTIVE, next_at__lt=tick.start, next_at__lte=tick.now,
         kind__in=(ReminderPlan.Kind.DAILY, ReminderPlan.Kind.WEEKLY),
     ).order_by("next_at", "pk").values_list("pk", "account_id", "service_id")
-    # 使用数据库游标分块读取。周期计划仍全部推进，避免漏掉恢复窗口，
-    # 但不会把多账户的历史计划一次性缓存到进程内存。
-    yield from periodic.iterator(chunk_size=MAX_BATCH)
+    # 使用数据库游标分块读取。周期计划仍持续推进，避免漏掉恢复窗口，
+    # 但每轮最多占用半个轮询窗口，给处理期间新到期的计划留出实时扫描机会。
+    tick.history_started = timezone.now()
+    for row in periodic.iterator(chunk_size=MAX_BATCH):
+        if tick.stopping():
+            return
+        if timezone.now() - tick.history_started >= HISTORY_BUDGET:
+            # 历史推进期间可能有新计划到点。将当前轮询时刻前移并立即补扫这段
+            # 实时窗口，避免下一轮因 previous.now 与当前时间间隔过大而跳过触发点。
+            previous_now = tick.now
+            tick.now = timezone.now()
+            fresh = ReminderPlan.objects.filter(
+                status=ReminderPlan.Status.ACTIVE,
+                next_at__gt=previous_now,
+                next_at__lte=tick.now,
+            ).order_by("next_at", "pk").values_list("pk", "account_id", "service_id")
+            tick.history_started = None
+            yield from fresh
+            return
+        yield row
+    tick.history_started = None
     # 仅对仍然纯历史的一次性计划使用首批空余容量，避免停机积压阻塞当前窗口。
     if spare:
         yield from list(due.filter(

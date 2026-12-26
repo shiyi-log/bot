@@ -6,9 +6,10 @@ from uuid import uuid4
 
 from django.test import TestCase
 
-from botcore.models import ReminderSelection, ShopOrder
+from botcore.models import ReminderSelection, ShopAccount, ShopOrder, TelegramBotUser, TelegramUser
 from botcore.subscriptions import reminder_delivery as delivery
 from botcore.subscriptions.reminder_models import ReminderDelivery, ReminderPlan
+from botcore.subscriptions.reminders import create_reminder
 from botcore.tests.test_subscription_reminders import ReminderFixture
 
 
@@ -48,3 +49,70 @@ class ReminderPeriodicRecoveryTests(ReminderFixture, TestCase):
             ).count(),
             101,
         )
+
+    def test_history_budget_does_not_block_new_due_plan(self):
+        ShopOrder.objects.filter(pk=self.order.pk).update(reminder_limit=1000)
+        ReminderSelection.objects.create(order=self.order, applied_at=self.start)
+        template = self.create("daily", when=self.due, text="历史模板")
+        ReminderPlan.objects.bulk_create([
+            ReminderPlan(
+                account=self.account,
+                service=self.service,
+                request_id=uuid4(),
+                request_digest="test",
+                kind=ReminderPlan.Kind.DAILY,
+                next_at=self.due,
+                ciphertext=template.ciphertext,
+            )
+            for _ in range(250)
+        ])
+
+        other_user = TelegramUser.objects.create(telegram_id=2**53 + 2)
+        TelegramBotUser.objects.create(
+            bot=self.bot, user=other_user, private_seen=True, private_telegram_bot_id=self.bot.telegram_id,
+        )
+        other_account = ShopAccount.objects.create(
+            bot=self.bot, user=other_user, telegram_bot_id=self.bot.telegram_id,
+        )
+        ShopOrder.objects.create(
+            account=other_account,
+            request_id=uuid4(),
+            service=self.service,
+            product=self.product,
+            product_name=self.product.name,
+            quantity=1,
+            currency="TRX",
+            unit_price_sun=1,
+            total_sun=1,
+            subscription_days=1,
+            subscription_starts_at=self.start,
+            subscription_expires_at=self.cutoff,
+            reminder_limit=1,
+            status="delivered",
+            created_at=self.start,
+            delivered_at=self.start,
+        )
+        fresh = create_reminder(
+            other_account.pk,
+            self.service.pk,
+            request_id=uuid4(),
+            kind="once",
+            next_at=self.due + timedelta(seconds=4),
+            text="实时提醒",
+        )
+
+        self.clock.return_value = self.due + timedelta(seconds=3)
+        original_prepare = delivery._prepare
+
+        def slow_history(plan_id, *args, **kwargs):
+            result = original_prepare(plan_id, *args, **kwargs)
+            if plan_id != fresh.pk:
+                self.clock.return_value += timedelta(milliseconds=20)
+            return result
+
+        with patch.object(delivery, "_prepare", side_effect=slow_history):
+            delivery.deliver_reminder_batch()
+
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.deliveries.get().status, delivery.Status.SENT)
+        self.assertEqual(self.send.call_count, 1)
