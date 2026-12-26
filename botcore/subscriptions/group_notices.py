@@ -183,6 +183,10 @@ def _deliver(notice, transport_factory, revision, stopping):
         text = _message(notice, digest, now, expected_summary)
         if not text or not allowed(expected_summary, check_summary=notice.kind == Notice.Kind.SUMMARY):
             return _blocked(notice, retry_at)
+        # 汇总正文生成后，传输器在真正发起 HTTP 请求前还会再次调用
+        # polling_permitted。这里绑定同一快照校验，避免请求前的队列变化发送旧汇总。
+        if notice.kind == Notice.Kind.SUMMARY and hasattr(client, "polling_permitted"):
+            client.polling_permitted = lambda: allowed(expected_summary, check_summary=True)
         sending = True
         client.send_message(notice.chat_id, text)
     except TelegramRateLimited as exc:

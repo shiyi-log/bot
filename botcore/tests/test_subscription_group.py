@@ -11,7 +11,9 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from botcore.bot.transport import TelegramBotIdentity, TelegramRateLimited, TelegramReplyRejected
+from botcore.bot.transport import (
+    TelegramBotIdentity, TelegramNetworkDisabled, TelegramRateLimited, TelegramReplyRejected,
+)
 from botcore.crypto import encrypt_text
 from botcore.models import (
     ModuleSwitch, NetworkSwitch, ShopAccount, ShopOrder, ShopProduct,
@@ -192,6 +194,31 @@ class GroupDeliveryTests(GroupFixtures):
 
         self.assertEqual(result["cancelled"], 1)
         self.api.send_message.assert_not_called()
+        summary = Notice.objects.get(kind=Notice.Kind.SUMMARY)
+        self.assertEqual(summary.status, Notice.Status.CANCELLED)
+
+    def test_summary_is_cancelled_when_queue_changes_before_transport_final_check(self):
+        first = self.new_hold()
+        self.new_hold()
+        self.now += DAY + HOUR
+        schedule_notifications(self.now)
+        Notice.objects.exclude(kind=Notice.Kind.SUMMARY).update(status=Notice.Status.SENT)
+
+        outbound = []
+
+        def send_message(chat_id, text):
+            # 模拟传输器在 HTTP 请求前再次检查 polling_permitted。
+            self.resolve(first)
+            if not self.api.polling_permitted():
+                raise TelegramNetworkDisabled("汇总快照已变化。")
+            outbound.append((chat_id, text))
+
+        self.api.send_message.side_effect = send_message
+        result = self.tick()
+
+        self.assertEqual(result["cancelled"], 1)
+        self.assertEqual(outbound, [])
+        self.api.send_message.assert_called_once()
         summary = Notice.objects.get(kind=Notice.Kind.SUMMARY)
         self.assertEqual(summary.status, Notice.Status.CANCELLED)
 
