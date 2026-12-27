@@ -230,6 +230,52 @@ class CoreModuleContractTests(TestCase):
         call_command("run_bot", "--once", "--bot-id", str(bot.pk), stdout=StringIO())
 
     @patch("botcore.bot.polling.TelegramBotAPITransport")
+    def test_welcome_is_saved_before_the_dedicated_bot_start_block(self, transport):
+        def toggle(key, enabled, version):
+            response = self.client.patch(
+                f"/api/modules/{key}/", {"enabled": enabled, "version": version}, format="json",
+            )
+            self.assertEqual(response.status_code, 200)
+            return {row["key"]: row for row in response.json()["modules"]}
+
+        payload = {
+            "name": "独立验收", "token": "77:synthetic-test", "enabled": False,
+            "welcome_enabled": True, "welcome_message": "欢迎 {first_name}",
+        }
+        self.assertFalse(toggle("welcome", True, 7)["welcome"]["effective"])
+        rejected = self.client.post("/api/bots/", payload, format="json")
+        self.assertEqual(rejected.status_code, 403)
+        self.assertFalse(TelegramBot.objects.filter(name=payload["name"]).exists())
+
+        # 配置期间没有监督进程，保存机器人时保持单机停止。
+        self.assertTrue(toggle("telegram", True, 7)["welcome"]["effective"])
+        saved = self.client.post("/api/bots/", payload, format="json")
+        self.assertEqual(saved.status_code, 201)
+        bot = TelegramBot.objects.get(pk=saved.json()["id"])
+        self.assertTrue(bot.welcome_enabled)
+        self.assertFalse(bot.enabled)
+        self.assertEqual(bot.welcome_message, payload["welcome_message"])
+        self.assertEqual(toggle("telegram", False, 8)["welcome"]["state"], "waiting_dependency")
+        started = self.client.patch(f"/api/bots/{bot.pk}/", {"enabled": True}, format="json")
+        self.assertEqual(started.status_code, 200)
+        self.assertEqual(started.json()["runtime_blocking_reason"], "module_disabled")
+        with self.assertRaisesMessage(CommandError, "模块管理"):
+            self.poll_once(bot)
+        transport.assert_not_called()
+
+        self.assertTrue(toggle("telegram", True, 9)["welcome"]["effective"])
+        client = transport.return_value
+        client.telegram_bot_id = 77
+        client.get_updates.return_value = [{"update_id": 1, "message": {
+            "from": {"id": 42, "first_name": "测试"},
+            "chat": {"id": 42, "type": "private"}, "text": "/start",
+        }}]
+        self.poll_once(bot)
+        client.send_message.assert_called_once()
+        self.assertEqual(client.send_message.call_args.kwargs["chat_id"], 42)
+        self.assertEqual(client.send_message.call_args.kwargs["text"], "欢迎 测试")
+
+    @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_legacy_and_admin_restarts_also_interrupt_the_old_request(self, transport):
         self.start_polling()
         client = transport.return_value

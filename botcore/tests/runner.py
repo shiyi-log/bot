@@ -22,26 +22,35 @@ def _check_host(host):
     raise AssertionError("离线测试禁止访问外部网络，请使用假传输或本机服务。")
 
 
-def _local_only(method):
+def _local_only(method, *, optional_destination=False):
     def checked(sock, *args, **kwargs):
         if sock.family in (socket.AF_INET, socket.AF_INET6):
-            _check_host(args[-1][0])
+            # sendmsg 只在传入第 4 个参数时指定目标，否则沿用已检查的连接。
+            if not optional_destination or (len(args) == 4 and args[3] is not None):
+                _check_host(args[-1][0])
         return method(sock, *args, **kwargs)
 
     return checked
 
 
+def _local_lookup(resolve):
+    def checked(host, *args, **kwargs):
+        # getnameinfo 接收包含端口的地址元组，其他解析入口直接接收主机名或地址。
+        _check_host(host[0] if isinstance(host, tuple) else host)
+        return resolve(host, *args, **kwargs)
+
+    return checked
+
+
 def _offline_sockets() -> ExitStack:
-    resolve = socket.getaddrinfo
-
-    def local_lookup(host, *params, **options):
-        _check_host(host)
-        return resolve(host, *params, **options)
-
     with ExitStack() as checks:
-        checks.enter_context(patch.object(socket, "getaddrinfo", local_lookup))
+        for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo"):
+            checks.enter_context(patch.object(socket, name, _local_lookup(getattr(socket, name))))
         for name in ("connect", "connect_ex", "sendto"):
             checks.enter_context(patch.object(socket.socket, name, _local_only(getattr(socket.socket, name))))
+        if hasattr(socket.socket, "sendmsg"):
+            sendmsg = _local_only(socket.socket.sendmsg, optional_destination=True)
+            checks.enter_context(patch.object(socket.socket, "sendmsg", sendmsg))
         return checks.pop_all()
 
 

@@ -2,11 +2,40 @@
 
 import multiprocessing
 import socket
+from contextlib import ExitStack
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from botcore.tests.runner import OfflineRunner
+from botcore.tests.runner import OfflineRunner, _offline_sockets
+
+
+LOOKUPS = {
+    "gethostbyname": (("outside.invalid",), ("localhost",)),
+    "gethostbyname_ex": (("outside.invalid",), ("127.0.0.1",)),
+    "gethostbyaddr": (("192.0.2.1",), ("::1",)),
+    "getnameinfo": ((("192.0.2.1", 443), 0), (("::1", 2001, 0, 0), 0)),
+}
+
+
+def _fake_resolvers(stack):
+    # 先替换解析器，再安装被测限制，隔离失效时仍只会进入模拟调用。
+    return {name: stack.enter_context(patch.object(socket, name)) for name in LOOKUPS}
+
+
+def _resolver_probe(mocks):
+    results = {}
+    for name, (outside, local) in LOOKUPS.items():
+        lookup = getattr(socket, name)
+        blocked = False
+        try:
+            lookup(*outside)
+        except AssertionError:
+            blocked = True
+        lookup(*local)
+        results[name] = blocked and mocks[name].call_count == 1 and mocks[name].call_args.args == local
+    return results
 
 
 def _lookup_probe():
@@ -23,15 +52,38 @@ def _lookup_probe():
 
 
 def _spawn_probe(counter, out):
-    with out, patch("django.setup"), patch("django.test.runner.setup_test_environment"):
+    with out, ExitStack() as stack, patch("django.setup"), patch("django.test.runner.setup_test_environment"):
+        mocks = _fake_resolvers(stack)
         # 与 Django 5.2 的进程池使用同一个初始化入口，不创建测试数据库。
         OfflineRunner.parallel_test_suite.init_worker(counter, {}, {}, None, None, False, set())
-        out.send(_lookup_probe())
+        out.send((_lookup_probe(), _resolver_probe(mocks)))
 
 
 class OfflineRunnerTests(SimpleTestCase):
     def test_local_resolution_only_in_current_process(self):
         self.assertEqual(_lookup_probe(), (0, 2))
+
+    def test_forward_and_reverse_lookups_only_reach_local_targets(self):
+        with ExitStack() as stack:
+            mocks = _fake_resolvers(stack)
+            with _offline_sockets():
+                self.assertEqual(_resolver_probe(mocks), dict.fromkeys(LOOKUPS, True))
+            for name, resolver in mocks.items():
+                self.assertIs(getattr(socket, name), resolver)
+
+    @skipUnless(hasattr(socket.socket, "sendmsg"), "此平台没有 sendmsg")
+    def test_datagram_address_is_checked_before_sending(self):
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
+            patch.object(socket.socket, "sendmsg", return_value=1) as send,
+            _offline_sockets(),
+        ):
+            with self.assertRaisesMessage(AssertionError, "离线测试"):
+                sock.sendmsg([b"x"], [], 0, ("192.0.2.1", 2001))
+            send.assert_not_called()
+            self.assertEqual(sock.sendmsg([b"x"], [], 0, ("127.0.0.1", 2001)), 1)
+            self.assertEqual(sock.sendmsg([b"x"]), 1)
+            self.assertEqual(send.call_count, 2)
 
     def test_spawned_worker_refuses_external_lookup_before_the_resolver(self):
         if multiprocessing.current_process().daemon:
@@ -48,7 +100,9 @@ class OfflineRunnerTests(SimpleTestCase):
                 worker.join(timeout=20)
                 self.assertEqual(worker.exitcode, 0)
                 self.assertTrue(parent.poll())
-                self.assertEqual(parent.recv(), (0, 2))
+                calls, lookups = parent.recv()
+                self.assertEqual(calls, (0, 2))
+                self.assertEqual(lookups, dict.fromkeys(LOOKUPS, True))
             finally:
                 if worker.is_alive():
                     worker.terminate()
