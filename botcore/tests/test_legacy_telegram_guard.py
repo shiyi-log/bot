@@ -40,7 +40,10 @@ class LegacyTelegramGuardTests(TestCase):
                 with self.subTest(method=method), self.assertRaises(TelegramNetworkDisabled):
                     call()
         self.open.assert_not_called()
-        self.assertEqual(NetworkSwitch.objects.get(pk="telegram").version, self.network.version)
+        self.assertEqual(
+            NetworkSwitch.objects.values_list("enabled", "version").get(pk="telegram"),
+            (True, self.network.version),
+        )
         row.enabled = True
         row.version += 1
         row.save()
@@ -68,6 +71,7 @@ class LegacyTelegramGuardTests(TestCase):
         self.open.return_value = BytesIO(b'{"ok":true,"result":[]}')
         self.assertEqual(self.transport.get_updates(None, 0), [])
         self.open.assert_called_once()
+        self.assertEqual(NetworkSwitch.objects.values_list("enabled", "version").get(pk="telegram"), (False, 4))
 
     def test_single_poll_paused_before_processing_cannot_report_success(self):
         TelegramBot.objects.create(name="测试", enabled=True, token_ciphertext=encrypt_text("17:offline"))
