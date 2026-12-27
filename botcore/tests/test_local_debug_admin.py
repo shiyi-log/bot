@@ -9,7 +9,7 @@ from django.conf import settings
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from django.db import ConnectionHandler, OperationalError, connection
+from django.db import ConnectionHandler, InterfaceError, OperationalError, connection
 from django.test import Client, RequestFactory, TestCase, override_settings
 
 from botcore.api.operator_access import READ_ONLY_GROUP, backoffice_user_capabilities, is_local_backoffice_request
@@ -175,6 +175,32 @@ class LocalDebugAdminTests(TestCase):
         self.assertNotIn("staff.manage", state["capabilities"])
         self.assertEqual(self.browser.get("/api/staff/").status_code, 403)
         self.assertTrue(Client(**LOCAL).get(SESSION).json()["local_debug_admin"])
+
+    def test_connection_failure_during_development_database_check_leaves_identity_unbound(self):
+        with patch.object(connection, "cursor", side_effect=InterfaceError("private-connection-detail")):
+            middleware = DebugAdminMiddleware(lambda request: request)
+        self.assertIsNone(middleware.actor_id)
+        self.assertFalse(get_user_model().objects.exists())
+
+    def test_connection_failure_during_debug_identity_creation_does_not_grant_local_access(self):
+        with (
+            patch.object(get_user_model().objects, "get_or_create", side_effect=InterfaceError("private-detail")),
+            self.assertLogs("scripts.local_debug", level="ERROR") as captured,
+        ):
+            state = self.browser.get(SESSION).json()
+        self.assertNotIn("private-detail", " ".join(captured.output))
+        self.assertEqual(state["capabilities"], [])
+        self.assertFalse(state["authenticated"] or state["local_access"])
+        self.assertEqual(self.browser.get("/api/staff/").status_code, 401)
+
+    def test_connection_failure_reading_bound_operator_is_temporary_and_redacted(self):
+        initial = self.browser.get(SESSION).json()
+        self.assertTrue(initial["local_debug_admin"])
+        with patch.object(get_user_model().objects, "get", side_effect=InterfaceError("private-detail")):
+            response = self.browser.get(SESSION)
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn(b"private-detail", response.content)
+        self.assertEqual(self.browser.get(SESSION).json()["user"]["id"], initial["user"]["id"])
 
     def test_already_authenticated_request_without_cookie_keeps_its_employee(self):
         employee = get_user_model().objects.create_user("local-operator", is_staff=True)

@@ -8,7 +8,7 @@ from pathlib import Path
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import MiddlewareNotUsed
-from django.db import DatabaseError, connection
+from django.db import Error as DjangoDatabaseError, connection
 from django.http import JsonResponse
 
 from botcore.api.operator_access import is_local_launcher_request, is_named_staff_admin
@@ -53,7 +53,7 @@ def _local_database() -> bool:
             server and schema and expected == f"{server}/{schema}"
             and schema == connection.settings_dict["NAME"]
         )
-    except (DatabaseError, OSError, RuntimeError, ValueError):
+    except (DjangoDatabaseError, OSError, RuntimeError, ValueError):
         return False
 
 
@@ -77,7 +77,7 @@ class DebugAdminMiddleware:
                     "is_staff": True, "is_superuser": True, "is_active": True,
                 },
             )
-        except DatabaseError:
+        except DjangoDatabaseError:
             # 本进程不再尝试绑定，保留普通登录流程。异常可能含数据库连接信息。
             logger.error("本机调试身份初始化失败，请检查开发库并重启。")
             return
@@ -96,7 +96,7 @@ class DebugAdminMiddleware:
                 return self.get_response(request)
             try:
                 actor = get_user_model().objects.get(pk=self.actor_id)
-            except (get_user_model().DoesNotExist, DatabaseError):
+            except (get_user_model().DoesNotExist, DjangoDatabaseError):
                 return JsonResponse({"detail": "调试身份不可用，请核对本机开发库。"}, status=503)
             if not is_debug_operator(actor) or not is_named_staff_admin(actor):
                 return JsonResponse({"detail": "调试身份已变更，请重新启动本机调试。"}, status=403)

@@ -139,7 +139,7 @@ def prepare_logged_in_client(account: TelegramLoginAccount, *, request_retries: 
     if account.status != TelegramLoginAccount.Status.LOGGED_IN or not account.telegram_id:
         raise TelegramAccountError("账号尚未登录。", code="session_invalid")
     if not background_network_enabled():
-        raise TelegramAccountError("Telegram 账号后台网络访问未启用。", code="network_disabled")
+        raise TelegramAccountError("Telegram 账号暂不可用，请检查账号模块。", code="network_disabled")
     session = account.session_string_plain
     if not session:
         raise TelegramAccountError("Telegram 会话无效，请重新登录。", code="session_invalid")

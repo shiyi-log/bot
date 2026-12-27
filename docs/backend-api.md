@@ -328,7 +328,7 @@ For `PATCH` or `PUT /api/bots/{id}/` the JSON body accepts a write-only `expecte
 | `stopped` | `operator_stopped`, `worker_stopped` | Stop is saved with no observed active worker, or the poller stopped despite enabled intent. Check the supervisor for the latter. |
 | `stopping` | `stopping` | Wait for the previous poller to exit before reusing its Telegram identity. |
 | `blocked` | `credential_unavailable`, `identity_conflict` | An administrator must check the credential or duplicate identity in the bot editor. |
-| `blocked` | `module_disabled`, `network_disabled` | Check the polling and delivery module, bot status and credentials. Both must allow polling. |
+| `blocked` | `module_disabled` | Check the current Telegram polling and delivery module in 模块管理. A retired network switch cannot block polling. |
 | `waiting` | `awaiting_heartbeat`, `starting`, `configuration_changed` | Wait for the current configuration to produce a result. Check the supervisor if none arrives. |
 | `running` | `null` | The bot passed the initial identity request and completed a polling batch, possibly empty, under the matching configuration. |
 | `error` | `credential_rejected`, `identity_failed`, `poll_failed`, `update_failed` | Check credentials for a 401, then connectivity, request progress or update processing logs. |

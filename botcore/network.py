@@ -1,6 +1,6 @@
 """联网不单独授权。每次发起外部操作前核对所属业务模块的实时状态。"""
 
-from django.db import DatabaseError, connection
+from django.db import Error as DjangoDatabaseError, connection
 
 from botcore.models import ModuleSwitch
 from botcore.modules import MODULES, lock_module_switch, module_states
@@ -39,6 +39,7 @@ def _available(key: str) -> bool:
     owner = SERVICE_MODULES.get(key, key)
     # 所有外部服务均归属顶层模块。发出请求前不复用本次更新开始时的模块快照。
     configured = ModuleSwitch.objects.filter(pk=owner).values_list("enabled", flat=True).first()
+    # 新库与升级库使用同一缺省值。显式暂停的业务模块仍然关闭，历史网络记录不参与判断。
     return MODULES[owner].default if configured is None else configured
 
 
@@ -51,7 +52,7 @@ def network_enabled(key: str) -> bool:
     """不能确认业务模块状态时，不发起新请求。"""
     try:
         return _available(key)
-    except DatabaseError:
+    except DjangoDatabaseError:
         return False
 
 

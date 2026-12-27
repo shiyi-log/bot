@@ -389,10 +389,9 @@ it('按单机显示轮询证据与阻断，缺少字段及异常回执均不冒�
   expect(rows[0]?.textContent).toContain('身份校验与首次拉取已通过');
   expect(rows[0]?.textContent).toContain('最近心跳');
   expect(rows[1]?.textContent).toContain('配置启动');
-  expect(rows[1]?.textContent).toContain('轮询暂不可用');
-  expect(rows[1]?.querySelector('a')?.getAttribute('href')).toBe(
-    '/admin/modules',
-  );
+  expect(rows[1]?.textContent).toContain('无法确认原因，请刷新');
+  expect(rows[1]?.querySelector('a')).toBeNull();
+  expect(rows[2]?.textContent).toContain('轮询与投递模块已关闭');
   expect(rows[2]?.querySelector('a')?.getAttribute('href')).toBe(
     '/admin/modules',
   );
@@ -416,7 +415,7 @@ it('无管理权限时给出阻断处理路径，不暴露设置链接或令牌�
     {
       ...bot,
       runtime_state: 'blocked',
-      runtime_blocking_reason: 'network_disabled',
+      runtime_blocking_reason: 'module_disabled',
     },
   ]);
   const editor = await openEditor(host);

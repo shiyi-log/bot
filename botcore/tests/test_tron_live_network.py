@@ -60,7 +60,7 @@ class ModuleAvailabilityTests(TestCase):
             raise HTTPError("", 401, "", {}, None)
 
         self.open_url.side_effect = reject
-        with self.assertRaisesMessage(OSError, "网络已关闭"):
+        with self.assertRaisesMessage(OSError, "地址监控模块已关闭"):
             TronGridProvider("https://example.test", "one,two").get_scan_tip()
         self.open_url.assert_called_once()
 

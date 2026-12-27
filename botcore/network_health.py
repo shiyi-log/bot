@@ -247,7 +247,7 @@ def recharge_ready(*, lock: bool = False) -> bool:
 
 REASONS = {
     "awaiting_heartbeat": "等待工作循环首次心跳",
-    "": "", "network_disabled": "网络已关闭", "module_disabled": "业务模块已关闭",
+    "": "", "network_disabled": "服务暂不可用，请检查业务模块", "module_disabled": "业务模块已关闭",
     "disabled": "服务已暂停", "configuration": "请检查连接配置或凭据", "redis_unavailable": "持久 Redis 不可用",
     "rate_limited": "上游限流，等待重试", "upstream_error": "上游请求失败", "monitor_paused": "未开启资源采样",
     "no_sources": "没有可用的预警来源", "storage_error": "存储暂时不可用", "no_subscribers": "暂无符合条件的授权用户",

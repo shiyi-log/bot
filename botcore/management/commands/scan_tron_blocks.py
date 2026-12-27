@@ -175,7 +175,7 @@ class Command(BaseCommand):
                         pulse(SCANNER, state="waiting", reason="network_disabled", generation=current)
                         pulse("recharge", state="waiting", reason="network_disabled", generation=current)
                         if warnings.permits("network_disabled"):
-                            self._event("INFO", "tron.scan_paused", "TRON 网络已关闭，等待恢复。")
+                            self._event("INFO", "tron.scan_paused", "TRON 地址监控模块已关闭，等待恢复。")
                         wait(IDLE_POLL_SECONDS)
                         continue
                     # 许可已明确恢复后，后续配置错误应按首次启动错误处理。

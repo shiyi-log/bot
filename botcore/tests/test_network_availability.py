@@ -10,7 +10,7 @@ from unittest.mock import patch
 from django.contrib.admin.models import ADDITION, LogEntry
 from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
-from django.db import DatabaseError, OperationalError, connection, connections, transaction
+from django.db import DatabaseError, InterfaceError, OperationalError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -36,6 +36,31 @@ class AlwaysOnlineTests(TestCase):
         self.client = APIClient()
         self.client.force_login(get_user_model().objects.create_superuser("network-admin"))
         self.enterContext(patch.dict(os.environ, {f"ENABLE_{k.upper()}_NETWORK": "0" for k in NETWORKS}))
+
+    def test_unconfigured_modules_use_the_same_defaults_after_a_legacy_network_pause(self):
+        # 全部历史环境值已在 setUp 中关闭。升级不再继承旧许可，但保留业务模块的独立默认值。
+        routes = set(NETWORKS) - {"aws_lightsail"}
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                if legacy:
+                    NetworkSwitch.objects.bulk_create([
+                        NetworkSwitch(key=name, enabled=False, version=6) for name in NETWORKS
+                    ])
+                self.assertFalse(ModuleSwitch.objects.exists())
+                for environment in ("", "production"):
+                    with override_settings(DJANGO_ENV=environment):
+                        self.assertEqual({name for name in NETWORKS if network_enabled_strict(name)}, routes)
+                        self.assertEqual({name for name, (enabled, _) in network_snapshot().items() if enabled}, routes)
+                self.assertFalse(ModuleSwitch.objects.exists())
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
+        self.assertFalse(network_enabled_strict("telegram"))
+        self.assertEqual(NetworkSwitch.objects.filter(enabled=False, version=6).count(), len(NETWORKS))
+
+    def test_lost_connection_does_not_fall_back_to_default_enabled(self):
+        with patch.object(ModuleSwitch.objects, "filter", side_effect=InterfaceError("unavailable")):
+            self.assertFalse(network_enabled("telegram"))
+            with self.assertRaises(InterfaceError):
+                network_enabled_strict("telegram")
 
     def test_all_known_routes_are_open_for_fresh_and_upgraded_instances(self):
         self.assertFalse(module_enabled("lightsail"))
@@ -188,6 +213,34 @@ class ModuleRollbackCheckTests(TestCase):
 @skipUnless(connection.vendor == "mysql", "需要 MySQL READ COMMITTED 下的独立连接和行锁。")
 @override_settings(TRON_REDIS_URL="redis://isolated.invalid")
 class FirstModuleWriteTests(TransactionTestCase):
+    def test_two_first_saves_of_a_business_placeholder_commit_one_choice_and_one_audit(self):
+        with transaction.atomic():
+            self.assertTrue(lock_network("tron"))
+        self.assertEqual(ModuleSwitch.objects.values_list("enabled", "version").get(pk="tron"), (True, 0))
+        admins = [get_user_model().objects.create_superuser(f"first-save-{n}").pk for n in range(2)]
+        ready = Barrier(2, timeout=15)
+
+        def save(index):
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT CONNECTION_ID()")
+                    identity, = cursor.fetchone()
+                ready.wait()
+                result = set_module_for_operator("tron", enabled=bool(index), version=0, operator_id=admins[index])
+                return identity, result
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            calls = list(pool.map(save, range(2), timeout=30))
+        self.assertNotEqual(calls[0][0], calls[1][0])
+        winners = [n for n, (_, saved) in enumerate(calls) if saved]
+        self.assertEqual(len(winners), 1)
+        winner = winners[0]
+        self.assertEqual(ModuleSwitch.objects.values_list("enabled", "version").get(pk="tron"), (bool(winner), 1))
+        entry = LogEntry.objects.get(object_id="tron")
+        self.assertEqual((entry.user_id, entry.action_flag), (admins[winner], ADDITION))
+
     def _race_first_writers(self, operation):
         inserting = Barrier(3, timeout=15)
 

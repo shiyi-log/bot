@@ -396,7 +396,7 @@ def _require_request_network() -> None:
     owns_connection = connection.connection is None
     try:
         if not network_enabled_strict("tron"):
-            raise OSError("TRON 只读网络已关闭。")
+            raise OSError("TRON 地址监控模块已关闭。")
     finally:
         if owns_connection and connection.connection is not None:
             connection.close()
