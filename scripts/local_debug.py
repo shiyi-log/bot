@@ -1,5 +1,6 @@
 """为直接访问本机调试控制台的请求提供独立的审计身份。"""
 
+import logging
 import os
 from ipaddress import ip_address
 from pathlib import Path
@@ -12,6 +13,9 @@ from django.http import JsonResponse
 
 from botcore.api.operator_access import is_local_launcher_request, is_named_staff_admin
 from botcore.services.staff import DEBUG_OPERATOR_MARKER, DEBUG_OPERATOR_NAME, is_debug_operator
+
+
+logger = logging.getLogger(__name__)
 
 
 def _local_sqlite() -> bool:
@@ -65,13 +69,18 @@ class DebugAdminMiddleware:
         if not _local_database():
             return
         # 启动时绑定一次主键。同名账号、停用或撤权都不能触发覆盖、提权或借用。
-        actor, _ = get_user_model().objects.get_or_create(
-            username=DEBUG_OPERATOR_NAME,
-            defaults={
-                "first_name": "本机调试超级管理员", "password": DEBUG_OPERATOR_MARKER,
-                "is_staff": True, "is_superuser": True, "is_active": True,
-            },
-        )
+        try:
+            actor, _ = get_user_model().objects.get_or_create(
+                username=DEBUG_OPERATOR_NAME,
+                defaults={
+                    "first_name": "本机调试超级管理员", "password": DEBUG_OPERATOR_MARKER,
+                    "is_staff": True, "is_superuser": True, "is_active": True,
+                },
+            )
+        except DatabaseError:
+            # 本进程不再尝试绑定，保留普通登录流程。异常可能含数据库连接信息。
+            logger.error("本机调试身份初始化失败，请检查开发库并重启。")
+            return
         self.actor_id = actor.pk if is_debug_operator(actor) and is_named_staff_admin(actor) else None
 
     def __call__(self, request):

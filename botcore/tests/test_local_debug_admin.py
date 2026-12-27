@@ -9,7 +9,7 @@ from django.conf import settings
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from django.db import ConnectionHandler, connection
+from django.db import ConnectionHandler, OperationalError, connection
 from django.test import Client, RequestFactory, TestCase, override_settings
 
 from botcore.api.operator_access import READ_ONLY_GROUP, backoffice_user_capabilities, is_local_backoffice_request
@@ -150,6 +150,31 @@ class LocalDebugAdminTests(TestCase):
         person.refresh_from_db()
         self.assertFalse(person.is_superuser)
         self.assertEqual(get_user_model().objects.count(), 1)
+
+    def test_bootstrap_database_error_blocks_debug_access_but_keeps_staff_login_available(self):
+        reader = get_user_model().objects.create_user("local-reader", password="synthetic-reader", is_staff=True)
+        reader.groups.add(Group.objects.get(name=READ_ONLY_GROUP))
+        with (
+            patch("scripts.local_debug._local_database", return_value=True),
+            patch.object(get_user_model().objects, "get_or_create", side_effect=OperationalError("private-db-detail")),
+            self.assertLogs("scripts.local_debug", level="ERROR") as captured,
+        ):
+            state = self.browser.get(SESSION).json()
+        self.assertNotIn("private-db-detail", " ".join(captured.output))
+        self.assertFalse(state["authenticated"] or state["local_access"] or state.get("local_debug_admin"))
+        self.assertEqual(self.browser.get("/api/staff/").status_code, 401)
+        self.assertFalse(get_user_model().objects.filter(username="bot-local-debug").exists())
+        login = self.browser.post(
+            SESSION, {"username": reader.username, "password": "synthetic-reader"},
+            content_type="application/json", HTTP_X_CSRFTOKEN=state["csrf_token"],
+        )
+        self.assertEqual(login.status_code, 200)
+        state = self.browser.get(SESSION).json()
+        self.assertEqual(state["user"]["id"], str(reader.pk))
+        self.assertFalse(state.get("local_debug_admin"))
+        self.assertNotIn("staff.manage", state["capabilities"])
+        self.assertEqual(self.browser.get("/api/staff/").status_code, 403)
+        self.assertTrue(Client(**LOCAL).get(SESSION).json()["local_debug_admin"])
 
     def test_already_authenticated_request_without_cookie_keeps_its_employee(self):
         employee = get_user_model().objects.create_user("local-operator", is_staff=True)

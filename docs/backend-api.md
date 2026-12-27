@@ -10,6 +10,8 @@ Telegram IDs in bot, account, user, group, and member responses use JSON integer
 
 本机开发启动器的 Web 进程在 `DEBUG=1` 且前后端都监听回环 IP 时，可为本机开发库提供专用员工超管。仅无会话 Cookie、未登录、直连回环的 `/api/` 请求适用。正式部署、强制登录和非本机数据库均不适用。启动器仅认可[项目默认 SQLite 文件和已登记的回环 MySQL 实例及库名](../README.md#本地启动)。开发库校验失败时不创建或借用员工，也不返回受限本机权限。调试身份返回 `authenticated=true`、`local_access=false`、`local_debug_admin=true` 和具名员工资料，不发放该身份的 Django 登录会话。最后一项为可选显示标记，不参与授权。登录、注销沿用标准接口，注销后下次无会话的 GET 再判定调试身份。带有失效或已注销会话 Cookie 的请求不获得调试或免登录权限。会话查询返回空权限集，需后台身份的业务接口返回 401。浏览器清除该 Cookie 后，新请求才可以按本机规则重新判定。
 
+若初始化专用员工时数据库报错，本进程停用调试及免登录身份，保持正常员工登录入口。排除数据库故障并重启后才会重新尝试绑定。
+
 调试员工行附带 `is_debug_operator=true`，在员工 API 中只读，不计入 `has_active_superuser` 或最后一个可登录超管的保护计数。其余员工省略此字段。服务端仍在原操作边界执行 CSRF、角色、模块、版本和事务校验。
 
 开发 Web 进程只在启动时绑定调试员工。遇到同名普通员工、身份标记异常、停用或撤权时，启动器不会重写账号或自动授予权限。仅在隔离开发库核实并妥善处理冲突后，重启开发 Web 进程以重新校验。启动时没有绑定身份的进程不会因后续数据库变更自动取得权限。已认证请求即使没有会话 Cookie，也始终保留原身份。
@@ -27,6 +29,8 @@ Operators can patch the documented bot display and lifecycle fields, but edits c
 ## Module switches
 
 `PATCH /api/modules/{key}/` accepts at most 16,384 bytes of JSON. Duplicate fields and oversized bodies return 400 before any module write.
+
+On MySQL, first-time business locks and module saves use an atomic insert with a no-op update on duplicate keys. Competing transactions preserve the current switch and version. Only one save can advance the same version and write its operator audit entry.
 
 MySQL can reserve a previously unconfigured module at version 0 while serializing a business operation. The first explicit operator save, including a confirmation of the current value, advances it to version 1 and records one addition. A later save records a change. Replaying a stale version returns 409 without a second audit entry. Before a manual downgrade to 2.7.8, stop writes and follow the [module compatibility check](managed-deployment.md#独立-mysql-从-279-回退到-278).
 

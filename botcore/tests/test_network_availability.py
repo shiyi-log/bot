@@ -3,6 +3,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO, StringIO
+from threading import Barrier
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -187,6 +188,72 @@ class ModuleRollbackCheckTests(TestCase):
 @skipUnless(connection.vendor == "mysql", "需要 MySQL READ COMMITTED 下的独立连接和行锁。")
 @override_settings(TRON_REDIS_URL="redis://isolated.invalid")
 class FirstModuleWriteTests(TransactionTestCase):
+    def _race_first_writers(self, operation):
+        inserting = Barrier(3, timeout=15)
+
+        def writer(index):
+            waited = False
+
+            def together(execute, sql, params, many, context):
+                nonlocal waited
+                if not waited and sql.lstrip().upper().startswith("INSERT") and ModuleSwitch._meta.db_table in sql:
+                    # 三个连接都准备好首次写入后再放行，覆盖缺行时的主键争用。
+                    waited = True
+                    inserting.wait()
+                return execute(sql, params, many, context)
+
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET SESSION innodb_lock_wait_timeout = 5")
+                    cursor.execute("SELECT CONNECTION_ID()")
+                    identity, = cursor.fetchone()
+                with connection.execute_wrapper(together), transaction.atomic():
+                    result = operation(index)
+                self.assertTrue(waited)
+                return identity, result
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(writer, range(3), timeout=30))
+        self.assertEqual(len({ident for ident, _ in results}), 3)
+        return [value for _, value in results]
+
+    def test_three_concurrent_first_business_writes_preserve_the_default_and_saved_value(self):
+        self.assertFalse(ModuleSwitch.objects.filter(pk="tron").exists())
+        results = self._race_first_writers(lambda _: lock_network("tron"))
+        self.assertEqual(results, [True] * 3)
+        switch = ModuleSwitch.objects.filter(pk="tron").values_list("enabled", "version")
+        self.assertEqual(list(switch), [(True, 0)])
+        self.assertTrue(set_module("tron", enabled=False, version=0))
+        with transaction.atomic():
+            self.assertFalse(lock_network("tron"))
+        self.assertEqual(switch.get(), (False, 1))
+
+    def test_three_first_saves_have_exactly_one_winner(self):
+        choices = [True, False, True]
+        saved = self._race_first_writers(lambda n: set_module("tron", enabled=choices[n], version=0))
+        self.assertEqual(saved.count(True), 1)
+        self.assertEqual(
+            ModuleSwitch.objects.values_list("enabled", "version").get(pk="tron"),
+            (choices[saved.index(True)], 1),
+        )
+
+    def test_first_business_lock_and_two_operator_pauses_preserve_the_pause_and_one_audit(self):
+        operators = [get_user_model().objects.create_superuser(f"operator-{n}").pk for n in range(2)]
+
+        def write(index):
+            if index == 2:
+                return lock_network("tron")
+            return set_module_for_operator("tron", enabled=False, version=0, operator_id=operators[index])
+
+        first, second, available = self._race_first_writers(write)
+        self.assertIsInstance(available, bool)
+        self.assertNotEqual(first, second)
+        self.assertEqual(ModuleSwitch.objects.values_list("enabled", "version").get(pk="tron"), (False, 1))
+        entry = LogEntry.objects.get(object_id="tron")
+        self.assertEqual((entry.user_id, entry.action_flag), (operators[0 if first else 1], ADDITION))
+
     def test_first_pause_serializes_with_new_recharge_and_next_order_is_refused(self):
         admin = get_user_model().objects.create_superuser("module-operator")
         bot = TelegramBot.objects.create(name="测试", telegram_id=101, enabled=True)

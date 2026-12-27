@@ -113,6 +113,18 @@ def module_enabled(*keys: str) -> bool:
     return all(key in MODULES for key in keys) and disabled_modules().isdisjoint(keys)
 
 
+def _reserve_mysql_switch(key: str, enabled: bool) -> None:
+    """在当前事务中取得排他锁，已有模块的开关和版本均保持原样。"""
+    # 普通插入发生主键冲突时会先取得共享锁。并发首次写入再升级排他锁可能互相等待。
+    table = connection.ops.quote_name(ModuleSwitch._meta.db_table)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"INSERT INTO {table} (`key`, `enabled`, `version`) VALUES (%s, %s, 0) "
+            "ON DUPLICATE KEY UPDATE `version` = `version`",
+            (key, enabled),
+        )
+
+
 def lock_module_switch(key: str) -> bool:
     """在业务事务内锁定一个独立开关，返回其当前配置。上级开关由调用方先锁定。"""
     if not connection.in_atomic_block or key not in MODULES or not MODULES[key].switchable:
@@ -122,6 +134,9 @@ def lock_module_switch(key: str) -> bool:
         raise ValueError("单人私聊开关使用继承设置，不能预建默认行。")
     rows = ModuleSwitch.objects.filter(pk=key)
     reserve_sqlite_write(rows, "version")
+    if connection.vendor == "mysql":
+        _reserve_mysql_switch(key, MODULES[key].default)
+        return rows.select_for_update().values_list("enabled", flat=True).get()
     if connection.features.has_select_for_update:
         # READ COMMITTED 锁不到缺行。版本 0 与首次保存串行，不代表操作员已保存。
         row, _ = ModuleSwitch.objects.select_for_update().get_or_create(
@@ -202,6 +217,10 @@ def set_module(key: str, *, enabled: bool, version: int) -> bool:
         raise ModuleNotSwitchable(key)
     if version == 0:
         # 并发业务可能已建立默认锁行。只有版本仍为 0 的首次保存能转为版本 1。
+        if connection.vendor == "mysql":
+            with transaction.atomic():
+                _reserve_mysql_switch(key, enabled)
+                return bool(ModuleSwitch.objects.filter(pk=key, version=0).update(enabled=enabled, version=1))
         _, created = ModuleSwitch.objects.get_or_create(pk=key, defaults={"enabled": enabled, "version": 1})
         if created:
             return True
