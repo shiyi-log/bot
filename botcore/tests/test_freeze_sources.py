@@ -974,10 +974,21 @@ class SourceTests(TestCase):
         self.assertNotIn("secret-key", log.getvalue())
         self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 10)
 
+    @patch.dict(os.environ, TRON_PENDING_API_URL="")
     def test_once_reports_reenabled_sentinel_empty_page_as_incomplete(self):
+        # 命令按节点配置选择来源，工作进程再核对启用状态。两处均排除交易池。
+        TronFreezeSettings.objects.filter(pk=self.config.pk).update(pending_enabled=False, pending_since=None)
+        sources = availability()
+        self.assertFalse(sources["pending_available"])
+        self.assertTrue(sources["sentinel_available"])
         self.sentinel.return_value = (10, [])
-        self.stream.poll()
+        initial = StringIO()
+        call_command("monitor_freeze_sources", "--once", stdout=initial, stderr=initial)
+        self.assertIn("冻结线索检查完成", initial.getvalue())
+        self.sentinel.assert_called_once_with(self.reader, None, self.config.sentinel_since)
         previous = self.store.get("freeze_source_cursor", "sentinel")
+        self.assertEqual(previous["message_id"], 10)
+        self.sentinel.reset_mock()
 
         def pause_and_resume(*args):
             ModuleSwitch.objects.create(pk="accounts", enabled=False, version=1)
@@ -986,13 +997,13 @@ class SourceTests(TestCase):
 
         self.sentinel.side_effect = pause_and_resume
         log = StringIO()
-        with (
-            patch.dict(os.environ, ENABLE_TRON_NETWORK="0"),
-            self.assertRaisesMessage(CommandError, "部分冻结预警来源核验失败"),
-        ):
+        with self.assertRaisesMessage(CommandError, "部分冻结预警来源核验失败"):
             call_command("monitor_freeze_sources", "--once", stdout=log, stderr=log)
 
-        self.assertIn("尚未完成本轮核验", log.getvalue())
+        self.pending.assert_not_called()
+        self.sentinel.assert_called_once_with(self.reader, 10, self.config.sentinel_since)
+        self.assertEqual(log.getvalue().count("尚未完成本轮核验"), 1)
+        self.assertNotIn("冻结预警来源读取失败", log.getvalue())
         self.assertNotIn("冻结线索检查完成", log.getvalue())
         self.assertEqual(self.store.get("freeze_source_cursor", "sentinel"), previous)
 
