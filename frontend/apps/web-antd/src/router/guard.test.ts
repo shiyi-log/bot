@@ -107,6 +107,17 @@ function signalChange(key = moduleChangeKey) {
   window.dispatchEvent(new StorageEvent('storage', { key }));
 }
 
+it('本机调试超管可打开登录页切换员工，不因调试标记增加能力', async () => {
+  const { router, host } = await mountPage(
+    { ...session, local_debug_admin: true },
+    '/auth/login',
+  );
+  expect(router.currentRoute.value.path).toBe('/auth/login');
+  expect(host.textContent).toContain('后台登录');
+  await router.push('/admin/staff');
+  expect(router.currentRoute.value.path).toBe('/403');
+});
+
 function deferSession() {
   let resolve!: (response: Response) => void;
   readSession.mockImplementationOnce(

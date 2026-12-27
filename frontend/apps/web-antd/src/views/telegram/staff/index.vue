@@ -81,6 +81,7 @@ const canAuthorize = computed(
 
 function readOnly(member: StaffMember) {
   return (
+    member.is_debug_operator === true ||
     (member.is_superuser && !namedAdmin.value) ||
     (member.can_resolve_subscriptions === true && !canAuthorize.value)
   );

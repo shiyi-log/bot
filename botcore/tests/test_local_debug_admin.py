@@ -1,0 +1,144 @@
+"""本机启动器专用的调试超管与常规登录隔离。"""
+
+from unittest.mock import patch
+
+from django.conf import settings
+from django.contrib.admin.models import LogEntry
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.test import Client, TestCase, override_settings
+
+from botcore.api.operator_access import READ_ONLY_GROUP, backoffice_user_capabilities
+
+
+SESSION = "/api/backoffice/session/"
+LOCAL = {"HTTP_HOST": "127.0.0.1:2000", "REMOTE_ADDR": "127.0.0.1"}
+DEBUG_MIDDLEWARE = [*settings.MIDDLEWARE, "scripts.local_debug.DebugAdminMiddleware"]
+
+
+@override_settings(
+    BOT_BACKOFFICE_REQUIRE_AUTH=False, DEBUG=True, BOT_LOCAL_SUPPORT_SETTINGS=True,
+    ALLOWED_HOSTS=["127.0.0.1", "[::1]", "other.example.test", "testserver"],
+    MIDDLEWARE=DEBUG_MIDDLEWARE,
+)
+class LocalDebugAdminTests(TestCase):
+    def setUp(self):
+        self.browser = Client(enforce_csrf_checks=True, **LOCAL)
+
+    def test_debug_operator_is_named_and_cannot_sign_in_or_modify_its_own_record(self):
+        state = self.browser.get(SESSION).json()
+        self.assertTrue(state["local_debug_admin"])
+        self.assertTrue(state["authenticated"])
+        self.assertFalse(state["local_access"])
+        user = get_user_model().objects.get(pk=state["user"]["id"])
+        self.assertTrue(user.is_staff and user.is_active and user.is_superuser)
+        self.assertFalse(user.has_usable_password())
+        self.assertNotIn(settings.SESSION_COOKIE_NAME, self.browser.cookies)
+        self.assertCountEqual(state["capabilities"], backoffice_user_capabilities(user))
+        self.assertIn("commerce.subscriptions.resolve", state["capabilities"])
+        self.assertIn("broadcasts.manage", state["capabilities"])
+        self.assertTrue(self.browser.get("/api/network-controls/").json()["can_manage"])
+        self.assertEqual(self.browser.get("/api/commerce/services/").status_code, 200)
+        again = Client(**LOCAL).get(SESSION).json()
+        self.assertEqual(again["user"], state["user"])
+        self.assertEqual(get_user_model().objects.count(), 1)
+        staff = self.browser.get("/api/staff/").json()
+        self.assertTrue(staff["can_manage_subscription_grants"])
+        self.assertFalse(staff["has_active_superuser"])
+        self.assertTrue(staff["results"][0]["is_debug_operator"])
+        response = self.browser.patch(
+            f"/api/staff/{user.pk}/", {"password": "synthetic-disabled-change"},
+            content_type="application/json", HTTP_X_CSRFTOKEN=state["csrf_token"],
+        )
+        self.assertEqual(response.status_code, 403)
+        user.refresh_from_db()
+        self.assertFalse(user.has_usable_password())
+
+    def test_permission_writes_require_csrf_and_audit_the_debug_operator(self):
+        target = get_user_model().objects.create_user("local-staff", is_staff=True)
+        path = f"/api/staff/{target.pk}/"
+        state = self.browser.get(SESSION).json()
+        payload = {"can_resolve_subscriptions": True}
+        self.assertEqual(self.browser.patch(path, payload, content_type="application/json").status_code, 403)
+        write = {"content_type": "application/json", "HTTP_X_CSRFTOKEN": state["csrf_token"]}
+        self.assertEqual(self.browser.patch(path, payload, HTTP_ORIGIN="https://other.example.test", **write).status_code, 403)
+        self.assertFalse(target.groups.exists())
+        self.assertEqual(self.browser.patch(path, payload, **write).status_code, 200)
+        self.assertIn("commerce.subscriptions.resolve", backoffice_user_capabilities(target))
+        self.assertEqual(str(LogEntry.objects.get(object_id=str(target.pk)).user_id), state["user"]["id"])
+        owner = get_user_model().objects.create_superuser("local-owner")
+        self.assertEqual(self.browser.delete(f"/api/staff/{owner.pk}/", **write).status_code, 400)
+        owner.refresh_from_db()
+        self.assertTrue(owner.is_active)
+
+    def test_identity_is_request_scoped_and_never_overrides_an_employee_session(self):
+        self.assertTrue(self.browser.get(SESSION, HTTP_HOST="[::1]:2000", REMOTE_ADDR="::1").json()["local_debug_admin"])
+        for attrs in (
+            {"HTTP_X_FORWARDED_FOR": "127.0.0.1"}, {"HTTP_FORWARDED": "for=127.0.0.1"},
+            {"HTTP_VIA": "1.1 proxy"}, {"REMOTE_ADDR": "192.0.2.5"}, {"HTTP_HOST": "other.example.test"},
+        ):
+            with self.subTest(attrs=attrs):
+                self.assertFalse(self.browser.get(SESSION, **attrs).json()["authenticated"])
+                self.assertEqual(self.browser.get("/api/staff/", **attrs).status_code, 401)
+        self.assertFalse(self.client.get(SESSION).json()["authenticated"])
+        self.assertEqual(self.browser.get("/admin/").status_code, 302)
+        reader = get_user_model().objects.create_user("local-reader", is_staff=True)
+        reader.groups.add(Group.objects.get(name=READ_ONLY_GROUP))
+        self.browser.force_login(reader)
+        state = self.browser.get(SESSION).json()
+        self.assertEqual(state["user"]["id"], str(reader.pk))
+        self.assertFalse(state.get("local_debug_admin"))
+        self.assertNotIn("staff.manage", state["capabilities"])
+        self.assertEqual(self.browser.get("/api/staff/").status_code, 403)
+        reader.is_active = False
+        reader.save()
+        self.assertFalse(self.browser.get(SESSION).json()["authenticated"])
+        self.browser.cookies[settings.SESSION_COOKIE_NAME] = "expired"
+        self.assertFalse(self.browser.get(SESSION).json()["authenticated"])
+
+    def test_disabled_or_replaced_operator_does_not_gain_privileges(self):
+        state = self.browser.get(SESSION).json()
+        users = get_user_model().objects
+        users.filter(pk=state["user"]["id"]).update(is_active=False)
+        self.assertNotEqual(self.browser.get("/api/commerce/services/").status_code, 200)
+        self.assertFalse(Client(**LOCAL).get(SESSION).json()["authenticated"])
+        self.assertFalse(users.get().is_active)
+
+    def test_no_auto_promotion_or_creation_outside_debug_launcher(self):
+        for changes in (
+            {"DEBUG": False}, {"BOT_LOCAL_SUPPORT_SETTINGS": False}, {"BOT_BACKOFFICE_REQUIRE_AUTH": True},
+            {"DJANGO_ENV": "production"}, {"MIDDLEWARE": settings.MIDDLEWARE[:-1]},
+        ):
+            with self.subTest(changes=changes), override_settings(**changes):
+                self.assertFalse(Client(**LOCAL).get(SESSION).json()["authenticated"])
+                self.assertFalse(get_user_model().objects.exists())
+
+    def test_existing_account_with_reserved_name_is_not_adopted(self):
+        person = get_user_model().objects.create_user("bot-local-debug", is_staff=True)
+        self.assertFalse(self.browser.get(SESSION).json()["authenticated"])
+        person.refresh_from_db()
+        self.assertFalse(person.is_superuser)
+        self.assertEqual(get_user_model().objects.count(), 1)
+
+    def test_deployment_and_nonlocal_database_do_not_bootstrap_an_operator(self):
+        with patch.dict("os.environ", BOT_DEPLOY_ROOT="/synthetic"):
+            self.assertFalse(Client(**LOCAL).get(SESSION).json()["authenticated"])
+        with patch("scripts.local_debug._local_database", return_value=False):
+            self.assertFalse(Client(**LOCAL).get(SESSION).json()["authenticated"])
+        self.assertFalse(get_user_model().objects.exists())
+
+    def test_login_switches_to_staff_and_logout_does_not_issue_a_debug_cookie(self):
+        user = get_user_model().objects.create_user("debug-reader", password="synthetic-reader", is_staff=True)
+        user.groups.add(Group.objects.get(name=READ_ONLY_GROUP))
+        initial = self.browser.get(SESSION).json()
+        signed_in = self.browser.post(
+            SESSION, {"username": "debug-reader", "password": "synthetic-reader"},
+            content_type="application/json", HTTP_X_CSRFTOKEN=initial["csrf_token"],
+        ).json()
+        self.assertEqual(signed_in["user"]["id"], str(user.pk))
+        self.assertFalse(signed_in.get("local_debug_admin"))
+        self.assertEqual(self.browser.get("/api/staff/").status_code, 403)
+        self.assertEqual(self.browser.delete(SESSION, HTTP_X_CSRFTOKEN=signed_in["csrf_token"]).status_code, 200)
+        self.assertFalse(self.browser.cookies[settings.SESSION_COOKIE_NAME].value)
+        del self.browser.cookies[settings.SESSION_COOKIE_NAME]
+        self.assertEqual(self.browser.get(SESSION).json()["user"], initial["user"])

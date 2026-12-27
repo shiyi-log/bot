@@ -202,6 +202,7 @@ case "$3" in
   runserver)
     printf 'native Django bind=%s\n' "$4"
     printf 'native Django local_support=%s\n' "$BOT_LOCAL_SUPPORT_SETTINGS"
+    printf 'native Django settings=%s\n' "$DJANGO_SETTINGS_MODULE"
     printf 'native Django launch option=%s\n' "$5"
     printf 'native Django telegram=%s\n' "${ENABLE_TELEGRAM_NETWORK:-0}"
     if [[ -n "$PROBE_PYTHON" ]]; then
@@ -353,6 +354,7 @@ esac
         self.assertLess(result.stdout.index("数据库迁移检查完成"), result.stdout.index("正在启动网络任务监督进程"))
         self.assertIn("native Django local_support=1", result.stdout)
         self.assertIn("native Django launch option=--noreload", result.stdout)
+        self.assertIn("native Django settings=scripts.dev_settings", result.stdout)
         self.assertIn("native TRON address cache warmup", result.stdout)
         self._assert_supervisor(result, "--loopback-web")
         self.assertNotIn("调试 [启动器]", result.stdout + result.stderr)
@@ -438,6 +440,7 @@ esac
                 self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
                 self._assert_supervisor(result)
                 self.assertIn("native Django local_support=0", result.stdout)
+                self.assertIn("native Django settings=config.settings", result.stdout)
                 self.assertIn("native Django hosts=127.0.0.1,localhost", result.stdout.splitlines())
 
 

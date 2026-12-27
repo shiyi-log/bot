@@ -160,6 +160,26 @@ it('具名超管可编辑超管，身份标识与普通角色可同时展示', a
   expect(host.textContent).not.toContain('登录超级管理员');
 });
 
+it('调试超管可编辑其他员工，调试身份自身保持只读', async () => {
+  session.local_access = false;
+  request.mockResolvedValueOnce({
+    data: {
+      has_active_superuser: false,
+      can_manage_subscription_grants: true,
+      results: [{ ...admin, is_debug_operator: true }, employee],
+    },
+  });
+  const host = await mount();
+  await vi.waitFor(() => expect(host.textContent).toContain(admin.username));
+  expect(host.querySelector('tr[data-row-key="2"]')?.textContent).toContain(
+    '只读',
+  );
+  expect(host.querySelector('tr[data-row-key="2"] button')).toBeNull();
+  expect(host.querySelector('tr[data-row-key="1"]')?.textContent).toMatch(
+    /编\s*辑/u,
+  );
+});
+
 it('旧版接口未提供超管状态时不根据当前页误报', async () => {
   request.mockResolvedValueOnce({ data: { results: [employee] } });
   const host = await mount();

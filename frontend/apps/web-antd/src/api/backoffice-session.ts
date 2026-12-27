@@ -10,6 +10,7 @@ export interface BackofficeSession {
   csrf_token: string;
   disabled_modules?: string[];
   local_access: boolean;
+  local_debug_admin?: boolean;
   user: BackofficeUser | null;
 }
 
@@ -40,6 +41,8 @@ function isSession(value: unknown): value is BackofficeSession {
     isObject(value) &&
     typeof value.authenticated === 'boolean' &&
     typeof value.local_access === 'boolean' &&
+    (value.local_debug_admin === undefined ||
+      typeof value.local_debug_admin === 'boolean') &&
     typeof value.csrf_token === 'string' &&
     value.csrf_token.length > 0 &&
     (value.user === null || isUser(value.user)) &&

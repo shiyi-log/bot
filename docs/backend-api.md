@@ -8,6 +8,10 @@ Telegram IDs in bot, account, user, group, and member responses use JSON integer
 
 ## Backoffice session and permissions
 
+本机开发启动器的 Web 进程在 `DEBUG=1` 且前后端都监听回环 IP 时，可为本机开发库提供专用员工超管。仅无会话 Cookie、未登录、直连回环的 `/api/` 请求适用。正式部署、强制登录和非本机数据库均不适用。调试身份返回 `authenticated=true`、`local_access=false`、`local_debug_admin=true` 和具名员工资料，不发放该身份的 Django 登录会话。最后一项为可选显示标记，不参与授权。登录、注销沿用标准接口，注销后下次无会话的 GET 再判定调试身份。存量匿名本机身份的限制保持不变。
+
+调试员工行附带 `is_debug_operator=true`，在员工 API 中只读，不计入 `has_active_superuser` 或最后一个可登录超管的保护计数。其余员工省略此字段。服务端仍在原操作边界执行 CSRF、角色、模块、版本和事务校验。
+
 `GET /api/backoffice/session/` returns `authenticated`, `local_access`, `user`, `capabilities`, `disabled_modules`, and `csrf_token` with caching disabled. The authenticated profile contains `id`, `username`, and `name`. `POST` accepts JSON with `username` and `password` and returns the refreshed status. `DELETE` signs out and rotates the CSRF token. Send the same-origin session cookie and `X-CSRFToken` on writes, including login and logout.
 
 `POST` password login shares its rate limits with Django Admin, private support, and managed deployment. In formal mode the server returns `429` with `Retry-After` when a limit is exceeded, or `503` when the rate-limit store is unavailable. The application rejects these requests before checking credentials. Session lookup, existing sessions, and logout remain available. [Limits and storage](managed-deployment.md#后台登录限流)
