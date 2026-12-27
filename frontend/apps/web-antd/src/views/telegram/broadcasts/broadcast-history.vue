@@ -17,7 +17,7 @@ import {
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
-import { botApiErrorMessage } from '#/api/bot-api-error';
+import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import { cancelBroadcastApi, getBroadcastsApi } from '#/api/broadcasts';
 
 import { useBotListAutoRefresh } from '../bots/use-bot-list-auto-refresh';
@@ -47,15 +47,21 @@ const {
   pagination,
   refresh,
   cancelRefresh,
-} = useLatestList(async (params, signal) => {
-  const page = await getBroadcastsApi(
-    { ...params, bot: props.bot },
-    signal,
-    props.pendingOnly,
-  );
-  if (page.results.some((item) => item.bot !== props.bot)) throw new Error();
-  return page;
-});
+} = useLatestList(
+  async (params, signal) => {
+    const page = await getBroadcastsApi(
+      { ...params, bot: props.bot },
+      signal,
+      props.pendingOnly,
+    );
+    if (page.results.some((item) => item.bot !== props.bot)) throw new Error();
+    return page;
+  },
+  {
+    isInvalidPage: (error) =>
+      error instanceof BotApiError && error.status === 404,
+  },
+);
 let disposed = false;
 
 async function cancel(row: Broadcast) {

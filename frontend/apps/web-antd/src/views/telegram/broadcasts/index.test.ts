@@ -152,6 +152,44 @@ it('暂停后只读取待发群发，取消无需恢复投递，也不发起预�
   expect(network).not.toHaveBeenCalled();
 });
 
+it('取消末页最后一个批次后保留机器人和暂停范围，自动回到有效队列', async () => {
+  paused.value = true;
+  const first = Array.from({ length: 20 }, (_, i) => ({
+    ...job,
+    request_id: `batch-${i}`,
+    text: `剩余批次 ${i}`,
+  }));
+  const last = { ...job, text: '末页唯一一条' };
+  request
+    .mockResolvedValueOnce({ data: bot })
+    .mockResolvedValueOnce({ data: { ...page(first).data, count: 21 } })
+    .mockResolvedValueOnce({ data: { ...page([last]).data, count: 21 } })
+    .mockResolvedValueOnce({ data: { ...last, cancelled: 6, pending: 0 } })
+    .mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } })
+    .mockResolvedValueOnce(page(first));
+  await mount();
+  const rows = () => document.querySelector('tbody')?.textContent;
+  await vi.waitFor(() => expect(rows()).toContain('剩余批次 0'));
+  document.querySelector<HTMLElement>('.ant-pagination-item-2')!.click();
+  await vi.waitFor(() => expect(rows()).toContain(last.text));
+  await click('取消剩余');
+  await click('确认取消');
+  await vi.waitFor(() => expect(rows()).toContain('剩余批次 0'));
+  expect(request.mock.calls.slice(-2).map(([config]) => config.params)).toEqual([
+    { bot: bot.id, page: 2, page_size: 20 },
+    { bot: bot.id, page: 1, page_size: 20 },
+  ]);
+  expect(request.mock.calls.map(([config]) => config.url)).toEqual([
+    '/bots/101/',
+    '/broadcasts/pending/',
+    '/broadcasts/pending/',
+    '/broadcasts/job1/cancel/',
+    '/broadcasts/pending/',
+    '/broadcasts/pending/',
+  ]);
+  expect(document.querySelector('.ant-pagination-item-2')).toBeNull();
+});
+
 it('暂停立即收起编辑器，旧历史请求即使晚到也不能写回待发队列', async () => {
   let complete!: (response: ReturnType<typeof page>) => void;
   request
