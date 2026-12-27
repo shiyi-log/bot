@@ -297,9 +297,12 @@ class PrivateNoticeDeliveryTests(TestCase):
         active = self.enqueue(created_at=expired.created_at, lease_id=uuid4(), lease_until=self.now + LEASE_TIME)
         old = self.enqueue(status="sent", finished_at=self.now - timedelta(days=7), body="")
         self.assertFalse(any(deliver_due().values()))
-        with self.assertRaisesRegex(CommandError, "模块管理"):
-            call_command("deliver_private_notices")
-        call_command("deliver_private_notices", "--prune-only", stdout=StringIO())
+        # 保留常驻命令的启动校验。即使校验退化，也在进入循环前立即失败。
+        with patch.object(Command, "_run", side_effect=AssertionError("不应进入投递循环")) as loop:
+            with self.assertRaisesRegex(CommandError, "模块管理"):
+                call_command("deliver_private_notices")
+            call_command("deliver_private_notices", "--prune-only", stdout=StringIO())
+            loop.assert_not_called()
         self.assertFalse(PrivateDelivery.objects.filter(pk=old.pk).exists())
         expired.refresh_from_db()
         self.assertEqual((expired.status, expired.body), ("cancelled", ""))

@@ -16,14 +16,18 @@ from botcore.bot.transport import TelegramBotIdentity
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import (
-    BarkBinding, BarkPersonalNotice, TelegramBot, TelegramBotUser, TelegramLoginAccount,
-    TelegramUser, TronAddress, TronSubscription, ModuleSwitch,
+    BarkBinding, BarkPersonalNotice, ModuleSwitch, NetworkSwitch, TelegramBot, TelegramBotUser, TelegramLoginAccount,
+    TelegramUser, TronAddress, TronSubscription,
 )
+from botcore.modules import module_snapshot, set_module
 from botcore.private_notices.models import NoticePreference
 from botcore.services.bark import BarkError
 from botcore.services.bark_bindings import perform_bark_action
 from botcore.services.bark_personal import (
     deliver_personal_batch, private_accounts, prune_personal_notices, queue_private_notice,
+)
+from botcore.services.telegram_accounts import (
+    TelegramAccountError, background_network_enabled, prepare_logged_in_client,
 )
 from botcore.tests.test_tron_notification_events import (
     RECIPIENT_HEX, FakeTransferBlockProvider, native_transfer, usdt_transfer,
@@ -223,6 +227,39 @@ class BarkDeliveryTests(TestCase):
         self.assertFalse(private_accounts().exists())
         TelegramLoginAccount.objects.update(telegram_id=201, status="session_expired")
         self.assertFalse(private_accounts().exists())
+        self.send.assert_not_called()
+
+    def test_paused_accounts_block_private_opt_in_and_client_even_with_legacy_allow(self):
+        device = self.bind()
+        account = TelegramLoginAccount.objects.create(
+            phone="synthetic", telegram_id=self.user.telegram_id, status="logged_in", session_string="synthetic-account",
+        )
+        NetworkSwitch.objects.create(key="telegram_account", enabled=True, version=4)
+        # telegram_account 实时读取 accounts，停用前的菜单快照和历史网络记录都不能授权。
+        with (
+            module_snapshot(),
+            patch("botcore.services.telegram_accounts.create_telegram_client") as factory,
+            patch("botcore.services.telegram_accounts._load_credentials") as credentials,
+        ):
+            self.assertTrue(background_network_enabled())
+            self.assertTrue(set_module("accounts", enabled=False, version=0))
+            self.assertFalse(background_network_enabled())
+            state = self.action("private_on")
+            self.assertIn("账号模块暂不可用", state.message)
+            self.assertFalse(state.private_enabled or state.private_available)
+            with self.assertRaises(TelegramAccountError) as rejected:
+                prepare_logged_in_client(account)
+            self.assertEqual(rejected.exception.code, "network_disabled")
+            credentials.assert_not_called()
+            factory.assert_not_called()
+        device.refresh_from_db()
+        self.assertIsNone(device.private_account_id)
+        self.assertIsNone(device.private_since)
+        self.assertEqual(BarkBinding.objects.count(), 1)
+        self.assertFalse(BarkPersonalNotice.objects.exists())
+        self.assertTrue(set_module("accounts", enabled=True, version=1))
+        self.assertFalse(self.action("status").private_enabled)
+        self.assertTrue(self.action("private_on").private_enabled)
         self.send.assert_not_called()
 
     def test_account_network_pause_after_claim_releases_lease_for_immediate_delivery(self):
