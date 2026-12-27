@@ -107,6 +107,24 @@ class LocalDebugAdminTests(TestCase):
         self.assertFalse(Client(**LOCAL).get(SESSION).json()["authenticated"])
         self.assertFalse(users.get().is_active)
 
+    def test_stale_session_does_not_fall_back_to_anonymous_local_privileges(self):
+        reader = get_user_model().objects.create_user("old-reader", is_staff=True)
+        reader.groups.add(Group.objects.get(name=READ_ONLY_GROUP))
+        self.browser.force_login(reader)
+        old_cookie = self.browser.cookies[settings.SESSION_COOKIE_NAME].value
+        self.browser.logout()
+        for cookie in (old_cookie, "expired"):
+            with self.subTest(revoked=cookie == old_cookie):
+                self.browser.cookies[settings.SESSION_COOKIE_NAME] = cookie
+                state = self.browser.get(SESSION).json()
+                self.assertFalse(state["authenticated"] or state["local_access"])
+                self.assertEqual(state["capabilities"], [])
+                # 模拟客户端保留失效会话时的并行请求，避免依赖响应清理 Cookie 的先后顺序。
+                self.browser.cookies[settings.SESSION_COOKIE_NAME] = cookie
+                self.assertEqual(self.browser.get("/api/staff/").status_code, 401)
+        del self.browser.cookies[settings.SESSION_COOKIE_NAME]
+        self.assertTrue(self.browser.get(SESSION).json()["local_debug_admin"])
+
     def test_no_auto_promotion_or_creation_outside_debug_launcher(self):
         for changes in (
             {"DEBUG": False}, {"BOT_LOCAL_SUPPORT_SETTINGS": False}, {"BOT_BACKOFFICE_REQUIRE_AUTH": True},

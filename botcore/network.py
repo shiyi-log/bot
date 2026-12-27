@@ -67,7 +67,7 @@ def network_enabled(key: str) -> bool:
 
 
 def lock_network(key: str) -> bool:
-    """在原业务事务内复查所属模块，不创建或修改配置。"""
+    """在业务事务内锁定并复查所属模块。缺行时可建立版本零锁行，保留原有默认值。"""
     if key not in NETWORKS or not connection.in_atomic_block:
         raise ValueError("操作锁要求已知服务和写事务。")
     return _available(key, lock=True)
