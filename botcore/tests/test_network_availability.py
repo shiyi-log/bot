@@ -2,13 +2,14 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from io import BytesIO
+from io import BytesIO, StringIO
 from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.admin.models import ADDITION, LogEntry
 from django.contrib.auth import get_user_model
-from django.db import OperationalError, connection, connections, transaction
+from django.core.management import CommandError, call_command
+from django.db import DatabaseError, OperationalError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -143,6 +144,46 @@ class AlwaysOnlineTests(TestCase):
                 self.assertIn("版本 0 → 1", entry.change_message)
 
 
+class ModuleRollbackCheckTests(TestCase):
+    def check_versions(self):
+        output = StringIO()
+        call_command("check_module_rollback", stdout=output)
+        return output.getvalue()
+
+    def test_preflight_is_read_only_until_the_operator_confirms_each_version_zero_choice(self):
+        admin = get_user_model().objects.create_superuser("rollback-operator")
+        self.assertIn("未发现版本 0", self.check_versions())
+        self.assertFalse(ModuleSwitch.objects.exists())
+        ModuleSwitch.objects.create(key="telegram", enabled=True, version=0)
+        ModuleSwitch.objects.create(key="tron", enabled=False, version=0)
+        NetworkSwitch.objects.create(key="telegram", enabled=False, version=0)
+        for _ in range(2):
+            with self.assertRaisesMessage(CommandError, "telegram、tron"):
+                self.check_versions()
+        self.assertEqual(ModuleSwitch.objects.filter(version=0).count(), 2)
+        self.assertFalse(LogEntry.objects.exists())
+        for key, enabled in (("telegram", True), ("tron", False)):
+            self.assertTrue(set_module_for_operator(key, enabled=enabled, version=0, operator_id=admin.pk))
+            self.assertFalse(set_module_for_operator(key, enabled=not enabled, version=0, operator_id=admin.pk))
+            if key == "telegram":
+                with self.assertRaisesMessage(CommandError, "发现 1 条版本 0"):
+                    self.check_versions()
+        self.assertIn("未发现版本 0", self.check_versions())
+        self.assertEqual(LogEntry.objects.count(), 2)
+        self.assertTrue(ModuleSwitch.objects.filter(pk="tron", enabled=False, version=1).exists())
+        self.assertTrue(NetworkSwitch.objects.filter(pk="telegram", enabled=False, version=0).exists())
+
+    def test_unknown_keys_and_unreadable_storage_fail_closed_without_raw_values(self):
+        ModuleSwitch.objects.create(key="unexpected-fixture-key", enabled=False, version=0)
+        with self.assertRaisesMessage(CommandError, "未知模块") as unknown:
+            self.check_versions()
+        self.assertNotIn("unexpected-fixture-key", str(unknown.exception))
+        with patch.object(ModuleSwitch.objects, "filter", side_effect=DatabaseError("private-db-detail")):
+            with self.assertRaisesMessage(CommandError, "停止回退") as failure:
+                self.check_versions()
+        self.assertNotIn("private-db-detail", str(failure.exception))
+
+
 @skipUnless(connection.vendor == "mysql", "需要 MySQL READ COMMITTED 下的独立连接和行锁。")
 @override_settings(TRON_REDIS_URL="redis://isolated.invalid")
 class FirstModuleWriteTests(TransactionTestCase):
@@ -177,7 +218,10 @@ class FirstModuleWriteTests(TransactionTestCase):
                 with self.assertRaises(OperationalError) as blocked:
                     pool.submit(pause).result(timeout=20)
                 self.assertEqual(blocked.exception.args[0], 1205)
+            with self.assertRaisesMessage(CommandError, "tron"):
+                call_command("check_module_rollback", stdout=StringIO())
             self.assertTrue(pool.submit(pause).result(timeout=20))
+        call_command("check_module_rollback", stdout=StringIO())
         self.assertFalse(network_enabled("tron"))
         with self.assertRaisesMessage(RechargeError, "请勿转账"):
             order()
