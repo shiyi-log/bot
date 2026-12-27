@@ -124,8 +124,8 @@ def deliver_due(*, limit: int = 20, stopping: Callable[[], bool] = lambda: False
         return results
     now = timezone.now()
     due = _available(now).filter(next_attempt_at__lte=now).order_by("next_attempt_at", "pk")
-    # 暂停 Bark 时保留未过期任务，不让排在前面的 Bark 消息阻塞其他渠道。
-    if "bark" in disabled:
+    # 当前更新可能沿用更早的模块快照。切分批次前复查 Bark，避免暂停任务占用其他渠道的名额。
+    if "bark" in disabled or not providers.bark_worker_enabled():
         due = due.exclude(route__channel=NoticeChannel.Channel.BARK)
     for pk, channel in list(due.values_list("pk", "route__channel")[:limit]):
         if stopping() or not providers.network_enabled():

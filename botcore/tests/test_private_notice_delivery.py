@@ -14,7 +14,8 @@ from django.utils import timezone
 
 from botcore.crypto import encrypt_text
 from botcore.management.commands.deliver_private_notices import Command
-from botcore.models import NetworkHeartbeat, ModuleSwitch, TelegramBot
+from botcore.models import ModuleSwitch, NetworkHeartbeat, TelegramBot
+from botcore.modules import module_snapshot
 from botcore.private_notices.delivery import LEASE_TIME, MAX_ATTEMPTS, deliver_due
 from botcore.private_notices.models import NoticeChannel, NoticePreference, PrivateConnection, PrivateDelivery
 from botcore.private_notices.providers import DeliveryError
@@ -141,7 +142,7 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertEqual(deliver_due()["sent"], 1)
         self.send.assert_called_once()
 
-    def test_explicit_bark_network_pause_keeps_pending_notice_for_resume(self):
+    def test_bark_module_pause_keeps_pending_notice_for_resume(self):
         ModuleSwitch.objects.create(pk="bark", enabled=True, version=1)
         NoticeChannel.objects.filter(pk=self.route.pk).update(channel="bark")
         task = self.enqueue()
@@ -150,8 +151,34 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertFalse(any(deliver_due().values()))
         task.refresh_from_db()
         self.assertEqual(task.status, "pending")
-        self.assertNotEqual(task.body, "")
+        self.assertEqual(task.body, body)
         self.send.assert_not_called()
+
+    def test_paused_bark_does_not_take_the_only_slot_from_webhook(self):
+        bark = NoticeChannel.objects.create(
+            connection=self.account, channel="bark", target=encrypt_text("synthetic-bark"),
+            enabled=True, enabled_at=self.now - timedelta(minutes=5),
+        )
+        first = self.enqueue(route=bark, revision=bark.revision)
+        second = self.enqueue()
+        third = self.enqueue()
+        body = first.body
+        # 第一轮模拟模块状态已读取，领取前暂停 Bark。第二轮直接读取暂停状态。
+        with module_snapshot():
+            ModuleSwitch.objects.create(pk="bark", enabled=False)
+            self.assertEqual(deliver_due(limit=1)["sent"], 1)
+        self.assertEqual(deliver_due(limit=1)["sent"], 1)
+        first.refresh_from_db()
+        self.assertEqual((first.status, first.attempts, first.body), ("pending", 0, body))
+        self.assertIsNone(first.lease_id)
+        self.assertIsNone(first.lease_until)
+        ModuleSwitch.objects.filter(pk="bark").update(enabled=True, version=2)
+        self.assertEqual(deliver_due(limit=1)["sent"], 1)
+        self.assertFalse(any(deliver_due().values()))
+        self.assertEqual(
+            [(call.kwargs["channel"], call.kwargs["event_id"]) for call in self.send.call_args_list],
+            [("webhook", str(second.event_id)), ("webhook", str(third.event_id)), ("bark", str(first.event_id))],
+        )
 
     def test_pause_after_claim_keeps_unreserved_webhook_for_resume(self):
         switch = ModuleSwitch.objects.create(pk="private_notices", enabled=True)
