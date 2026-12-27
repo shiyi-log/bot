@@ -19,7 +19,6 @@ import {
 } from 'ant-design-vue';
 
 import { getBotSettingsApi, updateBotSettingsApi } from '#/api/bot-settings';
-import { useAuthStore } from '#/store';
 
 import { changedFields } from '../changed-fields';
 import ManagementPage from '../components/management-page.vue';
@@ -31,15 +30,6 @@ interface BotSettingsForm extends BotSettings {
   telegram_api_hash: string;
   tron_api_key_append: string;
 }
-
-const auth = useAuthStore();
-const canManageOptions = computed(() =>
-  Boolean(
-    auth.session?.authenticated &&
-    auth.session.can_manage_network_options &&
-    auth.can('settings.manage'),
-  ),
-);
 
 const defaultThresholds = {
   tron_default_bandwidth_threshold: '1',
@@ -412,11 +402,7 @@ onMounted(loadSettings);
       </Card>
     </div>
     <RuntimeConnections />
-    <NetworkOptions
-      v-if="canManageOptions"
-      :key="auth.session?.user?.id"
-      :can-manage="canManageOptions"
-    />
+    <NetworkOptions />
   </ManagementPage>
 </template>
 

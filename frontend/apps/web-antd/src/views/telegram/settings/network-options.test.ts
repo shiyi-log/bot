@@ -11,8 +11,13 @@ const saved = vi.fn();
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
+    can: (key: string) => key === 'settings.manage',
     get session() {
-      return { authenticated: !!current.value, user: { id: current.value } };
+      return {
+        authenticated: !!current.value,
+        can_manage_network_options: canManage.value,
+        user: { id: current.value },
+      };
     },
   }),
 }));
@@ -54,8 +59,7 @@ function mount() {
   const host = document.createElement('div');
   document.body.append(host);
   const app = createApp({
-    render: () =>
-      h(NetworkOptions, { canManage: canManage.value, onSaved: saved }),
+    render: () => h(NetworkOptions, { onSaved: saved }),
   });
   app.mount(host);
   unmount = () => app.unmount();
@@ -255,24 +259,21 @@ it.each([
   '[fd00::1]',
   '[fe80::1]',
   '[::ffff:10.0.0.1]',
-])(
-  '允许本地 HTTP 节点 %s，保存时保留原地址',
-  async (host) => {
-    request.mockResolvedValueOnce(list).mockResolvedValueOnce(response(pending));
-    mount();
-    await click('编辑TRON待打包交易池');
-    const url = `http://${host}:2004/rpc`;
-    await input('交易池节点地址', url);
-    await check();
-    await click('保存参数');
-    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
-    expect(request.mock.calls[1]?.[0].data).toEqual({
-      version: 0,
-      url,
-      api_key: '',
-    });
-  },
-);
+])('允许本地 HTTP 节点 %s，保存时保留原地址', async (host) => {
+  request.mockResolvedValueOnce(list).mockResolvedValueOnce(response(pending));
+  mount();
+  await click('编辑TRON待打包交易池');
+  const url = `http://${host}:2004/rpc`;
+  await input('交易池节点地址', url);
+  await check();
+  await click('保存参数');
+  await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(request.mock.calls[1]?.[0].data).toEqual({
+    version: 0,
+    url,
+    api_key: '',
+  });
+});
 
 it('修改名单不提交原地址或密钥，保存期间不重复写入', async () => {
   request.mockResolvedValueOnce(list).mockResolvedValueOnce(response(pending));

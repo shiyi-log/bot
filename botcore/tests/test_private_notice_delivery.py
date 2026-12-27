@@ -15,7 +15,7 @@ from django.utils import timezone
 from botcore.crypto import encrypt_text
 from botcore.management.commands.deliver_private_notices import Command
 from botcore.models import ModuleSwitch, NetworkHeartbeat, TelegramBot
-from botcore.modules import module_snapshot
+from botcore.modules import module_snapshot, set_module
 from botcore.private_notices.delivery import LEASE_TIME, MAX_ATTEMPTS, deliver_due
 from botcore.private_notices.models import NoticeChannel, NoticePreference, PrivateConnection, PrivateDelivery
 from botcore.private_notices.providers import DeliveryError
@@ -333,11 +333,15 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertEqual((task.attempts, task.lease_id), (0, None))
         self.assertFalse(any(deliver_due().values()))
         self.send.assert_called_once()
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.lease_id), ("pending", 0, None))
         self.send.side_effect = None
-        ModuleSwitch.objects.filter(key="private_notices").update(enabled=True)
+        self.assertTrue(set_module("private_notices", enabled=True, version=1))
         with patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="0"):
             self.assertEqual(deliver_due()["sent"], 1)
         self.assertEqual(self.send.call_count, 2)
+        task.refresh_from_db()
+        self.assertEqual(task.status, "sent")
 
     def test_heartbeat_indicates_runtime_block_and_real_delivery_progress(self):
         self.enqueue()

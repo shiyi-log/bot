@@ -64,6 +64,8 @@ class WorkerPlanTests(TestCase):
         self.assertEqual(supervisor.worker_commands(), expected - TELEGRAM)
 
     def test_shared_queues_stop_only_after_the_last_consumer_is_disabled(self):
+        # 本例先保留默认开启的轮询，逐个验证共享队列，最后单独验证父模块关闭。
+        self.assertFalse(ModuleSwitch.objects.filter(pk="telegram").exists())
         NetworkSwitch.objects.create(key="telegram", enabled=True)
         self.assertTrue(set_module("broadcasts", enabled=False, version=0))
         self.assertEqual(supervisor.worker_commands() & TELEGRAM, TELEGRAM)
@@ -77,8 +79,12 @@ class WorkerPlanTests(TestCase):
                 self.assertEqual(supervisor.worker_commands() & TELEGRAM, expected)
                 self.assertTrue(set_module(key, enabled=False, version=2))
                 self.assertEqual(supervisor.worker_commands() & TELEGRAM, {"run_bot"})
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
+        self.assertTrue(set_module("support", enabled=True, version=3))
+        self.assertFalse(supervisor.worker_commands() & TELEGRAM)
 
     def test_optional_workers_and_independent_freeze_sources_obey_module_switches(self):
+        # 关闭轮询时仍应保留独立任务。最后重新开启，检查恢复的范围。
         self.assertTrue(set_module("telegram", enabled=False, version=0))
         NetworkSwitch.objects.bulk_create([
             NetworkSwitch(key=key, enabled=True) for key in ("tron", "bark", "private_notice", "telegram_account")
@@ -98,6 +104,8 @@ class WorkerPlanTests(TestCase):
             self.assertEqual(supervisor.worker_commands(), expected)
             self.assertTrue(set_module("tron", enabled=False, version=2))
             self.assertEqual(supervisor.worker_commands(), {BARK, NOTICE})
+            self.assertTrue(set_module("telegram", enabled=True, version=1))
+            self.assertEqual(supervisor.worker_commands(), {BARK, NOTICE, "run_bot", "process_private_messages"})
 
     def test_independent_workers_and_late_freeze_node_configuration(self):
         self.assertTrue(set_module("telegram", enabled=False, version=0))
@@ -568,7 +576,13 @@ class NetworkProcessTests(SimpleTestCase):
         self.assertEqual(sum(counts("started").values()), 4)
         self.assertIsNone(process.poll())
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("SELECT enabled FROM botcore_networkswitch").fetchall(), [(0,)])
+            # 业务开关经历启用和停用，供回退的旧网络记录保持初始化时的值和版本。
+            self.assertEqual(db.execute(
+                "SELECT enabled, version FROM botcore_moduleswitch WHERE key='telegram'",
+            ).fetchall(), [(0, 3)])
+            self.assertEqual(db.execute(
+                "SELECT enabled, version FROM botcore_networkswitch WHERE key='telegram'",
+            ).fetchall(), [(0, 1)])
 
     @skipUnless(local_process_lock.fcntl, "监督器接管需要 Unix 文件锁。")
     def test_live_toggle_single_owner_hand_off_and_final_signal_reap(self):

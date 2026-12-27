@@ -157,6 +157,66 @@ it('缓存路由离开时销毁 SMTP 草稿并取消读取，返回后重新加�
   expect(update).not.toHaveBeenCalled();
 });
 
+it.each(['恢复权限', '切换管理员'])(
+  '缓存设置页在其他页面%s时不读取参数，返回后只刷新一次',
+  async (change) => {
+    general.mockResolvedValue(baseSettings());
+    const router = await mount();
+    await vi.waitFor(() => expect(options).toHaveBeenCalledTimes(1));
+    await router.push('/other');
+    await nextTick();
+    if (change === '恢复权限') {
+      auth.session.can_manage_network_options = false;
+      await nextTick();
+      auth.session.can_manage_network_options = true;
+    } else {
+      auth.session.user.id = 'other-admin';
+    }
+    await nextTick();
+    expect(options).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain('节点与通知参数');
+    await router.push('/admin/settings');
+    await vi.waitFor(() => expect(options).toHaveBeenCalledTimes(2));
+    await nextTick();
+    expect(options).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain('节点与通知参数');
+    expect(update).not.toHaveBeenCalled();
+  },
+);
+
+it('在当前设置页切换管理员只发起一次新的参数读取', async () => {
+  general.mockResolvedValue(baseSettings());
+  await mount();
+  await vi.waitFor(() => expect(options).toHaveBeenCalledTimes(1));
+  auth.session.user.id = 'other-admin';
+  await nextTick();
+  expect(options).toHaveBeenCalledTimes(2);
+  expect(update).not.toHaveBeenCalled();
+});
+
+it('切换到没有参数权限的员工时不再读取参数', async () => {
+  general.mockResolvedValue(baseSettings());
+  await mount();
+  await vi.waitFor(() => expect(options).toHaveBeenCalledTimes(1));
+  auth.session = {
+    ...auth.session,
+    can_manage_network_options: false,
+    user: { id: 'reader' },
+  };
+  await nextTick();
+  expect(options).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).not.toContain('节点与通知参数');
+  expect(update).not.toHaveBeenCalled();
+});
+
+it('会话标记仍在但失去设置权限时不读参数', async () => {
+  general.mockResolvedValue(baseSettings());
+  auth.can.mockImplementation((key) => key !== 'settings.manage');
+  await mount();
+  expect(options).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain('节点与通知参数');
+});
+
 it('旧会话未授予参数管理权限时不展示编辑器，基础设置失败可重试', async () => {
   auth.session.can_manage_network_options = false;
   general
