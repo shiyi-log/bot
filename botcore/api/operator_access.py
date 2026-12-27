@@ -77,7 +77,8 @@ def _is_direct_loopback_request(request: HttpRequest, *, allow_test_client: bool
 def _can_use_local_identity(request: HttpRequest) -> bool:
     """过期或已注销的会话可能只剩 Cookie，两种本机身份都不能被这样的请求借用。"""
     return (
-        not settings.BOT_BACKOFFICE_REQUIRE_AUTH and settings.SESSION_COOKIE_NAME not in request.COOKIES
+        not settings.BOT_BACKOFFICE_REQUIRE_AUTH and not getattr(request, "_bot_local_identity_blocked", False)
+        and settings.SESSION_COOKIE_NAME not in request.COOKIES
         and SESSION_KEY not in request.session and not request.user.is_authenticated
     )
 

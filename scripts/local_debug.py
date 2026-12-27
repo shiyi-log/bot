@@ -2,6 +2,7 @@
 
 import os
 from ipaddress import ip_address
+from pathlib import Path
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -13,13 +14,42 @@ from botcore.api.operator_access import is_local_launcher_request, is_named_staf
 from botcore.services.staff import DEBUG_OPERATOR_MARKER, DEBUG_OPERATOR_NAME, is_debug_operator
 
 
-def _local_database():
-    if connection.vendor == "sqlite":
-        return True
-    host = connection.settings_dict["HOST"]
+def _local_sqlite() -> bool:
+    if connection.is_in_memory_db():
+        # 仅允许真正的进程内存库，不能只根据文件名里的参数判断。
+        with connection.cursor() as cursor:
+            cursor.execute("PRAGMA database_list")
+            return any(name == "main" and not path for _, name, path in cursor.fetchall())
+    expected = settings.BASE_DIR / "db.sqlite3"
+    path = Path(connection.settings_dict["NAME"])
+    if path != expected or path.resolve(strict=True) != expected or not path.is_file():
+        return False
+    info = path.stat()
+    return (
+        info.st_nlink == 1 and info.st_dev == settings.BASE_DIR.stat().st_dev
+        and (not hasattr(os, "getuid") or info.st_uid == os.getuid())
+    )
+
+
+def _local_database() -> bool:
     try:
-        return host == "localhost" or ip_address(host).is_loopback
-    except ValueError:
+        if connection.vendor == "sqlite":
+            return _local_sqlite()
+        if connection.vendor != "mysql":
+            return False
+        # 回环端口也可能是共享库的转发。用当前连接核对独立开发实例和实际选中的库。
+        expected = os.getenv("BOT_LOCAL_DEBUG_MYSQL_ID", "")
+        host = connection.settings_dict["HOST"]
+        if not expected or not (host == "localhost" or ip_address(host).is_loopback):
+            return False
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT @@server_uuid, DATABASE()")
+            server, schema = cursor.fetchone()
+        return bool(
+            server and schema and expected == f"{server}/{schema}"
+            and schema == connection.settings_dict["NAME"]
+        )
+    except (DatabaseError, OSError, RuntimeError, ValueError):
         return False
 
 
@@ -28,9 +58,12 @@ class DebugAdminMiddleware:
         self.get_response = get_response
         if (
             not settings.DEBUG or not settings.BOT_LOCAL_SUPPORT_SETTINGS or settings.BOT_BACKOFFICE_REQUIRE_AUTH
-            or settings.DJANGO_ENV == "production" or os.getenv("BOT_DEPLOY_ROOT") or not _local_database()
+            or settings.DJANGO_ENV == "production" or os.getenv("BOT_DEPLOY_ROOT")
         ):
             raise MiddlewareNotUsed
+        self.actor_id = None
+        if not _local_database():
+            return
         # 启动时绑定一次主键。同名账号、停用或撤权都不能触发覆盖、提权或借用。
         actor, _ = get_user_model().objects.get_or_create(
             username=DEBUG_OPERATOR_NAME,
@@ -42,10 +75,16 @@ class DebugAdminMiddleware:
         self.actor_id = actor.pk if is_debug_operator(actor) and is_named_staff_admin(actor) else None
 
     def __call__(self, request):
-        # 登录、退出始终交给 Django 原本的会话流程。
-        if request.path_info in {"/api/backoffice/session/", "/api/private-support/session/"} and request.method != "GET":
-            return self.get_response(request)
-        if self.actor_id and request.path_info.startswith("/api/") and is_local_launcher_request(request):
+        if request.path_info.startswith("/api/") and is_local_launcher_request(request):
+            # 启动和处理请求可能使用不同的数据库连接。拒绝后也不能退回受限免登录身份。
+            if not self.actor_id or not _local_database():
+                request._bot_local_identity_blocked = True
+                return self.get_response(request)
+            # 登录、退出始终交给 Django 原本的会话流程。
+            if request.method != "GET" and request.path_info in {
+                "/api/backoffice/session/", "/api/private-support/session/",
+            }:
+                return self.get_response(request)
             try:
                 actor = get_user_model().objects.get(pk=self.actor_id)
             except (get_user_model().DoesNotExist, DatabaseError):

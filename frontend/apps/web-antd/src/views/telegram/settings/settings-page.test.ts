@@ -7,10 +7,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import Settings from './index.vue';
 
-const { connections, general, request } = vi.hoisted(() => ({
+const { connections, general, options, request, update } = vi.hoisted(() => ({
   connections: vi.fn(),
   general: vi.fn(),
+  options: vi.fn(),
   request: vi.fn(),
+  update: vi.fn(),
 }));
 const auth = reactive({
   can: vi.fn((_key: string) => true),
@@ -33,10 +35,16 @@ vi.mock('#/store', () => ({ useAuthStore: () => auth }));
 vi.mock('./runtime-connections.vue', () => ({
   default: { mounted: connections, render: () => h('div') },
 }));
-vi.mock('./NetworkOptions.vue', () => ({ default: () => '附属网络配置' }));
+vi.mock('#/api/network-options', () => ({
+  getNetworkOptionsApi: options,
+  updateNetworkOptionApi: update,
+}));
 
 let unmount: (() => void) | undefined;
 async function mount() {
+  options.mockResolvedValue([
+    { configured: true, host: 'mail.test', key: 'smtp', port: 465, version: 1 },
+  ]);
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -77,6 +85,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   request.mockReset();
+  options.mockReset();
+  update.mockReset();
   general.mockReset();
   connections.mockReset();
   auth.refreshSession.mockClear();
@@ -96,17 +106,55 @@ it('旧书签直接显示运行设置，页面不提供联网开关，也不调�
   const router = await mount();
   const text = () => document.body.textContent;
   await vi.waitFor(() => expect(text()).toContain('Telegram API'));
-  expect(text()).toContain('附属网络配置');
+  expect(text()).toContain('节点与通知参数');
   expect(text()).not.toContain('网络调用');
   expect(document.querySelector('[aria-label="运行设置分类"]')).toBeNull();
   expect(connections).toHaveBeenCalledOnce();
   auth.session.can_manage_network_options = false;
   await nextTick();
-  expect(text()).not.toContain('附属网络配置');
+  expect(text()).not.toContain('节点与通知参数');
   await router.push('/other');
   await router.push('/admin/settings');
   expect(general).toHaveBeenCalledOnce();
   expect(request).not.toHaveBeenCalled();
+});
+
+it('缓存路由离开时销毁 SMTP 草稿并取消读取，返回后重新加载且不自动提交', async () => {
+  general.mockResolvedValue(baseSettings());
+  const router = await mount();
+  const edit = () =>
+    document.querySelector<HTMLButtonElement>(
+      'button[aria-label="编辑SMTP 邮件服务器"]',
+    );
+  const password = () =>
+    document.querySelector<HTMLInputElement>('input[aria-label="SMTP 密码"]');
+  await vi.waitFor(() => expect(edit()).not.toBeNull());
+  edit()?.click();
+  const field = await vi.waitFor(() => {
+    const input = password();
+    if (!input) throw new Error('SMTP 密码框未出现');
+    return input;
+  });
+  field.value = 'synthetic-draft';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  await nextTick();
+  expect(field.value).toBe('synthetic-draft');
+  await router.push('/other');
+  await vi.waitFor(() => expect(password()).toBeNull());
+  options.mockReturnValueOnce(new Promise(() => {}));
+  await router.push('/admin/settings');
+  await vi.waitFor(() => expect(options).toHaveBeenCalledTimes(2));
+  const pending: AbortSignal = options.mock.calls[1]?.[0];
+  expect(pending.aborted).toBe(false);
+  await router.push('/other');
+  await vi.waitFor(() => expect(pending.aborted).toBe(true));
+  await router.push('/admin/settings');
+  await vi.waitFor(() => expect(edit()).not.toBeNull());
+  edit()?.click();
+  await vi.waitFor(() => expect(password()?.value).toBe(''));
+  expect(options).toHaveBeenCalledTimes(3);
+  expect(general).toHaveBeenCalledOnce();
+  expect(update).not.toHaveBeenCalled();
 });
 
 it('旧会话未授予参数管理权限时不展示编辑器，基础设置失败可重试', async () => {
@@ -124,6 +172,6 @@ it('旧会话未授予参数管理权限时不展示编辑器，基础设置失�
   expect(retry).toBeDefined();
   retry?.click();
   await vi.waitFor(() => expect(general).toHaveBeenCalledTimes(2));
-  expect(document.body.textContent).not.toContain('附属网络配置');
+  expect(document.body.textContent).not.toContain('节点与通知参数');
   expect(document.body.textContent).not.toContain('hidden');
 });

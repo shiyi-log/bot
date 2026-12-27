@@ -1,11 +1,15 @@
 """本机启动器专用的调试超管与常规登录隔离。"""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.db import ConnectionHandler, connection
 from django.test import Client, TestCase, override_settings
 
 from botcore.api.operator_access import READ_ONLY_GROUP, backoffice_user_capabilities
@@ -24,6 +28,11 @@ DEBUG_MIDDLEWARE = [*settings.MIDDLEWARE, "scripts.local_debug.DebugAdminMiddlew
 class LocalDebugAdminTests(TestCase):
     def setUp(self):
         self.browser = Client(enforce_csrf_checks=True, **LOCAL)
+        if connection.vendor == "mysql":
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT @@server_uuid, DATABASE()")
+                server, schema = cursor.fetchone()
+            self.enterContext(patch.dict("os.environ", BOT_LOCAL_DEBUG_MYSQL_ID=f"{server}/{schema}"))
 
     def test_debug_operator_is_named_and_cannot_sign_in_or_modify_its_own_record(self):
         state = self.browser.get(SESSION).json()
@@ -144,9 +153,54 @@ class LocalDebugAdminTests(TestCase):
     def test_deployment_and_nonlocal_database_do_not_bootstrap_an_operator(self):
         with patch.dict("os.environ", BOT_DEPLOY_ROOT="/synthetic"):
             self.assertFalse(Client(**LOCAL).get(SESSION).json()["authenticated"])
-        with patch("scripts.local_debug._local_database", return_value=False):
-            self.assertFalse(Client(**LOCAL).get(SESSION).json()["authenticated"])
         self.assertFalse(get_user_model().objects.exists())
+
+    def test_sqlite_only_accepts_the_project_file_and_rejects_links_and_external_paths(self):
+        from scripts.local_debug import _local_database
+
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        project = root / "project"
+        project.mkdir()
+        database = project / "db.sqlite3"
+        other = root / "shared.sqlite3"
+        other.touch()
+        database.touch()
+
+        def check(path, expected):
+            databases = ConnectionHandler({"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": path}})
+            try:
+                with override_settings(BASE_DIR=project), patch("scripts.local_debug.connection", databases["default"]):
+                    self.assertEqual(_local_database(), expected)
+                    if not expected:
+                        state = Client(**LOCAL).get(SESSION).json()
+                        self.assertEqual(state["capabilities"], [])
+                        self.assertFalse(get_user_model().objects.exists())
+            finally:
+                databases.close_all()
+
+        check(database, True)
+        check(other, False)
+        database.unlink()
+        database.symlink_to(other)
+        check(database, False)
+        database.unlink()
+        database.hardlink_to(other)
+        check(database, False)
+
+    @skipUnless(connection.vendor == "mysql", "使用 MySQL 实例核对服务标识和当前库")
+    def test_loopback_mysql_requires_matching_server_and_schema_even_after_startup(self):
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT @@server_uuid, DATABASE()")
+            server, schema = cursor.fetchone()
+        for identity in ("", f"{server}/another_schema", f"00000000-0000-0000-0000-000000000000/{schema}"):
+            with patch.dict("os.environ", BOT_LOCAL_DEBUG_MYSQL_ID=identity):
+                browser = Client(**LOCAL)
+                self.assertEqual(browser.get(SESSION).json()["capabilities"], [])
+                self.assertEqual(browser.get("/api/staff/").status_code, 401)
+                self.assertFalse(get_user_model().objects.exists())
+        self.assertTrue(self.browser.get(SESSION).json()["local_debug_admin"])
+        with patch.dict("os.environ", BOT_LOCAL_DEBUG_MYSQL_ID=""):
+            self.assertEqual(self.browser.get(SESSION).json()["capabilities"], [])
 
     def test_login_switches_to_staff_and_logout_does_not_issue_a_debug_cookie(self):
         user = get_user_model().objects.create_user("debug-reader", password="synthetic-reader", is_staff=True)
