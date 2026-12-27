@@ -82,7 +82,8 @@ function verifyReadiness(
 ) {
   if (!ready) return false;
   const row = data.services.find((item) => item.key === network);
-  if (!row || !['partial', 'running', 'waiting'].includes(row.state))
+  // 同一服务关联多个独立任务。轮询异常时，投递任务仍可能正常运行。
+  if (!row || !['error', 'partial', 'running', 'waiting'].includes(row.state))
     return null;
   return tasks.every((key) => observedWorker(data, key)?.state === 'running')
     ? true

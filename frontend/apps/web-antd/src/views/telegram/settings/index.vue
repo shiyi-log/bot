@@ -412,7 +412,11 @@ onMounted(loadSettings);
       </Card>
     </div>
     <RuntimeConnections />
-    <NetworkOptions v-if="canManageOptions" :can-manage="canManageOptions" />
+    <NetworkOptions
+      v-if="canManageOptions"
+      :key="auth.session?.user?.id"
+      :can-manage="canManageOptions"
+    />
   </ManagementPage>
 </template>
 

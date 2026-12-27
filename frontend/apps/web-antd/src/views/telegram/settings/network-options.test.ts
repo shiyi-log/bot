@@ -147,6 +147,19 @@ it('限制非具名会话和非管理身份，忽略上一个管理员的迟到�
   expect(document.querySelector('input')).toBeNull();
 });
 
+it('两个具名超管之间切换时清空未提交草稿并重读参数', async () => {
+  mount();
+  await click('编辑SMTP邮件服务器');
+  await input('SMTP 密码', secret);
+  expect(field('SMTP 密码').value).toBe(secret);
+  current.value = 'second-operator';
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(request.mock.calls[0]?.[0].signal.aborted).toBe(true);
+  await click('编辑SMTP邮件服务器');
+  expect(field('SMTP 密码').value).toBe('');
+  expect(saved).not.toHaveBeenCalled();
+});
+
 it('异常或缺组响应不开放编辑，手动重新加载后恢复', async () => {
   request
     .mockResolvedValueOnce({ data: { options: [] } })

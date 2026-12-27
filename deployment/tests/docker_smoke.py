@@ -33,6 +33,7 @@ class ReleaseMatrix:
     corrupt: str
     broken: str
     incompatible: tuple[str, ...] = ()
+    baseline_compatible: bool = False
 
 
 # 历史清单只由对应标签的打包器和托管镜像演练，当前更新器必须保留历史摘要校验。
@@ -44,7 +45,7 @@ HISTORY_23 = ReleaseMatrix(
 HISTORY_25 = ReleaseMatrix(
     "1.3.0", "2.5.0", "2.5.1", "2.5.2", "2.5.3", ("2.4.0", "2.3.0", *HISTORY_23.incompatible),
 )
-CURRENT = ReleaseMatrix("2.7.7", "2.7.8", "2.7.9", "2.8.0", "2.8.1")
+CURRENT = ReleaseMatrix("2.7.8", "2.7.9", "2.8.0", "2.8.1", "2.8.2", ("2.7.7",), baseline_compatible=True)
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -364,6 +365,13 @@ def smoke(
                 ],
             )
             shell = [*manage, "bot", "python", "-m", "bot_deploy", "manage", "shell", "-v0", "-c"]
+            if matrix.baseline_compatible:
+                # 从旧版升级前停用演练库的外部业务。仅运行本地申请审批和合成回执验证。
+                run([*shell, textwrap.dedent("""\
+                    from botcore.models import ModuleSwitch
+                    for key in ("telegram", "accounts", "tron", "bark", "private_notices", "price_888", "usdt_price"):
+                        ModuleSwitch.objects.update_or_create(key=key, defaults={"enabled": False})
+                """)])
             receipt_ids = run(
                 [*shell, textwrap.dedent(f"""\
                     from botcore.commerce.models import ShopAccount
@@ -487,11 +495,14 @@ def smoke(
                 new = TelegramBotUser.objects.create(bot=old.bot, user=user)
                 assert not new.private_seen
             """)])
-            # 同迁移图可以回退，缺少已应用迁移的旧版仍须拒绝。
+            # 基线与候选同迁移图时，先验证正式旧版回退与再次升级，再验证合成版本。
+            if matrix.baseline_compatible:
+                run([*browser, matrix.candidate, matrix.baseline, "rollback-retry"], timeout=420)
             releases.insert(0, compatible)
             publish_index(fixture, releases)
             run([*browser, matrix.candidate, matrix.compatible, "switch"], timeout=240)
-            for target in (matrix.baseline, *matrix.incompatible):
+            rejected = matrix.incompatible if matrix.baseline_compatible else (matrix.baseline, *matrix.incompatible)
+            for target in rejected:
                 run([*browser, matrix.candidate, target, "incompatible"], timeout=240)
             publish_index(fixture, [corrupt, *releases])
             run([*browser, matrix.candidate, matrix.corrupt, "corrupt"], timeout=240)

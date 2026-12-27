@@ -235,7 +235,8 @@ class PrivateBroadcastTests(TestCase):
         job = self.enqueue()
         cancel = reverse("broadcast-cancel", args=[job["request_id"]])
         for module in ("telegram", "broadcasts", "directory", "private_notices", "private_messages"):
-            switch = ModuleSwitch.objects.create(key=module, enabled=False)
+            # MySQL 首笔消息提交可能已经建立版本 0 的轮询模块锁行。
+            switch, _ = ModuleSwitch.objects.update_or_create(key=module, defaults={"enabled": False, "version": 1})
             self.get(self.contacts, self.query, 403)
             self.get(self.history, self.query, 403)
             self.post(self.preview, self.body, 403)

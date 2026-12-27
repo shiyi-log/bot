@@ -70,6 +70,17 @@ it.each(['missing', 'duplicate', 'invalid', 'stopped'])(
   },
 );
 
+it('轮询错误不阻断健康投递，投递任务自身异常时不能沿用旧的就绪状态', async () => {
+  const data = snapshot();
+  data.services[0]!.state = 'error';
+  data.workers[0]!.state = 'error';
+  request.mockResolvedValueOnce(data);
+  expect((await getRuntimeStatusApi()).broadcast_ready).toBe(true);
+  data.workers[1]!.state = 'error';
+  request.mockResolvedValueOnce(data);
+  expect((await getRuntimeStatusApi()).broadcast_ready).toBeNull();
+});
+
 it('投递队列按业务条件暂停时，轮询仍可单独运行', async () => {
   const data = snapshot();
   data.broadcast_ready = false;
