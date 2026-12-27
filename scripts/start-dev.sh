@@ -155,10 +155,6 @@ if is_loopback_host "${BACKEND_HOST}" && is_loopback_host "${FRONTEND_HOST}"; th
     web_settings="scripts.dev_settings"
   fi
 fi
-# 旧版显式参数只为本次启动提供默认值。Web 与监督器读取相同默认值，已保存的开关优先。
-if ((WITH_BOT || WITH_TRON_NOTIFICATIONS)); then
-  export ENABLE_TELEGRAM_NETWORK=1
-fi
 # 已保存的连接由下次整组启动读取，避免 Django 单独重载后与后台任务使用不同的连接。
 DJANGO_SETTINGS_MODULE="${web_settings}" BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" BOT_DEV_LOOPBACK_HOSTS="${loopback_hosts}" \
   "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" --noreload &
@@ -192,7 +188,7 @@ worker_options=(--local-launcher --verbosity "${verbosity}")
 if ((LOOPBACK_WEB)); then worker_options+=(--loopback-web); fi
 if ((WITH_BOT)); then worker_options+=(--with-bot); fi
 if ((WITH_TRON_NOTIFICATIONS)); then worker_options+=(--with-tron-notifications); fi
-runtime_log INFO launcher.supervisor_starting '正在启动网络任务监督进程，网络许可跟随运行设置。'
+runtime_log INFO launcher.supervisor_starting '正在启动网络任务监督进程，任务跟随业务模块状态。'
 # 监督器独占启动组。各业务命令由监督器另建进程组，监督器意外退出时由组长负责清理。
 set -m
 "${PYTHON[@]}" -u manage.py supervise_network_workers "${worker_options[@]}" &

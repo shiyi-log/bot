@@ -1,6 +1,5 @@
 """按数据库中的独立开关计算各模块实际可用状态。"""
 
-import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -24,24 +23,17 @@ class Module:
     switchable: bool = True
 
 
-ACCOUNT_LOGIN_MODULE = "telegram_account_network"
-
 MODULES = {
     "telegram": Module(
-        "机器人轮询与投递", "Telegram", "关闭后保留机器人编辑和启停设置。重开后还需在运行设置允许 Bot API、启用对应机器人并等待新心跳。",
+        "机器人轮询与投递", "Telegram", "关闭后保留机器人编辑和启停设置。重开后还需启用对应机器人并等待新心跳。",
     ),
     "accounts": Module("Telegram 账号", "Telegram", "关闭个人账号管理及账号网络功能。"),
-    ACCOUNT_LOGIN_MODULE: Module(
-        "Telegram 账号登录与会话检查", "Telegram",
-        "允许从后台手动发送验证码、提交登录步骤和检查会话，不会启动个人账号后台监听。",
-        ("accounts",), default=False,
-    ),
     "buttons": Module(
         "按钮设置", "Telegram", "机器人按钮和键盘设置常驻。按钮实际执行仍按所属可选业务模块判断。",
         switchable=False,
     ),
     "directory": Module(
-        "用户与群组", "Telegram", "用户、群组和公开资料管理常驻。实时采集仍需网络许可和任务就绪。",
+        "用户与群组", "Telegram", "用户、群组和公开资料管理常驻。实时采集仍需轮询任务就绪。",
         switchable=False,
     ),
     "welcome": Module("欢迎消息", "Telegram", "暂停首次欢迎和 /start 欢迎消息。", ("telegram",)),
@@ -77,10 +69,6 @@ MODULES = {
 CORE_MODULES = frozenset(key for key, spec in MODULES.items() if not spec.switchable)
 
 
-def account_network_from_environment() -> bool:
-    return os.environ.get("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1"
-
-
 def _configured(rows, key):
     if not MODULES[key].switchable:
         return True
@@ -89,9 +77,6 @@ def _configured(rows, key):
     # 原目录开关曾暂停单发。独立保存前继承原值，避免升级后自动发送积压消息。
     if key == "private_messages" and "directory" in rows:
         return rows["directory"].enabled
-    # 兼容已有部署。管理员首次保存后，手动登录不再继承后台进程的网络设置。
-    if key == ACCOUNT_LOGIN_MODULE:
-        return account_network_from_environment()
     return MODULES[key].default
 
 

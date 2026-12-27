@@ -35,10 +35,10 @@ class Command(BaseCommand):
             write_runtime_event(stream, "botcore.bark", level, event, message, **fields)
 
     def handle(self, *args, once, local_launcher, **options):
-        if not network_enabled("bark"):
+        if not once and not network_enabled("bark"):
             if local_launcher:
                 return
-            raise CommandError("Bark 推送未启用。请在后台运行设置中开启 Bark 网络。")
+            raise CommandError("Bark 推送未启用。请在模块管理中核对 Bark 通知。")
         self.output_lock = threading.Lock()
         stop = threading.Event()
         handlers = {}

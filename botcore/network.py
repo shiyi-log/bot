@@ -1,17 +1,15 @@
-"""网络访问许可。每次操作从共享数据库读取，未保存的项目按旧部署配置启动。"""
+"""联网不单独授权。每次发起外部操作前核对所属业务模块的实时状态。"""
 
-import os
-
-from django.conf import settings
 from django.db import DatabaseError, connection
 
-from botcore.models import NetworkSwitch
+from botcore.models import ModuleSwitch
+from botcore.modules import MODULES, module_states
 from botcore.tron.persistence import reserve_sqlite_write
 
 
 NETWORKS = {
     "telegram": "Telegram Bot API",
-    "telegram_account": "Telegram 个人账号后台网络",
+    "telegram_account": "Telegram 个人账号",
     "tron": "TRON 只读网络",
     "bark": "个人 Bark 推送",
     "private_notice": "秘书模式第三方通知",
@@ -21,58 +19,49 @@ NETWORKS = {
 }
 
 
-def _default(key: str) -> bool:
-    # 两个行情源沿用旧部署的初始值，不随后台的 Bot 许可自动扩大授权。
-    if key == "aws_lightsail":
-        return settings.ENABLE_AWS_LIGHTSAIL_NETWORK
-    if key == "price_888":
-        return settings.ENABLE_PRICE_888_NETWORK
-    default = os.getenv("ENABLE_TELEGRAM_NETWORK", "0") if key == "usdt_price" else "0"
-    return os.getenv(f"ENABLE_{key.upper()}_NETWORK", default) == "1"
+# 只包含拥有独立业务模块的服务。账号登录和后台监听共用账号模块，监听另需本人授权。
+SERVICE_MODULES = {"telegram_account": "accounts", "private_notice": "private_notices", "aws_lightsail": "lightsail"}
 
 
-def network_snapshot() -> dict[str, tuple[bool, int]]:
-    rows = {row.pk: row for row in NetworkSwitch.objects.filter(version__gt=0)}
-    return {
-        key: (rows[key].enabled, rows[key].version) if key in rows else (_default(key), 0)
-        for key in NETWORKS
-    }
+def network_snapshot(states: dict | None = None) -> dict[str, tuple[bool, int]]:
+    """用业务模块版本识别旧心跳，不读取历史网络开关或旧部署环境。"""
+    if states is None:
+        states = {row["key"]: row for row in module_states()}
+    result = {}
+    for key in NETWORKS:
+        row = states[SERVICE_MODULES.get(key, key)]
+        result[key] = row["effective"], row["version"]
+    return result
 
 
-def _network_enabled(key: str, *, strict: bool) -> bool:
+def _available(key: str, *, lock: bool = False) -> bool:
     if key not in NETWORKS:
         return False
-    try:
-        value = NetworkSwitch.objects.filter(pk=key, version__gt=0).values_list("enabled", flat=True).first()
-    except DatabaseError:
-        # 不能确认是否已有明确关闭时，不回退到可能仍为 1 的旧环境。
-        if strict:
-            raise
-        return False
-    return _default(key) if value is None else value
-
-
-def network_enabled(key: str) -> bool:
-    """读取网络许可，数据库暂时不可用时对普通调用方保持失败关闭。"""
-    return _network_enabled(key, strict=False)
+    owner = SERVICE_MODULES.get(key, key)
+    # 所有外部服务均归属顶层模块。发出请求前不复用本次更新开始时的模块快照。
+    rows = ModuleSwitch.objects.filter(pk=owner)
+    if lock:
+        reserve_sqlite_write(rows, "version")
+        rows = rows.select_for_update()
+    configured = rows.values_list("enabled", flat=True).first()
+    return MODULES[owner].default if configured is None else configured
 
 
 def network_enabled_strict(key: str) -> bool:
-    """读取网络许可并保留数据库错误，让可恢复的常驻任务进入重试路径。"""
-    return _network_enabled(key, strict=True)
+    """数据库异常交给常驻任务退避重试。"""
+    return _available(key)
 
 
-def locked_switch(key: str) -> NetworkSwitch:
-    """写入开关及接收新任务使用同一个事务锁，首次创建也由主键约束串行化。"""
-    if key not in NETWORKS or not connection.in_atomic_block:
-        raise ValueError("网络开关锁要求已知服务和写事务。")
-    reserve_sqlite_write(NetworkSwitch.objects.filter(pk=key), "version")
-    row, _ = NetworkSwitch.objects.select_for_update().get_or_create(
-        pk=key, defaults={"enabled": False, "version": 0},
-    )
-    return row
+def network_enabled(key: str) -> bool:
+    """不能确认业务模块状态时，不发起新请求。"""
+    try:
+        return _available(key)
+    except DatabaseError:
+        return False
 
 
 def lock_network(key: str) -> bool:
-    row = locked_switch(key)
-    return row.enabled if row.version else _default(key)
+    """在原业务事务内复查所属模块，不创建或修改配置。"""
+    if key not in NETWORKS or not connection.in_atomic_block:
+        raise ValueError("操作锁要求已知服务和写事务。")
+    return _available(key, lock=True)

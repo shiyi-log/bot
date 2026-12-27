@@ -167,8 +167,9 @@ it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   expect(
     [...host.querySelectorAll('dd')]
       .map((field) => field.textContent?.trim())
-      .slice(0, 3),
-  ).toEqual(['17', '11', '已开启']);
+      .slice(0, 2),
+  ).toEqual(['17', '11']);
+  expect(host.textContent).not.toContain('第三方网络开关');
   expect(host.querySelector('time')?.dateTime).toBe(overview.last_delivery_at);
   expect(
     [...host.querySelectorAll('tbody tr[data-row-key="bark"] td')].map((cell) =>
@@ -179,11 +180,11 @@ it('按渠道显示聚合结果，加载期间忽略重复刷新', async () => {
   expect(host.textContent).toContain('Webhook');
   expect(
     host.querySelector('details a[href="/admin/settings?tab=network"]'),
-  ).not.toBeNull();
+  ).toBeNull();
   expect(host.textContent).not.toContain('ENABLE_');
 });
 
-it('统计读取失败时可恢复，空记录与网络停用均有明确提示', async () => {
+it('统计读取失败时可恢复，空记录有明确提示且不展示旧网络开关', async () => {
   request
     .mockRejectedValueOnce(new Error('不应展示原始错误'))
     .mockResolvedValueOnce({
@@ -207,7 +208,7 @@ it('统计读取失败时可恢复，空记录与网络停用均有明确提示'
   host.querySelector<HTMLButtonElement>('details button')?.click();
   await vi.waitFor(() => expect(host.textContent).toContain('暂无渠道统计'));
   expect(host.textContent).toContain('暂无成功记录');
-  expect(host.textContent).toContain('已关闭');
+  expect(host.textContent).not.toContain('第三方网络开关');
   expect(host.textContent).toContain('/notify');
   expect(host.textContent).toContain('/notifications');
   expect(host.textContent).not.toContain('无法加载私聊通知统计');

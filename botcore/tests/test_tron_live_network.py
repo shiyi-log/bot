@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from botcore.commerce.recharges import ShopReceivingAddress
 from botcore.management.recharge_worker import RechargeWorker
-from botcore.models import BotSettings, NetworkHeartbeat, NetworkSwitch, TelegramBot
+from botcore.models import BotSettings, NetworkHeartbeat, ModuleSwitch, TelegramBot
 from botcore.network_health import generation, pulse, recharge_ready
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.providers import (
@@ -27,7 +27,7 @@ SCANNER = "botcore.management.commands.scan_tron_blocks"
 MONITOR = "botcore.management.commands.monitor_tron"
 
 
-class NetworkSwitchTests(TestCase):
+class ModuleAvailabilityTests(TestCase):
     def setUp(self):
         self.runtime = BotSettings.objects.create(
             tron_api_key="first-synthetic", tron_api_url="https://first.example.test",
@@ -36,9 +36,11 @@ class NetworkSwitchTests(TestCase):
 
     @patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "0"})
     def test_db_controls_new_and_existing_provider_before_any_request(self):
+        flag = ModuleSwitch.objects.create(pk="tron", enabled=False)
         with self.assertRaises(TronConfigurationError):
             configure_tron_provider()
-        flag = NetworkSwitch.objects.create(pk="tron", enabled=True)
+        flag.enabled = True
+        flag.save()
         provider, _ = configure_tron_provider()
         flag.enabled = False
         flag.version += 1
@@ -50,7 +52,7 @@ class NetworkSwitchTests(TestCase):
         self.open_url.assert_not_called()
 
     def test_revocation_stops_key_rotation_before_second_http_attempt(self):
-        switch = NetworkSwitch.objects.create(pk="tron", enabled=True)
+        switch = ModuleSwitch.objects.create(pk="tron", enabled=True)
 
         def reject(*args, **kwargs):
             switch.enabled = False
@@ -63,9 +65,9 @@ class NetworkSwitchTests(TestCase):
         self.open_url.assert_called_once()
 
     def test_request_network_read_preserves_temporary_database_error(self):
-        NetworkSwitch.objects.create(pk="tron", enabled=True)
+        ModuleSwitch.objects.create(pk="tron", enabled=True)
         provider, _ = configure_tron_provider()
-        original_filter = NetworkSwitch.objects.filter
+        original_filter = ModuleSwitch.objects.filter
         switch_reads = 0
 
         def fail_tron_read(*args, **kwargs):
@@ -76,7 +78,7 @@ class NetworkSwitchTests(TestCase):
                     raise OperationalError("temporary network switch read failure")
             return original_filter(*args, **kwargs)
 
-        with patch.object(NetworkSwitch.objects, "filter", side_effect=fail_tron_read):
+        with patch.object(ModuleSwitch.objects, "filter", side_effect=fail_tron_read):
             with self.assertRaises(OperationalError):
                 provider.get_scan_tip()
             self.open_url.assert_not_called()
@@ -85,7 +87,7 @@ class NetworkSwitchTests(TestCase):
             self.assertEqual(switch_reads, 2)
 
     def test_monitor_waits_during_network_shutdown_and_resumes_in_same_process(self):
-        switch = NetworkSwitch.objects.create(pk="tron", enabled=True)
+        switch = ModuleSwitch.objects.create(pk="tron", enabled=True)
         self.runtime.tron_monitor_enabled = True
         self.runtime.save()
         states = []
@@ -105,22 +107,22 @@ class NetworkSwitchTests(TestCase):
             patch.object(Event, "wait", side_effect=wait),
         ):
             call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
-        self.assertEqual(states, [("running", "", 1), ("waiting", "network_disabled", 1), ("running", "", 2)])
+        self.assertEqual(states, [("running", "", 1), ("waiting", "module_disabled", 1), ("running", "", 2)])
         self.assertIs(poll.call_args_list[0].args[0], poll.call_args_list[1].args[0])
         self.open_url.assert_not_called()
 
     def test_monitor_once_rejects_revocation_after_startup_check(self):
-        NetworkSwitch.objects.create(pk="tron", enabled=False)
+        ModuleSwitch.objects.create(pk="tron", enabled=False)
         with (
             patch(f"{MONITOR}.network_enabled_strict", return_value=True),
             patch.object(Event, "wait", side_effect=AssertionError("单次检查不能等待")),
-            self.assertRaisesMessage(CommandError, "TRON network is disabled"),
+            self.assertRaisesMessage(CommandError, "TRON 模块已关闭"),
         ):
             call_command("monitor_tron", "--once", stdout=StringIO(), stderr=StringIO())
         self.open_url.assert_not_called()
 
     def test_monitor_resumes_when_network_reopens_before_handling_revocation(self):
-        switch = NetworkSwitch.objects.create(pk="tron", enabled=True)
+        switch = ModuleSwitch.objects.create(pk="tron", enabled=True)
         self.runtime.tron_monitor_enabled = True
         self.runtime.save()
 
@@ -177,7 +179,7 @@ class NetworkSwitchTests(TestCase):
         self.open_url.assert_not_called()
 
     def test_config_changed_during_long_backoff_reloads_without_reporting_old_result(self):
-        NetworkSwitch.objects.create(pk="tron", enabled=True)
+        ModuleSwitch.objects.create(pk="tron", enabled=True)
         seen = []
 
         def scan(provider, **kwargs):
@@ -238,7 +240,7 @@ class NetworkSwitchTests(TestCase):
 
     @override_settings(TRON_REDIS_URL="redis://example.test/0")
     def test_recharge_heartbeat_requires_solid_node_and_live_scanner_of_same_revision(self):
-        NetworkSwitch.objects.create(pk="tron", enabled=True)
+        ModuleSwitch.objects.create(pk="tron", enabled=True)
         worker = RechargeWorker(Mock())
         worker.revision = generation("recharge")
         provider, _ = configure_tron_provider()
@@ -276,7 +278,7 @@ class NetworkSwitchTests(TestCase):
 
     @override_settings(TRON_REDIS_URL="redis://example.test/0")
     def test_recharge_is_unavailable_when_solid_head_is_stale_or_from_the_future(self):
-        NetworkSwitch.objects.create(pk="tron", enabled=True)
+        ModuleSwitch.objects.create(pk="tron", enabled=True)
         worker = RechargeWorker(Mock())
         worker.revision = generation("recharge")
         provider, _ = configure_tron_provider()

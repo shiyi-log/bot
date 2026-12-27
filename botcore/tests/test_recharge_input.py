@@ -23,7 +23,7 @@ from botcore.commerce.recharges import (
 from botcore.models import (
     BotSupportSettings,
     BotSettings,
-    NetworkSwitch,
+    ModuleSwitch,
     PrivateSupportTask,
     TelegramBot,
     TelegramBotButton,
@@ -95,7 +95,7 @@ class RechargeReadinessTests(RechargeInputFixture, TestCase):
         # 开单闸门会查询持久回执错误索引，使用内存仓库隔离这项读取。
         self.tron_store = MemoryTronStore()
         self.enterContext(patch("botcore.tron.redis_store.get_tron_store", return_value=self.tron_store))
-        self.permission = NetworkSwitch.objects.create(key="tron", enabled=True)
+        self.permission = ModuleSwitch.objects.create(key="tron", enabled=True)
         self.config, _ = BotSettings.objects.update_or_create(
             singleton_key=1, defaults={"tron_api_key": "synthetic", "tron_api_key_env_var": "SYNTHETIC_EMPTY"},
         )

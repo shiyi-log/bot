@@ -389,9 +389,9 @@ it('按单机显示轮询证据与阻断，缺少字段及异常回执均不冒�
   expect(rows[0]?.textContent).toContain('身份校验与首次拉取已通过');
   expect(rows[0]?.textContent).toContain('最近心跳');
   expect(rows[1]?.textContent).toContain('配置启动');
-  expect(rows[1]?.textContent).toContain('网络已关闭');
+  expect(rows[1]?.textContent).toContain('轮询暂不可用');
   expect(rows[1]?.querySelector('a')?.getAttribute('href')).toBe(
-    '/admin/settings?tab=network',
+    '/admin/modules',
   );
   expect(rows[2]?.querySelector('a')?.getAttribute('href')).toBe(
     '/admin/modules',

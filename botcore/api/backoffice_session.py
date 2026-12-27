@@ -15,6 +15,7 @@ from django.views.decorators.http import require_http_methods
 from botcore.api.operator_access import (
     backoffice_request_capabilities,
     backoffice_user_capabilities,
+    can_manage_network,
     is_local_backoffice_request,
 )
 from botcore.modules import disabled_modules
@@ -46,6 +47,7 @@ def _status(request: HttpRequest, *, disabled: frozenset[str] | None = None) -> 
         "local_access": local_access,
         "user": profile,
         "capabilities": sorted(capabilities),
+        "can_manage_network_options": can_manage_network(request),
         "disabled_modules": sorted(disabled) if capabilities else [],
         "csrf_token": get_token(request),
     })

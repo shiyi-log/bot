@@ -13,7 +13,7 @@ const request = vi.hoisted(() => vi.fn());
 const allowed = shallowRef(true);
 const canViewNetwork = shallowRef(false);
 const network = vi.hoisted(() => vi.fn());
-vi.mock('#/api/network-control', () => ({ getNetworkControlsApi: network }));
+vi.mock('#/api/runtime-status', () => ({ getRuntimeStatusApi: network }));
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
 vi.mock('#/store', () => ({
@@ -199,7 +199,7 @@ it('投递任务未就绪时保留正文和取消入口，恢复后允许重新�
   expect(document.body.textContent).toContain('消息投递未就绪');
   expect(
     document.querySelector('a[href="/admin/settings?tab=network"]'),
-  ).not.toBeNull();
+  ).toBeNull();
   expect(request).toHaveBeenCalledTimes(2);
   network.mockResolvedValue({ broadcast_ready: true });
   await click('刷新运行状态');

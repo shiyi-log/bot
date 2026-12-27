@@ -9,7 +9,7 @@ from django.core.exceptions import MiddlewareNotUsed
 from django.db import DatabaseError, connection
 from django.http import JsonResponse
 
-from botcore.api.operator_access import is_local_backoffice_request, is_local_launcher_request, is_named_staff_admin
+from botcore.api.operator_access import is_local_launcher_request, is_named_staff_admin
 from botcore.services.staff import DEBUG_OPERATOR_MARKER, DEBUG_OPERATOR_NAME, is_debug_operator
 
 
@@ -45,11 +45,7 @@ class DebugAdminMiddleware:
         # 登录、退出始终交给 Django 原本的会话流程。
         if request.path_info in {"/api/backoffice/session/", "/api/private-support/session/"} and request.method != "GET":
             return self.get_response(request)
-        if (
-            self.actor_id and request.path_info.startswith("/api/")
-            and settings.SESSION_COOKIE_NAME not in request.COOKIES
-            and is_local_launcher_request(request) and is_local_backoffice_request(request)
-        ):
+        if self.actor_id and request.path_info.startswith("/api/") and is_local_launcher_request(request):
             try:
                 actor = get_user_model().objects.get(pk=self.actor_id)
             except (get_user_model().DoesNotExist, DatabaseError):

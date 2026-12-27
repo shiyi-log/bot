@@ -17,7 +17,7 @@ const can = vi.hoisted(() => vi.fn());
 const network = vi.hoisted(() =>
   vi.fn().mockResolvedValue({ recharge_ready: true }),
 );
-vi.mock('#/api/network-control', () => ({ getNetworkControlsApi: network }));
+vi.mock('#/api/runtime-status', () => ({ getRuntimeStatusApi: network }));
 const userId = shallowRef<string>();
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
@@ -490,7 +490,7 @@ it('链上充值核验未就绪时仍可查历史、管理站内充值码和收�
   expect(button('充值码管理')?.disabled).toBe(false);
   expect(
     document.querySelector('a[href="/admin/settings?tab=network"]'),
-  ).not.toBeNull();
+  ).toBeNull();
 });
 
 it('停用地址遇到未知响应时先重新读取，不允许重复写入旧配置', async () => {

@@ -75,10 +75,13 @@ def _is_direct_loopback_request(request: HttpRequest, *, allow_test_client: bool
 
 
 def is_local_launcher_request(request: HttpRequest) -> bool:
-    """仅接受开发启动器启用的直接回环访问。"""
+    """仅限无账号会话的直接回环请求，失效的会话也不能借用启动器权限。"""
     return (
         not settings.BOT_BACKOFFICE_REQUIRE_AUTH and settings.DEBUG
-        and settings.BOT_LOCAL_SUPPORT_SETTINGS and _is_direct_loopback_request(request)
+        and settings.BOT_LOCAL_SUPPORT_SETTINGS
+        and settings.SESSION_COOKIE_NAME not in request.COOKIES
+        and SESSION_KEY not in request.session and not request.user.is_authenticated
+        and _is_direct_loopback_request(request)
     )
 
 

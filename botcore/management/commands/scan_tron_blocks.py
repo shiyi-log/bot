@@ -95,12 +95,12 @@ class Command(BaseCommand):
         try:
             enabled = network_enabled_strict("tron")
         except DatabaseError:
-            # 网络许可读失败交给常驻循环重试，实际扫块前仍须再次获得明确许可。
+            # 业务模块读取失败交给常驻循环重试，实际扫块前仍须复核状态。
             enabled = True
         if not enabled:
             write_runtime_event(
                 self.stdout, LOG_COMPONENT, "INFO", "tron.scan_disabled",
-                "TRON 扫块器未启动，TRON 网络访问未开启。请在运行设置中开启只读网络。",
+                "TRON 扫块器未启动，TRON 模块不可用。请在模块管理中检查地址监控。",
             )
             return
 
@@ -167,7 +167,7 @@ class Command(BaseCommand):
                     current = generation(SCANNER) if not once else None
                     if not network_enabled_strict("tron"):
                         if once or (not announced and not network_race_waiting):
-                            raise CommandError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
+                            raise CommandError("TRON 地址监控模块已关闭。请在模块管理中检查。")
                         if provider is not None:
                             recharges.close()
                         provider = store = None

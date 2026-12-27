@@ -3,7 +3,7 @@ from io import StringIO
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.core.management import CommandError, call_command
+from django.core.management import call_command
 from django.db import connection, transaction
 from django.test import TestCase
 from django.utils import timezone
@@ -207,7 +207,7 @@ class RechargeDeliveryTests(TestCase):
 
     def test_command_requires_telegram_only_and_reports_no_private_fields(self):
         enqueue_recharge_notification(self.order, balance_sun=7_000_010)
-        with patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}), self.assertRaises(CommandError):
+        with patch("botcore.management.commands.process_private_messages._current_lanes", return_value=()):
             call_command("process_private_messages", "--once", stdout=StringIO())
         self.factory.assert_not_called()
         output = StringIO()

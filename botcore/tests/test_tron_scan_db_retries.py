@@ -21,7 +21,7 @@ class ScannerConnectionTests(TransactionTestCase):
             patch.object(scan_tron_blocks, "network_enabled_strict", return_value=False),
             patch.object(scan_tron_blocks, "generation", return_value="revision-1"),
             patch.object(scan_tron_blocks, "configure_tron_provider") as configure,
-            self.assertRaisesMessage(CommandError, "TRON network is disabled"),
+            self.assertRaisesMessage(CommandError, "模块已关闭"),
         ):
             command._run({
                 "once": False, "confirmations": 0, "fetch_workers": 1, "batch_size": 1, "verbosity": 0,

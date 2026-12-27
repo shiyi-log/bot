@@ -17,7 +17,7 @@ from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import (
     BarkBinding, BarkPersonalNotice, TelegramBot, TelegramBotUser, TelegramLoginAccount,
-    TelegramUser, TronAddress, TronSubscription, NetworkSwitch,
+    TelegramUser, TronAddress, TronSubscription, ModuleSwitch,
 )
 from botcore.private_notices.models import NoticePreference
 from botcore.services.bark import BarkError
@@ -148,7 +148,7 @@ class BarkDeliveryTests(TestCase):
         self.subscribe()
         self.now += timedelta(seconds=2)
         self.scan()
-        switch = NetworkSwitch.objects.create(key="bark", enabled=False)
+        switch = ModuleSwitch.objects.create(key="bark", enabled=False)
 
         self.assertEqual(self.monitor()["skipped"], 1)
         task = self.store.get("bark_notifications", 1)
@@ -156,7 +156,7 @@ class BarkDeliveryTests(TestCase):
         self.send.assert_not_called()
 
         switch.enabled = True
-        switch.save(update_fields=["enabled", "updated_at"])
+        switch.save(update_fields=["enabled"])
         self.assertEqual(self.monitor()["sent"], 1)
         self.send.assert_called_once()
 
@@ -168,7 +168,7 @@ class BarkDeliveryTests(TestCase):
         self.store.atomic(lambda txn: txn.put("bark_notifications", 1, {
             **self.store.get("bark_notifications", 1), "attempts": 3,
         }))
-        NetworkSwitch.objects.create(key="bark", enabled=False)
+        ModuleSwitch.objects.create(key="bark", enabled=False)
 
         self.assertEqual(self.monitor()["skipped"], 1)
         task = self.store.get("bark_notifications", 1)
@@ -231,7 +231,7 @@ class BarkDeliveryTests(TestCase):
         notice = BarkPersonalNotice.objects.get()
 
         def disable_account_network():
-            NetworkSwitch.objects.create(key="telegram_account", enabled=False)
+            ModuleSwitch.objects.create(key="accounts", enabled=False)
             return False
 
         with patch(
@@ -246,7 +246,7 @@ class BarkDeliveryTests(TestCase):
         self.assertLessEqual(notice.next_attempt_at, self.now)
         self.send.assert_not_called()
 
-        NetworkSwitch.objects.filter(key="telegram_account").update(enabled=True)
+        ModuleSwitch.objects.filter(key="accounts").update(enabled=True)
         self.assertEqual(self.personal()["sent"], 1)
         notice.refresh_from_db()
         self.assertIsNone(notice.lease_id)
@@ -360,9 +360,9 @@ class BarkDeliveryTests(TestCase):
     def test_worker_disabled_or_once_never_connects_personal_account(self):
         stdout = StringIO()
         with patch("botcore.management.commands.deliver_bark_notifications.run_bark_incoming") as listener:
-            with patch.dict(os.environ, ENABLE_BARK_NETWORK="0"):
+            with patch("botcore.management.commands.deliver_bark_notifications.network_enabled", return_value=False):
                 with self.assertRaisesMessage(CommandError, "未启用"):
-                    call_command("deliver_bark_notifications", once=True, stdout=stdout)
+                    call_command("deliver_bark_notifications", stdout=stdout)
                 call_command("deliver_bark_notifications", local_launcher=True, stdout=stdout)
                 self.assertEqual(stdout.getvalue(), "")
             call_command("deliver_bark_notifications", once=True, stdout=stdout, stderr=StringIO())

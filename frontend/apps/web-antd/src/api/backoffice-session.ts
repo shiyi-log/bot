@@ -6,6 +6,7 @@ export interface BackofficeUser {
 
 export interface BackofficeSession {
   authenticated: boolean;
+  can_manage_network_options?: boolean;
   capabilities: string[];
   csrf_token: string;
   disabled_modules?: string[];
@@ -41,6 +42,8 @@ function isSession(value: unknown): value is BackofficeSession {
     isObject(value) &&
     typeof value.authenticated === 'boolean' &&
     typeof value.local_access === 'boolean' &&
+    (value.can_manage_network_options === undefined ||
+      typeof value.can_manage_network_options === 'boolean') &&
     (value.local_debug_admin === undefined ||
       typeof value.local_debug_admin === 'boolean') &&
     typeof value.csrf_token === 'string' &&

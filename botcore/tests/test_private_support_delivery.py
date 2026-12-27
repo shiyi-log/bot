@@ -6,7 +6,7 @@ from threading import Event
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
-from django.core.management import CommandError, call_command
+from django.core.management import call_command
 from django.db import connection
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
@@ -354,9 +354,8 @@ class PrivateSupportDeliveryTests(TestCase):
 class PrivateSupportCommandTests(TransactionTestCase):
     def test_network_gate_checks_before_worker_creation(self):
         with (
-            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}),
+            patch("botcore.management.commands.process_private_messages._current_lanes", return_value=()),
             patch("botcore.management.commands.process_private_messages.PrivateSupportDelivery") as delivery,
-            self.assertRaisesMessage(CommandError, "运行设置"),
         ):
             call_command("process_private_messages", "--once", stdout=StringIO())
         delivery.assert_not_called()

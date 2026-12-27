@@ -140,7 +140,7 @@ it('本地开发身份只能查看超管和已授权员工，仍可编辑普通�
   const login = host.querySelector<HTMLAnchorElement>('a[href]');
   expect(login?.pathname).toBe(LOGIN_PATH);
   expect(new URLSearchParams(login?.search).get('redirect')).toBe(
-    '/admin/settings?tab=network',
+    '/admin/settings',
   );
 });
 

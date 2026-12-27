@@ -114,7 +114,7 @@ onBeforeUnmount(() => controller?.abort());
       <Button :disabled="loading || !!editing" @click="reload">刷新参数</Button>
     </template>
     <p class="option-note">
-      保存后供后续请求使用。网络开关与用户授权独立管理，已保存的敏感值不会回显。
+      保存后供后续请求使用。接收通知仍需用户授权，已保存的敏感值不会回显。
     </p>
     <Alert
       v-if="failure"

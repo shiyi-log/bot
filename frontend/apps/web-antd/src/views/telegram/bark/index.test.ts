@@ -109,11 +109,11 @@ it('旧目录开关不限制 Bark 私聊入口、Bot 链接和脱敏投递状态
   expect(host.textContent).toContain('须由本人在 /bark 中确认');
   expect(host.querySelector('a[href^="/admin/telegram-users"]')).toBeNull();
   expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
-  expect(host.textContent).toContain('个人 Bark 推送开关已开启');
   expect(host.textContent).toContain('个人投递运行中');
+  expect(host.textContent).not.toContain('推送开关');
   expect(host.textContent).toContain('私聊监听未就绪');
   expect(host.textContent).toContain('秘书模式 Bark 投递状态');
-  expect(host.textContent).toContain('秘书模式 Bark 网络已关闭');
+  expect(host.textContent).not.toContain('Bark 网络已关闭');
   expect(host.textContent).toContain('已启用绑定2');
   expect(host.textContent).toContain('不会在后台展示或保存为可读文本');
   expect(host.querySelector('input[type="password"]')).toBeNull();
@@ -144,7 +144,7 @@ it('关闭秘书模式时仅查询个人 Bark 状态，仍可管理设备和检�
   });
   const host = mountPage();
   await vi.waitFor(() => expect(host.textContent).toContain('个人投递运行中'));
-  expect(host.textContent).toContain('账号后台网络已关闭');
+  expect(host.textContent).toContain('账号监听暂不可用');
   expect(host.textContent).not.toContain('秘书模式 Bark 投递状态');
   expect(host.textContent).not.toContain('私聊监听运行中');
   expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
@@ -153,7 +153,7 @@ it('关闭秘书模式时仅查询个人 Bark 状态，仍可管理设备和检�
   ).toBe(false);
   expect(
     host.querySelector('a[href="/admin/settings?tab=network"]'),
-  ).not.toBeNull();
+  ).toBeNull();
 });
 
 it('秘书模式统计不能代替个人网络状态，读取失败后允许重试', async () => {
@@ -172,8 +172,8 @@ it('秘书模式统计不能代替个人网络状态，读取失败后允许重�
   await vi.waitFor(() =>
     expect(host.textContent).toContain('个人 Bark 推送状态不可用'),
   );
-  expect(host.textContent).toContain('秘书模式 Bark 网络已关闭');
-  expect(host.textContent).not.toContain('个人 Bark 推送开关已开启');
+  expect(host.textContent).toContain('秘书模式 Bark 投递状态');
+  expect(host.textContent).not.toContain('个人投递运行中');
   expect(host.textContent).not.toContain('private failure');
   host
     .querySelector<HTMLButtonElement>('button[aria-label="刷新 Bark 运行状态"]')
@@ -223,7 +223,7 @@ it('秘书模式返回 403 时仍可打开 Bot 私聊，不显示虚假统计', 
   expect(host.textContent).not.toContain('private failure');
   expect(host.textContent).not.toContain('近 24 小时成功');
   expect(host.textContent).not.toContain('没有已同步用户名');
-  expect(host.textContent).not.toContain('个人 Bark 推送开关已关闭');
+  expect(host.textContent).not.toContain('个人投递暂不可用');
   expect(host.textContent).toContain('私聊监听运行中');
   expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
 });
@@ -254,13 +254,13 @@ it('刷新会终止旧的个人状态请求，迟到的旧心跳不会覆盖新�
     .querySelector<HTMLButtonElement>('button[aria-label="刷新 Bark 运行状态"]')
     ?.click();
   await vi.waitFor(() =>
-    expect(host.textContent).toContain('个人 Bark 推送开关已关闭'),
+    expect(host.textContent).toContain('个人投递暂不可用'),
   );
   expect(signal.aborted).toBe(true);
   finish({ data: runtime });
   await nextTick();
   await nextTick();
-  expect(host.textContent).toContain('个人 Bark 推送开关已关闭');
+  expect(host.textContent).toContain('个人投递暂不可用');
   expect(host.textContent).not.toContain('个人投递运行中');
 });
 
@@ -276,7 +276,7 @@ it('个人状态字段不完整时保留未知状态，不用秘书模式开关�
     expect(host.textContent).toContain('个人 Bark 推送状态不可用'),
   );
   expect(host.textContent).not.toContain('个人投递运行中');
-  expect(host.textContent).toContain('秘书模式 Bark 网络已关闭');
+  expect(host.textContent).toContain('秘书模式 Bark 投递状态');
 });
 
 it('Bot 列表重试失败时保留投递统计并区分加载失败和空列表', async () => {
@@ -298,7 +298,7 @@ it('Bot 列表重试失败时保留投递统计并区分加载失败和空列表
   expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();
 });
 
-it('Bot 列表为空时提示检查身份，秘书模式网络沿用独立开关', async () => {
+it('Bot 列表为空时提示检查身份，秘书模式保留独立统计', async () => {
   request.mockImplementation(({ url }) => {
     if (url === '/private-notices/overview/') {
       return {
@@ -314,7 +314,7 @@ it('Bot 列表为空时提示检查身份，秘书模式网络沿用独立开关
   const host = mountPage();
   await vi.waitFor(() => {
     expect(host.textContent).toContain('没有已同步用户名');
-    expect(host.textContent).toContain('秘书模式 Bark 网络已开启');
+    expect(host.textContent).toContain('秘书模式 Bark 投递状态');
   });
   expect(
     request.mock.calls.filter(([config]) => config.url === '/bots/'),

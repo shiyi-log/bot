@@ -12,17 +12,15 @@
 
 ## 环境与执行入口
 
-- 使用干净的独立检出、临时 SQLite、独立 MySQL schema、专用 Redis 7.4 和独立 Compose 项目。使用合成凭据和独立 Redis 前缀。离线环境默认关闭全部外部网络许可，核对数据库中已有的选择。测试开关、故障和重放时先接入假传输并阻断真实外发，再在隔离库中切换许可。
+- 使用独立检出、临时 SQLite、独立 MySQL 库、专用 Redis 7.4 和独立 Compose 项目。配置合成凭据和独立前缀，使用假传输及离线测试运行器。不要把旧环境开关当作外连保护。验证旧关闭记录失效、原有模块暂停、权限撤回、故障及恢复。
 - 数据包括空库、旧版数据库副本和当前合成数据。准备两个机器人和用户、第 101 个机器人和群组、负群组 ID、中文及 emoji、货币最小单位、`uint256` 授权值、两个商城币种、最后一件库存、已有账本和待审充值。故障场景使用可控回包顺序、断线和进程退出。
-- 浏览器离线验收分别启动 Django 和 Vite，优先使用 `2001` 和 `2000`，占用时使用 `2000–2020` 内不同的空闲端口，并用 `BOT_DEV_BACKEND_URL` 指向实际后端。仅绑定回环地址不会授权 Bot 联网。后台首次保存前，旧环境变量和显式启动参数可能提供初始许可，保存后以数据库为准。对照[启动脚本](../scripts/start-dev.sh)和[任务监督器](../botcore/management/commands/supervise_network_workers.py)用假传输验证。连接设置的实际落盘测试在无真实 `.env` 和本机连接文件的隔离检出运行，`PYTHON_DOTENV_DISABLED` 留空以启用连接设置文件。
+- 浏览器离线验收分别启动 Django 和 Vite，优先使用 `2001` 和 `2000`，占用时使用 `2000–2020` 内不同的空闲端口，并用 `BOT_DEV_BACKEND_URL` 指向实际后端。使用合成库，不连接业务通道。浏览器限制为回环请求。对照[启动脚本](../scripts/start-dev.sh)和[任务监督器](../botcore/management/commands/supervise_network_workers.py)用假传输验证。连接设置的实际落盘测试在无真实 `.env` 和本机连接文件的隔离检出运行，`PYTHON_DOTENV_DISABLED` 留空以启用连接设置文件。
 
 在仓库根目录准备 SQLite 运行环境。所有测试命令须共享本轮生成的签名和加密密钥。
 
 ```bash
 uv sync --locked --python 3.12
 export DEBUG=0 PYTHON_DOTENV_DISABLED=1
-export ENABLE_TELEGRAM_NETWORK=0 ENABLE_TELEGRAM_ACCOUNT_NETWORK=0 ENABLE_TRON_NETWORK=0
-export ENABLE_BARK_NETWORK=0 ENABLE_PRIVATE_NOTICE_NETWORK=0
 export DATABASE_URL= REDIS_URL= TRON_REDIS_URL=
 export SECRET_KEY="$(uv run --no-sync python -c 'import secrets; print(secrets.token_hex(32))')"
 export CONFIG_ENCRYPTION_KEY="$(uv run --no-sync python -c 'import secrets; print(secrets.token_hex(32))')"

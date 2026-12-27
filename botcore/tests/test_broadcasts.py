@@ -8,7 +8,7 @@ from threading import Barrier, Event
 from unittest.mock import Mock, call, patch
 
 from django.contrib.auth import get_user_model
-from django.core.management import CommandError, call_command
+from django.core.management import call_command
 from django.db import OperationalError, connection, connections
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
@@ -76,7 +76,7 @@ class MissingBroadcastWorkerTests(TestCase):
 
     @patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0")
     def test_only_current_broadcast_loop_opens_admission_and_replay_needs_no_live_worker(self):
-        flags = NetworkSwitch.objects.create(pk="telegram", enabled=True)
+        flags = ModuleSwitch.objects.create(pk="telegram", enabled=True)
         command, tick, stop = PrivateWorker(), Mock(return_value={}), Event()
         command._tick(tick, "relay", stop, show_empty=False)
         command._tick(tick, "broadcast", stop, show_empty=False, once=True)
@@ -93,24 +93,25 @@ class MissingBroadcastWorkerTests(TestCase):
         command._tick(tick, "broadcast", stop, show_empty=False)
         created = self.api.post(send, submit, format="json")
         self.assertEqual(created.status_code, 201)
-        NetworkSwitch.objects.filter(pk=flags.pk).update(enabled=False, version=2)
+        ModuleSwitch.objects.filter(pk=flags.pk).update(enabled=False, version=2)
         self.assertTrue(tick.call_args.kwargs["stopping"]())
         self.assertFalse(broadcast_ready())
+        self.assertEqual(self.api.post(send, submit, format="json").status_code, 403)
+        ModuleSwitch.objects.filter(pk=flags.pk).update(enabled=True, version=3)
         replay = self.api.post(send, submit, format="json")
         self.assertEqual((replay.status_code, replay.json()), (200, created.json()))
-        NetworkSwitch.objects.filter(pk=flags.pk).update(enabled=True, version=3)
         self.assertFalse(broadcast_ready())
         command._tick(tick, "broadcast", stop, show_empty=False)
         self.assertTrue(broadcast_ready())
 
     def test_network_switch_during_work_does_not_refresh_a_new_generation(self):
-        NetworkSwitch.objects.create(pk="telegram", enabled=True)
+        ModuleSwitch.objects.create(pk="telegram", enabled=True)
 
         def cycle(*, stopping):
             self.assertFalse(stopping())
-            NetworkSwitch.objects.filter(pk="telegram").update(enabled=False, version=2)
+            ModuleSwitch.objects.filter(pk="telegram").update(enabled=False, version=2)
             self.assertTrue(stopping())
-            NetworkSwitch.objects.filter(pk="telegram").update(enabled=True, version=3)
+            ModuleSwitch.objects.filter(pk="telegram").update(enabled=True, version=3)
             return {}
 
         PrivateWorker()._tick(cycle, "broadcast", Event(), show_empty=False)
@@ -126,8 +127,8 @@ class MissingBroadcastWorkerTests(TestCase):
             patch("botcore.management.commands.process_private_messages.network_health.generation", return_value="rev"),
             patch("botcore.network_health.generation", return_value="rev"),
             patch(
-                "botcore.management.commands.process_private_messages.network_enabled",
-                side_effect=[False, True, True, True],
+                "botcore.management.commands.process_private_messages.module_revision",
+                side_effect=[None, (("telegram", 1),)],
             ),
             patch("botcore.management.commands.process_private_messages.module_enabled", return_value=True),
         ):
@@ -168,8 +169,8 @@ class MissingBroadcastWorkerTests(TestCase):
                 self.assertTrue(broadcast_ready())
 
     @patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0")
-    def test_switch_resume_requires_current_count_and_preserves_cancellations(self):
-        switch = reverse("network-control-detail", args=["telegram"])
+    def test_module_resume_requires_current_version_and_preserves_cancellations(self):
+        switch = reverse("module-detail", args=["telegram"])
         worker = PrivateWorker()
         stop = Event()
 
@@ -179,7 +180,7 @@ class MissingBroadcastWorkerTests(TestCase):
         def change(status, **payload):
             result = self.api.patch(switch, payload, format="json")
             self.assertEqual(result.status_code, status, result.content)
-            return result.json()
+            return self.api.get("/api/runtime-status/").json()
 
         def enqueue(preview, submit, body):
             data = self.api.post(reverse(preview), body, format="json").json()
@@ -190,7 +191,7 @@ class MissingBroadcastWorkerTests(TestCase):
         with patch("botcore.bot.broadcast_delivery.TelegramBotAPITransport") as transport:
             telegram = transport.return_value
             telegram.get_me.return_value = TelegramBotIdentity(42, "测试", None)
-            change(200, enabled=True, version=0, confirm_pending=0)
+            change(200, enabled=True, version=0)
             tick()
             request_id = enqueue("broadcast-preview", "broadcast-list", self.body)
             user = {**self.body, "user": self.contact.user_id, "text": "私聊"}
@@ -201,12 +202,13 @@ class MissingBroadcastWorkerTests(TestCase):
             tick()
             transport.assert_not_called()
             cancel = reverse("broadcast-cancel", args=[request_id])
-            self.assertEqual(self.api.post(cancel, {"bot": self.bot.pk}, format="json").status_code, 200)
-            change(409, enabled=True, version=2, confirm_pending=2)
+            self.assertEqual(self.api.post(cancel, {"bot": self.bot.pk}, format="json").status_code, 403)
+            change(409, enabled=True, version=1)
             tick()
             transport.assert_not_called()
-            resumed = change(200, enabled=True, version=2, confirm_pending=1)
+            resumed = change(200, enabled=True, version=2)
             self.assertFalse(resumed["broadcast_ready"])
+            self.assertEqual(self.api.post(cancel, {"bot": self.bot.pk}, format="json").status_code, 200)
             tick()
             tick()
             telegram.send_message_with_id.assert_called_once_with(101, "私聊")
@@ -271,7 +273,7 @@ class BroadcastAPITests(TestCase):
         payload = {**self.body, "confirmation": self.preview()["confirmation"]}
         for health, network in ((False, "1"), (True, "0")):
             self.ready.return_value = health
-            with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK=network):
+            with patch("botcore.bot.broadcasts.lock_network", return_value=network == "1"):
                 self.assertEqual(self.post(self.url, payload).status_code, 409)
                 self.assertFalse(TelegramBroadcast.objects.exists())
                 self.assertFalse(BroadcastDelivery.objects.exists())
@@ -552,7 +554,7 @@ class BroadcastWorkerTests(TestCase):
         self.send.assert_called_once_with(102, "合成消息")
 
     def test_command_gate_module_and_stop_between_sends(self):
-        with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0"), self.assertRaises(CommandError):
+        with patch("botcore.management.commands.process_private_messages._current_lanes", return_value=()):
             call_command("process_private_messages", "--once", stdout=StringIO())
         with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="1"):
             switch = ModuleSwitch.objects.create(key="broadcasts", enabled=False)

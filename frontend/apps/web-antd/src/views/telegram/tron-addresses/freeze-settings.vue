@@ -22,7 +22,6 @@ import {
 } from '#/api/tron-freeze';
 import { useAuthStore } from '#/store';
 
-import NetworkSettingsLink from '../components/network-settings-link.vue';
 import FreezeBroadcasts from './freeze-broadcasts.vue';
 
 const auth = useAuthStore();
@@ -148,8 +147,8 @@ onBeforeUnmount(() => lifetime.abort());
             </div>
             <p class="hint">监听专用 FullNode 中尚未打包的 USDT 冻结调用。</p>
             <p v-if="!data.pending_available" class="hint">
-              请在 <NetworkSettingsLink /> 开启 TRON 网络，配置交易池节点。
-              HTTPS 节点还需添加到允许访问的主机名单。
+              请在运行设置中配置交易池节点。 HTTPS
+              节点还需添加到允许访问的主机名单。
             </p>
           </div>
           <Switch
@@ -166,7 +165,7 @@ onBeforeUnmount(() => lifetime.abort());
               <strong>TRONSentinel 群消息</strong>
               <Tag :color="data.sentinel_available ? 'success' : 'warning'">
                 {{
-                  data.sentinel_available ? '账号网络已开启' : '待开启账号网络'
+                  data.sentinel_available ? '账号模块已开启' : '账号模块不可用'
                 }}
               </Tag>
             </div>
@@ -175,7 +174,7 @@ onBeforeUnmount(() => lifetime.abort());
               Bark 私聊提醒的账号不可选。
             </p>
             <p v-if="!data.sentinel_available" class="hint">
-              请在 <NetworkSettingsLink /> 开启 Telegram 个人账号后台网络。
+              请在模块管理中启用 Telegram 账号。
             </p>
             <p v-if="missingAccount" role="alert" class="text-destructive">
               当前账号已不可用，请重新选择或关闭采集。
@@ -195,8 +194,7 @@ onBeforeUnmount(() => lifetime.abort());
         </div>
         <div class="management-toolbar">
           <div class="hint">
-            可提前保存配置。请在
-            <NetworkSettingsLink /> 核对冻结预警采集进程的运行状态。
+            可提前保存配置。请在模块管理中核对冻结预警采集进程的运行状态。
           </div>
           <div class="management-toolbar-actions">
             <Button v-if="dirty" :disabled="locked" @click="cancel">

@@ -30,7 +30,7 @@ class BroadcastConflict(ValueError):
 
 
 def _require_delivery(*, submitting: bool = False) -> None:
-    # 提交与网络开关共用行锁，管理员关闭后不会再漏进未经确认的新批次。
+    # 提交前锁定已存在的轮询模块行，再核对投递任务心跳。
     if (submitting and not lock_network("telegram")) or not network_health.broadcast_ready():
         raise BroadcastConflict("Telegram 网络或消息投递服务未就绪，请在运行设置中核对后重新预览。")
 

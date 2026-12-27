@@ -287,7 +287,7 @@ esac
         self.assertIn("native Django bind=0.0.0.0:2002", result.stdout)
         self.assertIn("native Vite proxy=http://127.0.0.1:2002", result.stdout)
         self.assertIn("--port 2000", result.stdout)
-        self._assert_supervisor(result, "--with-bot", telegram="1", verbosity=2)
+        self._assert_supervisor(result, "--with-bot", verbosity=2)
         self.assertIn("调试 [启动器] 网络任务监督进程已创建。", result.stderr)
         self.assertIn("信息 [启动器] Django 后端地址。 端口=2002 访问地址=http://0.0.0.0:2002/", result.stdout)
         self.assertIn("错误 [启动器] 服务进程异常退出。 服务=Vite 退出码=7", result.stderr)
@@ -319,14 +319,14 @@ esac
         result = self._launch("--with-bot")
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
-        self._assert_supervisor(result, "--with-bot", telegram="1")
+        self._assert_supervisor(result, "--with-bot")
         self.assertNotIn("调试 [启动器]", result.stdout + result.stderr)
 
     def test_python_run_forwards_explicit_notification_delivery(self):
         result = self._launch("--with-tron-notifications", "--debug", through_python=True)
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
-        self._assert_supervisor(result, "--with-tron-notifications", telegram="1", verbosity=2)
+        self._assert_supervisor(result, "--with-tron-notifications", verbosity=2)
 
     def test_bark_setting_is_independent_of_telegram_and_tron(self):
         self.env["ENABLE_BARK_NETWORK"] = "1"
@@ -377,7 +377,7 @@ esac
         result = self._launch("--with-bot", "--with-tron-notifications", "--debug", through_python=True)
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
-        self._assert_supervisor(result, "--with-bot", "--with-tron-notifications", telegram="1", tron="1", verbosity=2)
+        self._assert_supervisor(result, "--with-bot", "--with-tron-notifications", tron="1", verbosity=2)
 
     def test_cache_warmup_failure_does_not_stop_web_or_supervisor(self):
         self.env.update(ENABLE_TRON_NETWORK="1", WARMUP_STATUS="4")
@@ -465,6 +465,7 @@ class TronCommandLoggingTests(DjangoTestCase):
 
     @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
     @patch("botcore.management.commands.scan_tron_blocks.local_database_process_lock")
+    @patch("botcore.management.commands.scan_tron_blocks.network_enabled_strict", new=lambda key: False)
     def test_local_scanner_reports_disabled_without_opening_network_or_lock(self, lock, configure):
         self._set_scanner_output(False)
         for env in ({}, {"ENABLE_TRON_NETWORK": "0"}):
@@ -475,8 +476,8 @@ class TronCommandLoggingTests(DjangoTestCase):
                 lines = stdout.getvalue().splitlines()
                 self.assertEqual(len(lines), 1)
                 self.assertIn("信息 [TRON] TRON 扫块器未启动", lines[0])
-                self.assertIn("TRON 网络访问未开启", lines[0])
-                self.assertIn("运行设置", lines[0])
+                self.assertIn("TRON 模块不可用", lines[0])
+                self.assertIn("模块管理", lines[0])
         lock.assert_not_called()
         configure.assert_not_called()
         self.open_store.assert_not_called()

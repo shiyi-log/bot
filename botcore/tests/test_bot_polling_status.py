@@ -125,7 +125,7 @@ class BotPollingStatusTests(TransactionTestCase):
         ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
         self.assertEqual(self.observe()["runtime_blocking_reason"], "configuration_changed")
         NetworkSwitch.objects.filter(pk="telegram").update(enabled=False, version=2)
-        self.assertEqual(self.observe()["runtime_blocking_reason"], "network_disabled")
+        self.assertEqual(self.observe()["runtime_blocking_reason"], "configuration_changed")
         NetworkSwitch.objects.filter(pk="telegram").update(enabled=True, version=3)
         self.assertEqual(self.observe()["runtime_blocking_reason"], "configuration_changed")
 

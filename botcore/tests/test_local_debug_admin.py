@@ -37,7 +37,7 @@ class LocalDebugAdminTests(TestCase):
         self.assertCountEqual(state["capabilities"], backoffice_user_capabilities(user))
         self.assertIn("commerce.subscriptions.resolve", state["capabilities"])
         self.assertIn("broadcasts.manage", state["capabilities"])
-        self.assertTrue(self.browser.get("/api/network-controls/").json()["can_manage"])
+        self.assertTrue(state["can_manage_network_options"])
         self.assertEqual(self.browser.get("/api/commerce/services/").status_code, 200)
         again = Client(**LOCAL).get(SESSION).json()
         self.assertEqual(again["user"], state["user"])
@@ -90,6 +90,9 @@ class LocalDebugAdminTests(TestCase):
         self.assertFalse(state.get("local_debug_admin"))
         self.assertNotIn("staff.manage", state["capabilities"])
         self.assertEqual(self.browser.get("/api/staff/").status_code, 403)
+        support = self.browser.get("/api/private-support/session/").json()
+        self.assertFalse(support["local_access"] or support["authenticated"])
+        self.assertEqual(self.browser.get("/api/private-support/bots/1/settings/").status_code, 403)
         reader.is_active = False
         reader.save()
         self.assertFalse(self.browser.get(SESSION).json()["authenticated"])

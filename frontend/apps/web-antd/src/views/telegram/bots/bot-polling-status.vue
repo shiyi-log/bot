@@ -9,8 +9,6 @@ import dayjs from 'dayjs';
 
 import { useAuthStore } from '#/store';
 
-import NetworkSettingsLink from '../components/network-settings-link.vue';
-
 const props = defineProps<{
   bot: TelegramBot;
   resuming: boolean;
@@ -35,7 +33,7 @@ const explanations = new Map([
   ['identity_conflict', '机器人身份无效或重复，请由管理员核对令牌。'],
   ['identity_failed', '身份校验失败，请核对令牌与网络。'],
   ['module_disabled', '轮询开关已关闭，请检查'],
-  ['network_disabled', 'Telegram Bot API 网络已关闭，请检查'],
+  ['network_disabled', '轮询暂不可用，请检查'],
   ['operator_stopped', '已保存停止配置。'],
   ['poll_failed', '轮询失败，请核对令牌、网络和轮询进程。'],
   ['starting', '正在等待身份校验与首次拉取成功。'],
@@ -87,11 +85,9 @@ const explanation = computed(() => {
     <Tag :color="states[state][1]">{{ states[state][0] }}</Tag>
     <div v-if="explanation" class="bot-polling-note">
       {{ explanation }}
-      <template v-if="reason === 'network_disabled'">
-        <NetworkSettingsLink v-if="auth.can('settings.manage')" />
-        <span v-else>运行设置 → 网络调用（请联系管理员）</span>
-      </template>
-      <template v-else-if="reason === 'module_disabled'">
+      <template
+        v-if="reason === 'module_disabled' || reason === 'network_disabled'"
+      >
         <RouterLink
           v-if="auth.can('modules.manage')"
           class="text-primary underline"

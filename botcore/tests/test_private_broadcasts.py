@@ -260,7 +260,7 @@ class PrivateBroadcastTests(TestCase):
     def test_offline_submission_rejected_but_replay_and_history_remain_available(self):
         contact(self.bot, 111)
         payload = self.confirmation()
-        with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0"):
+        with patch("botcore.bot.broadcasts.lock_network", return_value=False):
             self.post(self.send, payload, 409)
             self.assertFalse(TelegramBroadcast.objects.exists())
             self.transport.assert_not_called()
@@ -270,7 +270,7 @@ class PrivateBroadcastTests(TestCase):
         self.ready.return_value = True
         job = self.post(self.send, payload, 201)
         self.ready.return_value = False
-        with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0"):
+        with patch("botcore.bot.broadcasts.lock_network", return_value=False):
             self.assertEqual(self.post(self.send, payload), job)
             self.assertEqual(self.get(self.history, self.query)["results"], [job])
             self.assertEqual(self.get(self.contacts, {"bot": self.bot.pk})["count"], 2)

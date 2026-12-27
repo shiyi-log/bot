@@ -61,7 +61,7 @@ class CoreModuleContractTests(TestCase):
         replaced = self.edit(token="17:synthetic-core-replaced")
         self.assertTrue(replaced["credential_configured"])
         self.assertTrue(replaced["enabled"])  # 旧客户端省略启停意图时保留原值。
-        with self.assertRaisesMessage(CommandError, "运行设置"):
+        with self.assertRaisesMessage(CommandError, "模块管理"):
             call_command("run_bot", "--once", "--bot-id", str(self.bot.pk), stdout=StringIO())
         transport.assert_not_called()
         self.assertFalse(self.edit(enabled=False)["enabled"])
@@ -95,17 +95,15 @@ class CoreModuleContractTests(TestCase):
         transport.assert_not_called()
 
     @patch("botcore.bot.polling.TelegramBotAPITransport")
-    def test_reopening_polling_preserves_network_denial_and_reports_next_action(self, transport):
+    def test_reopening_polling_ignores_retired_denial_and_waits_for_heartbeat(self, transport):
         reopened = self.client.patch("/api/modules/telegram/", {"enabled": True, "version": 7}, format="json")
         self.assertEqual(reopened.status_code, 200)
         no_token = self.edit(enabled=True)
         self.assertEqual(no_token["runtime_blocking_reason"], "credential_unavailable")
         configured = self.edit(token="17:synthetic-core")
         self.assertTrue(configured["enabled"])
-        self.assertEqual(configured["runtime_state"], "blocked")
-        self.assertEqual(configured["runtime_blocking_reason"], "network_disabled")
-        with self.assertRaisesMessage(CommandError, "运行设置"):
-            call_command("run_bot", "--once", "--bot-id", str(self.bot.pk), stdout=StringIO())
+        self.assertEqual(configured["runtime_state"], "waiting")
+        self.assertEqual(configured["runtime_blocking_reason"], "awaiting_heartbeat")
         transport.assert_not_called()
         self.assertTrue(NetworkSwitch.objects.filter(pk="telegram", enabled=False, version=3).exists())
 
@@ -113,7 +111,7 @@ class CoreModuleContractTests(TestCase):
         for path in (
             "bots/", "bots/?directory=1", "bot-buttons/", f"button-presets/?bot={self.bot.pk}",
             "users/", "groups/", "members/",
-            "settings/", "logs/", "logs/settings/", "modules/", "network-controls/",
+            "settings/", "logs/", "logs/settings/", "modules/", "runtime-status/",
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.client.get(f"/api/{path}").status_code, 200)
@@ -313,17 +311,13 @@ class CoreModuleContractTests(TestCase):
 
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     def test_mock_polling_and_profiles_follow_bot_start_and_stop_without_business_features(self, transport):
-        # 单机启用、联网许可、轮询许可分别保存。旧停机记录只能通过显式操作恢复。
+        # 单机启用和业务模块独立。旧网络记录不控制轮询。
         self.edit(token="17:synthetic-core")
         started = self.edit(enabled=True)
         self.assertEqual(started["runtime_state"], "blocked")
         self.assertEqual(started["runtime_blocking_reason"], "module_disabled")
-        network = self.client.patch("/api/network-controls/telegram/", {
-            "enabled": True, "version": 3, "confirm_pending": 0,
-        }, format="json")
-        self.assertEqual(network.status_code, 200)
-        report = next(row for row in network.json()["networks"] if row["key"] == "telegram")
-        self.assertTrue(report["enabled"])
+        status = self.client.get("/api/runtime-status/").json()
+        report = next(row for row in status["services"] if row["key"] == "telegram")
         self.assertEqual(report["state"], "waiting")
         self.assertIn("模块管理", report["detail"])
         with self.assertRaisesMessage(CommandError, "模块管理"):
