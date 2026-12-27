@@ -152,6 +152,35 @@ it('暂停后只读取待发群发，取消无需恢复投递，也不发起预�
   expect(network).not.toHaveBeenCalled();
 });
 
+it('只剩在途请求时允许停止重试，提示消息仍可能送达', async () => {
+  paused.value = true;
+  const sending = { ...job, pending: 0, sending: 1, sent: 6 };
+  request
+    .mockResolvedValueOnce({ data: bot })
+    .mockResolvedValueOnce(page([sending]))
+    .mockResolvedValueOnce({
+      data: { ...sending, cancelled_at: '2026-12-17T12:31:00Z' },
+    })
+    .mockResolvedValueOnce(page());
+  await mount();
+  await vi.waitFor(() => expect(button('停止重试')).toBeDefined());
+  expect(button('取消剩余')).toBeUndefined();
+  await click('停止重试');
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('已发出的请求仍可能送达'),
+  );
+  await click('确认停止');
+  await vi.waitFor(() => expect(button('停止重试')).toBeUndefined());
+  expect(request.mock.calls.map(([config]) => config.url)).toEqual([
+    '/bots/101/',
+    '/broadcasts/pending/',
+    '/broadcasts/job1/cancel/',
+    '/broadcasts/pending/',
+  ]);
+  expect(request.mock.calls[2]?.[0].data).toEqual({ bot: 101 });
+  expect(network).not.toHaveBeenCalled();
+});
+
 it('取消末页最后一个批次后保留机器人和暂停范围，自动回到有效队列', async () => {
   paused.value = true;
   const first = Array.from({ length: 20 }, (_, i) => ({

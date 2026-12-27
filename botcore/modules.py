@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from django.contrib.admin.models import ADDITION, CHANGE, LogEntry
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.db import connection, transaction
 
 from botcore.models import ModuleSwitch
 from botcore.tron.persistence import reserve_sqlite_write
@@ -111,6 +111,25 @@ def module_enabled(*keys: str) -> bool:
     if CORE_MODULES.issuperset(keys):
         return True
     return all(key in MODULES for key in keys) and disabled_modules().isdisjoint(keys)
+
+
+def lock_module_switch(key: str) -> bool:
+    """在业务事务内锁定一个独立开关，返回其当前配置。上级开关由调用方先锁定。"""
+    if not connection.in_atomic_block or key not in MODULES or not MODULES[key].switchable:
+        raise ValueError("模块锁要求可配置的模块和写事务。")
+    if key == "private_messages":
+        # 首次显式保存前必须继续继承原目录设置，不能用默认锁行覆盖历史意图。
+        raise ValueError("单人私聊开关使用继承设置，不能预建默认行。")
+    rows = ModuleSwitch.objects.filter(pk=key)
+    reserve_sqlite_write(rows, "version")
+    if connection.features.has_select_for_update:
+        # READ COMMITTED 锁不到缺行。版本 0 与首次保存串行，不代表操作员已保存。
+        row, _ = ModuleSwitch.objects.select_for_update().get_or_create(
+            pk=key, defaults={"enabled": MODULES[key].default, "version": 0},
+        )
+        return row.enabled
+    value = rows.values_list("enabled", flat=True).first()
+    return MODULES[key].default if value is None else value
 
 
 def module_revision(*keys: str) -> tuple[tuple[str, int], ...] | None:

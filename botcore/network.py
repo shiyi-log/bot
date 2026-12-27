@@ -3,8 +3,7 @@
 from django.db import DatabaseError, connection
 
 from botcore.models import ModuleSwitch
-from botcore.modules import MODULES, module_states
-from botcore.tron.persistence import reserve_sqlite_write
+from botcore.modules import MODULES, lock_module_switch, module_states
 
 
 NETWORKS = {
@@ -34,22 +33,12 @@ def network_snapshot(states: dict | None = None) -> dict[str, tuple[bool, int]]:
     return result
 
 
-def _available(key: str, *, lock: bool = False) -> bool:
+def _available(key: str) -> bool:
     if key not in NETWORKS:
         return False
     owner = SERVICE_MODULES.get(key, key)
     # 所有外部服务均归属顶层模块。发出请求前不复用本次更新开始时的模块快照。
-    rows = ModuleSwitch.objects.filter(pk=owner)
-    if lock:
-        reserve_sqlite_write(rows, "version")
-        if connection.features.has_select_for_update:
-            # READ COMMITTED 下锁不到缺失行。先以默认值建立版本 0 的锁行，
-            # 与首个模块保存串行，既不改变当前状态，也不冒充操作员已经保存。
-            row, _ = ModuleSwitch.objects.select_for_update().get_or_create(
-                pk=owner, defaults={"enabled": MODULES[owner].default, "version": 0},
-            )
-            return row.enabled
-    configured = rows.values_list("enabled", flat=True).first()
+    configured = ModuleSwitch.objects.filter(pk=owner).values_list("enabled", flat=True).first()
     return MODULES[owner].default if configured is None else configured
 
 
@@ -70,4 +59,4 @@ def lock_network(key: str) -> bool:
     """在业务事务内锁定并复查所属模块。缺行时可建立版本零锁行，保留原有默认值。"""
     if key not in NETWORKS or not connection.in_atomic_block:
         raise ValueError("操作锁要求已知服务和写事务。")
-    return _available(key, lock=True)
+    return lock_module_switch(SERVICE_MODULES.get(key, key))

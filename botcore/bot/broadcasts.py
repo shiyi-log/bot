@@ -13,7 +13,7 @@ from django.utils import timezone
 from botcore import network_health
 from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
 from botcore.models import BroadcastDelivery, TelegramBot, TelegramBotUser, TelegramBroadcast
-from botcore.modules import module_enabled, module_revision
+from botcore.modules import lock_module_switch, module_enabled, module_revision
 from botcore.network import lock_network
 from botcore.services.managed_writes import managed_write
 from botcore.tron.persistence import reserve_sqlite_write
@@ -30,8 +30,9 @@ class BroadcastConflict(ValueError):
 
 
 def _require_delivery(*, submitting: bool = False) -> None:
-    # 提交前锁定轮询模块，再核对投递任务心跳。
-    if (submitting and not lock_network("telegram")) or not network_health.broadcast_ready():
+    # 先锁轮询再锁群发，直至收件人快照提交。暂停成功后必须能查到先提交的批次。
+    allowed = not submitting or (lock_network("telegram") and lock_module_switch("broadcasts"))
+    if not allowed or not network_health.broadcast_ready():
         raise BroadcastConflict("消息投递服务未就绪，请在模块管理中核对后重新预览。")
 
 
@@ -193,7 +194,7 @@ def _enqueue(
         raise BroadcastConflict("收件人已变化，请重新选择并预览。")
     if not total or digest != preview["audience"]:
         raise BroadcastConflict("接收名单已变化，请重新预览并确认人数。")
-    # 大批名单分段入库时其他管理员仍可操作开关。提交前再核对，变更则整批回滚。
+    # 单发另有独立依赖。名单分段入库后再核对所有版本，变更则整批回滚。
     if module_revision(module) != revision:
         raise BroadcastConflict("发送模块已变更，请重新预览并确认。")
     return job, True

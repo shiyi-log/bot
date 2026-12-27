@@ -73,9 +73,13 @@ async function cancel(row: Broadcast) {
     if (disposed) return;
     if (result.request_id !== row.request_id || result.bot !== row.bot)
       throw new Error();
-    message.success(
-      result.cancelled_at ? '已取消剩余发送。' : '任务已结束，无需取消。',
-    );
+    if (!result.cancelled_at) {
+      message.success('任务已结束，无需取消。');
+    } else if (result.sending) {
+      message.success('已停止后续重试，已发出的请求仍可能送达。');
+    } else {
+      message.success('已取消剩余发送。');
+    }
   } catch (error) {
     warning.value = botApiErrorMessage(
       error,
@@ -165,7 +169,8 @@ defineExpose({ showLatest });
           </div>
         </template>
         <template v-else-if="column.key === 'status'">
-          <Tag v-if="record.cancelled_at">已取消</Tag>
+          <Tag v-if="record.cancelled_at && record.sending">已停止重试</Tag>
+          <Tag v-else-if="record.cancelled_at && record.cancelled">已取消</Tag>
           <Tag
             v-else-if="
               record.pending &&
@@ -192,8 +197,12 @@ defineExpose({ showLatest });
         <template v-else-if="column.key === 'action'">
           <Popconfirm
             v-if="(record.pending || record.sending) && !record.cancelled_at"
-            title="取消剩余发送？已发送及发送中的消息无法撤回。"
-            ok-text="确认取消"
+            :title="
+              record.pending
+                ? '取消剩余发送？已发送及发送中的消息无法撤回。'
+                : '停止后续重试？已发出的请求仍可能送达。'
+            "
+            :ok-text="record.pending ? '确认取消' : '确认停止'"
             cancel-text="返回"
             @confirm="cancel(record as Broadcast)"
           >
@@ -203,7 +212,7 @@ defineExpose({ showLatest });
               size="small"
               :disabled="!!cancelling"
               :loading="cancelling === record.request_id"
-              >取消剩余</Button
+              >{{ record.pending ? '取消剩余' : '停止重试' }}</Button
             >
           </Popconfirm>
           <span v-else>—</span>

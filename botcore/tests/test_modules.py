@@ -14,7 +14,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
 from botcore.models import ModuleSwitch, NetworkSwitch, OperationLogSettings
-from botcore.modules import MODULES, disabled_modules, module_enabled, module_snapshot
+from botcore.modules import MODULES, disabled_modules, lock_module_switch, module_enabled, module_snapshot
 from botcore.tests.test_reply_sqlite_locks import sqlite_error
 
 
@@ -64,6 +64,14 @@ class ModuleManagementTests(TestCase):
             self.assertEqual((rows[key]["legacy_enabled"], rows[key]["version"]), (False, 4))
             self.assertTrue(rows[key]["enabled"] and rows[key]["effective"])
         self.assertTrue(core.isdisjoint(self.client.get("/api/backoffice/session/").json()["disabled_modules"]))
+
+    def test_lock_does_not_materialize_a_legacy_private_message_override(self):
+        ModuleSwitch.objects.create(pk="directory", enabled=False, version=4)
+        for key in ("private_messages", "directory", "unknown"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                lock_module_switch(key)
+        self.assertFalse(module_enabled("private_messages"))
+        self.assertEqual(list(ModuleSwitch.objects.values_list("key", flat=True)), ["directory"])
 
     def test_legacy_telegram_gate_stays_off_until_an_explicit_versioned_reopen(self):
         ModuleSwitch.objects.create(pk="telegram", enabled=False, version=4)

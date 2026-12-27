@@ -21,7 +21,7 @@ from botcore.models import (
 from botcore.modules import module_enabled, module_snapshot, set_module
 from botcore.network import NETWORKS, lock_network, network_enabled, network_enabled_strict, network_snapshot
 from botcore.runtime_status import bark_status
-from botcore.network_health import TTL, broadcast_ready, generation, pulse, recharge_ready, request_generation
+from botcore.network_health import TTL, WORKERS, broadcast_ready, generation, pulse, recharge_ready, request_generation
 from botcore.tests.tron_store_fake import MemoryTronStore
 
 
@@ -63,6 +63,7 @@ class RuntimeStatusTests(TestCase):
         self.assertIn("no-store", response["Cache-Control"])
         body = response.json()
         self.assertEqual({r["key"] for r in body["services"]}, set(NETWORKS))
+        self.assertCountEqual((worker["key"] for worker in body["workers"]), WORKERS.keys())
         self.assertEqual(item(body, "telegram")["state"], "waiting")
         self.assertFalse(body["broadcast_ready"])
         self.assertFalse(body["recharge_ready"])

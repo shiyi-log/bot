@@ -5,11 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from io import StringIO
 from threading import Barrier, Event
+from unittest import skipUnless
 from unittest.mock import Mock, call, patch
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.db import OperationalError, connection, connections
+from django.db import OperationalError, connection, connections, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.urls import reverse
@@ -30,8 +31,8 @@ from botcore.models import (
     BroadcastDelivery, ModuleSwitch, NetworkHeartbeat, NetworkSwitch, OperationLog,
     TelegramBot, TelegramBotUser, TelegramBroadcast, TelegramUser,
 )
-from botcore.modules import module_revision
-from botcore.network_health import TTL, broadcast_ready
+from botcore.modules import module_revision, set_module, set_module_for_operator
+from botcore.network_health import TTL, broadcast_ready, pulse
 
 
 def create_bot():
@@ -412,6 +413,45 @@ class BroadcastAPITests(TestCase):
             self.assertEqual(self.client.get(self.url, {"bot": self.bot.pk}).status_code, 403)
             switch.delete()
 
+    def _cancel_in_flight(self, *, pending, limited):
+        for index in range(pending + 1):
+            contact(self.bot, 110 + index)
+        payload = {**self.body, "confirmation": self.preview()["confirmation"]}
+        job = self.post(self.url, payload).json()
+        queue = reverse("broadcast-pending")
+        cancel = reverse("broadcast-cancel", args=[job["request_id"]])
+        query = {"bot": self.bot.pk}
+
+        def in_flight(*args):
+            self.assertTrue(set_module("broadcasts", enabled=False, version=0))
+            row, = self.client.get(queue, query).json()["results"]
+            self.assertEqual((row["request_id"], row["pending"], row["sending"]), (job["request_id"], pending, 1))
+            result = self.post(cancel, query).json()
+            self.assertIsNotNone(result["cancelled_at"])
+            self.assertEqual((result["pending"], result["sending"], result["cancelled"]), (0, 1, pending))
+            self.assertEqual(self.client.get(queue, query).json()["count"], 0)
+            if limited:
+                raise TelegramRateLimited(5)
+            return 71
+
+        with patch("botcore.bot.broadcast_delivery.TelegramBotAPITransport") as transport:
+            fake = transport.return_value
+            fake.get_me.return_value = TelegramBotIdentity(42, "测试", None)
+            fake.send_message_with_id.side_effect = in_flight
+            deliver_broadcast_batch(stopping=lambda: False)
+            self.assertTrue(set_module("broadcasts", enabled=True, version=1))
+            with patch("django.utils.timezone.now", return_value=timezone.now() + timedelta(minutes=6)):
+                deliver_broadcast_batch(stopping=lambda: False)
+            fake.send_message_with_id.assert_called_once()
+        rows = list(BroadcastDelivery.objects.order_by("chat_id").values_list("status", flat=True))
+        self.assertEqual(rows, ["cancelled" if limited else "sent"] + ["cancelled"] * pending)
+
+    def test_sending_only_can_stop_retry_after_rate_limit(self):
+        self._cancel_in_flight(pending=0, limited=True)
+
+    def test_cancelling_mixed_batch_keeps_accepted_delivery_and_cancels_pending(self):
+        self._cancel_in_flight(pending=1, limited=False)
+
     def test_paused_queue_is_bulk_only_and_cancellation_keeps_operator_and_target_checks(self):
         receiver = contact(self.bot, 110)
         query = {"bot": self.bot.pk}
@@ -599,11 +639,11 @@ class BroadcastWorkerTests(TestCase):
         with patch("botcore.management.commands.process_private_messages._current_lanes", return_value=()):
             call_command("process_private_messages", "--once", stdout=StringIO())
         with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="1"):
-            switch = ModuleSwitch.objects.create(key="broadcasts", enabled=False)
+            self.assertTrue(set_module("broadcasts", enabled=False, version=0))
             call_command("process_private_messages", "--once", stdout=StringIO())
             self.transport.assert_not_called()
-            switch.delete()
-            self.send.side_effect = lambda *_: ModuleSwitch.objects.create(key="broadcasts", enabled=False)
+            self.assertTrue(set_module("broadcasts", enabled=True, version=1))
+            self.send.side_effect = lambda *_: set_module("broadcasts", enabled=False, version=2)
             output = StringIO()
             call_command("process_private_messages", "--once", stdout=output)
             self.assertIn("队列=消息群发", output.getvalue())
@@ -785,6 +825,55 @@ class BroadcastMigrationTests(TransactionTestCase):
 
 @skipUnlessDBFeature("has_select_for_update")
 class ConcurrentBroadcastTests(TransactionTestCase):
+    def _assert_pause_waits_for_batch(self, *, private, version):
+        sender = get_user_model().objects.create_superuser("提交管理员")
+        operator = get_user_model().objects.create_superuser("暂停管理员")
+        bot = create_bot()
+        target = contact(bot, 111)
+        if version:
+            ModuleSwitch.objects.create(pk="broadcasts", enabled=True, version=version)
+        else:
+            self.assertFalse(ModuleSwitch.objects.filter(pk="broadcasts").exists())
+        pulse("process_private_messages")
+        args = dict(bot=bot.pk, operator_id=sender.pk, text="待核对通知")
+        if private:
+            args["user"] = target.user_id
+        preview = preview_private_message if private else preview_broadcast
+        enqueue = enqueue_private_message if private else enqueue_broadcast
+        args["confirmation"] = preview(**args)["confirmation"]
+
+        def pause_and_check(pk):
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET SESSION innodb_lock_wait_timeout = 1")
+                saved = set_module_for_operator("broadcasts", enabled=False, version=version, operator_id=operator.pk)
+                visible = TelegramBroadcast.objects.filter(pk=pk, deliveries__status="pending").exists()
+                return saved, visible
+            finally:
+                connections.close_all()
+
+        # 保持提交事务的最后一个窗口，不能让另一位管理员先停用、读到空队列。
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                job, created = enqueue(**args)
+                self.assertTrue(created)
+                with self.assertRaises(OperationalError) as blocked:
+                    result = pool.submit(pause_and_check, job.pk).result(timeout=20)
+                    self.fail(f"暂停提前完成，保存与可见性为 {result}")
+                self.assertEqual(blocked.exception.args[0], 1205)
+            self.assertEqual(pool.submit(pause_and_check, job.pk).result(timeout=20), (True, True))
+        self.assertEqual(ModuleSwitch.objects.get(pk="broadcasts").version, version + 1)
+        self.assertFalse(broadcast_ready())
+        self.assertEqual(BroadcastDelivery.objects.get().status, "pending")
+
+    @skipUnless(connection.vendor == "mysql", "验证 MySQL READ COMMITTED 的首次暂停。")
+    def test_first_pause_waits_for_bulk_submission_to_commit(self):
+        self._assert_pause_waits_for_batch(private=False, version=0)
+
+    @skipUnless(connection.vendor == "mysql", "验证 MySQL 私聊对群发模块的依赖。")
+    def test_existing_broadcast_pause_waits_for_private_submission_to_commit(self):
+        self._assert_pause_waits_for_batch(private=True, version=3)
+
     def test_simultaneous_confirmations_and_workers(self):
         simulate_delivery_worker(self)
         bot = create_bot()

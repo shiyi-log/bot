@@ -41,7 +41,7 @@ TRON = {"scan_tron_blocks", "monitor_tron"}
 FROZEN = "monitor_freeze_sources"
 BARK = "deliver_bark_notifications"
 NOTICE = "deliver_private_notices"
-OFFLINE = {
+LEGACY_NETWORK_DENIALS = {
     f"ENABLE_{key}_NETWORK": "0" for key in (
         "TELEGRAM", "TELEGRAM_ACCOUNT", "TRON", "BARK", "PRIVATE_NOTICE", "PRICE_888", "USDT_PRICE", "AWS_LIGHTSAIL",
     )
@@ -50,9 +50,10 @@ OFFLINE = {
 
 class WorkerPlanTests(TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, OFFLINE))
+        self.enterContext(patch.dict(os.environ, LEGACY_NETWORK_DENIALS))
 
     def test_all_launchers_schedule_the_same_workers_despite_legacy_denials(self):
+        # 这里只判断模块要求的常驻任务。凭据、节点或接收者缺失时由各任务报告等待状态。
         expected = TELEGRAM | TRON | {BARK, NOTICE, FROZEN}
         self.assertEqual(supervisor.worker_commands(), expected)
         NetworkSwitch.objects.create(key="telegram", enabled=False, version=2)
@@ -384,7 +385,7 @@ class NetworkProcessTests(SimpleTestCase):
             process = subprocess.Popen(
                 [sys.executable, "-B", "-u", "-c", SUPERVISOR_FIXTURE, str(self.directory), name],
                 env={
-                    **OFFLINE, "PYTHON_DOTENV_DISABLED": "1", "DJANGO_SETTINGS_MODULE": "config.settings",
+                    **LEGACY_NETWORK_DENIALS, "PYTHON_DOTENV_DISABLED": "1", "DJANGO_SETTINGS_MODULE": "config.settings",
                     "SECRET_KEY": "isolated-test-key", "CONFIG_ENCRYPTION_KEY": "isolated-encryption-key",
                     "SQLITE_NAME": str(self.db),
                 },
