@@ -69,15 +69,15 @@ MySQL 部署使用 Django 标准进程并单独管理数据库备份。使用 Do
 ## 首次切换 TRON 持久存储
 
 1. 在 Compose 的 `.env` 中设置容器可访问的 `TRON_REDIS_URL` 和该实例专用的 `TRON_REDIS_PREFIX`。使用有备份和持久卷的 Redis，启用磁盘持久化并配置 `noeviction`。同一 Redis 服务上的各托管实例需要不同的前缀。省略 `TRON_REDIS_URL` 会使用 `REDIS_URL`，该服务也需满足持久化要求。 [Redis 存储契约](backend-api.md#tron-redis-storage)
-2. 首次初始化或切换持久存储前，安排停写并停止使用对应数据库的 Web 服务、监督进程和独立采集、投递任务。确认不会自动拉起并等待在途请求结束。旧环境开关不能用作新版的停写措施。
-3. 在新版本执行导入。它会保留 SQLite 历史并复制游标、事件、提醒和通知状态，空库也需运行此命令完成初始化。
+2. 先确认当前版本已安装、数据卷中已有可用的 current 指针，且无版本切换或待恢复任务。安排停写并停止独立采集、投递进程。使用 `docker compose stop bot` 停止托管容器和其中的监督器，核实在途请求已结束。保持原项目名、数据卷、密钥和配套 Redis 实例不变。
+3. 使用挂载同一数据卷的一次性容器执行导入。它会保留 SQLite 历史并复制游标、事件、提醒和通知状态，空库也需运行此命令完成初始化。
 
    ```bash
-   docker compose exec -T bot python -m bot_deploy manage import_tron_redis
+   docker compose run --rm --no-deps -T bot python -m bot_deploy manage import_tron_redis
    ```
 
-4. 已有历史数据且新版本支持索引核对时，保持停写，运行 `docker compose exec -T bot python -m bot_deploy manage repair_tron_indexes` 预览。备份后按需加 `--apply` 补缺并再次核对。重复执行导入会保留已有 Redis 状态，无法替代索引核对。
-5. 完成核对后恢复应用和监督进程。检查对应任务心跳和 `docker compose logs bot`，确认游标、核验与投递进度。旧版按其部署方式恢复。
+4. 已有历史数据且新版本支持索引核对时，保持停写，运行 `docker compose run --rm --no-deps -T bot python -m bot_deploy manage repair_tron_indexes` 预览。备份后按需加 `--apply` 补缺并再次核对。重复执行导入会保留已有 Redis 状态，无法替代索引核对。
+5. 确认导入和核对成功后，使用 `docker compose up -d --no-deps bot` 按当前连接配置恢复容器和监督进程。检查对应任务心跳和 `docker compose logs bot`，确认游标、核验与投递进度。旧版按其部署方式恢复。
 
 版本切换的 SQLite 备份仅覆盖切换时已有的数据。Redis 启用后，备份和恢复时需一并考虑 Redis。若回退到使用 SQLite 的版本，先停用 TRON 扫块和通知进程并保留 Redis 数据，避免旧游标重新投递已在 Redis 完成的通知。
 

@@ -432,7 +432,8 @@ onBeforeUnmount(() => {
       <p>{{ pending?.description }}</p>
       <template v-if="resumingDelivery">
         <p>
-          条件满足后可能继续投递旧消息。恢复前请核对待发记录并取消已过时的消息。
+          启用后可能立即投递积压消息。如需先清理，请在维护期间保留 Web
+          服务，停止投递并防止监督器自动重启，再启用相关模块核对和取消过时的消息，最后恢复投递。
         </p>
         <p v-if="runtime">
           最近读取的全系统单发与群发待发合计

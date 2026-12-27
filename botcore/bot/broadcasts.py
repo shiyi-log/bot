@@ -30,9 +30,9 @@ class BroadcastConflict(ValueError):
 
 
 def _require_delivery(*, submitting: bool = False) -> None:
-    # 提交前锁定已存在的轮询模块行，再核对投递任务心跳。
+    # 提交前锁定轮询模块，再核对投递任务心跳。
     if (submitting and not lock_network("telegram")) or not network_health.broadcast_ready():
-        raise BroadcastConflict("Telegram 网络或消息投递服务未就绪，请在运行设置中核对后重新预览。")
+        raise BroadcastConflict("消息投递服务未就绪，请在模块管理中核对后重新预览。")
 
 
 def audience(bot_id: int, identity: int) -> QuerySet[TelegramBotUser]:

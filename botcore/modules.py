@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from django.contrib.admin.models import ADDITION, CHANGE, LogEntry
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.db import IntegrityError, transaction
+from django.db import transaction
 
 from botcore.models import ModuleSwitch
 from botcore.tron.persistence import reserve_sqlite_write
@@ -181,14 +181,12 @@ def set_module(key: str, *, enabled: bool, version: int) -> bool:
         raise KeyError(key)
     if not MODULES[key].switchable:
         raise ModuleNotSwitchable(key)
-    if version:
-        return bool(ModuleSwitch.objects.filter(pk=key, version=version).update(enabled=enabled, version=version + 1))
-    try:
-        with transaction.atomic():
-            ModuleSwitch.objects.create(key=key, enabled=enabled)
-    except IntegrityError:
-        return False
-    return True
+    if version == 0:
+        # 并发业务可能已建立默认锁行。只有版本仍为 0 的首次保存能转为版本 1。
+        _, created = ModuleSwitch.objects.get_or_create(pk=key, defaults={"enabled": enabled})
+        if created:
+            return True
+    return bool(ModuleSwitch.objects.filter(pk=key, version=version).update(enabled=enabled, version=version + 1))
 
 
 @transaction.atomic
@@ -211,7 +209,7 @@ def set_module_for_operator(key: str, *, enabled: bool, version: int, operator_i
         return False
     current = ModuleSwitch(pk=key, enabled=enabled, version=version + 1)
     LogEntry.objects.log_actions(
-        user_id=operator_id, queryset=[current], action_flag=CHANGE if previous else ADDITION,
+        user_id=operator_id, queryset=[current], action_flag=CHANGE if version else ADDITION,
         change_message=(
             f"模块 {key} 从{'开启' if before else '关闭'}改为{'开启' if enabled else '关闭'}，"
             f"版本 {version} → {current.version}"

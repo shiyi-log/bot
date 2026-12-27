@@ -54,7 +54,7 @@ const workers = computed(() => {
     recharge: ['scan_tron_blocks', 'recharge'],
     telegram: ['run_bot', 'process_private_messages'],
   };
-  return (selected[props.item.key] ?? []).map((key) =>
+  return (selected[props.item.key] ?? row.value?.workers ?? []).map((key) =>
     props.runtime ? observedWorker(props.runtime, key) : undefined,
   );
 });

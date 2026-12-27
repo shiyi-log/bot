@@ -42,7 +42,13 @@ def _available(key: str, *, lock: bool = False) -> bool:
     rows = ModuleSwitch.objects.filter(pk=owner)
     if lock:
         reserve_sqlite_write(rows, "version")
-        rows = rows.select_for_update()
+        if connection.features.has_select_for_update:
+            # READ COMMITTED 下锁不到缺失行。先以默认值建立版本 0 的锁行，
+            # 与首个模块保存串行，既不改变当前状态，也不冒充操作员已经保存。
+            row, _ = ModuleSwitch.objects.select_for_update().get_or_create(
+                pk=owner, defaults={"enabled": MODULES[owner].default, "version": 0},
+            )
+            return row.enabled
     configured = rows.values_list("enabled", flat=True).first()
     return MODULES[owner].default if configured is None else configured
 

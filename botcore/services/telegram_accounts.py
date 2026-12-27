@@ -126,7 +126,7 @@ def check_session(session_string: str) -> SessionCheckResult:
 
 
 def background_network_enabled() -> bool:
-    """监听与显式后台命令共用许可，手工登录仍由独立开关控制。"""
+    """监听和显式后台命令都复查账号模块。监听另需本人授权。"""
     return network_enabled("telegram_account")
 
 

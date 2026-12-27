@@ -182,6 +182,37 @@ function moduleRow(label: string) {
   return row;
 }
 
+it('从服务状态展示有待配置的冻结采集任务，不把扫块心跳当成采集成功', async () => {
+  allowNetworks();
+  const worker = {
+    key: 'monitor_freeze_sources',
+    label: '冻结预警采集',
+    state: 'waiting',
+    detail: '请先配置交易池节点或账号',
+    heartbeat_at: null,
+  };
+  request.mockResolvedValueOnce(response([tron])).mockResolvedValueOnce({
+    data: {
+      ...network,
+      services: [
+        {
+          ...network.services[0],
+          key: 'tron',
+          label: 'TRON 只读网络',
+          state: 'running',
+          detail: '扫块正常',
+          workers: [worker.key],
+        },
+      ],
+      workers: [worker],
+    },
+  });
+  const { host } = await mountPage();
+  await vi.waitFor(() => expect(host.textContent).toContain(worker.detail));
+  expect(host.textContent).toContain('冻结预警采集 · 等待就绪');
+  expect(host.textContent).toContain('扫块正常');
+});
+
 it('业务模块管理不展示独立联网开关，状态查询不触发配置写入', async () => {
   allowNetworks();
   request
@@ -434,7 +465,10 @@ it('旧目录暂停单发时保留独立开关，重开需明确核对待发影�
     ),
   );
   expect(document.querySelector('.ant-modal')?.textContent).toContain(
-    '继续投递旧消息',
+    '启用后可能立即投递积压消息',
+  );
+  expect(document.querySelector('.ant-modal')?.textContent).toContain(
+    '停止投递并防止监督器自动重启',
   );
   getButton('.ant-modal-footer button:first-child').click();
   await vi.waitFor(() => expect(switchFor(direct.label).disabled).toBe(false));

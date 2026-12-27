@@ -1,16 +1,25 @@
 """升级前后的联网行为。所有外部适配器保持隔离。"""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
+from unittest import skipUnless
 from unittest.mock import patch
 
+from django.contrib.admin.models import ADDITION, LogEntry
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.db import OperationalError, connection, connections, transaction
+from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
+from botcore.commerce.auto_recharge import create_recharge_order
+from botcore.commerce.recharges import RechargeError, ShopReceivingAddress, ShopRechargeRequest
+from botcore.commerce.services import ShopOwner
 from botcore.management.commands.supervise_network_workers import worker_commands
-from botcore.models import ModuleSwitch, NetworkSwitch
-from botcore.modules import module_enabled, module_states, set_module
+from botcore.models import BotSettings, ModuleSwitch, NetworkSwitch, TelegramBot, TelegramUser
+from botcore.modules import module_enabled, module_states, set_module, set_module_for_operator
 from botcore.network import NETWORKS, lock_network, network_enabled, network_enabled_strict, network_snapshot
+from botcore.network_health import pulse
+from botcore.tests.tron_store_fake import MemoryTronStore
 
 
 ACCOUNT_LOGIN_MODULE = "telegram_account_network"
@@ -80,3 +89,55 @@ class AlwaysOnlineTests(TestCase):
         self.assertTrue(worker_commands().isdisjoint({
             "run_bot", "process_private_messages", "deliver_tron_notifications", "scan_tron_blocks", "monitor_tron",
         }))
+
+    def test_first_save_claims_version_zero_once_and_audits_an_addition(self):
+        ModuleSwitch.objects.create(key="tron", version=0, enabled=True)
+        for attempt, expected in enumerate((200, 409)):
+            with self.subTest(attempt=attempt):
+                saved = self.client.patch("/api/modules/tron/", {"enabled": False, "version": 0}, format="json")
+                self.assertEqual(saved.status_code, expected)
+        self.assertFalse(network_enabled("tron"))
+        self.assertEqual(ModuleSwitch.objects.get(pk="tron").version, 1)
+        self.assertEqual(LogEntry.objects.get(object_id="tron").action_flag, ADDITION)
+
+
+@skipUnless(connection.vendor == "mysql", "需要 MySQL READ COMMITTED 下的独立连接和行锁。")
+@override_settings(TRON_REDIS_URL="redis://isolated.invalid")
+class FirstModuleWriteTests(TransactionTestCase):
+    def test_first_pause_serializes_with_new_recharge_and_next_order_is_refused(self):
+        admin = get_user_model().objects.create_superuser("module-operator")
+        bot = TelegramBot.objects.create(name="测试", telegram_id=101, enabled=True)
+        buyer = TelegramUser.objects.create(telegram_id=201)
+        owner = ShopOwner(bot.pk, bot.telegram_id, buyer.telegram_id)
+        address = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
+        ShopReceivingAddress.objects.create(bot=bot, telegram_bot_id=101, address=address)
+        BotSettings.objects.update_or_create(singleton_key=1, defaults={"tron_api_key": "synthetic"})
+        self.enterContext(patch("botcore.tron.redis_store.get_tron_store", return_value=MemoryTronStore()))
+        pulse("scan_tron_blocks")
+        pulse("recharge")
+        self.assertFalse(ModuleSwitch.objects.filter(pk="tron").exists())
+
+        def order():
+            return create_recharge_order(owner, currency="TRX", amount_text="1", expected_address=address)
+
+        def pause():
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET SESSION innodb_lock_wait_timeout = 1")
+                return set_module_for_operator("tron", enabled=False, version=0, operator_id=admin.pk)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            # 等待 MySQL 明确反馈锁超时，避免依赖线程调度和固定休眠时间。
+            with transaction.atomic():
+                order()
+                with self.assertRaises(OperationalError) as blocked:
+                    pool.submit(pause).result(timeout=20)
+                self.assertEqual(blocked.exception.args[0], 1205)
+            self.assertTrue(pool.submit(pause).result(timeout=20))
+        self.assertFalse(network_enabled("tron"))
+        with self.assertRaisesMessage(RechargeError, "请勿转账"):
+            order()
+        self.assertEqual(ShopRechargeRequest.objects.count(), 1)
+        self.assertEqual(LogEntry.objects.get(object_id="tron").action_flag, ADDITION)
