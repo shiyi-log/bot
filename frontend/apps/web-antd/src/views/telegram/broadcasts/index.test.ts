@@ -11,6 +11,7 @@ import BroadcastPage from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const allowed = shallowRef(true);
+const paused = shallowRef(false);
 const canViewNetwork = shallowRef(false);
 const network = vi.hoisted(() => vi.fn());
 vi.mock('#/api/runtime-status', () => ({ getRuntimeStatusApi: network }));
@@ -22,7 +23,9 @@ vi.mock('#/store', () => ({
       allowed.value &&
       (key === 'broadcasts.manage' ||
         (key === 'settings.manage' && canViewNetwork.value)),
-    moduleEnabled: (key: string) => ['broadcasts', 'settings'].includes(key),
+    moduleEnabled: (key: string) =>
+      key === 'settings' ||
+      (['broadcasts', 'telegram'].includes(key) && !paused.value),
     session: { user: { id: '7' } },
   }),
 }));
@@ -99,13 +102,14 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   allowed.value = true;
+  paused.value = false;
   canViewNetwork.value = false;
   network.mockReset();
   request.mockReset();
   document.body.replaceChildren();
 });
 
-it('菜单、直达和页面读取都按权限及开关限制', async () => {
+it('有群发权限才可核对暂停队列，未授权不读取记录', async () => {
   const router = createRouter({ history: createMemoryHistory(), routes });
   const menus = (keys: string[], modules: string[] = []) =>
     createAccessMenus(accessRoutes, router, keys, modules).flatMap(
@@ -113,15 +117,61 @@ it('菜单、直达和页面读取都按权限及开关限制', async () => {
     );
   expect(menus(['bots.read'])).not.toContain(path);
   expect(menus(['broadcasts.manage'])).toContain(path);
-  expect(menus(['broadcasts.manage'], ['broadcasts'])).not.toContain(path);
+  expect(menus(['broadcasts.manage'], ['broadcasts'])).toContain(path);
   expect(router.resolve(path).meta).toMatchObject({
-    moduleKey: 'broadcasts',
     authority: ['broadcasts.manage'],
   });
   allowed.value = false;
   await mount();
   expect(request).not.toHaveBeenCalled();
   expect(editor()).toBeNull();
+});
+
+it('暂停后只读取待发群发，取消无需恢复投递，也不发起预览', async () => {
+  paused.value = true;
+  request
+    .mockResolvedValueOnce({ data: bot })
+    .mockResolvedValueOnce(page([job]))
+    .mockResolvedValueOnce({ data: { ...job, cancelled: 6, pending: 0 } })
+    .mockResolvedValueOnce(page());
+  await mount();
+  await vi.waitFor(() => expect(button('取消剩余')).toBeDefined());
+  expect(editor()).toBeNull();
+  expect(button('预览群发')).toBeUndefined();
+  expect(document.body.textContent).toContain('群发已暂停');
+  await click('取消剩余');
+  await click('确认取消');
+  await vi.waitFor(() => expect(button('取消剩余')).toBeUndefined());
+  expect(request.mock.calls.map(([config]) => config.url)).toEqual([
+    '/bots/101/',
+    '/broadcasts/pending/',
+    '/broadcasts/job1/cancel/',
+    '/broadcasts/pending/',
+  ]);
+  expect(request.mock.calls[2]?.[0].data).toEqual({ bot: 101 });
+  expect(network).not.toHaveBeenCalled();
+});
+
+it('暂停立即收起编辑器，旧历史请求即使晚到也不能写回待发队列', async () => {
+  let complete!: (response: ReturnType<typeof page>) => void;
+  request
+    .mockResolvedValueOnce({ data: bot })
+    .mockReturnValueOnce(new Promise((resolve) => (complete = resolve)))
+    .mockResolvedValueOnce(page())
+    .mockResolvedValueOnce(page());
+  await mount();
+  await edit(draft.text);
+  paused.value = true;
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+  expect(request.mock.calls[2]?.[0].url).toBe('/broadcasts/pending/');
+  complete(page([job]));
+  await nextTick();
+  expect(editor()).toBeNull();
+  expect(document.body.textContent).not.toContain('第一行');
+  expect(button('取消剩余')).toBeUndefined();
+  paused.value = false;
+  await vi.waitFor(() => expect(editor()?.value).toBe(''));
+  expect(request.mock.calls[3]?.[0].url).toBe('/broadcasts/');
 });
 
 it('精确选择第 101 台机器人，超时重试保留确认凭证，成功后刷新并取消剩余发送', async () => {

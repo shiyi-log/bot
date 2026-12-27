@@ -52,6 +52,9 @@ vi.mock('#/views/telegram/tron-addresses/index.vue', () => ({
 vi.mock('#/views/telegram/bots/index.vue', () => ({
   default: { render: () => '机器人管理' },
 }));
+vi.mock('#/views/telegram/broadcasts/index.vue', () => ({
+  default: { render: () => '核对待发群发' },
+}));
 vi.mock('#/views/telegram/commerce/subscription-cases.vue', () => ({
   default: { render: () => '订阅异常待办' },
 }));
@@ -186,8 +189,9 @@ it.each([
     '/admin/broadcasts',
     'broadcasts.manage',
     ['telegram', 'broadcasts'],
-    '依赖的机器人轮询与投递已关闭',
+    '核对待发群发',
   ],
+  ['/admin/broadcasts', 'bots.read', ['broadcasts'], '无权访问'],
 ] as const)(
   '直达 %s 时区分父模块、可读来源与子页面权限',
   async (path, role, keys, expected) => {

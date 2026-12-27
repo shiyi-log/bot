@@ -3,9 +3,10 @@
 import socket
 from contextlib import ExitStack
 from ipaddress import ip_address
+from multiprocessing.util import Finalize
 from unittest.mock import patch
 
-from django.test.runner import DiscoverRunner
+from django.test.runner import DiscoverRunner, ParallelTestSuite
 
 
 def _check_host(host):
@@ -30,16 +31,34 @@ def _local_only(method):
     return checked
 
 
+def _offline_sockets() -> ExitStack:
+    resolve = socket.getaddrinfo
+
+    def local_lookup(host, *params, **options):
+        _check_host(host)
+        return resolve(host, *params, **options)
+
+    with ExitStack() as checks:
+        checks.enter_context(patch.object(socket, "getaddrinfo", local_lookup))
+        for name in ("connect", "connect_ex", "sendto"):
+            checks.enter_context(patch.object(socket.socket, name, _local_only(getattr(socket.socket, name))))
+        return checks.pop_all()
+
+
+def _init_offline_worker(*args, **kwargs):
+    # spawn 使用新解释器。必须先安装隔离，再让 Django 初始化应用和数据库。
+    checks = _offline_sockets()
+    Finalize(None, checks.close, exitpriority=0)
+    ParallelTestSuite.init_worker(*args, **kwargs)
+
+
+class OfflineParallelTestSuite(ParallelTestSuite):
+    init_worker = _init_offline_worker
+
+
 class OfflineRunner(DiscoverRunner):
+    parallel_test_suite = OfflineParallelTestSuite
+
     def run_tests(self, *args, **kwargs):
-        resolve = socket.getaddrinfo
-
-        def local_lookup(host, *params, **options):
-            _check_host(host)
-            return resolve(host, *params, **options)
-
-        with ExitStack() as checks:
-            checks.enter_context(patch.object(socket, "getaddrinfo", local_lookup))
-            for name in ("connect", "connect_ex", "sendto"):
-                checks.enter_context(patch.object(socket.socket, name, _local_only(getattr(socket.socket, name))))
+        with _offline_sockets():
             return super().run_tests(*args, **kwargs)

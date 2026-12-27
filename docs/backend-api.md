@@ -36,7 +36,7 @@ A session with capabilities receives ineffective keys in `disabled_modules`. Ano
 
 | Keys | Effect of disabling |
 | --- | --- |
-| `telegram` | Pauses Bot API polling and delivery while retaining local bot editing, start and stop choices. Also suspends `broadcasts`, `support`, `clone`, `welcome` and `id_query`. A legacy off choice must be explicitly reopened. |
+| `telegram` | Pauses Bot API polling and delivery while retaining local bot editing, start and stop choices. Also suspends `broadcasts`, `support`, `clone`, `welcome` and `id_query`. A saved pause of this business module stays in effect. The retired network permission has no effect from 2.7.9 onward. |
 | `broadcasts`, `private_messages` | The former pauses both batch broadcasts and single-recipient sends. The latter pauses only single-recipient sends. It also depends on `private_notices` and inherits an old directory pause until [explicitly saved](#sending-a-private-message). |
 | `support`, `clone`, `welcome`, `id_query` | Independently pause support relays, cloning, welcomes or ID queries. Bot writes must omit disabled clone and welcome fields. Keyboard and inline button settings remain editable. |
 | `accounts` | Pauses personal account management, login and listening. Historical user and group data remain available. |
@@ -235,14 +235,15 @@ Login steps return `account`, `account_id`, and `next_step` (`code`, `password`,
 
 ## Telegram broadcasts
 
-All endpoints require `broadcasts.manage` (authenticated, active staff superusers only), the `broadcasts` module and its `telegram` dependency. The module defaults on. The worker must report fresh progress before new messages can be submitted. Session and CSRF checks apply. POST accepts only the listed JSON fields. Responses are never cached.
+All endpoints require `broadcasts.manage` (authenticated, active staff superusers only). The `broadcasts` module and its `telegram` dependency default on. While either module is paused, an authorized operator can still list cancellable bulk batches and cancel them before restarting delivery. Full history, preview, submission and all single-recipient operations remain gated. The worker must report fresh progress before new messages can be submitted. Session and CSRF checks apply. POST accepts only the listed JSON fields. Responses are never cached.
 
 | Request | Contract |
 | --- | --- |
 | `POST /api/broadcasts/preview/` | Send `bot` (positive local integer) and `text` (nonblank plain text whose Telegram UTF-16 length is at most 4096 code units). Returns `bot`, `bot_name`, decimal string `telegram_bot_id`, original `text`, `total` and a signed `confirmation` or null for an empty audience. No writes or Telegram calls. |
 | `POST /api/broadcasts/` | Send the original `bot`, `text` and `confirmation`. Returns a summary, 201 on enqueue or 200 for the same submitted preview, including after cancellation. With Telegram enabled and the delivery worker offline, an exact replay still returns the original batch without adding deliveries. A new confirmation returns 409 until the worker is ready. |
 | `GET /api/broadcasts/?bot=1` | One required local bot ID. Returns standard pagination with the newest batches first, including prior identities with their original Telegram bot IDs. |
-| `POST /api/broadcasts/{request_id}/cancel/` | Send only `bot`. Returns 200 with the current summary. Cancels pending rows only. Repetition and cancellation after completion have no further effect. |
+| `GET /api/broadcasts/pending/?bot=1` | Same bot scope and pagination. Only uncancelled bulk batches with pending or sending deliveries are included. Available during a pause. No recipient list or private batch is returned. |
+| `POST /api/broadcasts/{request_id}/cancel/` | Send only `bot`. Available for bulk cancellation during a pause. Returns 200 with the current summary. Cancels pending rows only. Repetition and cancellation after completion have no further effect. In-flight calls may finish. |
 
 A summary includes `request_id` (UUID), `bot`, `bot_name`, `telegram_bot_id` (string), `text`, `created_at`, nullable `cancelled_at` and `retry_at`, and counts `total`, `pending`, `sending`, `sent`, `failed`, `unknown`, `cancelled`. Recipients are never returned. The SQL batch stores the text and each delivery stores a chat ID. Deleting a bot deletes its batches and deliveries. Operation logs record submit and cancel attempts without content or identifiers.
 

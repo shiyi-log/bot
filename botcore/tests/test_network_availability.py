@@ -2,6 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ from django.db import OperationalError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
+from botcore.bot.transport import TelegramBotAPITransport, TelegramNetworkDisabled
 from botcore.commerce.auto_recharge import create_recharge_order
 from botcore.commerce.recharges import RechargeError, ShopReceivingAddress, ShopRechargeRequest
 from botcore.commerce.services import ShopOwner
@@ -20,6 +22,7 @@ from botcore.modules import module_enabled, module_states, set_module, set_modul
 from botcore.network import NETWORKS, lock_network, network_enabled, network_enabled_strict, network_snapshot
 from botcore.network_health import pulse
 from botcore.tests.tron_store_fake import MemoryTronStore
+from botcore.tron.providers import TronGridProvider
 
 
 ACCOUNT_LOGIN_MODULE = "telegram_account_network"
@@ -78,6 +81,34 @@ class AlwaysOnlineTests(TestCase):
         self.assertEqual(self.client.get("/api/network-controls/").status_code, 404)
         self.assertFalse(NetworkSwitch.objects.exists())
         self.assertFalse(ModuleSwitch.objects.exists())
+
+    def test_fresh_and_legacy_databases_use_only_business_modules_for_transport_calls(self):
+        # 2.7.9 起旧网络许可只供回退。假 HTTP 层分别统计机器人身份查询和只读区块查询。
+        bot = TelegramBotAPITransport("17:offline")
+        chain = TronGridProvider("https://example.test", "synthetic")
+        for legacy in (None, False, True):
+            with self.subTest(legacy=legacy), patch("urllib.request.urlopen") as send:
+                if legacy is not None:
+                    for key in ("telegram", "tron"):
+                        NetworkSwitch.objects.update_or_create(
+                            pk=key, defaults={"enabled": legacy, "version": 4},
+                        )
+                self.assertTrue({"run_bot", "scan_tron_blocks"} <= worker_commands())
+                send.side_effect = [
+                    BytesIO(b'{"ok":true,"result":{"id":17,"is_bot":true,"first_name":"Test"}}'),
+                    BytesIO(b'{"block_header":{"raw_data":{"number":42}}}'),
+                ]
+                self.assertEqual(bot.get_me().telegram_id, 17)
+                self.assertEqual(chain.get_scan_tip(), (42, None))
+                self.assertEqual(send.call_count, 2)
+        for key in ("telegram", "tron"):
+            self.assertTrue(set_module(key, enabled=False, version=0))
+        with patch("urllib.request.urlopen") as send:
+            with self.assertRaises(TelegramNetworkDisabled):
+                bot.get_me()
+            with self.assertRaises(OSError):
+                chain.get_scan_tip()
+            send.assert_not_called()
 
     def test_business_module_shutdown_still_blocks_work_and_login(self):
         self.assertTrue(set_module("accounts", enabled=False, version=0))

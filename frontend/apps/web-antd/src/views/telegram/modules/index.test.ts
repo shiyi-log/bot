@@ -252,7 +252,7 @@ it('五项旧开关只有常驻和历史记录，轮询与投递独立于机器�
   expect(request).toHaveBeenCalledOnce();
 });
 
-it('旧开关全部关闭后常驻路由仍按权限显示，禁用可选菜单与直达，不放宽权限', async () => {
+it('旧开关全部关闭后保留有权访问的常驻路由和群发撤销入口，其他可选页面仍被拒绝', async () => {
   const router = newRouter();
   const capabilities = [
     'bots.read',
@@ -289,6 +289,7 @@ it('旧开关全部关闭后常驻路由仍按权限显示，禁用可选菜单�
   const paths = [
     'telegram-bots',
     'telegram-buttons',
+    'broadcasts',
     'telegram-users',
     'telegram-groups',
     'telegram-group-members',
@@ -309,9 +310,9 @@ it('旧开关全部关闭后常驻路由仍按权限显示，禁用可选菜单�
   expect(menus.toSorted()).toEqual(
     paths.map((path) => `/admin/${path.split('?')[0]}`).toSorted(),
   );
+  expect(useAuthStore().moduleEnabled('broadcasts')).toBe(false);
   for (const path of [
     'telegram-accounts',
-    'broadcasts',
     'private-notices',
     'bark',
     'tron-addresses',

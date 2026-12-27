@@ -121,8 +121,8 @@ def _lock_operator(operator_id: int) -> None:
     reserve_sqlite_write(TelegramBroadcast.objects.filter(pk__isnull=True), "retry_at")
     if not get_user_model().objects.select_for_update().filter(
         pk=operator_id, is_active=True, is_staff=True, is_superuser=True,
-    ).exists() or not module_enabled("broadcasts"):
-        raise PermissionDenied("当前账号或模块已停用群发操作。")
+    ).exists():
+        raise PermissionDenied("当前账号无权操作群发。")
 
 
 @transaction.atomic
@@ -143,6 +143,8 @@ def _enqueue(
     *, bot: int, text: str, confirmation: str, operator_id: int, user: int | None,
 ) -> tuple[TelegramBroadcast, bool]:
     _lock_operator(operator_id)
+    if not module_enabled("broadcasts"):
+        raise PermissionDenied("群发模块已停用。")
     if user is not None:
         require_private_modules()
     # 即便群发名单恰好只有一人，两种用途的确认凭证也不可互换。

@@ -23,7 +23,7 @@ import { cancelBroadcastApi, getBroadcastsApi } from '#/api/broadcasts';
 import { useBotListAutoRefresh } from '../bots/use-bot-list-auto-refresh';
 import { useLatestList } from '../use-latest-list';
 
-const props = defineProps<{ bot: number }>();
+const props = defineProps<{ bot: number; pendingOnly: boolean }>();
 const columns: TableColumnsType<Broadcast> = [
   { title: '群发消息', key: 'content', width: 300 },
   { title: '状态', key: 'status', width: 132 },
@@ -48,7 +48,11 @@ const {
   refresh,
   cancelRefresh,
 } = useLatestList(async (params, signal) => {
-  const page = await getBroadcastsApi({ ...params, bot: props.bot }, signal);
+  const page = await getBroadcastsApi(
+    { ...params, bot: props.bot },
+    signal,
+    props.pendingOnly,
+  );
   if (page.results.some((item) => item.bot !== props.bot)) throw new Error();
   return page;
 });
@@ -105,7 +109,9 @@ defineExpose({ showLatest });
   <Card class="mt-5">
     <template #title>
       <div class="management-toolbar">
-        <h2 class="text-base font-semibold">发送记录</h2>
+        <h2 class="text-base font-semibold">
+          {{ pendingOnly ? '可取消的群发' : '发送记录' }}
+        </h2>
         <Button :loading="loading" @click="load">刷新记录</Button>
       </div>
     </template>
@@ -198,7 +204,10 @@ defineExpose({ showLatest });
         </template>
       </template>
       <template #emptyText
-        ><Empty description="这台机器人暂无群发记录"
+        ><Empty
+          :description="
+            pendingOnly ? '这台机器人没有待取消的群发' : '这台机器人暂无群发记录'
+          "
       /></template>
     </Table>
     <p class="mt-4 text-sm text-muted-foreground">
