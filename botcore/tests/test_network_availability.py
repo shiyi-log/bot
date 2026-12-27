@@ -91,14 +91,25 @@ class AlwaysOnlineTests(TestCase):
         }))
 
     def test_first_save_claims_version_zero_once_and_audits_an_addition(self):
+        # 首次保存既可能直接插入，也可能接管业务事务创建的版本零锁行。
+        self.assertFalse(ModuleSwitch.objects.filter(pk="telegram").exists())
         ModuleSwitch.objects.create(key="tron", version=0, enabled=True)
-        for attempt, expected in enumerate((200, 409)):
-            with self.subTest(attempt=attempt):
-                saved = self.client.patch("/api/modules/tron/", {"enabled": False, "version": 0}, format="json")
-                self.assertEqual(saved.status_code, expected)
-        self.assertFalse(network_enabled("tron"))
-        self.assertEqual(ModuleSwitch.objects.get(pk="tron").version, 1)
-        self.assertEqual(LogEntry.objects.get(object_id="tron").action_flag, ADDITION)
+        for key in ("telegram", "tron"):
+            with self.subTest(key=key):
+                path = f"/api/modules/{key}/"
+                saved = self.client.patch(path, {"enabled": False, "version": 0}, format="json")
+                self.assertEqual(saved.status_code, 200)
+                row = next(item for item in saved.json()["modules"] if item["key"] == key)
+                self.assertEqual((row["enabled"], row["version"]), (False, 1))
+                self.assertEqual(ModuleSwitch.objects.get(pk=key).version, 1)
+                stale = self.client.patch(path, {"enabled": True, "version": 0}, format="json")
+                self.assertEqual(stale.status_code, 409)
+                self.assertEqual(stale.json()["code"], "module_conflict")
+                self.assertFalse(network_enabled(key))
+                self.assertEqual(ModuleSwitch.objects.get(pk=key).version, 1)
+                entry = LogEntry.objects.get(object_id=key)
+                self.assertEqual(entry.action_flag, ADDITION)
+                self.assertIn("版本 0 → 1", entry.change_message)
 
 
 @skipUnless(connection.vendor == "mysql", "需要 MySQL READ COMMITTED 下的独立连接和行锁。")

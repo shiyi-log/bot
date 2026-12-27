@@ -183,7 +183,7 @@ def set_module(key: str, *, enabled: bool, version: int) -> bool:
         raise ModuleNotSwitchable(key)
     if version == 0:
         # 并发业务可能已建立默认锁行。只有版本仍为 0 的首次保存能转为版本 1。
-        _, created = ModuleSwitch.objects.get_or_create(pk=key, defaults={"enabled": enabled})
+        _, created = ModuleSwitch.objects.get_or_create(pk=key, defaults={"enabled": enabled, "version": 1})
         if created:
             return True
     return bool(ModuleSwitch.objects.filter(pk=key, version=version).update(enabled=enabled, version=version + 1))
