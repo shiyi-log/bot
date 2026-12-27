@@ -12,6 +12,8 @@ Telegram IDs in bot, account, user, group, and member responses use JSON integer
 
 调试员工行附带 `is_debug_operator=true`，在员工 API 中只读，不计入 `has_active_superuser` 或最后一个可登录超管的保护计数。其余员工省略此字段。服务端仍在原操作边界执行 CSRF、角色、模块、版本和事务校验。
 
+开发 Web 进程只在启动时绑定调试员工。遇到同名普通员工、身份标记异常、停用或撤权时，启动器不会重写账号或自动授予权限。仅在隔离开发库核实并妥善处理冲突后，重启开发 Web 进程以重新校验。启动时没有绑定身份的进程不会因后续数据库变更自动取得权限。已认证请求即使没有会话 Cookie，也始终保留原身份。
+
 `GET /api/backoffice/session/` returns `authenticated`, `local_access`, `user`, `can_manage_network_options`, `capabilities`, `disabled_modules`, and `csrf_token` with caching disabled. The authenticated profile contains `id`, `username`, and `name`. `POST` accepts JSON with `username` and `password` and returns the refreshed status. `DELETE` signs out and rotates the CSRF token. Send the same-origin session cookie and `X-CSRFToken` on writes, including login and logout.
 
 `POST` password login shares its rate limits with Django Admin, private support, and managed deployment. In formal mode the server returns `429` with `Retry-After` when a limit is exceeded, or `503` when the rate-limit store is unavailable. The application rejects these requests before checking credentials. Session lookup, existing sessions, and logout remain available. [Limits and storage](managed-deployment.md#后台登录限流)

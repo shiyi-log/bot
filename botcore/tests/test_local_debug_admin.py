@@ -10,9 +10,10 @@ from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.db import ConnectionHandler, connection
-from django.test import Client, TestCase, override_settings
+from django.test import Client, RequestFactory, TestCase, override_settings
 
-from botcore.api.operator_access import READ_ONLY_GROUP, backoffice_user_capabilities
+from botcore.api.operator_access import READ_ONLY_GROUP, backoffice_user_capabilities, is_local_backoffice_request
+from scripts.local_debug import DebugAdminMiddleware
 
 
 SESSION = "/api/backoffice/session/"
@@ -149,6 +150,35 @@ class LocalDebugAdminTests(TestCase):
         person.refresh_from_db()
         self.assertFalse(person.is_superuser)
         self.assertEqual(get_user_model().objects.count(), 1)
+
+    def test_already_authenticated_request_without_cookie_keeps_its_employee(self):
+        employee = get_user_model().objects.create_user("local-operator", is_staff=True)
+        request = RequestFactory().get(SESSION, **LOCAL)
+        request.session = {}
+        request.user = employee
+        self.assertFalse(request.COOKIES)
+        self.assertFalse(is_local_backoffice_request(request))
+        middleware = DebugAdminMiddleware(lambda current: current.user)
+        self.assertIs(middleware(request), employee)
+        self.assertFalse(hasattr(request, "_bot_debug_actor_id"))
+
+    def test_unbound_process_requires_restart_even_after_debug_identity_is_restored(self):
+        actor = get_user_model().objects.get(pk=self.browser.get(SESSION).json()["user"]["id"])
+        original = actor.password
+        actor.set_unusable_password()
+        actor.save(update_fields=["password"])
+        unbound = Client(**LOCAL)
+        self.assertFalse(unbound.get(SESSION).json()["authenticated"])
+        actor.refresh_from_db()
+        self.assertNotEqual(actor.password, original)
+
+        # 只恢复隔离库的夹具。未绑定的中间件不能在运行期间自动接管同名账号。
+        actor.password = original
+        actor.save(update_fields=["password"])
+        self.assertFalse(unbound.get(SESSION).json()["authenticated"])
+        restarted = Client(**LOCAL).get(SESSION).json()
+        self.assertTrue(restarted["local_debug_admin"])
+        self.assertEqual(restarted["user"]["id"], str(actor.pk))
 
     def test_deployment_and_nonlocal_database_do_not_bootstrap_an_operator(self):
         with patch.dict("os.environ", BOT_DEPLOY_ROOT="/synthetic"):

@@ -96,9 +96,12 @@ class RuntimeStatusTests(TestCase):
             ModuleSwitch.objects, "filter", side_effect=DatabaseError,
         ):
             self.assertFalse(network_enabled("tron"))
-        with patch.object(ModuleSwitch.objects, "in_bulk", side_effect=DatabaseError):
+        with patch.object(ModuleSwitch.objects, "in_bulk", side_effect=DatabaseError) as fetch:
             self.assertIsNone(request_generation("tron"))
+            fetch.assert_called_once()
+            fetch.reset_mock()
             self.assertEqual(self.client.get(ROOT).status_code, 503)
+            fetch.assert_called_once()
         self.assertFalse(network_enabled("unregistered"))
 
     def test_strict_network_read_preserves_temporary_database_errors(self):
