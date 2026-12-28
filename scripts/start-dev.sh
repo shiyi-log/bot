@@ -109,22 +109,23 @@ fi
 
 pids=()
 services=()
+vite_pid=""
 network_pid=""
 cleanup() {
   trap - EXIT
   trap '' INT TERM
   runtime_log INFO launcher.stopping '正在停止本次启动的服务。'
-  # 先记录服务进程树，退出时一并清理派生进程。
+  # Vite 关闭时可能仍在向 Sass 写入。先让它自行关闭编译器，避免管道提前断开。
   local descendants pid
   if ((${#services[@]})); then
-    descendants=$(ps -axo pid=,ppid= 2>/dev/null | awk -v roots="${pids[*]}" '
+    descendants=$(ps -axo pid=,ppid= 2>/dev/null | awk -v roots="${pids[*]}" -v vite="${vite_pid}" '
       { parent[$1] = $2 }
       END {
         count = split(roots, ids, " ")
         for (i = 1; i <= count; i++) service[ids[i]] = 1
         for (pid in parent) {
           for (p = pid; p in parent && !service[p] && parent[p] != p; p = parent[p]) {}
-          if (service[p] && !service[pid]) print pid
+          if (service[p] && p != vite && !service[pid]) print pid
         }
       }
     ') || descendants=""
@@ -139,6 +140,10 @@ cleanup() {
     done <<< "${descendants}"
   fi
   wait 2>/dev/null || true
+  # Vite 已退出，只处理本次前端进程组内可能残留的辅助进程。
+  if [[ -n "${vite_pid}" ]]; then
+    kill -TERM -- "-${vite_pid}" 2>/dev/null || true
+  fi
   # 兜底清理仍留在监督器原进程组内的进程，包括已脱离父子关系的启动辅助进程。
   if [[ -n "${network_pid}" ]]; then
     kill -KILL -- "-${network_pid}" 2>/dev/null || true
@@ -174,6 +179,8 @@ case "${proxy_host}" in
   0.0.0.0) proxy_host=127.0.0.1 ;;
   '[::]') proxy_host='[::1]' ;;
 esac
+# 为前端建立独立进程组。保留后台服务的空输入，避免终端读取使整个组挂起。
+set -m
 (
   # 直接接管监听进程，确保 cleanup 的 wait 覆盖 Vite 退出。pnpm 包装进程可能先于 Vite 结束。
   cd "${ROOT_DIR}/frontend/apps/web-antd"
@@ -183,8 +190,10 @@ esac
   export PATH="${PWD}/node_modules/.bin:${INIT_CWD}/node_modules/.bin:${PATH}"
   BOT_DEV_BACKEND_URL="http://${proxy_host}:${BACKEND_PORT}" \
     exec "${INIT_CWD}/node_modules/.bin/vite" "${vite_args[@]}"
-) &
-pids+=("$!")
+) </dev/null &
+vite_pid=$!
+set +m
+pids+=("${vite_pid}")
 services+=(Vite)
 runtime_log INFO launcher.frontend_starting 'Vite 前端地址。' "port=${FRONTEND_PORT}" \
   "$(printf 'url=%q' "http://${frontend_url_host}:${FRONTEND_PORT}/")"
