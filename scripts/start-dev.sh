@@ -149,6 +149,21 @@ cleanup() {
     kill -KILL -- "-${network_pid}" 2>/dev/null || true
   fi
 }
+# 在派生进程到登记 PID 的窗口内收到退出信号时，先确保 cleanup 能找到它。
+pending_exit=0
+defer_exit() {
+  trap 'pending_exit=130' INT
+  trap 'pending_exit=143' TERM
+}
+
+register_service() {
+  services+=("$1")
+  pids+=("$2")
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if ((pending_exit)); then exit "${pending_exit}"; fi
+}
+
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -165,10 +180,10 @@ if is_loopback_host "${BACKEND_HOST}" && is_loopback_host "${FRONTEND_HOST}"; th
   fi
 fi
 # 已保存的连接由下次整组启动读取，避免 Django 单独重载后与后台任务使用不同的连接。
+defer_exit
 DJANGO_SETTINGS_MODULE="${web_settings}" BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" BOT_DEV_LOOPBACK_HOSTS="${loopback_hosts}" \
   "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" --noreload &
-pids+=("$!")
-services+=(Django)
+register_service Django "$!"
 runtime_log INFO launcher.backend_starting 'Django 后端地址。' "port=${BACKEND_PORT}" \
   "$(printf 'url=%q' "http://${BACKEND_HOST}:${BACKEND_PORT}/")"
 debug_log launcher.child_started 'Django 进程已创建。' 'service=Django' "pid=${pids[0]}"
@@ -180,6 +195,7 @@ case "${proxy_host}" in
   '[::]') proxy_host='[::1]' ;;
 esac
 # 为前端建立独立进程组。保留后台服务的空输入，避免终端读取使整个组挂起。
+defer_exit
 set -m
 (
   # 直接接管监听进程，确保 cleanup 的 wait 覆盖 Vite 退出。pnpm 包装进程可能先于 Vite 结束。
@@ -193,8 +209,7 @@ set -m
 ) </dev/null &
 vite_pid=$!
 set +m
-pids+=("${vite_pid}")
-services+=(Vite)
+register_service Vite "${vite_pid}"
 runtime_log INFO launcher.frontend_starting 'Vite 前端地址。' "port=${FRONTEND_PORT}" \
   "$(printf 'url=%q' "http://${frontend_url_host}:${FRONTEND_PORT}/")"
 debug_log launcher.child_started 'Vite 进程已创建。' 'service=Vite' "pid=${pids[1]}" \
@@ -208,12 +223,12 @@ if ((WITH_BOT)); then worker_options+=(--with-bot); fi
 if ((WITH_TRON_NOTIFICATIONS)); then worker_options+=(--with-tron-notifications); fi
 runtime_log INFO launcher.supervisor_starting '正在启动网络任务监督进程，任务跟随业务模块状态。'
 # 监督器独占启动组。各业务命令由监督器另建进程组，监督器意外退出时由组长负责清理。
+defer_exit
 set -m
 "${PYTHON[@]}" -u manage.py supervise_network_workers "${worker_options[@]}" &
 network_pid=$!
 set +m
-pids+=("${network_pid}")
-services+=(NetworkSupervisor)
+register_service NetworkSupervisor "${network_pid}"
 debug_log launcher.child_started '网络任务监督进程已创建。' 'service=NetworkSupervisor' "pid=${network_pid}"
 
 runtime_log INFO launcher.waiting '按 Ctrl+C 停止本次启动的服务。'

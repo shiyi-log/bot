@@ -312,7 +312,11 @@ echo "vite-cwd=$PWD"
 echo "vite-script=$npm_lifecycle_script"
 echo "vite-args=$*"
 # 模拟正向 Sass 写入的 Vite，直到收到退出请求仍需要编译器可用。
-sleep 7 &
+(
+  trap 'touch "$CLEANUP_TRACE.compiler-stopped"; exit 0' TERM
+  touch "$CLEANUP_TRACE.compiler-ready"
+  for i in {1..100}; do sleep 0.05; done
+) &
 compiler=$!
 stop_vite() {
   sleep 0.1
@@ -324,7 +328,7 @@ stop_vite() {
 }
 trap stop_vite TERM
 for i in {1..60}; do
-  if [[ -f "$CLEANUP_TRACE.ready" && -f "$CLEANUP_TRACE.supervisor-ready" ]]; then
+  if [[ -f "$CLEANUP_TRACE.compiler-ready" && -f "$CLEANUP_TRACE.ready" && -f "$CLEANUP_TRACE.supervisor-ready" ]]; then
     kill -TERM "$LAUNCHER_PID"
     break
   fi
@@ -348,6 +352,7 @@ exit 8
         self.assertIn("vite-args=--mode development --host ::1 --port 2000", result.stdout)
         self.assertTrue(Path(f"{trace}.vite-stopped").is_file())
         self.assertTrue(Path(f"{trace}.compiler-alive").is_file(), "Vite 关闭前不应终止编译器")
+        self.assertTrue(Path(f"{trace}.compiler-stopped").is_file(), "Vite 退出后应清理残留的编译器")
 
     def test_cleanup_stops_direct_children_even_without_a_process_listing(self):
         trace = Path(self.env["CLEANUP_TRACE"])
