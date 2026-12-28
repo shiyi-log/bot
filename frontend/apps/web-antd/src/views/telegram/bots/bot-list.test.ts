@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { BotApiError } from '#/api/bot-api-error';
 
-import { createPageTestApp, pageFlow } from '../page-test-helpers';
+import { createPageTestApp } from '../page-test-helpers';
 import BotList from './index.vue';
 
 const api = vi.hoisted(() => ({
@@ -136,123 +136,119 @@ it('全权限下行内只保留启停、编辑、克隆和删除，按钮数为�
   expect(recharge.getRechargeAddressApi).not.toHaveBeenCalled();
 });
 
-it(
-  '编辑时按需打开客服和充值设置，独立保存收款并保留机器人草稿',
-  pageFlow,
-  async () => {
-    const address: RechargeAddress = {
-      bot: bot.id,
-      telegram_bot_id: String(bot.telegram_id),
-      address: `T${'a'.repeat(33)}`,
-      enabled: true,
-    };
-    recharge.getRechargeAddressApi.mockResolvedValue(address);
-    recharge.saveRechargeAddressApi.mockResolvedValue({
-      ...address,
-      enabled: false,
-    });
-    fetcher
-      .mockResolvedValueOnce(
-        Response.json({
-          authenticated: false,
-          local_access: true,
-          csrf_token: 'local',
-        }),
-      )
-      .mockResolvedValueOnce(
-        Response.json({
-          admin_chat_ids: ['42'],
-          telegram_bot_id: bot.telegram_id,
-        }),
-      );
-    const { host, router } = await mountList();
-    const editor = await openEditor(host);
-    expect(labels(editor)).toEqual(
-      expect.arrayContaining(['客服设置', '充值设置']),
-    );
-    expect(fetcher).not.toHaveBeenCalled();
-    expect(recharge.getRechargeAddressApi).not.toHaveBeenCalled();
-    const draft = editor.querySelector<HTMLInputElement>(
-      'input[placeholder="例如：主服务机器人"]',
-    );
-    if (!draft) throw new Error('找不到机器人名称');
-    draft.value = '未保存的名称';
-    draft.dispatchEvent(new Event('input', { bubbles: true }));
-    await nextTick();
-
-    button('客服设置', editor).click();
-    const support = await vi.waitFor(() => {
-      const dialog =
-        button('保存客服设置').closest<HTMLElement>('[role="dialog"]');
-      if (!dialog) throw new Error('未打开客服设置');
-      expect(dialog).not.toBe(editor);
-      expect(
-        dialog.querySelector<HTMLTextAreaElement>(
-          'textarea:not([aria-hidden="true"])',
-        )?.value,
-      ).toBe('42');
-      return dialog;
-    });
-    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-      '/api/private-support/session/',
-      '/api/private-support/bots/3/settings/',
-    ]);
-    expect(recharge.getRechargeAddressApi).not.toHaveBeenCalled();
-    const close = support.querySelector<HTMLButtonElement>('.ant-modal-close');
-    if (!close) throw new Error('找不到客服设置关闭按钮');
-    close.click();
-    await nextTick();
-    expect(draft.value).toBe('未保存的名称');
-
-    button('充值设置', editor).click();
-    const payment = await vi.waitFor(() => {
-      const input = document.querySelector<HTMLInputElement>(
-        'input[aria-label="TRON 主网收款地址"]',
-      );
-      expect(input?.value).toBe(address.address);
-      const dialog = input?.closest<HTMLElement>('[role="dialog"]');
-      if (!dialog) throw new Error('未打开收款设置');
-      expect(dialog).not.toBe(editor);
-      return dialog;
-    });
-    expect(recharge.getRechargeAddressApi).toHaveBeenCalledExactlyOnceWith(
-      bot.id,
-      expect.any(AbortSignal),
-    );
-    expect(payment.textContent).toContain(String(bot.telegram_id));
-    const enabled = payment.querySelector<HTMLButtonElement>(
-      'button[aria-label="启用收款"]',
-    );
-    if (!enabled) throw new Error('找不到收款开关');
-    enabled.click();
-    await nextTick();
-    button('核对设置', payment).click();
-    await nextTick();
-    expect(recharge.saveRechargeAddressApi).not.toHaveBeenCalled();
-    button('确认保存', payment).click();
-    await vi.waitFor(() =>
-      expect(recharge.saveRechargeAddressApi).toHaveBeenCalledExactlyOnceWith(
-        address,
-        { address: address.address, enabled: false },
-      ),
-    );
-    expect(router.currentRoute.value.fullPath).toBe(path);
-    expect(api.updateTelegramBotApi).not.toHaveBeenCalled();
-    expect(draft.value).toBe('未保存的名称');
-    api.updateTelegramBotApi.mockResolvedValueOnce({
-      ...bot,
-      name: '未保存的名称',
-      updated_at: '2026-01-13T05:01:00Z',
-    });
-    button('保存机器人', editor).click();
-    await vi.waitFor(() =>
-      expect(api.updateTelegramBotApi).toHaveBeenCalledExactlyOnceWith(bot.id, {
-        expected_updated_at: bot.updated_at,
-        name: '未保存的名称',
+it('编辑时按需打开客服和充值设置，独立保存收款并保留机器人草稿', async () => {
+  const address: RechargeAddress = {
+    bot: bot.id,
+    telegram_bot_id: String(bot.telegram_id),
+    address: `T${'a'.repeat(33)}`,
+    enabled: true,
+  };
+  recharge.getRechargeAddressApi.mockResolvedValue(address);
+  recharge.saveRechargeAddressApi.mockResolvedValue({
+    ...address,
+    enabled: false,
+  });
+  fetcher
+    .mockResolvedValueOnce(
+      Response.json({
+        authenticated: false,
+        local_access: true,
+        csrf_token: 'local',
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        admin_chat_ids: ['42'],
+        telegram_bot_id: bot.telegram_id,
       }),
     );
-  },
-);
+  const { host, router } = await mountList();
+  const editor = await openEditor(host);
+  expect(labels(editor)).toEqual(
+    expect.arrayContaining(['客服设置', '充值设置']),
+  );
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(recharge.getRechargeAddressApi).not.toHaveBeenCalled();
+  const draft = editor.querySelector<HTMLInputElement>(
+    'input[placeholder="例如：主服务机器人"]',
+  );
+  if (!draft) throw new Error('找不到机器人名称');
+  draft.value = '未保存的名称';
+  draft.dispatchEvent(new Event('input', { bubbles: true }));
+  await nextTick();
+
+  button('客服设置', editor).click();
+  const support = await vi.waitFor(() => {
+    const dialog =
+      button('保存客服设置').closest<HTMLElement>('[role="dialog"]');
+    if (!dialog) throw new Error('未打开客服设置');
+    expect(dialog).not.toBe(editor);
+    expect(
+      dialog.querySelector<HTMLTextAreaElement>(
+        'textarea:not([aria-hidden="true"])',
+      )?.value,
+    ).toBe('42');
+    return dialog;
+  });
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    '/api/private-support/session/',
+    '/api/private-support/bots/3/settings/',
+  ]);
+  expect(recharge.getRechargeAddressApi).not.toHaveBeenCalled();
+  const close = support.querySelector<HTMLButtonElement>('.ant-modal-close');
+  if (!close) throw new Error('找不到客服设置关闭按钮');
+  close.click();
+  await nextTick();
+  expect(draft.value).toBe('未保存的名称');
+
+  button('充值设置', editor).click();
+  const payment = await vi.waitFor(() => {
+    const input = document.querySelector<HTMLInputElement>(
+      'input[aria-label="TRON 主网收款地址"]',
+    );
+    expect(input?.value).toBe(address.address);
+    const dialog = input?.closest<HTMLElement>('[role="dialog"]');
+    if (!dialog) throw new Error('未打开收款设置');
+    expect(dialog).not.toBe(editor);
+    return dialog;
+  });
+  expect(recharge.getRechargeAddressApi).toHaveBeenCalledExactlyOnceWith(
+    bot.id,
+    expect.any(AbortSignal),
+  );
+  expect(payment.textContent).toContain(String(bot.telegram_id));
+  const enabled = payment.querySelector<HTMLButtonElement>(
+    'button[aria-label="启用收款"]',
+  );
+  if (!enabled) throw new Error('找不到收款开关');
+  enabled.click();
+  await nextTick();
+  button('核对设置', payment).click();
+  await nextTick();
+  expect(recharge.saveRechargeAddressApi).not.toHaveBeenCalled();
+  button('确认保存', payment).click();
+  await vi.waitFor(() =>
+    expect(recharge.saveRechargeAddressApi).toHaveBeenCalledExactlyOnceWith(
+      address,
+      { address: address.address, enabled: false },
+    ),
+  );
+  expect(router.currentRoute.value.fullPath).toBe(path);
+  expect(api.updateTelegramBotApi).not.toHaveBeenCalled();
+  expect(draft.value).toBe('未保存的名称');
+  api.updateTelegramBotApi.mockResolvedValueOnce({
+    ...bot,
+    name: '未保存的名称',
+    updated_at: '2026-01-13T05:01:00Z',
+  });
+  button('保存机器人', editor).click();
+  await vi.waitFor(() =>
+    expect(api.updateTelegramBotApi).toHaveBeenCalledExactlyOnceWith(bot.id, {
+      expected_updated_at: bot.updated_at,
+      name: '未保存的名称',
+    }),
+  );
+});
 
 it('新增机器人时没有客服和充值设置入口', async () => {
   const { host } = await mountList([]);

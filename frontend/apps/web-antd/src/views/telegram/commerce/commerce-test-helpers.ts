@@ -35,6 +35,7 @@ export async function choose(label: string, text: string) {
     ?.querySelector('.ant-select-selector');
   if (!trigger) throw new Error(`找不到筛选项 ${label}`);
   trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  await nextTick();
   const option = await vi.waitFor(() => {
     const option = [
       ...document.querySelectorAll<HTMLElement>('.ant-select-item-option'),

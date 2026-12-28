@@ -7,7 +7,7 @@ import { message } from 'ant-design-vue';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { click, input } from '../commerce/commerce-test-helpers';
-import { createPageTestApp, pageFlow } from '../page-test-helpers';
+import { createPageTestApp } from '../page-test-helpers';
 import StaffPage from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
@@ -226,7 +226,7 @@ function checkbox(dialog: HTMLElement) {
   return element<HTMLInputElement>(dialog, 'input[type="checkbox"]');
 }
 
-it('分别授权和撤权，只改独立权限，保存后回读最新状态', pageFlow, async () => {
+it('分别授权和撤权，只改独立权限，保存后回读最新状态', async () => {
   session.local_access = false;
   const granted = { ...reviewer, can_resolve_subscriptions: true };
   request

@@ -5,10 +5,6 @@ import { createApp, defineComponent, h } from 'vue';
 import { message, StyleProvider } from 'ant-design-vue';
 import { vi } from 'vitest';
 
-// 多步表单涉及反复打开弹窗、选择选项、保存与回读。只给这类交互留出调度余量，
-// 单步 waitFor 仍按默认时限检查，避免掩盖界面没有更新的情况。
-export const pageFlow = { timeout: 15_000 };
-
 // 关闭测试中的弹窗动画，避免组件卸载后仍有过渡回调访问已清理的文档。
 vi.mock('ant-design-vue', async (importOriginal) => {
   const ant = await importOriginal<typeof import('ant-design-vue')>();

@@ -9,7 +9,7 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 
 import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
 
-import { createPageTestApp, pageFlow } from '../page-test-helpers';
+import { createPageTestApp } from '../page-test-helpers';
 import {
   button,
   choose,
@@ -534,42 +534,38 @@ it('停用地址遇到未知响应时先重新读取，不允许重复写入旧�
   ).toHaveLength(1);
 });
 
-it(
-  '仅历史待审核申请显示页内审核入口，过期自动单提示停止付款',
-  pageFlow,
-  async () => {
-    can.mockImplementation(
-      (code: string) =>
-        code === 'commerce.recharges' || code === 'commerce.review',
-    );
-    const old = {
-      ...pending,
-      currency: '',
-      display_status: '待审核',
-      expected_amount: null,
-      expires_at: null,
-      is_automatic: false,
-      requested_amount: null,
-      tx_id: 'b'.repeat(64),
-    };
-    const expired = { ...pending, status: 'expired', display_status: '已过期' };
-    request
-      .mockResolvedValueOnce(page([bot]))
-      .mockResolvedValueOnce(page([old]))
-      .mockResolvedValueOnce({ data: old })
-      .mockResolvedValueOnce(page([expired]))
-      .mockResolvedValueOnce({ data: expired });
-    await mountPage('?bot=101');
-    await click('详情');
-    await vi.waitFor(() => expect(button('审核到账申请')).toBeDefined());
-    await click('关闭');
-    await click('刷新');
-    await vi.waitFor(() => expect(table()).toContain('已过期'));
-    await click('详情');
-    await vi.waitFor(() => expect(body()).toContain('请勿继续付款'));
-    expect(button('审核到账申请')).toBeUndefined();
-  },
-);
+it('仅历史待审核申请显示页内审核入口，过期自动单提示停止付款', async () => {
+  can.mockImplementation(
+    (code: string) =>
+      code === 'commerce.recharges' || code === 'commerce.review',
+  );
+  const old = {
+    ...pending,
+    currency: '',
+    display_status: '待审核',
+    expected_amount: null,
+    expires_at: null,
+    is_automatic: false,
+    requested_amount: null,
+    tx_id: 'b'.repeat(64),
+  };
+  const expired = { ...pending, status: 'expired', display_status: '已过期' };
+  request
+    .mockResolvedValueOnce(page([bot]))
+    .mockResolvedValueOnce(page([old]))
+    .mockResolvedValueOnce({ data: old })
+    .mockResolvedValueOnce(page([expired]))
+    .mockResolvedValueOnce({ data: expired });
+  await mountPage('?bot=101');
+  await click('详情');
+  await vi.waitFor(() => expect(button('审核到账申请')).toBeDefined());
+  await click('关闭');
+  await click('刷新');
+  await vi.waitFor(() => expect(table()).toContain('已过期'));
+  await click('详情');
+  await vi.waitFor(() => expect(body()).toContain('请勿继续付款'));
+  expect(button('审核到账申请')).toBeUndefined();
+});
 
 it('按方式、通知和下单日期筛选充值，汇总含所有页且不损失金额精度', async () => {
   vi.setSystemTime(new Date('2026-12-13T17:05:00Z'));
