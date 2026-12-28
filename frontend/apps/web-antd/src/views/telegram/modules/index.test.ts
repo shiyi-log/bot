@@ -298,6 +298,13 @@ it('旧开关全部关闭后保留有权访问的常驻路由和群发撤销入�
     'logs',
     'releases',
   ];
+  // 只替换本用例中不挂载的页面，保留真实的路由匹配、守卫和菜单。
+  const pagePaths = new Set(paths.map((path) => `/admin/${path}`));
+  for (const record of router.getRoutes()) {
+    if (pagePaths.has(record.path) && record.components?.default) {
+      record.components = { ...record.components, default: RouterView };
+    }
+  }
   for (const path of paths) {
     await router.push(`/admin/${path}`);
     expect(router.currentRoute.value.fullPath).toBe(`/admin/${path}`);
@@ -307,9 +314,7 @@ it('旧开关全部关闭后保留有权访问的常驻路由和群发撤销入�
       ? menu.children.map((child) => child.path)
       : [menu.path],
   );
-  expect(menus.toSorted()).toEqual(
-    paths.map((path) => `/admin/${path.split('?')[0]}`).toSorted(),
-  );
+  expect(menus.toSorted()).toEqual([...pagePaths].toSorted());
   expect(useAuthStore().moduleEnabled('broadcasts')).toBe(false);
   for (const path of [
     'telegram-accounts',

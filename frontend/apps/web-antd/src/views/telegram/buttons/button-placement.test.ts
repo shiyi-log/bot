@@ -5,9 +5,10 @@ import type {
   TelegramBotButtonPayload,
 } from '#/api/telegram-bots';
 
-import { createApp, nextTick } from 'vue';
+import { createApp, defineComponent, h, nextTick } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
+import { message, StyleProvider } from 'ant-design-vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BotApiError } from '#/api/bot-api-error';
@@ -31,10 +32,30 @@ const moduleEnabled = vi.hoisted(() => vi.fn((_key: string) => true));
 vi.mock('#/api/telegram-bots', () => api);
 vi.mock('#/store', () => ({ useAuthStore: () => ({ can, moduleEnabled }) }));
 
+// 关闭测试中的弹窗动画，避免组件卸载后仍有过渡回调访问已清理的文档。
+vi.mock('ant-design-vue', async (importOriginal) => {
+  const ant = await importOriginal<typeof import('ant-design-vue')>();
+  return {
+    ...ant,
+    Modal: defineComponent({
+      inheritAttrs: false,
+      setup(_, { attrs, slots }) {
+        return () =>
+          h(
+            ant.Modal,
+            { ...attrs, maskTransitionName: '', transitionName: '' },
+            slots,
+          );
+      },
+    }),
+  };
+});
+
 let unmount: (() => void) | undefined;
 
 afterEach(() => {
   unmount?.();
+  message.destroy();
   unmount = undefined;
   document.body.replaceChildren();
   vi.resetAllMocks();
@@ -53,7 +74,10 @@ async function mountSettings(bot?: number) {
   await router.push({ path, query: bot === undefined ? {} : { bot } });
   const host = document.createElement('div');
   document.body.append(host);
-  const app = createApp(ButtonSettings).use(router);
+  // 保留真实表单、选择器和弹窗交互，避免在模拟 DOM 中为每次更新重新匹配整套样式。
+  const app = createApp(() =>
+    h(StyleProvider, { mock: 'server' }, () => h(ButtonSettings)),
+  ).use(router);
   app.mount(host);
   unmount = () => app.unmount();
   return router;
