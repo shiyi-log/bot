@@ -9,10 +9,11 @@ import { createApp, defineComponent, h, nextTick } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { message, StyleProvider } from 'ant-design-vue';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { BotApiError } from '#/api/bot-api-error';
 
+import * as lists from '../use-latest-list';
 import ButtonSettings from './index.vue';
 
 const api = vi.hoisted(() => ({
@@ -779,17 +780,15 @@ describe('Telegram 按钮并发编辑', () => {
 
 describe('Telegram 按钮列表恢复', () => {
   it('编辑后最后一页失效时保留搜索条件并重新显示有效页', async () => {
-    const first = Array.from({ length: 20 }, (_, index) => ({
-      ...keyboardButton,
-      id: index + 1,
-      text: `帮助 ${index + 1}`,
-    }));
-    const firstPage = { ...page(first), count: 21, next: '?page=2' };
+    const createList = vi.spyOn(lists, 'useLatestList');
+    onTestFinished(() => createList.mockRestore());
+    const first = [{ ...keyboardButton, id: 1, text: '帮助 1' }];
+    const firstPage = { ...page(first), count: 2, next: '?page=2' };
     api.getTelegramBotApi.mockResolvedValue(visibilityBot);
     api.getTelegramBotButtonsApi
       .mockResolvedValueOnce(page([]))
       .mockResolvedValueOnce(firstPage)
-      .mockResolvedValueOnce({ ...page([keyboardButton]), count: 21 })
+      .mockResolvedValueOnce({ ...page([keyboardButton]), count: 2 })
       .mockRejectedValueOnce(new BotApiError(404, '页码无效'))
       .mockResolvedValueOnce(page(first));
     api.updateTelegramBotButtonApi.mockResolvedValue({});
@@ -797,6 +796,13 @@ describe('Telegram 按钮列表恢复', () => {
     await vi.waitFor(() =>
       expect(api.getTelegramBotButtonsApi).toHaveBeenCalledOnce(),
     );
+    // 用真实列表和分页器，每页一条即可覆盖末页收缩，无需重复渲染整页操作菜单。
+    expect(api.getTelegramBotButtonsApi).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 1, page_size: 20 }),
+    );
+    const [list] = createList.mock.results;
+    if (list?.type !== 'return') throw new Error('按钮列表未创建');
+    list.value.pagination.pageSize = 1;
     const input = document.querySelector<HTMLInputElement>(
       'input[aria-label="搜索按钮"]',
     );
@@ -826,10 +832,16 @@ describe('Telegram 按钮列表恢复', () => {
       expect(document.querySelector('tbody')?.textContent).toContain('帮助 1'),
     );
     expect(api.getTelegramBotButtonsApi).toHaveBeenCalledTimes(5);
+    expect(api.getTelegramBotButtonsApi).toHaveBeenNthCalledWith(4, {
+      bot: visibilityBot.id,
+      page: 2,
+      page_size: 1,
+      search: '帮助',
+    });
     expect(api.getTelegramBotButtonsApi).toHaveBeenLastCalledWith({
       bot: visibilityBot.id,
       page: 1,
-      page_size: 20,
+      page_size: 1,
       search: '帮助',
     });
     expect(document.querySelector('[role="alert"]')).toBeNull();
