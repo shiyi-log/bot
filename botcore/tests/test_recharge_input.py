@@ -32,6 +32,7 @@ from botcore.models import (
 )
 from botcore.modules import module_snapshot
 from botcore.network_health import TTL, pulse
+from botcore.tests.recharge_worker import simulate_recharge_worker
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.confirmed_receipts import ConfirmedReceipt
@@ -156,7 +157,7 @@ class RechargeReadinessTests(RechargeInputFixture, TestCase):
 class RechargeInputTests(RechargeInputFixture, TestCase):
     def setUp(self):
         super().setUp()
-        self.ready = self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
+        self.ready = self.enterContext(simulate_recharge_worker())
 
     def test_verification_pause_blocks_new_prompts_old_buttons_and_old_amount_without_support_relay(self):
         guide = self.send("/shop_recharge")
