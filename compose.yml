@@ -37,7 +37,8 @@ services:
     volumes:
       - bot-data:/var/lib/bot
     healthcheck:
-      test: ['CMD', 'python', '-m', 'bot_deploy', 'health']
+      # 首次安装未激活版本时直接返回未就绪，避免反复启动 Python 与迁移争用 CPU。
+      test: ['CMD-SHELL', 'test -L "$${BOT_DEPLOY_ROOT:-/var/lib/bot}/current" && exec python -m bot_deploy health']
       interval: 5s
       timeout: 4s
       retries: 3
