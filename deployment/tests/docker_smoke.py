@@ -49,6 +49,14 @@ CURRENT = ReleaseMatrix("2.7.8", "2.7.9", "2.8.0", "2.8.1", "2.8.2", ("2.7.7",),
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
+# 首次部署包含依赖安装、迁移和 Web 预加载。外层还需给制品源和 Docker 健康探测留时间。
+START_PERIOD_SECONDS = 420
+JOB_TIMEOUT_SECONDS = 300
+
+
+def browser_timeout(scenario: str) -> int:
+    jobs = 2 if scenario in {"rollback-retry", "switch"} else 1
+    return jobs * JOB_TIMEOUT_SECONDS + 60
 
 
 def tagged_release(temporary: Path, fixture: Path, frontend_dist: Path, version: str) -> dict:
@@ -254,6 +262,7 @@ def smoke(
         "BOT_RELEASE_URL": FIXTURE_SOURCE,
         "BOT_SECRET_KEY": secrets.token_urlsafe(48),
         "BOT_ALLOWED_HOSTS": "",
+        "BOT_SMOKE_JOB_TIMEOUT_MS": str(JOB_TIMEOUT_SECONDS * 1000),
         "BOT_SMOKE_RECORD": RECORD,
         "BOT_SMOKE_CANDIDATE": matrix.candidate,
         "BOT_SMOKE_CANDIDATE_INDEX_SHA256": "",
@@ -334,6 +343,9 @@ def smoke(
                         "bot": {
                             **({"image": image} if image else {}),
                             "depends_on": {"fixture": {"condition": "service_healthy"}},
+                            # 演练中进程退出立即失败，避免自动重启掩盖启动故障。
+                            "restart": "no",
+                            "healthcheck": {"start_period": f"{START_PERIOD_SECONDS}s", "timeout": "10s"},
                         },
                     }
                 }
@@ -342,7 +354,7 @@ def smoke(
         compose = [*command, "-f", str(override)]
         try:
             build = ["--no-build", "--pull", "never"] if image else ["--build"]
-            run([*compose, "up", "-d", *build, "--wait", "--wait-timeout", "300", "bot"])
+            run([*compose, "up", "-d", *build, "--wait", "--wait-timeout", str(START_PERIOD_SECONDS + 60), "bot"])
             wait_for_version(base, matrix.baseline)
             print(f"本地 Fuwu 制品 v{matrix.baseline} 已启动。", flush=True)
             manage = [*compose, "exec", "-T"]
@@ -424,7 +436,11 @@ def smoke(
                 str(Path(__file__).with_name("docker_smoke_browser.mjs")),
                 base,
             ]
-            run([*browser, matrix.baseline, matrix.candidate, "upgrade"], timeout=240)
+
+            def run_browser(original: str, target: str, scenario: str) -> None:
+                run([*browser, original, target, scenario], timeout=browser_timeout(scenario))
+
+            run_browser(matrix.baseline, matrix.candidate, "upgrade")
             run([*shell, textwrap.dedent("""\
                 from datetime import timedelta
 
@@ -497,17 +513,17 @@ def smoke(
             """)])
             # 基线与候选同迁移图时，先验证正式旧版回退与再次升级，再验证合成版本。
             if matrix.baseline_compatible:
-                run([*browser, matrix.candidate, matrix.baseline, "rollback-retry"], timeout=420)
+                run_browser(matrix.candidate, matrix.baseline, "rollback-retry")
             releases.insert(0, compatible)
             publish_index(fixture, releases)
-            run([*browser, matrix.candidate, matrix.compatible, "switch"], timeout=240)
+            run_browser(matrix.candidate, matrix.compatible, "switch")
             rejected = matrix.incompatible if matrix.baseline_compatible else (matrix.baseline, *matrix.incompatible)
             for target in rejected:
-                run([*browser, matrix.candidate, target, "incompatible"], timeout=240)
+                run_browser(matrix.candidate, target, "incompatible")
             publish_index(fixture, [corrupt, *releases])
-            run([*browser, matrix.candidate, matrix.corrupt, "corrupt"], timeout=240)
+            run_browser(matrix.candidate, matrix.corrupt, "corrupt")
             publish_index(fixture, [broken, *releases])
-            run([*browser, matrix.candidate, matrix.broken, "migration"], timeout=240)
+            run_browser(matrix.candidate, matrix.broken, "migration")
             run([*shell, textwrap.dedent(f"""\
                 from decimal import Decimal
 

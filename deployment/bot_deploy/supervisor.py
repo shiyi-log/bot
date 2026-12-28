@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from time import sleep
 
 from .releases import Release, ReleaseError, ReleaseSource
-from .runtime import MigrationMode, Runtime, RuntimeFailure
+from .runtime import MigrationMode, Runtime, RuntimeFailure, ShutdownRequested
 from .state import TERMINAL_STATUSES, Job, State, StateError, sync_directory
 
 
@@ -145,8 +145,11 @@ class Supervisor:
         elif version is None:
             requested = os.getenv("BOT_INITIAL_VERSION", "")
             release = self.lookup(requested) if requested else self.source.latest()
+            print("首次启动，准备发行包和锁定依赖。", flush=True)
             target = self.prepare(release)
+            print("发行包已就绪，开始数据库迁移。", flush=True)
             self.runtime.migrate(target, "install")
+            print("迁移完成，等待 Web 进程通过 HTTP 健康检查。", flush=True)
             self.runtime.start_web(target)
             self.state.activate(release.version)
             version = release.version
@@ -263,6 +266,7 @@ class Supervisor:
         print(f"Bot {job.source_version} → {job.target_version} 平滑切换成功。", flush=True)
 
     def run(self, stopping: Callable[[], bool]) -> None:
+        self.runtime.stopping = stopping
         try:
             with deployment_lock(self.maintenance_lock, fcntl.LOCK_EX):
                 self.open_current()
@@ -274,6 +278,8 @@ class Supervisor:
                     raise RuntimeFailure("Bot HTTP 进程意外退出。")
                 self.runtime.maintain_workers()
                 sleep(0.5)
+        except ShutdownRequested:
+            return
         finally:
             self.runtime.stop()
 

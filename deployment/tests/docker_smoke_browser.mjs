@@ -140,7 +140,7 @@ async function changeVersion(page, action, version, status) {
     assert.equal(job.action, action);
     assert.equal(job.target_version, version);
     const terminalJob = page.locator(`[data-testid="release-job"][data-job-id="${job.id}"]:is([data-status="succeeded"], [data-status="failed"])`);
-    await terminalJob.waitFor({ state: 'visible', timeout: 180_000 });
+    await terminalJob.waitFor({ state: 'visible', timeout: Number(process.env.BOT_SMOKE_JOB_TIMEOUT_MS ?? 300_000) });
     assert.equal(await terminalJob.getAttribute('data-status'), status, await terminalJob.textContent());
   });
 }
