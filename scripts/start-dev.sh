@@ -117,17 +117,21 @@ cleanup() {
   # 先记录服务进程树，退出时一并清理派生进程。
   local descendants pid
   if ((${#services[@]})); then
-    descendants=$(ps -axo pid=,ppid= | awk -v roots="${pids[*]}" '
+    descendants=$(ps -axo pid=,ppid= 2>/dev/null | awk -v roots="${pids[*]}" '
       { parent[$1] = $2 }
       END {
         count = split(roots, ids, " ")
         for (i = 1; i <= count; i++) service[ids[i]] = 1
         for (pid in parent) {
           for (p = pid; p in parent && !service[p] && parent[p] != p; p = parent[p]) {}
-          if (service[p]) print pid
+          if (service[p] && !service[pid]) print pid
         }
       }
-    ')
+    ') || descendants=""
+    # 即使 ps 无权读取进程表或没有返回记录，也要停止并等待本次直接启动的服务。
+    for pid in "${pids[@]}"; do
+      kill "${pid}" 2>/dev/null || true
+    done
     while read -r pid; do
       if [[ -n "${pid}" ]]; then
         kill "${pid}" 2>/dev/null || true
@@ -171,9 +175,14 @@ case "${proxy_host}" in
   '[::]') proxy_host='[::1]' ;;
 esac
 (
-  cd "${ROOT_DIR}/frontend"
+  # 直接接管监听进程，确保 cleanup 的 wait 覆盖 Vite 退出。pnpm 包装进程可能先于 Vite 结束。
+  cd "${ROOT_DIR}/frontend/apps/web-antd"
+  vite_args=(--mode development --host "${FRONTEND_HOST}" --port "${FRONTEND_PORT}")
+  # Vben 通过 npm_lifecycle_script 选择 .env.development，保留工作区开发脚本的运行环境。
+  export INIT_CWD="${ROOT_DIR}/frontend" npm_lifecycle_event=dev npm_lifecycle_script="pnpm vite ${vite_args[*]}"
+  export PATH="${PWD}/node_modules/.bin:${INIT_CWD}/node_modules/.bin:${PATH}"
   BOT_DEV_BACKEND_URL="http://${proxy_host}:${BACKEND_PORT}" \
-    exec pnpm --filter @vben/web-antd dev --host "${FRONTEND_HOST}" --port "${FRONTEND_PORT}"
+    exec "${INIT_CWD}/node_modules/.bin/vite" "${vite_args[@]}"
 ) &
 pids+=("$!")
 services+=(Vite)

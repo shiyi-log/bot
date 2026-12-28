@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -155,7 +156,8 @@ class LauncherLoggingTests(TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         (root / "scripts").mkdir()
-        (root / "frontend").mkdir()
+        (root / "frontend/apps/web-antd").mkdir(parents=True)
+        (root / "frontend/node_modules/.bin").mkdir(parents=True)
         (root / ".venv" / "bin").mkdir(parents=True)
         (root / "pyproject.toml").write_text('[project]\nversion = "9.8.7"\n', encoding="utf-8")
         bin_dir = root / "bin"
@@ -181,7 +183,7 @@ class LauncherLoggingTests(TestCase):
             "TZ": "Asia/Shanghai",
         }
         self._fake_executable(bin_dir / "lsof", '[[ "$2" == -iTCP:2001 ]]')
-        self._fake_executable(bin_dir / "pnpm", '''
+        self._fake_executable(root / "frontend/node_modules/.bin/vite", '''
 printf 'native Vite proxy=%s %s\n' "$BOT_DEV_BACKEND_URL" "$*"
 for i in {1..30}; do
   if [[ -f "$CLEANUP_TRACE.ready" && -f "$CLEANUP_TRACE.supervisor-ready" ]]; then
@@ -293,6 +295,59 @@ esac
         self.assertIn("错误 [启动器] 服务进程异常退出。 服务=Vite 退出码=7", result.stderr)
         self.assertIn("信息 [启动器] 正在停止本次启动的服务。", result.stdout)
         self.assertEqual(Path(self.env["CLEANUP_TRACE"]).read_text(encoding="utf-8"), "django-stopped\n")
+
+    def test_sigterm_waits_for_the_vite_process_on_ipv6(self):
+        root = self.script.parents[1]
+        self.env.update(BACKEND_HOST="::1", FRONTEND_HOST="[::1]", BOT_RUNTIME_LOG_FORMAT="structured")
+        # 模拟包管理器派生 Vite 后先退出。启动器必须直接持有实际服务 PID。
+        self._fake_executable(root / "bin" / "pnpm", """
+cd apps/web-antd
+../../node_modules/.bin/vite --mode development --host ::1 --port 2000
+exit $?
+""")
+        vite = root / "frontend/node_modules/.bin/vite"
+        self._fake_executable(vite, """
+echo "$$" > "$CLEANUP_TRACE.vite"
+echo "vite-cwd=$PWD"
+echo "vite-script=$npm_lifecycle_script"
+echo "vite-args=$*"
+trap 'touch "$CLEANUP_TRACE.vite-stopped"; exit 0' TERM
+for i in {1..60}; do
+  if [[ -f "$CLEANUP_TRACE.ready" && -f "$CLEANUP_TRACE.supervisor-ready" ]]; then
+    kill -TERM "$LAUNCHER_PID"
+    break
+  fi
+  sleep 0.05
+done
+for i in {1..60}; do sleep 0.05; done
+exit 8
+""")
+        result = subprocess.run(
+            ["bash", "-c", 'export LAUNCHER_PID=$$; exec bash "$@"', "bash", str(self.script), "--debug"],
+            env=self.env, capture_output=True, encoding="utf-8", timeout=10,
+        )
+        self.assertEqual(result.returncode, 143, result.stdout + result.stderr)
+        trace = self.env["CLEANUP_TRACE"]
+        pid = Path(f"{trace}.vite").read_text().strip()
+        self.assertIn(f"service=Vite pid={pid} ", result.stderr)
+        self.assertIn(f"vite-cwd={root}/frontend/apps/web-antd", result.stdout)
+        package = Path(__file__).resolve().parents[2] / "frontend/apps/web-antd/package.json"
+        dev = json.loads(package.read_text(encoding="utf-8"))["scripts"]["dev"]
+        self.assertIn(f"vite-script={dev} --host ::1 --port 2000", result.stdout)
+        self.assertIn("vite-args=--mode development --host ::1 --port 2000", result.stdout)
+        self.assertTrue(Path(f"{trace}.vite-stopped").is_file())
+
+    def test_cleanup_stops_direct_children_even_without_a_process_listing(self):
+        trace = Path(self.env["CLEANUP_TRACE"])
+        for status in (126, 0):
+            with self.subTest(ps_exit=status):
+                for suffix in ("", ".ready", ".supervisor-ready", ".supervisor-stopped"):
+                    Path(f"{trace}{suffix}").unlink(missing_ok=True)
+                self._fake_executable(self.script.parents[1] / "bin/ps", f"exit {status}")
+                result = self._launch()
+                self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                self.assertEqual(trace.read_text().strip(), "django-stopped")
+                self.assertTrue(Path(f"{trace}.supervisor-stopped").is_file())
 
     def test_migration_failure_is_reported_and_no_services_start(self):
         self.env["MIGRATION_STATUS"] = "5"
