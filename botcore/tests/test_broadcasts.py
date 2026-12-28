@@ -50,7 +50,10 @@ def contact(bot, chat_id, identity=42, **fields):
 
 def simulate_delivery_worker(test):
     test.enterContext(patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="1"))
-    return test.enterContext(patch("botcore.network_health.broadcast_ready", return_value=True))
+    # 首次解析 URL 时运行状态模块会导入就绪函数，替身只应作用于群发调用方。
+    health = test.enterContext(patch("botcore.bot.broadcasts.network_health", autospec=True))
+    health.broadcast_ready.return_value = True
+    return health.broadcast_ready
 
 
 @override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True)
