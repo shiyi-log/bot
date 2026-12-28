@@ -5,14 +5,14 @@ import type {
   TelegramBotButtonPayload,
 } from '#/api/telegram-bots';
 
-import { createApp, defineComponent, h, nextTick } from 'vue';
+import { nextTick } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
-import { message, StyleProvider } from 'ant-design-vue';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { BotApiError } from '#/api/bot-api-error';
 
+import { createPageTestApp, pageFlow } from '../page-test-helpers';
 import * as lists from '../use-latest-list';
 import ButtonSettings from './index.vue';
 
@@ -33,30 +33,10 @@ const moduleEnabled = vi.hoisted(() => vi.fn((_key: string) => true));
 vi.mock('#/api/telegram-bots', () => api);
 vi.mock('#/store', () => ({ useAuthStore: () => ({ can, moduleEnabled }) }));
 
-// 关闭测试中的弹窗动画，避免组件卸载后仍有过渡回调访问已清理的文档。
-vi.mock('ant-design-vue', async (importOriginal) => {
-  const ant = await importOriginal<typeof import('ant-design-vue')>();
-  return {
-    ...ant,
-    Modal: defineComponent({
-      inheritAttrs: false,
-      setup(_, { attrs, slots }) {
-        return () =>
-          h(
-            ant.Modal,
-            { ...attrs, maskTransitionName: '', transitionName: '' },
-            slots,
-          );
-      },
-    }),
-  };
-});
-
 let unmount: (() => void) | undefined;
 
 afterEach(() => {
   unmount?.();
-  message.destroy();
   unmount = undefined;
   document.body.replaceChildren();
   vi.resetAllMocks();
@@ -76,9 +56,7 @@ async function mountSettings(bot?: number) {
   const host = document.createElement('div');
   document.body.append(host);
   // 保留真实表单、选择器和弹窗交互，避免在模拟 DOM 中为每次更新重新匹配整套样式。
-  const app = createApp(() =>
-    h(StyleProvider, { mock: 'server' }, () => h(ButtonSettings)),
-  ).use(router);
+  const app = createPageTestApp(ButtonSettings).use(router);
   app.mount(host);
   unmount = () => app.unmount();
   return router;
@@ -172,6 +150,7 @@ function openSelect(label: string) {
 
 async function chooseOption(label: string, name: string) {
   openSelect(label);
+  await nextTick();
   await clickOption(name);
 }
 
@@ -355,6 +334,7 @@ describe('Telegram 按钮显示位置', () => {
     { hint: '查看储值、下单与查询订单', label: '商城', module: 'shop' },
   ])(
     '配置 $label 模块时使用默认按键文字并清空链接',
+    pageFlow,
     async ({ hint, label, module }) => {
       api.getTelegramBotApi.mockResolvedValue(visibilityBot);
       api.getTelegramBotButtonsApi.mockResolvedValue(page([]));
@@ -1637,108 +1617,112 @@ describe('Telegram 按钮上级', () => {
     await vi.waitFor(() => expect(field(fieldName)).toBeDefined());
   }
 
-  it('预设入口可挂在第四层，按上级和显示位置分配空位，保存后还能继续添加下级', async () => {
-    const fourth = { ...profile, id: 44, parent: 43, text: '四' };
-    const records: TelegramBotButton[] = [
-      { ...menu, placement: 'inline', row: 2 },
-      profile,
-      { ...profile, id: 43, parent: profile.id, text: '三' },
-      fourth,
-      { ...keyboardButton, id: 45, parent: fourth.id, row: 3 },
-      {
-        ...keyboardButton,
-        enabled: false,
-        id: 46,
-        parent: fourth.id,
-        placement: 'inline',
-        row: 6,
-      },
-    ];
-    api.getTelegramBotApi.mockResolvedValue(visibilityBot);
-    api.getButtonPresetsApi.mockResolvedValue(page([helpPreset]));
-    api.getTelegramBotButtonsApi.mockImplementation(async () =>
-      page([...records]),
-    );
-    api.createTelegramBotButtonApi.mockImplementation(
-      async (payload: TelegramBotButtonPayload) => {
-        const saved = {
+  it(
+    '预设入口可挂在第四层，按上级和显示位置分配空位，保存后还能继续添加下级',
+    pageFlow,
+    async () => {
+      const fourth = { ...profile, id: 44, parent: 43, text: '四' };
+      const records: TelegramBotButton[] = [
+        { ...menu, placement: 'inline', row: 2 },
+        profile,
+        { ...profile, id: 43, parent: profile.id, text: '三' },
+        fourth,
+        { ...keyboardButton, id: 45, parent: fourth.id, row: 3 },
+        {
           ...keyboardButton,
-          ...payload,
-          id: 41 + records.length,
-        };
-        records.push(saved);
-        return saved;
-      },
-    );
-    await mountSettings(visibilityBot.id);
-    await vi.waitFor(() => expect(button('新增按钮').disabled).toBe(false));
-    button('新增按钮').click();
-    await vi.waitFor(() => expect(field('按钮类型')).toBeDefined());
-    await chooseOption('按钮类型', '预设 · 帮助中心');
-    await vi.waitFor(() =>
-      expect(field('行号').querySelector('input')?.value).toBe('3'),
-    );
-    expect(field(fieldName).textContent).toContain(root);
-    expect(field('按钮文字').querySelector('input')?.value).toBe(
-      helpPreset.text,
-    );
-    const path = '常用功能 › 我的资料 › 三 › 四';
-    await chooseOption(fieldName, `${path} · 消息按钮 #44`);
-    await vi.waitFor(() =>
-      expect(field('行号').querySelector('input')?.value).toBe('7'),
-    );
-    await chooseOption('显示位置', '底部键盘');
-    await vi.waitFor(() =>
-      expect(field('行号').querySelector('input')?.value).toBe('4'),
-    );
-    await enterText('按钮文字', '五');
-    button('保存').click();
-    await vi.waitFor(() =>
-      expect(api.createTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          bot: menu.bot,
-          callback_text: helpPreset.callback_text,
-          module: 'preset',
+          enabled: false,
+          id: 46,
           parent: fourth.id,
-          placement: 'keyboard',
-          position: 1,
-          preset: helpPreset.id,
-          row: 4,
-          text: '五',
-          url: helpPreset.url,
-        }),
-      ),
-    );
+          placement: 'inline',
+          row: 6,
+        },
+      ];
+      api.getTelegramBotApi.mockResolvedValue(visibilityBot);
+      api.getButtonPresetsApi.mockResolvedValue(page([helpPreset]));
+      api.getTelegramBotButtonsApi.mockImplementation(async () =>
+        page([...records]),
+      );
+      api.createTelegramBotButtonApi.mockImplementation(
+        async (payload: TelegramBotButtonPayload) => {
+          const saved = {
+            ...keyboardButton,
+            ...payload,
+            id: 41 + records.length,
+          };
+          records.push(saved);
+          return saved;
+        },
+      );
+      await mountSettings(visibilityBot.id);
+      await vi.waitFor(() => expect(button('新增按钮').disabled).toBe(false));
+      button('新增按钮').click();
+      await vi.waitFor(() => expect(field('按钮类型')).toBeDefined());
+      await chooseOption('按钮类型', '预设 · 帮助中心');
+      await vi.waitFor(() =>
+        expect(field('行号').querySelector('input')?.value).toBe('3'),
+      );
+      expect(field(fieldName).textContent).toContain(root);
+      expect(field('按钮文字').querySelector('input')?.value).toBe(
+        helpPreset.text,
+      );
+      const path = '常用功能 › 我的资料 › 三 › 四';
+      await chooseOption(fieldName, `${path} · 消息按钮 #44`);
+      await vi.waitFor(() =>
+        expect(field('行号').querySelector('input')?.value).toBe('7'),
+      );
+      await chooseOption('显示位置', '底部键盘');
+      await vi.waitFor(() =>
+        expect(field('行号').querySelector('input')?.value).toBe('4'),
+      );
+      await enterText('按钮文字', '五');
+      button('保存').click();
+      await vi.waitFor(() =>
+        expect(api.createTelegramBotButtonApi).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            bot: menu.bot,
+            callback_text: helpPreset.callback_text,
+            module: 'preset',
+            parent: fourth.id,
+            placement: 'keyboard',
+            position: 1,
+            preset: helpPreset.id,
+            row: 4,
+            text: '五',
+            url: helpPreset.url,
+          }),
+        ),
+      );
 
-    function tableRow(id: number) {
-      const row = document.querySelector(`tbody tr[data-row-key="${id}"]`);
-      if (!row) throw new Error(`找不到按钮所在行 #${id}`);
-      return row;
-    }
-    await vi.waitFor(() =>
-      expect(button('添加下级', tableRow(47)).disabled).toBe(false),
-    );
-    expect(tableRow(45).textContent).not.toContain('添加下级');
-    button('添加下级', tableRow(47)).click();
-    await vi.waitFor(() =>
-      expect(field(fieldName).textContent).toContain(`${path} › 五`),
-    );
-    await enterText('按钮文字', '六');
-    button('保存').click();
-    await vi.waitFor(() =>
-      expect(api.createTelegramBotButtonApi).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          module: 'menu',
-          parent: 47,
-          position: 1,
-          row: 1,
-          text: '六',
-          url: '',
-        }),
-      ),
-    );
-  });
+      function tableRow(id: number) {
+        const row = document.querySelector(`tbody tr[data-row-key="${id}"]`);
+        if (!row) throw new Error(`找不到按钮所在行 #${id}`);
+        return row;
+      }
+      await vi.waitFor(() =>
+        expect(button('添加下级', tableRow(47)).disabled).toBe(false),
+      );
+      expect(tableRow(45).textContent).not.toContain('添加下级');
+      button('添加下级', tableRow(47)).click();
+      await vi.waitFor(() =>
+        expect(field(fieldName).textContent).toContain(`${path} › 五`),
+      );
+      await enterText('按钮文字', '六');
+      button('保存').click();
+      await vi.waitFor(() =>
+        expect(api.createTelegramBotButtonApi).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({
+            module: 'menu',
+            parent: 47,
+            position: 1,
+            row: 1,
+            text: '六',
+            url: '',
+          }),
+        ),
+      );
+    },
+  );
 
   it('将地址监控改为任意上级下的直达消息按钮，不沿用内置覆盖', async () => {
     const transfer = { enabled: true, position: 1, row: 1, text: '转账监听' };

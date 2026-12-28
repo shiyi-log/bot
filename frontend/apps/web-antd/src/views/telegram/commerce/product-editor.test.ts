@@ -1,9 +1,10 @@
 import type { CommerceProduct, ProductSlot } from '#/api/commerce-products';
 
-import { createApp, nextTick, shallowRef } from 'vue';
+import { nextTick, shallowRef } from 'vue';
 
 import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
 
+import { createPageTestApp, pageFlow } from '../page-test-helpers';
 import {
   button,
   choose,
@@ -63,7 +64,7 @@ let unmount: () => void;
 function mountPage() {
   const host = document.createElement('div');
   document.body.append(host);
-  const app = createApp(Products);
+  const app = createPageTestApp(Products);
   app.mount(host);
   unmount = () => app.unmount();
 }
@@ -109,41 +110,47 @@ afterEach(() => {
   request.mockReset();
 });
 
-it('没有 randomUUID 的调试环境能创建普通商品，机器人失效后可以保留草稿重选', async () => {
-  vi.stubGlobal('crypto', {
-    getRandomValues: crypto.getRandomValues.bind(crypto),
-  });
-  await add();
-  expect(slots()[0].params).toEqual({ bot: 42 });
-  expect(field('行号')?.value).toBe('51');
-  expect(field('列号')?.value).toBe('1');
-  expect(modal()?.textContent).toContain('同一行');
-  request.mockRejectedValueOnce({
-    isAxiosError: true,
-    response: { status: 404, data: { detail: '机器人不存在' } },
-  });
-  await click('保存');
-  await vi.waitFor(() =>
-    expect(modal()?.textContent).toContain('机器人不存在'),
-  );
-  expect(field('商品名称')?.disabled).toBe(false);
-  expect(writes()[0].data).toMatchObject({ row: 51, position: 1 });
-  expect(writes()[0].data).not.toHaveProperty('sort_order');
-  expect(writes()[0].data.request_id).toMatch(
-    /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/u,
-  );
-  await choose('选择机器人', '空商城 · #43');
-  await vi.waitFor(() => expect(field('行号')?.value).toBe('1'));
-  expect(field('列号')?.value).toBe('1');
-  expect(field('商品名称')?.value).toBe(' 新品 ');
-  request.mockResolvedValueOnce({
-    data: { ...product, bot: 43, subscription_days: 0 },
-  });
-  await click('保存');
-  await vi.waitFor(() => expect(modal()).toBeNull());
-  expect(writes()[1].data.request_id).not.toEqual(writes()[0].data.request_id);
-  expect(writes()[1].data).toMatchObject({ bot: 43, row: 1, position: 1 });
-});
+it(
+  '没有 randomUUID 的调试环境能创建普通商品，机器人失效后可以保留草稿重选',
+  pageFlow,
+  async () => {
+    vi.stubGlobal('crypto', {
+      getRandomValues: crypto.getRandomValues.bind(crypto),
+    });
+    await add();
+    expect(slots()[0].params).toEqual({ bot: 42 });
+    expect(field('行号')?.value).toBe('51');
+    expect(field('列号')?.value).toBe('1');
+    expect(modal()?.textContent).toContain('同一行');
+    request.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 404, data: { detail: '机器人不存在' } },
+    });
+    await click('保存');
+    await vi.waitFor(() =>
+      expect(modal()?.textContent).toContain('机器人不存在'),
+    );
+    expect(field('商品名称')?.disabled).toBe(false);
+    expect(writes()[0].data).toMatchObject({ row: 51, position: 1 });
+    expect(writes()[0].data).not.toHaveProperty('sort_order');
+    expect(writes()[0].data.request_id).toMatch(
+      /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/u,
+    );
+    await choose('选择机器人', '空商城 · #43');
+    await vi.waitFor(() => expect(field('行号')?.value).toBe('1'));
+    expect(field('列号')?.value).toBe('1');
+    expect(field('商品名称')?.value).toBe(' 新品 ');
+    request.mockResolvedValueOnce({
+      data: { ...product, bot: 43, subscription_days: 0 },
+    });
+    await click('保存');
+    await vi.waitFor(() => expect(modal()).toBeNull());
+    expect(writes()[1].data.request_id).not.toEqual(
+      writes()[0].data.request_id,
+    );
+    expect(writes()[1].data).toMatchObject({ bot: 43, row: 1, position: 1 });
+  },
+);
 
 it('从筛选机器人新建时请求默认位置，切换机器人后忽略迟到的建议', async () => {
   mountPage();

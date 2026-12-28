@@ -1,4 +1,4 @@
-import { createApp, nextTick } from 'vue';
+import { nextTick } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { LOGIN_PATH } from '@vben/constants';
@@ -7,6 +7,7 @@ import { message } from 'ant-design-vue';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { click, input } from '../commerce/commerce-test-helpers';
+import { createPageTestApp, pageFlow } from '../page-test-helpers';
 import StaffPage from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
@@ -58,7 +59,7 @@ async function mount() {
   await router.push('/admin/staff');
   const host = document.createElement('div');
   document.body.append(host);
-  const app = createApp(StaffPage).use(router);
+  const app = createPageTestApp(StaffPage).use(router);
   app.mount(host);
   unmount = () => app.unmount();
   return host;
@@ -67,7 +68,6 @@ async function mount() {
 afterEach(() => {
   unmount();
   vi.restoreAllMocks();
-  message.destroy();
   document.body.replaceChildren();
   request.mockReset();
   session.local_access = true;
@@ -226,7 +226,7 @@ function checkbox(dialog: HTMLElement) {
   return element<HTMLInputElement>(dialog, 'input[type="checkbox"]');
 }
 
-it('分别授权和撤权，只改独立权限，保存后回读最新状态', async () => {
+it('分别授权和撤权，只改独立权限，保存后回读最新状态', pageFlow, async () => {
   session.local_access = false;
   const granted = { ...reviewer, can_resolve_subscriptions: true };
   request
