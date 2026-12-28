@@ -23,7 +23,7 @@ vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
     can: (key: string) =>
-      ['staff.manage', 'commerce.subscriptions.resolve'].includes(key),
+      ['commerce.subscriptions.resolve', 'staff.manage'].includes(key),
     session,
   }),
 }));
@@ -226,103 +226,91 @@ function checkbox(dialog: HTMLElement) {
   return element<HTMLInputElement>(dialog, 'input[type="checkbox"]');
 }
 
-it(
-  '分别授权和撤权，只改独立权限，保存后回读最新状态',
-  async () => {
-    session.local_access = false;
-    const granted = { ...reviewer, can_resolve_subscriptions: true };
-    request
-      .mockResolvedValueOnce(page(reviewer))
-      .mockResolvedValueOnce({ data: granted })
-      .mockResolvedValueOnce(page(granted))
-      .mockResolvedValueOnce({ data: reviewer })
-      .mockResolvedValueOnce(page(reviewer));
-    const host = await mount();
-    const dialog = await openDialog();
-    expect(dialog.textContent).toContain('所有现有和新增机器人');
-    expect(checkbox(dialog).checked).toBe(false);
-    checkbox(dialog).click();
-    await click('保存并授权');
-    await vi.waitFor(() => expect(host.textContent).toContain('已授权'));
-    expect(request.mock.calls[1]?.[0]).toMatchObject({
-      url: '/staff/1/',
-      method: 'PATCH',
-    });
-    expect(request.mock.calls[1]?.[0].data).toEqual({
-      can_resolve_subscriptions: true,
-    });
-    const revoke = await openDialog();
-    expect(checkbox(revoke).checked).toBe(true);
-    checkbox(revoke).click();
-    await click('保存并撤销授权');
-    await vi.waitFor(() => expect(host.textContent).toContain('未授权'));
-    expect(request.mock.calls[3]?.[0].data).toEqual({
-      can_resolve_subscriptions: false,
-    });
-    expect(host.textContent).toContain('Bot 只读');
-    expect(request).toHaveBeenCalledTimes(5);
-  },
-);
+it('分别授权和撤权，只改独立权限，保存后回读最新状态', async () => {
+  session.local_access = false;
+  const granted = { ...reviewer, can_resolve_subscriptions: true };
+  request
+    .mockResolvedValueOnce(page(reviewer))
+    .mockResolvedValueOnce({ data: granted })
+    .mockResolvedValueOnce(page(granted))
+    .mockResolvedValueOnce({ data: reviewer })
+    .mockResolvedValueOnce(page(reviewer));
+  const host = await mount();
+  const dialog = await openDialog();
+  expect(dialog.textContent).toContain('所有现有和新增机器人');
+  expect(checkbox(dialog).checked).toBe(false);
+  checkbox(dialog).click();
+  await click('保存并授权');
+  await vi.waitFor(() => expect(host.textContent).toContain('已授权'));
+  expect(request.mock.calls[1]?.[0]).toMatchObject({
+    url: '/staff/1/',
+    method: 'PATCH',
+  });
+  expect(request.mock.calls[1]?.[0].data).toEqual({
+    can_resolve_subscriptions: true,
+  });
+  const revoke = await openDialog();
+  expect(checkbox(revoke).checked).toBe(true);
+  checkbox(revoke).click();
+  await click('保存并撤销授权');
+  await vi.waitFor(() => expect(host.textContent).toContain('未授权'));
+  expect(request.mock.calls[3]?.[0].data).toEqual({
+    can_resolve_subscriptions: false,
+  });
+  expect(host.textContent).toContain('Bot 只读');
+  expect(request).toHaveBeenCalledTimes(5);
+});
 
-it(
-  '改密不重写已有角色和资金授权，也不回显密码',
-  async () => {
-    session.local_access = false;
-    const granted = { ...reviewer, can_resolve_subscriptions: true };
-    request
-      .mockResolvedValueOnce(page(granted))
-      .mockResolvedValueOnce({ data: granted })
-      .mockResolvedValueOnce(page(granted));
-    await mount();
-    const dialog = await openDialog();
-    const password = element<HTMLInputElement>(
-      dialog,
-      'input[type="password"]',
-    );
-    expect(password.value).toBe('');
-    enter(password, 'synthetic-employee-password');
-    await nextTick();
-    await click('保存');
-    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
-    expect(request.mock.calls[1]?.[0].data).toEqual({
-      password: 'synthetic-employee-password',
-    });
-    expect(document.querySelector('input[type="password"]')).toBeNull();
-  },
-);
+it('改密不重写已有角色和资金授权，也不回显密码', async () => {
+  session.local_access = false;
+  const granted = { ...reviewer, can_resolve_subscriptions: true };
+  request
+    .mockResolvedValueOnce(page(granted))
+    .mockResolvedValueOnce({ data: granted })
+    .mockResolvedValueOnce(page(granted));
+  await mount();
+  const dialog = await openDialog();
+  const password = element<HTMLInputElement>(dialog, 'input[type="password"]');
+  expect(password.value).toBe('');
+  enter(password, 'synthetic-employee-password');
+  await nextTick();
+  await click('保存');
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+  expect(request.mock.calls[1]?.[0].data).toEqual({
+    password: 'synthetic-employee-password',
+  });
+  expect(document.querySelector('input[type="password"]')).toBeNull();
+});
 
-it(
-  '停用保留授权记录，停用后的员工仍可单独撤权，不能再次授权',
-  async () => {
-    session.local_access = false;
-    const granted = { ...reviewer, can_resolve_subscriptions: true };
-    const inactive = { ...granted, is_active: false };
-    const cleared = { ...inactive, can_resolve_subscriptions: false };
-    request
-      .mockResolvedValueOnce(page(granted))
-      .mockResolvedValueOnce({ data: null })
-      .mockResolvedValueOnce(page(inactive))
-      .mockResolvedValueOnce({ data: cleared })
-      .mockResolvedValueOnce(page(cleared));
-    const host = await mount();
-    await click('停用');
-    await click('确认停用');
-    await vi.waitFor(() =>
-      expect(host.textContent).toContain('已停用，授权保留'),
-    );
-    expect(request.mock.calls[1]?.[0]).toMatchObject({
-      url: '/staff/1/',
-      method: 'DELETE',
-    });
-    checkbox(await openDialog()).click();
-    await click('保存并撤销授权');
-    await vi.waitFor(() => expect(host.textContent).toContain('未授权'));
-    expect(request.mock.calls[3]?.[0].data).toEqual({
-      can_resolve_subscriptions: false,
-    });
-    expect(checkbox(await openDialog()).disabled).toBe(true);
-  },
-);
+it('停用保留授权记录，停用后的员工仍可单独撤权，不能再次授权', async () => {
+  session.local_access = false;
+  const granted = { ...reviewer, can_resolve_subscriptions: true };
+  const inactive = { ...granted, is_active: false };
+  const cleared = { ...inactive, can_resolve_subscriptions: false };
+  request
+    .mockResolvedValueOnce(page(granted))
+    .mockResolvedValueOnce({ data: null })
+    .mockResolvedValueOnce(page(inactive))
+    .mockResolvedValueOnce({ data: cleared })
+    .mockResolvedValueOnce(page(cleared));
+  const host = await mount();
+  await click('停用');
+  await click('确认停用');
+  await vi.waitFor(() =>
+    expect(host.textContent).toContain('已停用，授权保留'),
+  );
+  expect(request.mock.calls[1]?.[0]).toMatchObject({
+    url: '/staff/1/',
+    method: 'DELETE',
+  });
+  checkbox(await openDialog()).click();
+  await click('保存并撤销授权');
+  await vi.waitFor(() => expect(host.textContent).toContain('未授权'));
+  expect(request.mock.calls[3]?.[0].data).toEqual({
+    can_resolve_subscriptions: false,
+  });
+  expect(checkbox(await openDialog()).disabled).toBe(true);
+});
 
 it('旧版后端或无权授权时不显示资金复选框', async () => {
   session.local_access = false;
@@ -332,132 +320,118 @@ it('旧版后端或无权授权时不显示资金复选框', async () => {
   expect(dialog.querySelector('input[type="checkbox"]')).toBeNull();
 });
 
-it(
-  '可越过第 100 条员工，搜索从第一页开始且不接受晚到的翻页结果',
-  async () => {
-    const another = { ...reviewer, username: 'other' };
-    let finish!: (response: ReturnType<typeof page>) => void;
-    const pending = new Promise((resolve) => {
-      finish = resolve;
-    });
-    request
-      .mockResolvedValueOnce({ data: { ...page(reviewer).data, count: 101 } })
-      .mockReturnValueOnce(pending)
-      .mockResolvedValueOnce(page(another));
-    const host = await mount();
-    await vi.waitFor(() =>
-      expect(host.textContent).toContain(reviewer.username),
-    );
-    element(host, '.ant-pagination-item-6').click();
-    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-    expect(request.mock.calls[1]?.[0].params).toMatchObject({
-      page: 6,
-      page_size: 20,
-    });
-    await input('搜索员工', 'other');
-    element(host, 'button[aria-label="搜索"]').click();
-    await vi.waitFor(() => expect(host.textContent).toContain('other'));
-    expect(request.mock.calls[2]?.[0].params).toMatchObject({
-      page: 1,
-      page_size: 20,
-      search: 'other',
-    });
-    finish(page(reviewer));
-    await pending;
-    await nextTick();
-    expect(host.textContent).toContain('other');
-    expect(host.textContent).not.toContain(reviewer.username);
-  },
-);
+it('可越过第 100 条员工，搜索从第一页开始且不接受晚到的翻页结果', async () => {
+  const another = { ...reviewer, username: 'other' };
+  let finish!: (response: ReturnType<typeof page>) => void;
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  request
+    .mockResolvedValueOnce({ data: { ...page(reviewer).data, count: 101 } })
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(page(another));
+  const host = await mount();
+  await vi.waitFor(() => expect(host.textContent).toContain(reviewer.username));
+  element(host, '.ant-pagination-item-6').click();
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(request.mock.calls[1]?.[0].params).toMatchObject({
+    page: 6,
+    page_size: 20,
+  });
+  await input('搜索员工', 'other');
+  element(host, 'button[aria-label="搜索"]').click();
+  await vi.waitFor(() => expect(host.textContent).toContain('other'));
+  expect(request.mock.calls[2]?.[0].params).toMatchObject({
+    page: 1,
+    page_size: 20,
+    search: 'other',
+  });
+  finish(page(reviewer));
+  await pending;
+  await nextTick();
+  expect(host.textContent).toContain('other');
+  expect(host.textContent).not.toContain(reviewer.username);
+});
 
 function enter(field: HTMLInputElement, value: string) {
   field.value = value;
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-it(
-  '允许在员工列表为空时创建并单独授权，双击只提交一次',
-  async () => {
-    session.local_access = false;
-    const created = { ...employee, can_resolve_subscriptions: true };
-    request
-      .mockResolvedValueOnce({
-        data: { count: 0, results: [], can_manage_subscription_grants: true },
-      })
-      .mockResolvedValueOnce({ data: created })
-      .mockResolvedValueOnce(page(created));
-    const host = await mount();
-    const dialog = await openDialog('新增员工');
-    enter(
-      element<HTMLInputElement>(dialog, 'input[autocomplete="off"]'),
-      employee.username,
-    );
-    enter(
-      element<HTMLInputElement>(dialog, 'input[type="password"]'),
-      'synthetic-new-password',
-    );
-    checkbox(dialog).click();
-    await nextTick();
-    const save = element(dialog, '.ant-modal-footer .ant-btn-primary');
-    save.click();
-    save.click();
-    await vi.waitFor(() => expect(host.textContent).toContain('已授权'));
-    expect(request.mock.calls[1]?.[0]).toMatchObject({
-      method: 'POST',
-      url: '/staff/',
-      data: {
-        username: employee.username,
-        can_resolve_subscriptions: true,
-        roles: [],
-      },
-    });
-    expect(request.mock.calls[2]?.[0].params).toMatchObject({
-      page: 1,
-      search: employee.username,
-    });
-    expect(request).toHaveBeenCalledTimes(3);
-  },
-);
+it('允许在员工列表为空时创建并单独授权，双击只提交一次', async () => {
+  session.local_access = false;
+  const created = { ...employee, can_resolve_subscriptions: true };
+  request
+    .mockResolvedValueOnce({
+      data: { count: 0, results: [], can_manage_subscription_grants: true },
+    })
+    .mockResolvedValueOnce({ data: created })
+    .mockResolvedValueOnce(page(created));
+  const host = await mount();
+  const dialog = await openDialog('新增员工');
+  enter(
+    element<HTMLInputElement>(dialog, 'input[autocomplete="off"]'),
+    employee.username,
+  );
+  enter(
+    element<HTMLInputElement>(dialog, 'input[type="password"]'),
+    'synthetic-new-password',
+  );
+  checkbox(dialog).click();
+  await nextTick();
+  const save = element(dialog, '.ant-modal-footer .ant-btn-primary');
+  save.click();
+  save.click();
+  await vi.waitFor(() => expect(host.textContent).toContain('已授权'));
+  expect(request.mock.calls[1]?.[0]).toMatchObject({
+    method: 'POST',
+    url: '/staff/',
+    data: {
+      username: employee.username,
+      can_resolve_subscriptions: true,
+      roles: [],
+    },
+  });
+  expect(request.mock.calls[2]?.[0].params).toMatchObject({
+    page: 1,
+    search: employee.username,
+  });
+  expect(request).toHaveBeenCalledTimes(3);
+});
 
-it(
-  '清空普通角色时保留资金授权，空密码不提交',
-  async () => {
-    session.local_access = false;
-    const granted = { ...reviewer, can_resolve_subscriptions: true };
-    const cleared = { ...granted, roles: [] };
-    request
-      .mockResolvedValueOnce(page(granted))
-      .mockResolvedValueOnce({ data: cleared })
-      .mockResolvedValueOnce(page(cleared));
-    const host = await mount();
-    const dialog = await openDialog();
-    element(dialog, '.ant-select-clear').dispatchEvent(
-      new MouseEvent('mousedown', { bubbles: true }),
-    );
-    await click('保存');
-    await vi.waitFor(() => expect(host.textContent).toContain('未分配'));
-    expect(host.textContent).toContain('已授权');
-    expect(request.mock.calls[1]?.[0].data).toEqual({ roles: [] });
-  },
-);
+it('清空普通角色时保留资金授权，空密码不提交', async () => {
+  session.local_access = false;
+  const granted = { ...reviewer, can_resolve_subscriptions: true };
+  const cleared = { ...granted, roles: [] };
+  request
+    .mockResolvedValueOnce(page(granted))
+    .mockResolvedValueOnce({ data: cleared })
+    .mockResolvedValueOnce(page(cleared));
+  const host = await mount();
+  const dialog = await openDialog();
+  element(dialog, '.ant-select-clear').dispatchEvent(
+    new MouseEvent('mousedown', { bubbles: true }),
+  );
+  await click('保存');
+  await vi.waitFor(() => expect(host.textContent).toContain('未分配'));
+  expect(host.textContent).toContain('已授权');
+  expect(request.mock.calls[1]?.[0].data).toEqual({ roles: [] });
+});
 
-it(
-  '服务端未确认授权时显示核对提示，不误报成功',
-  async () => {
-    session.local_access = false;
-    const success = vi.spyOn(message, 'success');
-    const warning = vi.spyOn(message, 'warning');
-    request
-      .mockResolvedValueOnce(page(reviewer))
-      .mockResolvedValueOnce({ data: reviewer })
-      .mockResolvedValueOnce(page(reviewer));
-    await mount();
-    checkbox(await openDialog()).click();
-    await click('保存并授权');
-    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
-    expect(success).not.toHaveBeenCalled();
-    expect(warning).toHaveBeenCalledWith(
-      expect.stringContaining('未能确认资金权限'),
-    );
-  },
-);
+it('服务端未确认授权时显示核对提示，不误报成功', async () => {
+  session.local_access = false;
+  const success = vi.spyOn(message, 'success');
+  const warning = vi.spyOn(message, 'warning');
+  request
+    .mockResolvedValueOnce(page(reviewer))
+    .mockResolvedValueOnce({ data: reviewer })
+    .mockResolvedValueOnce(page(reviewer));
+  await mount();
+  checkbox(await openDialog()).click();
+  await click('保存并授权');
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+  expect(success).not.toHaveBeenCalled();
+  expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining('未能确认资金权限'),
+  );
+});
