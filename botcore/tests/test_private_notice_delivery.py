@@ -291,16 +291,34 @@ class PrivateNoticeDeliveryTests(TestCase):
         self.assertEqual(deliver_due()["failed"], 1)
         self.send.assert_not_called()
 
+    def test_paused_module_blocks_worker_start_but_once_still_prunes_without_claiming(self):
+        ModuleSwitch.objects.create(key="private_notices", enabled=False)
+        expired = self.enqueue(created_at=self.now - timedelta(hours=2))
+        pending = self.enqueue()
+        body = pending.body
+        # 保留常驻命令的启动校验。即使校验退化，也在进入循环前立即失败。
+        with patch.object(Command, "_run", side_effect=AssertionError("不应进入投递循环")) as loop:
+            with self.assertRaisesRegex(CommandError, "模块管理"):
+                call_command("deliver_private_notices")
+            call_command("deliver_private_notices", "--local-launcher", stdout=StringIO())
+            loop.assert_not_called()
+
+        call_command("deliver_private_notices", "--once", stdout=StringIO())
+        expired.refresh_from_db()
+        pending.refresh_from_db()
+        self.assertEqual((expired.status, expired.error_code, expired.body), ("cancelled", "expired", ""))
+        self.assertEqual((pending.status, pending.attempts, pending.body), ("pending", 0, body))
+        self.assertIsNone(pending.lease_id)
+        self.assertIsNone(pending.lease_until)
+        self.send.assert_not_called()
+
     def test_prune_only_works_offline_and_respects_current_lease(self):
         ModuleSwitch.objects.create(key="private_notices", enabled=False)
         expired = self.enqueue(created_at=self.now - timedelta(hours=2), next_attempt_at=self.now + LEASE_TIME)
         active = self.enqueue(created_at=expired.created_at, lease_id=uuid4(), lease_until=self.now + LEASE_TIME)
         old = self.enqueue(status="sent", finished_at=self.now - timedelta(days=7), body="")
         self.assertFalse(any(deliver_due().values()))
-        # 保留常驻命令的启动校验。即使校验退化，也在进入循环前立即失败。
         with patch.object(Command, "_run", side_effect=AssertionError("不应进入投递循环")) as loop:
-            with self.assertRaisesRegex(CommandError, "模块管理"):
-                call_command("deliver_private_notices")
             call_command("deliver_private_notices", "--prune-only", stdout=StringIO())
             loop.assert_not_called()
         self.assertFalse(PrivateDelivery.objects.filter(pk=old.pk).exists())
@@ -339,7 +357,11 @@ class PrivateNoticeDeliveryTests(TestCase):
         task.refresh_from_db()
         self.assertEqual((task.status, task.attempts, task.lease_id), ("pending", 0, None))
         self.send.side_effect = None
-        self.assertTrue(set_module("private_notices", enabled=True, version=1))
+        switch = ModuleSwitch.objects.get(pk="private_notices")
+        self.assertEqual((switch.enabled, switch.version), (False, 1))
+        self.assertTrue(set_module("private_notices", enabled=True, version=switch.version))
+        switch.refresh_from_db()
+        self.assertEqual((switch.enabled, switch.version), (True, 2))
         with patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="0"):
             self.assertEqual(deliver_due()["sent"], 1)
         self.assertEqual(self.send.call_count, 2)

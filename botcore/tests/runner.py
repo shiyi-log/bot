@@ -9,10 +9,10 @@ from unittest.mock import patch
 from django.test.runner import DiscoverRunner, ParallelTestSuite
 
 
-def _check_host(host):
+def _check_host(host, *, numeric_only=False):
     if isinstance(host, bytes):
         host = host.decode("ascii")
-    if host in (None, "", "localhost"):
+    if not numeric_only and host in (None, "", "localhost"):
         return
     try:
         if ip_address(host).is_loopback:
@@ -39,17 +39,34 @@ def _local_only(method, *, optional_destination=False):
 
 def _local_lookup(resolve):
     def checked(host, *args, **kwargs):
-        # getnameinfo 接收包含端口的地址元组，其他解析入口直接接收主机名或地址。
-        _check_host(host[0] if isinstance(host, tuple) else host)
+        _check_host(host)
         return resolve(host, *args, **kwargs)
+
+    return checked
+
+
+def _deny_reverse_lookup(host, /):
+    # 即使是回环地址，系统反查也可能向外部 DNS 发送请求。
+    raise AssertionError("离线测试禁止反向 DNS 查询，请使用假解析器。")
+
+
+def _numeric_nameinfo(resolve):
+    def checked(address, flags, /):
+        numeric = socket.NI_NUMERICHOST | socket.NI_NUMERICSERV
+        if flags & numeric != numeric:
+            raise AssertionError("离线测试只允许查询数字回环地址和端口。")
+        _check_host(address[0], numeric_only=True)
+        return resolve(address, flags)
 
     return checked
 
 
 def _offline_sockets() -> ExitStack:
     with ExitStack() as checks:
-        for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo"):
+        for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex"):
             checks.enter_context(patch.object(socket, name, _local_lookup(getattr(socket, name))))
+        checks.enter_context(patch.object(socket, "gethostbyaddr", _deny_reverse_lookup))
+        checks.enter_context(patch.object(socket, "getnameinfo", _numeric_nameinfo(socket.getnameinfo)))
         for name in ("connect", "connect_ex", "sendto"):
             checks.enter_context(patch.object(socket.socket, name, _local_only(getattr(socket.socket, name))))
         if hasattr(socket.socket, "sendmsg"):

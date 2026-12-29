@@ -11,11 +11,21 @@ from django.test import SimpleTestCase
 from botcore.tests.runner import OfflineRunner, _offline_sockets
 
 
+NUMERIC = socket.NI_NUMERICHOST | socket.NI_NUMERICSERV
 LOOKUPS = {
-    "gethostbyname": (("outside.invalid",), ("localhost",)),
-    "gethostbyname_ex": (("outside.invalid",), ("127.0.0.1",)),
-    "gethostbyaddr": (("192.0.2.1",), ("::1",)),
-    "getnameinfo": ((("192.0.2.1", 443), 0), (("::1", 2001, 0, 0), 0)),
+    "gethostbyname": ([("outside.invalid",)], [("localhost",)]),
+    "gethostbyname_ex": ([("outside.invalid",)], [("127.0.0.1",)]),
+    "gethostbyaddr": ([("192.0.2.1",), ("127.0.0.42",), ("::1",)], []),
+    "getnameinfo": (
+        [
+            (("192.0.2.1", 443), NUMERIC),
+            (("127.0.0.42", 2001), 0),
+            (("::1", 2001, 0, 0), socket.NI_NUMERICHOST),
+            (("127.0.0.1", 2001), socket.NI_NUMERICSERV),
+            (("localhost", 2001), NUMERIC),
+        ],
+        [(("127.0.0.42", 2001), NUMERIC), (("::1", 2001, 0, 0), NUMERIC)],
+    ),
 }
 
 
@@ -26,15 +36,19 @@ def _fake_resolvers(stack):
 
 def _resolver_probe(mocks):
     results = {}
-    for name, (outside, local) in LOOKUPS.items():
+    for name, (denied, allowed) in LOOKUPS.items():
         lookup = getattr(socket, name)
-        blocked = False
-        try:
-            lookup(*outside)
-        except AssertionError:
-            blocked = True
-        lookup(*local)
-        results[name] = blocked and mocks[name].call_count == 1 and mocks[name].call_args.args == local
+        results[name] = False
+        for args in denied:
+            try:
+                lookup(*args)
+            except AssertionError:
+                continue
+            break
+        else:
+            for args in allowed:
+                lookup(*args)
+            results[name] = [item.args for item in mocks[name].call_args_list] == allowed
     return results
 
 
@@ -63,7 +77,7 @@ class OfflineRunnerTests(SimpleTestCase):
     def test_local_resolution_only_in_current_process(self):
         self.assertEqual(_lookup_probe(), (0, 2))
 
-    def test_forward_and_reverse_lookups_only_reach_local_targets(self):
+    def test_local_forward_and_numeric_lookups_never_use_reverse_dns(self):
         with ExitStack() as stack:
             mocks = _fake_resolvers(stack)
             with _offline_sockets():
