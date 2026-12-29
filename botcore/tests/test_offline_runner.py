@@ -98,8 +98,48 @@ class OfflineRunnerTests(SimpleTestCase):
                 sock.sendmsg([b"x"], address=("192.0.2.1", 2001))
             send.assert_not_called()
             self.assertEqual(sock.sendmsg([b"x"], [], 0, ("127.0.0.1", 2001)), 1)
-            self.assertEqual(sock.sendmsg([b"x"]), 1)
-            self.assertEqual(send.call_count, 2)
+            send.assert_called_once()
+
+    def test_connected_sends_check_the_current_peer_before_writing(self):
+        # 使用替身模拟测试启动前已有的连接，不连接真实目标。
+        calls = {"send": b"x", "sendall": b"x", "sendfile": None}
+        if hasattr(socket.socket, "sendmsg"):
+            calls["sendmsg"] = [b"x"]
+        with ExitStack() as stack:
+            sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            peer = stack.enter_context(patch.object(socket.socket, "getpeername"))
+            sends = {name: stack.enter_context(patch.object(socket.socket, name)) for name in calls}
+            stack.enter_context(_offline_sockets())
+            for name, data in calls.items():
+                with self.subTest(method=name):
+                    send = getattr(sock, name)
+                    peer.side_effect = [("192.0.2.1", 2001), OSError("未连接"), ("127.0.0.1", 2001)]
+                    with self.assertRaisesMessage(AssertionError, "离线测试"):
+                        send(data)
+                    with self.assertRaisesMessage(AssertionError, "离线测试"):
+                        send(data)
+                    sends[name].assert_not_called()
+                    send(data)
+                    sends[name].assert_called_once()
+
+    def test_stream_send_checks_peer_even_with_a_local_destination(self):
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock,
+            patch.object(socket.socket, "getpeername", return_value=("192.0.2.1", 2001)),
+            patch.object(socket.socket, "sendto") as send,
+            _offline_sockets(),
+        ):
+            with self.assertRaisesMessage(AssertionError, "离线测试"):
+                sock.sendto(b"x", ("127.0.0.1", 2001))
+            send.assert_not_called()
+
+    @skipUnless(hasattr(socket, "AF_UNIX"), "此平台没有 Unix 套接字")
+    def test_unix_socket_pair_can_still_send(self):
+        left, right = socket.socketpair(socket.AF_UNIX)
+        with left, right, _offline_sockets():
+            right.settimeout(2)
+            left.sendall(b"x")
+            self.assertEqual(right.recv(1), b"x")
 
     def test_spawned_worker_refuses_external_lookup_before_the_resolver(self):
         if multiprocessing.current_process().daemon:
