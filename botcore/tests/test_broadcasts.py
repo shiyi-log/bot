@@ -199,7 +199,7 @@ class MissingBroadcastWorkerTests(TestCase):
             tick()
             request_id = enqueue("broadcast-preview", "broadcast-list", self.body)
             user = {**self.body, "user": self.contact.user_id, "text": "私聊"}
-            enqueue("broadcast-private-preview", "broadcast-private-send", user)
+            private_id = enqueue("broadcast-private-preview", "broadcast-private-send", user)
             halted = change(200, enabled=False, version=1)
             self.assertEqual(halted["pending_messages"], 2)
             self.assertFalse(halted["broadcast_ready"])
@@ -209,6 +209,10 @@ class MissingBroadcastWorkerTests(TestCase):
             result = self.api.post(cancel, {"bot": self.bot.pk}, format="json")
             self.assertEqual(result.status_code, 200)
             self.assertEqual(result.json()["cancelled"], 1)
+            # 取消的普通群发已移出积压，唯一待发项是另行提交的私聊。
+            pending = BroadcastDelivery.objects.get(status="pending")
+            self.assertEqual(str(pending.broadcast.request_id), private_id)
+            self.assertEqual(pending.broadcast.private_user_id, self.contact.user_id)
             self.assertEqual(self.api.get("/api/runtime-status/").json()["pending_messages"], 1)
             change(409, enabled=True, version=1)
             tick()
@@ -220,6 +224,22 @@ class MissingBroadcastWorkerTests(TestCase):
             tick()
             telegram.send_message_with_id.assert_called_once_with(101, "私聊")
         self.assertCountEqual(BroadcastDelivery.objects.values_list("status", flat=True), ["cancelled", "sent"])
+
+    def test_cancelling_the_only_batch_leaves_no_pending_messages(self):
+        pulse("process_private_messages")
+        preview = self.api.post(reverse("broadcast-preview"), self.body, format="json")
+        self.assertEqual(preview.status_code, 200, preview.content)
+        payload = {**self.body, "confirmation": preview.json()["confirmation"]}
+        created = self.api.post(reverse("broadcast-list"), payload, format="json")
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(self.api.get("/api/runtime-status/").json()["pending_messages"], 1)
+
+        cancel = reverse("broadcast-cancel", args=[created.json()["request_id"]])
+        result = self.api.post(cancel, {"bot": self.bot.pk}, format="json")
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json()["cancelled"], 1)
+        self.assertEqual(BroadcastDelivery.objects.get().status, "cancelled")
+        self.assertEqual(self.api.get("/api/runtime-status/").json()["pending_messages"], 0)
 
 
 class AudienceTests(TestCase):
@@ -828,6 +848,38 @@ class BroadcastMigrationTests(TransactionTestCase):
 
 @skipUnlessDBFeature("has_select_for_update")
 class ConcurrentBroadcastTests(TransactionTestCase):
+    @skipUnless(connection.vendor == "mysql", "核对 InnoDB 实际加锁顺序。")
+    def test_submission_and_pause_lock_the_same_operator_before_modules(self):
+        operator = get_user_model().objects.create_superuser("群发管理员")
+        bot = create_bot()
+        contact(bot, 111)
+        pulse("process_private_messages")
+        args = dict(bot=bot.pk, operator_id=operator.pk, text="核对锁顺序")
+        args["confirmation"] = preview_broadcast(**args)["confirmation"]
+        locks = []
+
+        def observe(execute, sql, params, many, context):
+            # 缺行时首次写入也会加锁。同一行后续的锁定读保持原有次序。
+            if "FOR UPDATE" in sql or sql.startswith("INSERT"):
+                if ModuleSwitch._meta.db_table in sql:
+                    locks.append(params[0])
+                elif "FOR UPDATE" in sql and get_user_model()._meta.db_table in sql:
+                    locks.append("operator")
+                elif "FOR UPDATE" in sql and TelegramBot._meta.db_table in sql:
+                    locks.append("bot")
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(observe):
+            _, created = enqueue_broadcast(**args)
+        self.assertTrue(created)
+        self.assertEqual(list(dict.fromkeys(locks)), ["operator", "bot", "telegram", "broadcasts"])
+
+        locks.clear()
+        with connection.execute_wrapper(observe):
+            saved = set_module_for_operator("broadcasts", enabled=False, version=0, operator_id=operator.pk)
+        self.assertTrue(saved)
+        self.assertEqual(list(dict.fromkeys(locks)), ["operator", "broadcasts"])
+
     def _assert_pause_waits_for_batch(self, *, private, version):
         sender = get_user_model().objects.create_superuser("提交管理员")
         operator = get_user_model().objects.create_superuser("暂停管理员")

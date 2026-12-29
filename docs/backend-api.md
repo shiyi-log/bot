@@ -198,6 +198,8 @@ All environments use the business modules directly. The retired `/api/network-co
 
 `GET /api/runtime-status/` requires `settings.manage` and returns a non-cacheable report with `services`, `workers`, `pending_messages`, `active_recharges`, `broadcast_ready` and `recharge_ready`. Reading this report does not call an external provider. An unavailable store returns 503. Writes are unsupported.
 
+`pending_messages` counts individual `pending` and `sending` deliveries for both broadcasts and single private messages across all bots. Cancelling a batch removes its deliveries from this count immediately. Independent batches remain in the count, and an in-flight send from the cancelled batch may still reach its recipient.
+
 Service rows contain `key`, `label`, `state`, `detail`, `workers`, `last_success_at`, and `last_error_at`. Keys are `telegram`, `telegram_account`, `tron`, `bark`, `private_notice`, `aws_lightsail`, `usdt_price` and `price_888`. States are `waiting`, `ready`, `running`, `partial` or `error`. A ready on-demand service may have no actual call history. Check worker timestamps and recipient evidence separately.
 
 For every valid service state, including `ready`, the client checks the operation's readiness flag and required workers separately. A false flag stays false. A true flag requires the matching service row and one valid running heartbeat for each required task. Otherwise the client displays the result as unknown.

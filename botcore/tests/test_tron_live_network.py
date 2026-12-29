@@ -1,6 +1,7 @@
 """运行时切换只读网络时，旧节点不再接受新请求，原监控数据保留。"""
 
 import os
+from contextlib import contextmanager
 from datetime import timedelta
 from io import BytesIO, StringIO
 from threading import Event
@@ -121,6 +122,65 @@ class ModuleAvailabilityTests(TestCase):
                 with self.assertRaises(CommandError):
                     call_command(command, "--once", stdout=StringIO(), stderr=StringIO())
                 configure.assert_not_called()
+        self.open_url.assert_not_called()
+
+    def test_local_scanner_rechecks_module_after_read_failures_and_resumes_only_when_enabled(self):
+        switch = ModuleSwitch.objects.create(pk="tron", enabled=True)
+        original_filter = ModuleSwitch.objects.filter
+        readable = False
+        failures = []
+        waits = []
+
+        def read_switch(*args, **kwargs):
+            # 只让实时模块查询失败，保留真实的版本读取、心跳写入和严格检查。
+            if kwargs.get("pk") == "tron" and not readable:
+                failures.append(scan.call_count)
+                raise OperationalError("synthetic module read failure")
+            return original_filter(*args, **kwargs)
+
+        def scan_once(*args, **kwargs):
+            nonlocal readable
+            if scan.call_count == 2:
+                raise KeyboardInterrupt
+            readable = False
+            return {"scanned": 1}
+
+        def wait(seconds):
+            nonlocal readable
+            waits.append((seconds, configure.call_count, scan.call_count))
+            self.assertLessEqual(len(waits), 3)
+            reason = "module_disabled" if len(waits) == 3 else "database_error"
+            for task in ("scan_tron_blocks", "recharge"):
+                row = NetworkHeartbeat.objects.get(pk=task)
+                self.assertEqual((row.state, row.reason), ("waiting", reason))
+            readable = True
+            # 已经成功扫块后再次断连，数据库恢复时模块已关闭，再等一轮才重开。
+            if len(waits) > 1:
+                switch.enabled = len(waits) == 3
+                switch.version += 1
+                switch.save()
+
+        @contextmanager
+        def lock(worker, stop_event, on_wait):
+            with patch.object(stop_event, "wait", side_effect=wait):
+                yield True
+
+        with (
+            patch.object(ModuleSwitch.objects, "filter", side_effect=read_switch),
+            patch(f"{SCANNER}.local_database_process_lock", new=lock),
+            patch(f"{SCANNER}.configure_tron_provider", wraps=configure_tron_provider) as configure,
+            patch(f"{SCANNER}.get_tron_store", return_value=MemoryTronStore()),
+            patch(f"{SCANNER}.refresh_monitored_addresses"),
+            patch(f"{SCANNER}.RechargeWorker") as worker,
+            patch(f"{SCANNER}.scan_blocks", side_effect=scan_once) as scan,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            call_command("scan_tron_blocks", "--local-launcher", stdout=StringIO(), stderr=StringIO())
+
+        self.assertEqual(failures, [0, 0, 1])
+        self.assertEqual(waits, [(15, 0, 0), (15, 1, 1), (3, 1, 1)])
+        self.assertEqual(worker.return_value.start.call_count, 2)
+        self.assertIsNot(scan.call_args_list[0].args[0], scan.call_args_list[1].args[0])
         self.open_url.assert_not_called()
 
     def test_monitor_reports_module_pause_during_configuration(self):
