@@ -107,11 +107,19 @@ class AlwaysOnlineTests(TestCase):
         self.assertFalse(module_enabled("lightsail"))
         self.assertTrue(set_module("lightsail", enabled=True, version=0))
         for old, environment in ((False, ""), (True, ""), (True, "production")):
-            with self.subTest(old=old, environment=environment), override_settings(DJANGO_ENV=environment):
+            with (
+                self.subTest(old=old, environment=environment),
+                override_settings(DJANGO_ENV=environment),
+                transaction.atomic(),
+            ):
+                self.assertEqual(list(ModuleSwitch.objects.values_list("key", "enabled", "version")), [
+                    ("lightsail", True, 1),
+                ])
+                self.assertFalse(NetworkSwitch.objects.exists())
                 if old:
                     for key in NETWORKS:
-                        NetworkSwitch.objects.update_or_create(pk=key, defaults={"enabled": False, "version": 3})
-                    ModuleSwitch.objects.update_or_create(pk=ACCOUNT_LOGIN_MODULE, defaults={"enabled": False, "version": 7})
+                        NetworkSwitch.objects.create(key=key, enabled=False, version=3)
+                    ModuleSwitch.objects.create(key=ACCOUNT_LOGIN_MODULE, enabled=False, version=7)
                 self.assertTrue(module_enabled("accounts"))
                 snapshot = network_snapshot()
                 self.assertEqual(set(snapshot), NETWORKS.keys())
@@ -133,6 +141,14 @@ class AlwaysOnlineTests(TestCase):
                 self.assertTrue({"run_bot", "scan_tron_blocks", "deliver_tron_notifications"} <= desired)
                 self.assertEqual(desired, worker_commands(local_launcher=True, loopback_web=True))
                 self.assertEqual(desired, worker_commands(local_launcher=True, with_tron_notifications=True))
+                self.assertCountEqual(
+                    NetworkSwitch.objects.values_list("key", "enabled", "version"),
+                    [(key, False, 3) for key in NETWORKS] if old else [],
+                )
+                if old:
+                    self.assertTrue(ModuleSwitch.objects.filter(pk=ACCOUNT_LOGIN_MODULE, enabled=False, version=7).exists())
+                # MySQL 首次加锁会创建版本零行。下一个场景必须从同样的空配置开始。
+                transaction.set_rollback(True)
 
     def test_stale_clients_cannot_change_network_through_any_route(self):
         for key in (*NETWORKS, ACCOUNT_LOGIN_MODULE):

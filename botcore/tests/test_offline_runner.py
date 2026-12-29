@@ -4,6 +4,7 @@ import multiprocessing
 import socket
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -127,20 +128,18 @@ class OfflineRunnerTests(SimpleTestCase):
 
     def test_bind_rejects_names_before_native_resolution_and_allows_local_listeners(self):
         for family, loopback, wildcard in ((socket.AF_INET, "127.0.0.1", "0.0.0.0"), (socket.AF_INET6, "::1", "::")):
-            with (
-                socket.socket(family, socket.SOCK_STREAM) as sock,
-                patch.object(socket.socket, "bind") as bind,
-                _offline_sockets(),
-            ):
+            # 只测绑定前的地址处理，内核禁用 IPv6 时也覆盖两个地址族。
+            sock = SimpleNamespace(family=family, type=socket.SOCK_STREAM)
+            with self.subTest(family=family), patch.object(socket.socket, "bind") as bind, _offline_sockets():
                 for denied in ("service.example.test", b"outside.invalid", "192.0.2.1"):
                     with self.assertRaisesMessage(AssertionError, "离线测试"):
-                        sock.bind((denied, 2001))
+                        socket.socket.bind(sock, (denied, 2001))
                 bind.assert_not_called()
                 for local in ("localhost", b"localhost"):
-                    sock.bind((local, 2001))
+                    socket.socket.bind(sock, (local, 2001))
                     bind.assert_called_with(sock, (loopback, 2001))
                 for host in (loopback, wildcard, ""):
-                    sock.bind((host, 2001))
+                    socket.socket.bind(sock, (host, 2001))
                     bind.assert_called_with(sock, (host, 2001))
 
     @skipUnless(hasattr(socket, "AF_UNIX"), "此平台没有 Unix 套接字")
