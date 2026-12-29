@@ -135,12 +135,12 @@ class OfflineRunnerTests(SimpleTestCase):
                     with self.assertRaisesMessage(AssertionError, "离线测试"):
                         socket.socket.bind(sock, (denied, 2001))
                 bind.assert_not_called()
-                for local in ("localhost", b"localhost"):
+                for local in ("localhost", b"localhost", loopback, wildcard, wildcard.encode("ascii"), "", b""):
                     socket.socket.bind(sock, (local, 2001))
                     bind.assert_called_with(sock, (loopback, 2001))
-                for host in (loopback, wildcard, ""):
-                    socket.socket.bind(sock, (host, 2001))
-                    bind.assert_called_with(sock, (host, 2001))
+                if family == socket.AF_INET6:
+                    socket.socket.bind(sock, ("::", 2001, 0, 0))
+                    bind.assert_called_with(sock, ("::1", 2001, 0, 0))
 
     @skipUnless(hasattr(socket, "AF_UNIX"), "此平台没有 Unix 套接字")
     def test_unix_bind_keeps_its_native_address(self):

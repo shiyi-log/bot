@@ -9,11 +9,9 @@ from unittest.mock import patch
 from django.test.runner import DiscoverRunner, ParallelTestSuite
 
 
-def _check_host(host, *, bind=False):
+def _check_host(host):
     if isinstance(host, bytes):
         host = host.decode("ascii")
-    if bind and host in ("", "0.0.0.0", "::"):
-        return
     try:
         if isinstance(host, str) and "%" not in host and ip_address(host).is_loopback:
             return
@@ -34,13 +32,17 @@ def _check_peer(sock):
 def _local_only(name, method):
     def checked(sock, *args, **kwargs):
         if sock.family in (socket.AF_INET, socket.AF_INET6):
-            if name == "bind" and args[0][0] in ("localhost", b"localhost"):
-                # Django 的本机测试服务默认绑定 localhost，不交给底层解析。
+            if name == "bind":
+                # 本机服务使用通配地址或 localhost 时也只监听当前地址族的回环接口。
                 host, *rest = args[0]
+                if isinstance(host, bytes):
+                    host = host.decode("ascii")
+                if host in ("", "0.0.0.0", "::"):
+                    host = "localhost"
                 args = ((_lookup_host(host, sock.family), *rest),)
-            elif name in ("bind", "connect", "connect_ex"):
+            elif name in ("connect", "connect_ex"):
                 # 底层套接字只接收已核验的数字地址，防止检查后再次解析主机名。
-                _check_host(args[-1][0], bind=name == "bind")
+                _check_host(args[-1][0])
             else:
                 destination = None
                 if name == "sendto":
