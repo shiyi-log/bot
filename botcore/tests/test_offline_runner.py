@@ -80,6 +80,8 @@ class OfflineRunnerTests(SimpleTestCase):
         ):
             with self.assertRaisesMessage(AssertionError, "离线测试"):
                 sock.sendmsg([b"x"], [], 0, ("192.0.2.1", 2001))
+            with self.assertRaisesMessage(AssertionError, "离线测试"):
+                sock.sendmsg([b"x"], address=("192.0.2.1", 2001))
             send.assert_not_called()
             self.assertEqual(sock.sendmsg([b"x"], [], 0, ("127.0.0.1", 2001)), 1)
             self.assertEqual(sock.sendmsg([b"x"]), 1)

@@ -25,8 +25,12 @@ def _check_host(host):
 def _local_only(method, *, optional_destination=False):
     def checked(sock, *args, **kwargs):
         if sock.family in (socket.AF_INET, socket.AF_INET6):
-            # sendmsg 只在传入第 4 个参数时指定目标，否则沿用已检查的连接。
-            if not optional_destination or (len(args) == 4 and args[3] is not None):
+            if optional_destination:
+                # sendmsg 未指定目标时沿用已检查的连接。
+                destination = args[3] if len(args) >= 4 else kwargs.get("address")
+                if destination is not None:
+                    _check_host(destination[0])
+            else:
                 _check_host(args[-1][0])
         return method(sock, *args, **kwargs)
 

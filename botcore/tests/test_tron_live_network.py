@@ -111,6 +111,31 @@ class ModuleAvailabilityTests(TestCase):
         self.assertIs(poll.call_args_list[0].args[0], poll.call_args_list[1].args[0])
         self.open_url.assert_not_called()
 
+    def test_once_stops_before_provider_if_module_read_fails(self):
+        for command, target in (("monitor_tron", MONITOR), ("scan_tron_blocks", SCANNER)):
+            with (
+                self.subTest(command=command),
+                patch(f"{target}.network_enabled_strict", side_effect=OperationalError("unavailable")),
+                patch(f"{target}.configure_tron_provider") as configure,
+            ):
+                with self.assertRaises(CommandError):
+                    call_command(command, "--once", stdout=StringIO(), stderr=StringIO())
+                configure.assert_not_called()
+        self.open_url.assert_not_called()
+
+    def test_monitor_reports_module_pause_during_configuration(self):
+        ModuleSwitch.objects.create(pk="tron", enabled=True)
+        with (
+            patch.dict(os.environ, {"BOT_DEPLOY_ROOT": "/managed"}),
+            patch(f"{MONITOR}.network_enabled_strict", side_effect=[True, False]),
+            patch(f"{MONITOR}.configure_tron_provider", side_effect=TronConfigurationError("已暂停")),
+            patch.object(Event, "wait", side_effect=KeyboardInterrupt),
+        ):
+            call_command("monitor_tron", stdout=StringIO(), stderr=StringIO())
+        row = NetworkHeartbeat.objects.get(pk="monitor_tron")
+        self.assertEqual((row.state, row.reason), ("waiting", "module_disabled"))
+        self.open_url.assert_not_called()
+
     def test_monitor_once_rejects_revocation_after_startup_check(self):
         ModuleSwitch.objects.create(pk="tron", enabled=False)
         with (

@@ -94,10 +94,10 @@ class ScannerConnectionTests(TransactionTestCase):
             call.close(),
         ])
         heartbeat.assert_any_call(
-            "scan_tron_blocks", state="waiting", reason="network_disabled", generation="revision-1",
+            "scan_tron_blocks", state="waiting", reason="module_disabled", generation="revision-1",
         )
         heartbeat.assert_any_call(
-            "recharge", state="waiting", reason="network_disabled", generation="revision-1",
+            "recharge", state="waiting", reason="module_disabled", generation="revision-1",
         )
 
     def test_continuous_scanner_retries_temporary_network_switch_error(self):
@@ -358,7 +358,7 @@ class ScannerConnectionTests(TransactionTestCase):
             patch.object(scan_tron_blocks, "refresh_monitored_addresses"),
             patch.object(scan_tron_blocks, "scan_blocks", side_effect=KeyboardInterrupt) as scan,
             patch.object(scan_tron_blocks, "RechargeWorker"),
-            patch.object(scan_tron_blocks, "pulse"),
+            patch.object(scan_tron_blocks, "pulse") as heartbeat,
             patch.object(command, "_event"),
             patch.object(scan_tron_blocks.time, "sleep", return_value=None) as wait,
             self.assertRaises(KeyboardInterrupt),
@@ -368,6 +368,8 @@ class ScannerConnectionTests(TransactionTestCase):
                 "batch_size": 1, "verbosity": 0,
             })
 
+        for task in ("scan_tron_blocks", "recharge"):
+            heartbeat.assert_any_call(task, state="waiting", reason="module_disabled", generation="revision-1")
         self.assertEqual(network.call_count, 3)
         self.assertEqual(configure.call_args_list, [call(strict_network=True), call(strict_network=True)])
         wait.assert_called_once_with(3)

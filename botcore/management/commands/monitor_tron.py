@@ -124,11 +124,11 @@ class Command(BaseCommand):
                                 "TRON 模块状态暂时无法读取。", DATABASE_RETRY_SECONDS, "database_error",
                             ) from db_error
                         if enabled:
-                            # 检查后可能已关网再重开，旧配置错误不能让新一轮退出。
+                            # 检查后可能已停用模块再重开，旧配置错误不能让新一轮退出。
                             if generation(MONITOR) != revision:
                                 continue
                             raise
-                        raise TronMonitoringPaused(str(exc), MODULE_RECHECK_SECONDS, "network_disabled") from exc
+                        raise TronMonitoringPaused(str(exc), MODULE_RECHECK_SECONDS, "module_disabled") from exc
                     interval = _interval(settings.tron_poll_interval)
                     if provider is None:
                         write_runtime_event(
