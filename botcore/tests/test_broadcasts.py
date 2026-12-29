@@ -176,10 +176,11 @@ class MissingBroadcastWorkerTests(TestCase):
     def test_module_resume_requires_current_version_and_preserves_cancellations(self):
         switch = reverse("module-detail", args=["telegram"])
         worker = PrivateWorker()
+        deliver = Mock(wraps=deliver_broadcast_batch)
         stop = Event()
 
         def tick():
-            worker._tick(deliver_broadcast_batch, "broadcast", stop, show_empty=False)
+            worker._tick(deliver, "broadcast", stop, show_empty=False)
 
         def change(status, **payload):
             result = self.api.patch(switch, payload, format="json")
@@ -200,10 +201,19 @@ class MissingBroadcastWorkerTests(TestCase):
             request_id = enqueue("broadcast-preview", "broadcast-list", self.body)
             user = {**self.body, "user": self.contact.user_id, "text": "私聊"}
             private_id = enqueue("broadcast-private-preview", "broadcast-private-send", user)
+            # 旧版只关闭了网络，群发和单发均有积压。升级前另行保存业务暂停并回读。
+            NetworkSwitch.objects.create(key="telegram", enabled=False, version=7)
             halted = change(200, enabled=False, version=1)
+            rows = {row["key"]: row for row in self.api.get(reverse("module-list")).json()["modules"]}
+            self.assertEqual((rows["telegram"]["enabled"], rows["telegram"]["version"]), (False, 2))
+            for key in ("telegram", "broadcasts", "private_messages"):
+                self.assertFalse(rows[key]["effective"], key)
             self.assertEqual(halted["pending_messages"], 2)
             self.assertFalse(halted["broadcast_ready"])
+            worker = PrivateWorker()
+            deliver.reset_mock()
             tick()
+            deliver.assert_not_called()
             transport.assert_not_called()
             cancel = reverse("broadcast-cancel", args=[request_id])
             result = self.api.post(cancel, {"bot": self.bot.pk}, format="json")
@@ -216,6 +226,7 @@ class MissingBroadcastWorkerTests(TestCase):
             self.assertEqual(self.api.get("/api/runtime-status/").json()["pending_messages"], 1)
             change(409, enabled=True, version=1)
             tick()
+            deliver.assert_not_called()
             transport.assert_not_called()
             resumed = change(200, enabled=True, version=2)
             self.assertFalse(resumed["broadcast_ready"])
@@ -223,6 +234,7 @@ class MissingBroadcastWorkerTests(TestCase):
             tick()
             tick()
             telegram.send_message_with_id.assert_called_once_with(101, "私聊")
+            self.assertTrue(NetworkSwitch.objects.filter(pk="telegram", enabled=False, version=7).exists())
         self.assertCountEqual(BroadcastDelivery.objects.values_list("status", flat=True), ["cancelled", "sent"])
 
     def test_cancelling_the_only_batch_leaves_no_pending_messages(self):
@@ -429,12 +441,20 @@ class BroadcastAPITests(TestCase):
         session = self.client.get("/api/backoffice/session/").json()
         self.assertIn("broadcasts.manage", session["capabilities"])
         self.client.credentials(HTTP_X_CSRFTOKEN=session["csrf_token"])
-        self.preview()
-        for module in ("telegram", "broadcasts"):
-            switch = ModuleSwitch.objects.create(key=module, enabled=False)
-            self.assertEqual(self.post(self.preview_url, self.body).status_code, 403)
-            self.assertEqual(self.client.get(self.url, {"bot": self.bot.pk}).status_code, 403)
-            switch.delete()
+        contact(self.bot, 110)
+        job = self.post(self.url, {**self.body, "confirmation": self.preview()["confirmation"]})
+        self.assertEqual(job.status_code, 201, job.content)
+        query = {"bot": self.bot.pk}
+        for telegram, broadcasts in ((True, True), (True, False), (False, True), (False, False)):
+            with self.subTest(telegram=telegram, broadcasts=broadcasts):
+                ModuleSwitch.objects.update_or_create(pk="telegram", defaults={"enabled": telegram})
+                ModuleSwitch.objects.update_or_create(pk="broadcasts", defaults={"enabled": broadcasts})
+                expected = 200 if telegram and broadcasts else 403
+                self.assertEqual(self.post(self.preview_url, self.body).status_code, expected)
+                self.assertEqual(self.client.get(self.url, query).status_code, expected)
+                pending = self.client.get(reverse("broadcast-pending"), query)
+                self.assertEqual(pending.status_code, 200)
+                self.assertEqual(pending.json()["results"], [job.json()])
 
     def _cancel_in_flight(self, *, pending, limited):
         for index in range(pending + 1):

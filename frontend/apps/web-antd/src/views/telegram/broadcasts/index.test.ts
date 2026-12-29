@@ -11,7 +11,7 @@ import BroadcastPage from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const allowed = shallowRef(true);
-const paused = shallowRef(false);
+const disabledModules = shallowRef<readonly string[]>([]);
 const canViewNetwork = shallowRef(false);
 const network = vi.hoisted(() => vi.fn());
 vi.mock('#/api/runtime-status', () => ({ getRuntimeStatusApi: network }));
@@ -23,9 +23,7 @@ vi.mock('#/store', () => ({
       allowed.value &&
       (key === 'broadcasts.manage' ||
         (key === 'settings.manage' && canViewNetwork.value)),
-    moduleEnabled: (key: string) =>
-      key === 'settings' ||
-      (['broadcasts', 'telegram'].includes(key) && !paused.value),
+    moduleEnabled: (key: string) => !disabledModules.value.includes(key),
     session: { user: { id: '7' } },
   }),
 }));
@@ -102,7 +100,7 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   allowed.value = true;
-  paused.value = false;
+  disabledModules.value = [];
   canViewNetwork.value = false;
   network.mockReset();
   request.mockReset();
@@ -127,8 +125,35 @@ it('有群发权限才可核对暂停队列，未授权不读取记录', async (
   expect(editor()).toBeNull();
 });
 
+it.each([
+  ['两项均开启', [], true],
+  ['仅暂停机器人投递', ['telegram'], false],
+  ['仅暂停群发', ['broadcasts'], false],
+  ['两项均暂停', ['telegram', 'broadcasts'], false],
+] as const)(
+  '%s时按模块状态显示编辑器并选择历史或待发队列',
+  async (_, disabled, canEdit) => {
+    disabledModules.value = disabled;
+    request
+      .mockResolvedValueOnce({ data: bot })
+      .mockResolvedValueOnce(page([job]));
+    await mount();
+    await vi.waitFor(() => expect(button('取消剩余')).toBeDefined());
+    expect(Boolean(editor())).toBe(canEdit);
+    expect(Boolean(button('预览群发'))).toBe(canEdit);
+    expect(document.body.textContent).toContain(
+      canEdit ? '发送记录' : '可取消的群发',
+    );
+    expect(request.mock.calls.map(([config]) => config.url)).toEqual([
+      '/bots/101/',
+      canEdit ? '/broadcasts/' : '/broadcasts/pending/',
+    ]);
+    expect(request.mock.calls[1]?.[0].params.bot).toBe(bot.id);
+  },
+);
+
 it('暂停后只读取待发群发，取消无需恢复投递，也不发起预览', async () => {
-  paused.value = true;
+  disabledModules.value = ['telegram', 'broadcasts'];
   request
     .mockResolvedValueOnce({ data: bot })
     .mockResolvedValueOnce(page([job]))
@@ -153,7 +178,7 @@ it('暂停后只读取待发群发，取消无需恢复投递，也不发起预�
 });
 
 it('只剩在途请求时允许停止重试，提示消息仍可能送达', async () => {
-  paused.value = true;
+  disabledModules.value = ['telegram', 'broadcasts'];
   const sending = { ...job, pending: 0, sending: 1, sent: 6 };
   request
     .mockResolvedValueOnce({ data: bot })
@@ -181,8 +206,33 @@ it('只剩在途请求时允许停止重试，提示消息仍可能送达', asyn
   expect(network).not.toHaveBeenCalled();
 });
 
+it('混合批次取消后优先显示已停止重试，在途请求结束后才显示已取消', async () => {
+  const mixed = { ...job, pending: 5, sending: 1 };
+  const stopped = {
+    ...mixed,
+    cancelled_at: '2026-12-17T12:31:00Z',
+    pending: 0,
+    cancelled: 5,
+  };
+  request
+    .mockResolvedValueOnce({ data: bot })
+    .mockResolvedValueOnce(page([mixed]))
+    .mockResolvedValueOnce({ data: stopped })
+    .mockResolvedValueOnce(page([stopped]))
+    .mockResolvedValueOnce(page([{ ...stopped, sending: 0, sent: 2 }]));
+  await mount();
+  await click('取消剩余');
+  await click('确认取消');
+  const status = () => document.querySelector('tbody .ant-tag')?.textContent;
+  await vi.waitFor(() => expect(status()).toBe('已停止重试'));
+  expect(button('停止重试')).toBeUndefined();
+  expect(button('取消剩余')).toBeUndefined();
+  await click('刷新记录');
+  await vi.waitFor(() => expect(status()).toBe('已取消'));
+});
+
 it('取消末页最后一个批次后保留机器人和暂停范围，自动回到有效队列', async () => {
-  paused.value = true;
+  disabledModules.value = ['telegram', 'broadcasts'];
   const first = Array.from({ length: 20 }, (_, i) => ({
     ...job,
     request_id: `batch-${i}`,
@@ -199,15 +249,21 @@ it('取消末页最后一个批次后保留机器人和暂停范围，自动回�
   await mount();
   const rows = () => document.querySelector('tbody')?.textContent;
   await vi.waitFor(() => expect(rows()).toContain('剩余批次 0'));
-  document.querySelector<HTMLElement>('.ant-pagination-item-2')!.click();
+  const secondPage = document.querySelector<HTMLElement>(
+    '.ant-pagination-item-2',
+  );
+  if (!secondPage) throw new Error('待发队列未显示第二页');
+  secondPage.click();
   await vi.waitFor(() => expect(rows()).toContain(last.text));
   await click('取消剩余');
   await click('确认取消');
   await vi.waitFor(() => expect(rows()).toContain('剩余批次 0'));
-  expect(request.mock.calls.slice(-2).map(([config]) => config.params)).toEqual([
-    { bot: bot.id, page: 2, page_size: 20 },
-    { bot: bot.id, page: 1, page_size: 20 },
-  ]);
+  expect(request.mock.calls.slice(-2).map(([config]) => config.params)).toEqual(
+    [
+      { bot: bot.id, page: 2, page_size: 20 },
+      { bot: bot.id, page: 1, page_size: 20 },
+    ],
+  );
   expect(request.mock.calls.map(([config]) => config.url)).toEqual([
     '/bots/101/',
     '/broadcasts/pending/',
@@ -228,7 +284,7 @@ it('暂停立即收起编辑器，旧历史请求即使晚到也不能写回待�
     .mockResolvedValueOnce(page());
   await mount();
   await edit(draft.text);
-  paused.value = true;
+  disabledModules.value = ['broadcasts'];
   await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
   expect(request.mock.calls[2]?.[0].url).toBe('/broadcasts/pending/');
   complete(page([job]));
@@ -236,7 +292,7 @@ it('暂停立即收起编辑器，旧历史请求即使晚到也不能写回待�
   expect(editor()).toBeNull();
   expect(document.body.textContent).not.toContain('第一行');
   expect(button('取消剩余')).toBeUndefined();
-  paused.value = false;
+  disabledModules.value = [];
   await vi.waitFor(() => expect(editor()?.value).toBe(''));
   expect(request.mock.calls[3]?.[0].url).toBe('/broadcasts/');
 });

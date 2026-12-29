@@ -4,6 +4,8 @@ import logging
 import os
 from ipaddress import ip_address
 from pathlib import Path
+from uuid import uuid4
+from weakref import finalize
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -35,22 +37,52 @@ def _local_sqlite() -> bool:
     )
 
 
-def _local_database() -> bool:
+class _MySQLInstance:
+    """独立会话持有进程专用的命名锁，克隆数据目录不会复制活跃会话。"""
+
+    def __init__(self):
+        self.name = f"bot.debug.{uuid4().hex}"
+        owner = connection.copy()
+        # 中间件可能在另一个线程销毁。请求线程只读取锁持有者，不共用该连接。
+        owner.inc_thread_sharing()
+        self.close = finalize(self, self._close_owner, owner)
+        try:
+            with owner.cursor() as cursor:
+                cursor.execute("SELECT GET_LOCK(%s, 0), CONNECTION_ID()", [self.name])
+                acquired, self.owner_id = cursor.fetchone()
+                if acquired != 1 or not self.owner_id:
+                    raise RuntimeError("无法绑定本机 MySQL 调试实例。")
+        except Exception:
+            self.close()
+            raise
+
+    @staticmethod
+    def _close_owner(owner):
+        try:
+            owner.close()
+        except (DjangoDatabaseError, OSError, RuntimeError):
+            # 清理失败不影响普通登录，也不将连接信息写入日志。
+            logger.warning("关闭本机调试数据库连接失败。")
+
+
+def _registered_mysql() -> bool:
+    host = connection.settings_dict["HOST"]
+    return bool(os.getenv("BOT_LOCAL_DEBUG_MYSQL_ID")) and (host == "localhost" or ip_address(host).is_loopback)
+
+
+def _local_database(instance=None) -> bool:
     try:
         if connection.vendor == "sqlite":
-            return _local_sqlite()
-        if connection.vendor != "mysql":
+            return instance is None and _local_sqlite()
+        if connection.vendor != "mysql" or instance is None or not _registered_mysql():
             return False
-        # 回环端口也可能是共享库的转发。用当前连接核对独立开发实例和实际选中的库。
+        # 请求连接必须能看到启动时的同一把锁。断线或切换数据库后不能自动重新绑定。
         expected = os.getenv("BOT_LOCAL_DEBUG_MYSQL_ID", "")
-        host = connection.settings_dict["HOST"]
-        if not expected or not (host == "localhost" or ip_address(host).is_loopback):
-            return False
         with connection.cursor() as cursor:
-            cursor.execute("SELECT @@server_uuid, DATABASE()")
-            server, schema = cursor.fetchone()
+            cursor.execute("SELECT @@server_uuid, DATABASE(), IS_USED_LOCK(%s)", [instance.name])
+            server, schema, owner_id = cursor.fetchone()
         return bool(
-            server and schema and expected == f"{server}/{schema}"
+            owner_id == instance.owner_id and server and schema and expected == f"{server}/{schema}"
             and schema == connection.settings_dict["NAME"]
         )
     except (DjangoDatabaseError, OSError, RuntimeError, ValueError):
@@ -66,10 +98,16 @@ class DebugAdminMiddleware:
         ):
             raise MiddlewareNotUsed
         self.actor_id = None
-        if not _local_database():
+        self.mysql_instance = None
+        try:
+            if connection.vendor == "mysql" and _registered_mysql():
+                self.mysql_instance = _MySQLInstance()
+        except (DjangoDatabaseError, OSError, RuntimeError, ValueError):
             return
         # 启动时绑定一次主键。同名账号、停用或撤权都不能触发覆盖、提权或借用。
         try:
+            if not _local_database(self.mysql_instance):
+                return
             actor, _ = get_user_model().objects.get_or_create(
                 username=DEBUG_OPERATOR_NAME,
                 defaults={
@@ -77,16 +115,18 @@ class DebugAdminMiddleware:
                     "is_staff": True, "is_superuser": True, "is_active": True,
                 },
             )
+            self.actor_id = actor.pk if is_debug_operator(actor) and is_named_staff_admin(actor) else None
         except DjangoDatabaseError:
             # 本进程不再尝试绑定，保留普通登录流程。异常可能含数据库连接信息。
             logger.error("本机调试身份初始化失败，请检查开发库并重启。")
-            return
-        self.actor_id = actor.pk if is_debug_operator(actor) and is_named_staff_admin(actor) else None
+        finally:
+            if not self.actor_id and self.mysql_instance:
+                self.mysql_instance.close()
 
     def __call__(self, request):
         if request.path_info.startswith("/api/") and is_local_launcher_request(request):
             # 启动和处理请求可能使用不同的数据库连接。拒绝后也不能退回受限免登录身份。
-            if not self.actor_id or not _local_database():
+            if not self.actor_id or not _local_database(self.mysql_instance):
                 request._bot_local_identity_blocked = True
                 return self.get_response(request)
             # 登录、退出始终交给 Django 原本的会话流程。

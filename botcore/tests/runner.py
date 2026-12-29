@@ -35,7 +35,8 @@ def _local_only(name, method):
     def checked(sock, *args, **kwargs):
         if sock.family in (socket.AF_INET, socket.AF_INET6):
             if name in ("connect", "connect_ex"):
-                _check_host(args[-1][0])
+                # 底层套接字只接收已核验的数字地址，防止检查后再次解析主机名。
+                _check_host(args[-1][0], numeric_only=True)
             else:
                 destination = None
                 if name == "sendto":
@@ -43,7 +44,7 @@ def _local_only(name, method):
                 elif name == "sendmsg":
                     destination = args[3] if len(args) >= 4 else kwargs.get("address")
                 if destination is not None:
-                    _check_host(destination[0])
+                    _check_host(destination[0], numeric_only=True)
                 # 流式套接字可能忽略显式目标，始终核对实际对端。
                 if destination is None or sock.type == socket.SOCK_STREAM:
                     _check_peer(sock)

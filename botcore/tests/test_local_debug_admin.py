@@ -2,13 +2,14 @@
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from unittest import skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import AnonymousUser, Group
 from django.db import ConnectionHandler, InterfaceError, OperationalError, connection
 from django.test import Client, RequestFactory, TestCase, override_settings
 
@@ -235,6 +236,77 @@ class LocalDebugAdminTests(TestCase):
         with patch.dict("os.environ", BOT_DEPLOY_ROOT="/synthetic"):
             self.assertFalse(Client(**LOCAL).get(SESSION).json()["authenticated"])
         self.assertFalse(get_user_model().objects.exists())
+
+    def test_same_mysql_uuid_and_schema_cannot_replace_the_bound_instance(self):
+        from scripts.local_debug import _local_database
+
+        instance = Mock(owner_id=17)
+        instance.name = "test-binding"
+        with (
+            patch.dict("os.environ", BOT_LOCAL_DEBUG_MYSQL_ID="same-db/dev"),
+            patch("scripts.local_debug.connection") as db,
+        ):
+            db.vendor = "mysql"
+            db.settings_dict = {"HOST": "127.0.0.1", "NAME": "dev"}
+            cursor = db.cursor.return_value.__enter__.return_value
+            for owner, allowed in ((17, True), (None, False), (18, False)):
+                with self.subTest(owner=owner):
+                    cursor.fetchone.return_value = ("same-db", "dev", owner)
+                    self.assertIs(_local_database(instance), allowed)
+                    self.assertIn("IS_USED_LOCK", cursor.execute.call_args.args[0])
+                    self.assertEqual(cursor.execute.call_args.args[1], [instance.name])
+            db.settings_dict["HOST"] = "192.0.2.1"
+            self.assertFalse(_local_database(instance))
+
+    def test_mysql_close_error_does_not_break_normal_login_or_log_connection_details(self):
+        with (
+            patch.dict("os.environ", BOT_LOCAL_DEBUG_MYSQL_ID="same-db/dev"),
+            patch("scripts.local_debug.connection") as db,
+            self.assertLogs("scripts.local_debug", level="WARNING") as messages,
+        ):
+            db.vendor = "mysql"
+            db.settings_dict = {"HOST": "127.0.0.1", "NAME": "dev"}
+            owner = db.copy.return_value
+            owner.cursor.return_value.__enter__.return_value.fetchone.return_value = (1, 17)
+            owner.close.side_effect = InterfaceError("synthetic-connection-details")
+            db.cursor.return_value.__enter__.return_value.fetchone.return_value = ("different", "dev", None)
+            middleware = DebugAdminMiddleware(lambda request: request)
+            self.assertIsNone(middleware.actor_id)
+            middleware.mysql_instance.close()
+            owner.close.assert_called_once_with()
+            request = RequestFactory().get("/admin/login/")
+            self.assertIs(middleware(request), request)
+        self.assertNotIn("synthetic-connection-details", str(messages.output))
+
+    @skipUnless(connection.vendor == "mysql", "需要两个独立的 MySQL 会话")
+    def test_mysql_binding_loss_blocks_the_existing_middleware(self):
+        middleware = DebugAdminMiddleware(lambda request: request)
+        self.assertIsNotNone(middleware.actor_id)
+        binding = middleware.mysql_instance
+        self.addCleanup(binding.close)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT IS_USED_LOCK(%s), CONNECTION_ID()", [binding.name])
+            owner, current = cursor.fetchone()
+            self.assertEqual(owner, binding.owner_id)
+            self.assertNotEqual(owner, current)
+        binding.close()
+        # 客户端关闭返回时，服务端可能仍在释放会话持有的锁。
+        deadline = monotonic() + 5
+        with connection.cursor() as cursor:
+            while True:
+                cursor.execute("SELECT IS_USED_LOCK(%s)", [binding.name])
+                if cursor.fetchone()[0] is None:
+                    break
+                if monotonic() >= deadline:
+                    self.fail("MySQL 会话关闭后命名锁未释放")
+                sleep(0.02)
+        for _ in range(2):
+            request = RequestFactory().get(SESSION, **LOCAL)
+            request.session = {}
+            request.user = AnonymousUser()
+            middleware(request)
+            self.assertTrue(request._bot_local_identity_blocked)
+            self.assertFalse(hasattr(request, "_bot_debug_actor_id"))
 
     def test_sqlite_only_accepts_the_project_file_and_rejects_links_and_external_paths(self):
         from scripts.local_debug import _local_database

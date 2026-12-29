@@ -85,6 +85,29 @@ class OfflineRunnerTests(SimpleTestCase):
             for name, resolver in mocks.items():
                 self.assertIs(getattr(socket, name), resolver)
 
+    def test_socket_destinations_require_numeric_loopback_even_for_localhost(self):
+        outside = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 2001))]
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock,
+            patch.object(socket, "getaddrinfo", return_value=outside) as lookup,
+            patch.object(socket.socket, "connect") as connect,
+            patch.object(socket.socket, "connect_ex") as connect_ex,
+            _offline_sockets(),
+        ):
+            for method in (sock.connect, sock.connect_ex):
+                with self.assertRaisesMessage(AssertionError, "离线测试"):
+                    method(("localhost", 2001))
+            lookup.assert_not_called()
+            with self.assertRaisesMessage(AssertionError, "离线测试"):
+                socket.create_connection(("localhost", 2001))
+            lookup.assert_called_once()
+            connect.assert_not_called()
+            connect_ex.assert_not_called()
+            sock.connect(("127.0.0.1", 2001))
+            sock.connect_ex(("127.0.0.1", 2001))
+            connect.assert_called_once()
+            connect_ex.assert_called_once()
+
     @skipUnless(hasattr(socket.socket, "sendmsg"), "此平台没有 sendmsg")
     def test_datagram_address_is_checked_before_sending(self):
         with (
