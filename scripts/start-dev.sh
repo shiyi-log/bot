@@ -150,8 +150,8 @@ cleanup() {
       kill -KILL -- "-${pid}" 2>/dev/null || true
       wait_for_stop "-${pid}" 10 || true
     fi
-    # 只回收已经退出的直接子进程，避免单个服务阻塞后续清理。
-    if ! kill -0 "${pid}" 2>/dev/null; then
+    # macOS 上组探测可能先于组长退出而失败，单独限时等直接子进程退出后再回收。
+    if wait_for_stop "${pid}" 10; then
       wait "${pid}" 2>/dev/null || true
     fi
   done

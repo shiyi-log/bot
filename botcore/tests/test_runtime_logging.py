@@ -360,8 +360,22 @@ exit 8
     def test_interrupt_stops_a_stuck_vite_and_compiler_even_without_ps(self):
         root = self.script.parents[1]
         self._fake_executable(root / "bin/ps", "exit 126")
+        # 只在本次启动器内记录真实 wait 返回值，避免把进程最终消失误判为启动器已回收。
+        observer = root / "observe-wait.sh"
+        observer.write_text("""
+[[ "$$" == "${LAUNCHER_PID:-}" ]] || return 0
+unset BASH_ENV
+wait() {
+  local status=0
+  builtin wait "$@" || status=$?
+  echo "$1 $status" >> "$CLEANUP_TRACE.wait"
+  return "$status"
+}
+""", encoding="utf-8")
+        self.env["BASH_ENV"] = str(observer)
         self._fake_executable(root / "frontend/node_modules/.bin/vite", """
 trap '' TERM HUP
+echo "$$" > "$CLEANUP_TRACE.vite"
 (
   touch "$CLEANUP_TRACE.compiler-ready"
   sleep 6
@@ -382,6 +396,8 @@ exit 9
         result = self._launch_until_signal()
         self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
         trace = self.env["CLEANUP_TRACE"]
+        pid = Path(f"{trace}.vite").read_text().strip()
+        self.assertIn(f"{pid} 137", Path(f"{trace}.wait").read_text().splitlines())
         self.assertFalse(Path(f"{trace}.vite-survived").exists())
         self.assertFalse(Path(f"{trace}.compiler-survived").exists())
         self.assertIn("django-stopped", Path(trace).read_text())
