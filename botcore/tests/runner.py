@@ -34,7 +34,11 @@ def _check_peer(sock):
 def _local_only(name, method):
     def checked(sock, *args, **kwargs):
         if sock.family in (socket.AF_INET, socket.AF_INET6):
-            if name in ("bind", "connect", "connect_ex"):
+            if name == "bind" and args[0][0] in ("localhost", b"localhost"):
+                # Django 的本机测试服务默认绑定 localhost，不交给底层解析。
+                host, *rest = args[0]
+                args = ((_lookup_host(host, sock.family), *rest),)
+            elif name in ("bind", "connect", "connect_ex"):
                 # 底层套接字只接收已核验的数字地址，防止检查后再次解析主机名。
                 _check_host(args[-1][0], bind=name == "bind")
             else:
@@ -78,9 +82,11 @@ def _local_lookup(resolve):
     return checked
 
 
-def _deny_reverse_lookup(host, /):
-    # 即使是回环地址，系统反查也可能向外部 DNS 发送请求。
-    raise AssertionError("离线测试禁止反向 DNS 查询，请使用假解析器。")
+def _local_reverse_lookup(host, /):
+    # HTTPServer 绑定后通过 getfqdn 反查。直接构造本机结果，不调用系统 DNS。
+    _check_host(host)
+    address = host.decode("ascii") if isinstance(host, bytes) else host
+    return "localhost", [], [address]
 
 
 def _numeric_nameinfo(resolve):
@@ -99,7 +105,7 @@ def _offline_sockets() -> ExitStack:
         checks.enter_context(patch.object(socket, "getaddrinfo", _local_addrinfo(socket.getaddrinfo)))
         for name in ("gethostbyname", "gethostbyname_ex"):
             checks.enter_context(patch.object(socket, name, _local_lookup(getattr(socket, name))))
-        checks.enter_context(patch.object(socket, "gethostbyaddr", _deny_reverse_lookup))
+        checks.enter_context(patch.object(socket, "gethostbyaddr", _local_reverse_lookup))
         checks.enter_context(patch.object(socket, "getnameinfo", _numeric_nameinfo(socket.getnameinfo)))
         for name in ("bind", "connect", "connect_ex", "sendto", "send", "sendall", "sendfile", "sendmsg"):
             if hasattr(socket.socket, name):

@@ -45,6 +45,7 @@ class _MySQLInstance:
         owner = connection.copy()
         # 中间件可能在另一个线程销毁。请求线程只读取锁持有者，不共用该连接。
         owner.inc_thread_sharing()
+        # finalize 在持有者回收或解释器正常退出时关闭一次，回调不持有 self。
         self.close = finalize(self, self._close_owner, owner)
         try:
             with owner.cursor() as cursor:

@@ -1,5 +1,6 @@
 """本机启动器专用的调试超管与常规登录隔离。"""
 
+import gc
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -257,6 +258,26 @@ class LocalDebugAdminTests(TestCase):
                     self.assertEqual(cursor.execute.call_args.args[1], [instance.name])
             db.settings_dict["HOST"] = "192.0.2.1"
             self.assertFalse(_local_database(instance))
+
+    def test_successful_mysql_binding_has_an_exit_hook_and_closes_when_middleware_is_released(self):
+        with (
+            patch.dict("os.environ", BOT_LOCAL_DEBUG_MYSQL_ID="same-db/dev"),
+            patch("scripts.local_debug.connection") as db,
+        ):
+            db.vendor = "mysql"
+            db.settings_dict = {"HOST": "127.0.0.1", "NAME": "dev"}
+            owner = db.copy.return_value
+            owner.cursor.return_value.__enter__.return_value.fetchone.return_value = (1, 17)
+            db.cursor.return_value.__enter__.return_value.fetchone.return_value = ("same-db", "dev", 17)
+            middleware = DebugAdminMiddleware(lambda request: request)
+            self.assertIsNotNone(middleware.actor_id)
+            cleanup = middleware.mysql_instance.close
+            self.assertTrue(cleanup.alive and cleanup.atexit)
+            owner.close.assert_not_called()
+            del middleware
+            gc.collect()
+            self.assertFalse(cleanup.alive)
+            owner.close.assert_called_once_with()
 
     def test_mysql_close_error_does_not_break_normal_login_or_log_connection_details(self):
         with (

@@ -3,6 +3,7 @@
 import multiprocessing
 import socket
 from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ NUMERIC = socket.NI_NUMERICHOST | socket.NI_NUMERICSERV
 LOOKUPS = {
     "gethostbyname": ([("outside.invalid",)], [("127.0.0.1",)]),
     "gethostbyname_ex": ([("outside.invalid",)], [("127.0.0.1",)]),
-    "gethostbyaddr": ([("192.0.2.1",), ("127.0.0.42",), ("::1",)], []),
+    "gethostbyaddr": ([("192.0.2.1",), ("2001:db8::1",), ("example.test",)], []),
     "getnameinfo": (
         [
             (("192.0.2.1", 443), NUMERIC),
@@ -85,6 +86,25 @@ class OfflineRunnerTests(SimpleTestCase):
             for name, resolver in mocks.items():
                 self.assertIs(getattr(socket, name), resolver)
 
+    def test_loopback_http_server_gets_a_local_name_without_calling_reverse_dns(self):
+        with patch.object(socket, "gethostbyaddr") as reverse, _offline_sockets():
+            for host in ("127.0.0.42", "::1"):
+                for address in (host, host.encode("ascii")):
+                    self.assertEqual(socket.gethostbyaddr(address), ("localhost", [], [host]))
+                self.assertEqual(socket.getfqdn(host), "localhost")
+            with self.assertRaisesMessage(AssertionError, "离线测试"):
+                socket.gethostbyaddr("192.0.2.1")
+            # 运行 HTTPServer 的完整启动流程，模拟系统调用以免占用开发服务端口。
+            with (
+                patch.object(socket.socket, "bind") as bind,
+                patch.object(socket.socket, "listen"),
+                patch.object(socket.socket, "getsockname", return_value=("127.0.0.1", 2001)),
+                HTTPServer(("127.0.0.1", 2001), BaseHTTPRequestHandler) as server,
+            ):
+                bind.assert_called_once()
+                self.assertEqual(server.server_name, "localhost")
+            reverse.assert_not_called()
+
     def test_localhost_is_numeric_before_calling_any_resolver(self):
         with (
             patch.object(socket, "getaddrinfo") as resolve,
@@ -112,10 +132,13 @@ class OfflineRunnerTests(SimpleTestCase):
                 patch.object(socket.socket, "bind") as bind,
                 _offline_sockets(),
             ):
-                for denied in ("service.example.test", b"localhost", "192.0.2.1"):
+                for denied in ("service.example.test", b"outside.invalid", "192.0.2.1"):
                     with self.assertRaisesMessage(AssertionError, "离线测试"):
                         sock.bind((denied, 2001))
                 bind.assert_not_called()
+                for local in ("localhost", b"localhost"):
+                    sock.bind((local, 2001))
+                    bind.assert_called_with(sock, (loopback, 2001))
                 for host in (loopback, wildcard, ""):
                     sock.bind((host, 2001))
                     bind.assert_called_with(sock, (host, 2001))

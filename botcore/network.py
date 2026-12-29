@@ -37,7 +37,8 @@ def _available(key: str) -> bool:
     if key not in NETWORKS:
         return False
     owner = SERVICE_MODULES.get(key, key)
-    # 所有外部服务均归属顶层模块。发出请求前不复用本次更新开始时的模块快照。
+    # 所有服务均归属顶层模块。私聊通知由 private_notices 独立调度，与依赖 telegram 的单人私聊不同。
+    # 发出请求前不复用本次更新开始时的模块快照。
     configured = ModuleSwitch.objects.filter(pk=owner).values_list("enabled", flat=True).first()
     # 新库与升级库使用同一缺省值。显式暂停的业务模块仍然关闭，历史网络记录不参与判断。
     return MODULES[owner].default if configured is None else configured

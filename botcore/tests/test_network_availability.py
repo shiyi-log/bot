@@ -70,8 +70,11 @@ class AlwaysOnlineTests(TestCase):
         self.assertFalse(states["broadcasts"]["effective"])
         self.assertFalse(module_enabled("private_messages"))
         self.assertTrue(network_enabled("private_notice"))
+        self.assertNotIn("process_private_messages", worker_commands())
+        self.assertIn("deliver_private_notices", worker_commands())
         self.assertTrue(set_module("private_notices", enabled=False, version=1))
         self.assertFalse(network_enabled("private_notice"))
+        self.assertNotIn("deliver_private_notices", worker_commands())
         for service, (effective, _) in network_snapshot().items():
             self.assertEqual(network_enabled_strict(service), effective, service)
 
