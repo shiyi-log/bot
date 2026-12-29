@@ -148,28 +148,40 @@ class OfflineRunnerTests(SimpleTestCase):
             sock.bind("local.sock")
             bind.assert_called_once_with(sock, "local.sock")
 
-    def test_socket_destinations_require_numeric_loopback_even_for_localhost(self):
+    def test_direct_localhost_connections_pass_only_numeric_addresses_to_the_socket(self):
+        for family, loopback in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+            sock = SimpleNamespace(family=family)
+            for name in ("connect", "connect_ex"):
+                with (
+                    self.subTest(family=family, method=name),
+                    patch.object(socket, "getaddrinfo") as lookup,
+                    patch.object(socket.socket, name) as native,
+                    _offline_sockets(),
+                ):
+                    connect = getattr(socket.socket, name)
+                    for denied in ("outside.invalid", "192.0.2.1", "2001:db8::1", "", "0.0.0.0", "::"):
+                        with self.assertRaisesMessage(AssertionError, "离线测试"):
+                            connect(sock, (denied, 2001))
+                    native.assert_not_called()
+                    rest = (2001, 0, 0) if family == socket.AF_INET6 else (2001,)
+                    for host in ("localhost", b"localhost", loopback):
+                        connect(sock, (host, *rest))
+                        native.assert_called_with(sock, (loopback, *rest))
+                    lookup.assert_not_called()
+
+    def test_create_connection_rejects_nonlocal_results_before_connecting(self):
         outside = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 2001))]
         with (
-            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock,
             patch.object(socket, "getaddrinfo", return_value=outside) as lookup,
             patch.object(socket.socket, "connect") as connect,
             patch.object(socket.socket, "connect_ex") as connect_ex,
             _offline_sockets(),
         ):
-            for method in (sock.connect, sock.connect_ex):
-                with self.assertRaisesMessage(AssertionError, "离线测试"):
-                    method(("localhost", 2001))
-            lookup.assert_not_called()
             with self.assertRaisesMessage(AssertionError, "离线测试"):
                 socket.create_connection(("localhost", 2001))
             lookup.assert_called_once()
             connect.assert_not_called()
             connect_ex.assert_not_called()
-            sock.connect(("127.0.0.1", 2001))
-            sock.connect_ex(("127.0.0.1", 2001))
-            connect.assert_called_once()
-            connect_ex.assert_called_once()
 
     @skipUnless(hasattr(socket.socket, "sendmsg"), "此平台没有 sendmsg")
     def test_datagram_address_is_checked_before_sending(self):

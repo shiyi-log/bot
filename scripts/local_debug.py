@@ -68,7 +68,15 @@ class _MySQLInstance:
 
 def _registered_mysql() -> bool:
     host = connection.settings_dict["HOST"]
-    return bool(os.getenv("BOT_LOCAL_DEBUG_MYSQL_ID")) and (host == "localhost" or ip_address(host).is_loopback)
+    if not os.getenv("BOT_LOCAL_DEBUG_MYSQL_ID") or not isinstance(host, str):
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        # 不通过解析主机别名扩大本机调试的适用范围。
+        return False
 
 
 def _local_database(instance=None) -> bool:

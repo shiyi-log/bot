@@ -238,6 +238,25 @@ class LocalDebugAdminTests(TestCase):
             self.assertFalse(Client(**LOCAL).get(SESSION).json()["authenticated"])
         self.assertFalse(get_user_model().objects.exists())
 
+    def test_registered_mysql_requires_localhost_or_a_numeric_loopback_host(self):
+        from scripts.local_debug import _registered_mysql
+
+        with (
+            patch.dict("os.environ", BOT_LOCAL_DEBUG_MYSQL_ID="dev/db"),
+            patch("scripts.local_debug.connection") as db,
+            patch("socket.getaddrinfo") as resolve,
+        ):
+            db.vendor = "mysql"
+            for host in ("localhost", "127.0.0.1", "127.0.0.42", "::1"):
+                db.settings_dict = {"HOST": host}
+                self.assertTrue(_registered_mysql(), host)
+            for host in ("db", "localhost.example.test", "", "192.0.2.1", "2001:db8::1"):
+                db.settings_dict = {"HOST": host}
+                self.assertFalse(_registered_mysql(), host)
+                self.assertIsNone(DebugAdminMiddleware(lambda request: request).actor_id)
+            db.copy.assert_not_called()
+            resolve.assert_not_called()
+
     def test_same_mysql_uuid_and_schema_cannot_replace_the_bound_instance(self):
         from scripts.local_debug import _local_database
 
