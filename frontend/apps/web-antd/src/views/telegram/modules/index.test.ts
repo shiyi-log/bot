@@ -725,7 +725,7 @@ it.each([
   expect(useAuthStore().moduleEnabled('lightsail')).toBe(false);
 });
 
-it('总览隐藏关闭的 TRON 和账号入口，同时保留机器人、目录、运行设置入口', async () => {
+async function mountOverview(capabilities: readonly string[]) {
   const { default: Overview } = await import('../overview/index.vue');
   const router = newRouter();
   const disabled = ['telegram', 'directory', 'settings', 'tron', 'accounts'];
@@ -734,14 +734,7 @@ it('总览隐藏关闭的 TRON 和账号入口，同时保留机器人、目录�
     vi.fn(async () =>
       Response.json({
         ...session,
-        capabilities: [
-          ...session.capabilities,
-          'bots.read',
-          'directory.read',
-          'settings.manage',
-          'tron.read',
-          'accounts.manage',
-        ],
+        capabilities: ['dashboard.read', ...capabilities],
         disabled_modules: disabled,
       }),
     ),
@@ -766,6 +759,45 @@ it('总览隐藏关闭的 TRON 和账号入口，同时保留机器人、目录�
   app.mount(host);
   dispose = () => app.unmount();
   await vi.waitFor(() => expect(host.textContent).toContain('配置已开启'));
+  return host;
+}
+
+it.each([
+  ['有两项权限', ['settings.manage', 'modules.manage'], true, true],
+  ['仅允许运行设置', ['settings.manage'], false, true],
+  ['仅允许模块管理', ['modules.manage'], false, false],
+  ['没有两项权限', [], false, false],
+] as const)(
+  '总览在%s时分别显示进程状态指引和运行设置入口',
+  async (_, capabilities, showRuntime, showSettings) => {
+    const host = await mountOverview(capabilities);
+    const runtime = host.querySelector('a[href="/admin/modules"]');
+    const settings = host.querySelector('a[href="/admin/settings"]');
+    if (showRuntime) {
+      expect(runtime?.textContent).toContain('查看进程状态');
+      expect(host.textContent).not.toContain('请联系管理员');
+    } else {
+      expect(runtime).toBeNull();
+      expect(host.textContent).not.toContain('模块管理');
+      expect(host.textContent).toContain('请联系管理员核对进程状态');
+    }
+    if (showSettings) {
+      expect(settings?.textContent).toContain('打开运行设置');
+    } else {
+      expect(settings).toBeNull();
+    }
+  },
+);
+
+it('总览隐藏关闭的 TRON 和账号入口，同时保留机器人、目录、运行设置入口', async () => {
+  const host = await mountOverview([
+    'modules.manage',
+    'bots.read',
+    'directory.read',
+    'settings.manage',
+    'tron.read',
+    'accounts.manage',
+  ]);
   for (const path of [
     'telegram-bots',
     'telegram-users',

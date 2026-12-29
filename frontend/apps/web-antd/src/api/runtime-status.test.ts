@@ -13,6 +13,12 @@ const worker = (key: string) => ({
   state: 'running',
 });
 
+function byKey<T extends { key: string }>(rows: T[], key: string) {
+  const row = rows.find((item) => item.key === key);
+  if (!row) throw new Error(`缺少测试数据 ${key}`);
+  return row;
+}
+
 function snapshot() {
   return {
     active_recharges: 0,
@@ -31,12 +37,50 @@ function snapshot() {
       'process_private_messages',
       'scan_tron_blocks',
       'recharge',
-    ].map(worker),
+    ].map((key) => worker(key)),
   };
 }
 
 beforeEach(() => {
   request.mockReset();
+});
+
+it('服务为 ready 时分别核对群发和充值的任务心跳', async () => {
+  const data = snapshot();
+  for (const service of data.services) service.state = 'ready';
+  request.mockResolvedValue(data);
+  expect(await getRuntimeStatusApi()).toMatchObject({
+    broadcast_ready: true,
+    recharge_ready: true,
+  });
+
+  data.broadcast_ready = false;
+  expect(await getRuntimeStatusApi()).toMatchObject({ broadcast_ready: false });
+  data.broadcast_ready = true;
+  data.workers = data.workers.filter((row) => row.key !== 'scan_tron_blocks');
+  expect(await getRuntimeStatusApi()).toMatchObject({
+    broadcast_ready: true,
+    recharge_ready: null,
+  });
+
+  byKey(data.workers, 'process_private_messages').state = 'stale';
+  data.recharge_ready = false;
+  expect(await getRuntimeStatusApi()).toMatchObject({
+    broadcast_ready: null,
+    recharge_ready: false,
+  });
+});
+
+it('缺少服务时保留未知，无法识别的服务状态拒绝整份报告', async () => {
+  const data = snapshot();
+  data.services.shift();
+  request.mockResolvedValue(data);
+  expect(await getRuntimeStatusApi()).toMatchObject({
+    broadcast_ready: null,
+    recharge_ready: true,
+  });
+  byKey(data.services, 'tron').state = 'invalid';
+  await expect(getRuntimeStatusApi()).rejects.toThrow('运行状态响应不完整');
 });
 
 it('只读任务接口分别核对投递与充值，缺少核验心跳不会宣称可开单', async () => {
@@ -60,38 +104,43 @@ it.each(['missing', 'duplicate', 'invalid', 'stopped'])(
     if (condition === 'missing')
       data.workers = data.workers.filter((row) => row.key !== key);
     if (condition === 'duplicate') data.workers.push(worker(key));
-    if (condition === 'invalid') data.workers[1]!.heartbeat_at = 'invalid';
-    if (condition === 'stopped') data.workers[1]!.state = 'stopped';
+    if (condition === 'invalid')
+      byKey(data.workers, key).heartbeat_at = 'invalid';
+    if (condition === 'stopped') byKey(data.workers, key).state = 'stopped';
     request.mockResolvedValueOnce(data);
     const status = await getRuntimeStatusApi();
     expect(status.broadcast_ready).toBeNull();
-    expect(telegramStatusConflict(status, status.services[0]!)).toBe(true);
+    expect(
+      telegramStatusConflict(status, byKey(status.services, 'telegram')),
+    ).toBe(true);
     expect(status.recharge_ready).toBe(true);
   },
 );
 
 it('轮询错误不阻断健康投递，投递任务自身异常时不能沿用旧的就绪状态', async () => {
   const data = snapshot();
-  data.services[0]!.state = 'error';
-  data.workers[0]!.state = 'error';
+  byKey(data.services, 'telegram').state = 'error';
+  byKey(data.workers, 'run_bot').state = 'error';
   request.mockResolvedValueOnce(data);
-  expect((await getRuntimeStatusApi()).broadcast_ready).toBe(true);
-  data.workers[1]!.state = 'error';
+  expect(await getRuntimeStatusApi()).toMatchObject({ broadcast_ready: true });
+  byKey(data.workers, 'process_private_messages').state = 'error';
   request.mockResolvedValueOnce(data);
-  expect((await getRuntimeStatusApi()).broadcast_ready).toBeNull();
+  expect(await getRuntimeStatusApi()).toMatchObject({ broadcast_ready: null });
 });
 
 it('投递队列按业务条件暂停时，轮询仍可单独运行', async () => {
   const data = snapshot();
   data.broadcast_ready = false;
-  Object.assign(data.workers[1]!, {
+  Object.assign(byKey(data.workers, 'process_private_messages'), {
     required: false,
     state: 'stopped',
     heartbeat_at: null,
   });
   request.mockResolvedValueOnce(data);
   const status = await getRuntimeStatusApi();
-  expect(telegramStatusConflict(status, status.services[0]!)).toBe(false);
+  expect(
+    telegramStatusConflict(status, byKey(status.services, 'telegram')),
+  ).toBe(false);
 });
 
 it('重复服务、不完整报表和错误统计均不得用于操作判断', async () => {

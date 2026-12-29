@@ -265,7 +265,15 @@ onMounted(loadSummary);
           <p class="settings-description">
             <CircleAlert aria-hidden="true" />
             <span>
-              此处显示配置开关。进程状态请在模块管理中查看。
+              此处显示配置开关。
+              <RouterLink
+                v-if="auth.can('modules.manage') && auth.can('settings.manage')"
+                class="text-primary mr-2 underline"
+                to="/admin/modules"
+              >
+                在模块管理中查看进程状态
+              </RouterLink>
+              <template v-else>请联系管理员核对进程状态。</template>
               <RouterLink
                 v-if="auth.can('settings.manage')"
                 class="text-primary underline"
