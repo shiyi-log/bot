@@ -105,7 +105,7 @@ it('账号凭据就绪后可直接操作，不显示或请求额外网络开关'
   await mount();
   expectActionsDisabled(false);
   expect(document.querySelector('[role="switch"]')).toBeNull();
-  expect(request.mock.calls.map(([call]) => call.url).sort()).toEqual([
+  expect(request.mock.calls.map(([call]) => call.url).toSorted()).toEqual([
     '/telegram-accounts/',
     '/telegram-accounts/runtime-status/',
   ]);
@@ -172,15 +172,20 @@ it('会话检查期间服务不可用，重新读取状态且不重试检查', a
 });
 
 it('页面恢复时等待新凭据状态，旧响应不得覆盖新结果', async () => {
-  const stale = Promise.withResolvers<ReturnType<typeof runtime>>();
+  let resolveStale!: (result: ReturnType<typeof runtime>) => void;
+  const stale = new Promise<ReturnType<typeof runtime>>((resolve) => {
+    resolveStale = resolve;
+  });
   status
-    .mockImplementationOnce(() => stale.promise)
+    .mockImplementationOnce(() => stale)
     .mockResolvedValueOnce(runtime(true, 8));
   await mount();
   expectActionsDisabled(true);
   resumeRevision.value++;
   await vi.waitFor(() => expectActionsDisabled(false));
-  stale.resolve(runtime(false, 7));
+  resolveStale(runtime(false, 7));
+  // 让旧请求的异步链处理完毕，再检查 Vue 更新后的按钮状态。
+  await new Promise((resolve) => setTimeout(resolve, 0));
   await nextTick();
   expectActionsDisabled(false);
 });

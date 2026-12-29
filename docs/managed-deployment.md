@@ -68,7 +68,7 @@ MySQL 部署使用 Django 标准进程并单独管理数据库备份。使用 Do
 
 如需缓存，在 Compose 的 `.env` 中设置容器可访问的 `REDIS_URL` 和该数据库专用的 `REDIS_CACHE_KEY_PREFIX`。新版监督进程在启动后台任务前预热 TRON 地址缓存。所选发行版提供 `warm_tron_address_cache` 时便可预热，无需调用链上节点。Redis 故障会记录警告，服务继续启动。使用旧镜像的实例需要保留数据卷并重建镜像，才能启用该启动步骤。
 
-启用「机器人轮询与投递」并配置可用机器人后，按业务需要运行 `run_bot`、`process_private_messages` 和 `deliver_tron_notifications`。链上通知需要持久 Redis。投递心跳失效或模块停用时不能新建发送任务。维护前先确认待发与发送中消息，恢复后核实投递状态。
+启用「机器人轮询与投递」并配置可用机器人后，托管实例由 `supervise_network_workers` 按业务模块调度 `run_bot`、`process_private_messages` 和 `deliver_tron_notifications`。同一实例只使用一种调度方式。监督器运行期间请勿另行启动这些命令。独立运行时，先确认原监督器及其工作进程都已退出，再按需启动。链上通知需要持久 Redis。投递心跳失效或模块停用时不能新建发送任务。维护前先确认待发与发送中消息，恢复后核实投递状态。
 
 私聊客服、地址实时查询、充值到账通知、+888 到价提醒、后台消息发送及[三项订阅任务](#订阅任务心跳巡检)由 `process_private_messages` 分别处理。地址查询需启用 TRON 地址监控模块，客服管理员在「机器人管理 → 编辑 → 客服设置」配置。秘书模式第三方通知由 `deliver_private_notices` 处理。邮件、Webhook 目标、SMTP 服务及冻结预警交易池节点可在「运行设置 → 节点与通知参数」维护。
 
@@ -126,7 +126,7 @@ docker compose exec -T bot python -m bot_deploy manage check
 
 先核对未到账订单和待发队列，再恢复原业务模块和监督进程。复查停机期间跳过的区块，确认任务接管后恢复业务入口。确认每个实例仅有一套 `supervise_network_workers` 及其受管进程，每个机器人只有一个轮询来源。通过 [`GET /api/runtime-status/`](backend-api.md#runtime-status) 核对 `workers`，并在机器人列表逐台检查轮询状态。
 
-启用 Telegram 网络且 `telegram`、`commerce`、`subscriptions` 均生效时，除 `supervisor`、`run_bot` 和 `process_private_messages` 外，逐项核对以下[独立任务](../botcore/bot/private_lanes.py)。
+`telegram`、`commerce`、`subscriptions` 三个业务模块均生效时，除 `supervisor`、`run_bot` 和 `process_private_messages` 外，逐项核对以下[独立任务](../botcore/bot/private_lanes.py)。
 
 | 心跳键 | 业务复核 |
 | --- | --- |
