@@ -13,7 +13,7 @@ from botcore.tests.runner import OfflineRunner, _offline_sockets
 
 NUMERIC = socket.NI_NUMERICHOST | socket.NI_NUMERICSERV
 LOOKUPS = {
-    "gethostbyname": ([("outside.invalid",)], [("localhost",)]),
+    "gethostbyname": ([("outside.invalid",)], [("127.0.0.1",)]),
     "gethostbyname_ex": ([("outside.invalid",)], [("127.0.0.1",)]),
     "gethostbyaddr": ([("192.0.2.1",), ("127.0.0.42",), ("::1",)], []),
     "getnameinfo": (
@@ -84,6 +84,47 @@ class OfflineRunnerTests(SimpleTestCase):
                 self.assertEqual(_resolver_probe(mocks), dict.fromkeys(LOOKUPS, True))
             for name, resolver in mocks.items():
                 self.assertIs(getattr(socket, name), resolver)
+
+    def test_localhost_is_numeric_before_calling_any_resolver(self):
+        with (
+            patch.object(socket, "getaddrinfo") as resolve,
+            patch.object(socket, "gethostbyname") as host,
+            patch.object(socket, "gethostbyname_ex") as host_ex,
+            _offline_sockets(),
+        ):
+            for name in ("localhost", b"localhost"):
+                socket.gethostbyname(name)
+                socket.gethostbyname_ex(name)
+                host.assert_called_with("127.0.0.1")
+                host_ex.assert_called_with("127.0.0.1")
+                socket.getaddrinfo(name, 2001)
+                self.assertEqual(resolve.call_args.args[0], "127.0.0.1")
+                for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+                    socket.getaddrinfo(name, 2001, family=family, flags=socket.AI_PASSIVE)
+                    resolve.assert_called_with(address, 2001, family, 0, 0, socket.AI_PASSIVE | socket.AI_NUMERICHOST)
+            socket.getaddrinfo(None, 2001, socket.AF_INET6, flags=socket.AI_PASSIVE)
+            resolve.assert_called_with(None, 2001, socket.AF_INET6, 0, 0, socket.AI_PASSIVE)
+
+    def test_bind_rejects_names_before_native_resolution_and_allows_local_listeners(self):
+        for family, loopback, wildcard in ((socket.AF_INET, "127.0.0.1", "0.0.0.0"), (socket.AF_INET6, "::1", "::")):
+            with (
+                socket.socket(family, socket.SOCK_STREAM) as sock,
+                patch.object(socket.socket, "bind") as bind,
+                _offline_sockets(),
+            ):
+                for denied in ("service.example.test", b"localhost", "192.0.2.1"):
+                    with self.assertRaisesMessage(AssertionError, "离线测试"):
+                        sock.bind((denied, 2001))
+                bind.assert_not_called()
+                for host in (loopback, wildcard, ""):
+                    sock.bind((host, 2001))
+                    bind.assert_called_with(sock, (host, 2001))
+
+    @skipUnless(hasattr(socket, "AF_UNIX"), "此平台没有 Unix 套接字")
+    def test_unix_bind_keeps_its_native_address(self):
+        with socket.socket(socket.AF_UNIX) as sock, patch.object(socket.socket, "bind") as bind, _offline_sockets():
+            sock.bind("local.sock")
+            bind.assert_called_once_with(sock, "local.sock")
 
     def test_socket_destinations_require_numeric_loopback_even_for_localhost(self):
         outside = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 2001))]

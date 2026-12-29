@@ -20,8 +20,8 @@ from botcore.commerce.recharges import RechargeError, ShopReceivingAddress, Shop
 from botcore.commerce.services import ShopOwner
 from botcore.management.commands.supervise_network_workers import worker_commands
 from botcore.models import BotSettings, ModuleSwitch, NetworkSwitch, TelegramBot, TelegramUser
-from botcore.modules import module_enabled, module_states, set_module, set_module_for_operator
-from botcore.network import NETWORKS, lock_network, network_enabled, network_enabled_strict, network_snapshot
+from botcore.modules import MODULES, module_enabled, module_states, set_module, set_module_for_operator
+from botcore.network import NETWORKS, SERVICE_MODULES, lock_network, network_enabled, network_enabled_strict, network_snapshot
 from botcore.network_health import pulse
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.providers import TronGridProvider
@@ -57,6 +57,23 @@ class AlwaysOnlineTests(TestCase):
         self.assertTrue(set_module("telegram", enabled=True, version=1))
         self.assertIn("run_bot", worker_commands())
         self.assertEqual(network_snapshot()["telegram_account"], (False, 4))
+
+    def test_service_owners_are_top_level_and_match_effective_states(self):
+        # 网络调用和写事务只复核所属顶层开关。新增服务若有上级，必须先调整读取和加锁约定。
+        for service in NETWORKS:
+            self.assertFalse(MODULES[SERVICE_MODULES.get(service, service)].requires, service)
+        for key in ("broadcasts", "private_notices"):
+            ModuleSwitch.objects.create(key=key, enabled=True, version=1)
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
+        states = {row["key"]: row for row in module_states()}
+        self.assertTrue(states["broadcasts"]["enabled"])
+        self.assertFalse(states["broadcasts"]["effective"])
+        self.assertFalse(module_enabled("private_messages"))
+        self.assertTrue(network_enabled("private_notice"))
+        self.assertTrue(set_module("private_notices", enabled=False, version=1))
+        self.assertFalse(network_enabled("private_notice"))
+        for service, (effective, _) in network_snapshot().items():
+            self.assertEqual(network_enabled_strict(service), effective, service)
 
     def test_unconfigured_modules_use_the_same_defaults_after_a_legacy_network_pause(self):
         # 全部历史环境值已在 setUp 中关闭。升级不再继承旧许可，但保留业务模块的独立默认值。

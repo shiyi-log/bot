@@ -111,43 +111,50 @@ pids=()
 services=()
 vite_pid=""
 network_pid=""
+
+# macOS Bash 3.2 没有带超时的 wait，先按 0.1 秒轮询 PID 或独立进程组。
+wait_for_stop() {
+  local target="$1" attempts="$2" i
+  for ((i = 0; i < attempts; i++)); do
+    kill -0 -- "${target}" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  ! kill -0 -- "${target}" 2>/dev/null
+}
+
 cleanup() {
   trap - EXIT
   trap '' INT TERM
   runtime_log INFO launcher.stopping '正在停止本次启动的服务。'
-  # Vite 关闭时可能仍在向 Sass 写入。先让它自行关闭编译器，避免管道提前断开。
-  local descendants pid
-  if ((${#services[@]})); then
-    descendants=$(ps -axo pid=,ppid= 2>/dev/null | awk -v roots="${pids[*]}" -v vite="${vite_pid}" '
-      { parent[$1] = $2 }
-      END {
-        count = split(roots, ids, " ")
-        for (i = 1; i <= count; i++) service[ids[i]] = 1
-        for (pid in parent) {
-          for (p = pid; p in parent && !service[p] && parent[p] != p; p = parent[p]) {}
-          if (service[p] && p != vite && !service[pid]) print pid
-        }
-      }
-    ') || descendants=""
-    # 即使 ps 无权读取进程表或没有返回记录，也要停止并等待本次直接启动的服务。
-    for pid in "${pids[@]}"; do
-      kill "${pid}" 2>/dev/null || true
-    done
-    while read -r pid; do
-      if [[ -n "${pid}" ]]; then
-        kill "${pid}" 2>/dev/null || true
-      fi
-    done <<< "${descendants}"
-  fi
-  wait 2>/dev/null || true
-  # Vite 已退出，只处理本次前端进程组内可能残留的辅助进程。
+  if ((${#services[@]} == 0)); then return; fi
+  local pid
+  # 三个服务各自成组。只使用本次登记的组长，不按端口或进程列表查杀。
+  for pid in "${pids[@]}"; do
+    if [[ "${pid}" == "${vite_pid}" ]]; then
+      # Vite 可能仍在向 Sass 写入，先让它自行关闭编译器。
+      kill -TERM "${pid}" 2>/dev/null || true
+    else
+      kill -TERM -- "-${pid}" 2>/dev/null || true
+    fi
+  done
   if [[ -n "${vite_pid}" ]]; then
+    wait_for_stop "${vite_pid}" 20 || true
     kill -TERM -- "-${vite_pid}" 2>/dev/null || true
   fi
-  # 兜底清理仍留在监督器原进程组内的进程，包括已脱离父子关系的启动辅助进程。
-  if [[ -n "${network_pid}" ]]; then
-    kill -KILL -- "-${network_pid}" 2>/dev/null || true
-  fi
+  for pid in "${pids[@]}"; do
+    # 监督器需要至多 8 秒回收它独立管理的业务进程组。
+    if [[ "${pid}" == "${network_pid}" ]]; then
+      wait_for_stop "${pid}" 90 || true
+    fi
+    if ! wait_for_stop "-${pid}" 10; then
+      kill -KILL -- "-${pid}" 2>/dev/null || true
+      wait_for_stop "-${pid}" 10 || true
+    fi
+    # 只回收已经退出的直接子进程，避免单个服务阻塞后续清理。
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      wait "${pid}" 2>/dev/null || true
+    fi
+  done
 }
 # 在派生进程到登记 PID 的窗口内收到退出信号时，先确保 cleanup 能找到它。
 pending_exit=0
@@ -181,9 +188,12 @@ if is_loopback_host "${BACKEND_HOST}" && is_loopback_host "${FRONTEND_HOST}"; th
 fi
 # 已保存的连接由下次整组启动读取，避免 Django 单独重载后与后台任务使用不同的连接。
 defer_exit
+set -m
 DJANGO_SETTINGS_MODULE="${web_settings}" BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" BOT_DEV_LOOPBACK_HOSTS="${loopback_hosts}" \
-  "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" --noreload &
-register_service Django "$!"
+  "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" --noreload </dev/null &
+django_pid=$!
+set +m
+register_service Django "${django_pid}"
 runtime_log INFO launcher.backend_starting 'Django 后端地址。' "port=${BACKEND_PORT}" \
   "$(printf 'url=%q' "http://${BACKEND_HOST}:${BACKEND_PORT}/")"
 debug_log launcher.child_started 'Django 进程已创建。' 'service=Django' "pid=${pids[0]}"

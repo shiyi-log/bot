@@ -172,8 +172,14 @@ class MissingBroadcastWorkerTests(TestCase):
                 worker._tick(deliver, "broadcast", stop, show_empty=False)
                 self.assertTrue(broadcast_ready())
 
-    @patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0")
     def test_module_resume_requires_current_version_and_preserves_cancellations(self):
+        self._check_upgrade_pause(has_network_row=True)
+
+    def test_first_supervised_worker_preserves_pause_after_an_environment_only_upgrade(self):
+        self._check_upgrade_pause(has_network_row=False)
+
+    @patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0")
+    def _check_upgrade_pause(self, *, has_network_row):
         switch = reverse("module-detail", args=["telegram"])
         worker = PrivateWorker()
         deliver = Mock(wraps=deliver_broadcast_batch)
@@ -202,7 +208,10 @@ class MissingBroadcastWorkerTests(TestCase):
             user = {**self.body, "user": self.contact.user_id, "text": "私聊"}
             private_id = enqueue("broadcast-private-preview", "broadcast-private-send", user)
             # 旧版只关闭了网络，群发和单发均有积压。升级前另行保存业务暂停并回读。
-            NetworkSwitch.objects.create(key="telegram", enabled=False, version=7)
+            if has_network_row:
+                NetworkSwitch.objects.create(key="telegram", enabled=False, version=7)
+            else:
+                self.assertFalse(NetworkSwitch.objects.exists())
             halted = change(200, enabled=False, version=1)
             rows = {row["key"]: row for row in self.api.get(reverse("module-list")).json()["modules"]}
             self.assertEqual((rows["telegram"]["enabled"], rows["telegram"]["version"]), (False, 2))
@@ -234,7 +243,10 @@ class MissingBroadcastWorkerTests(TestCase):
             tick()
             tick()
             telegram.send_message_with_id.assert_called_once_with(101, "私聊")
-            self.assertTrue(NetworkSwitch.objects.filter(pk="telegram", enabled=False, version=7).exists())
+            self.assertEqual(
+                list(NetworkSwitch.objects.values_list("key", "enabled", "version")),
+                [("telegram", False, 7)] if has_network_row else [],
+            )
         self.assertCountEqual(BroadcastDelivery.objects.values_list("status", flat=True), ["cancelled", "sent"])
 
     def test_cancelling_the_only_batch_leaves_no_pending_messages(self):

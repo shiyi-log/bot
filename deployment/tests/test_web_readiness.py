@@ -30,8 +30,82 @@ class WebReadinessTests(unittest.TestCase):
     def advance(self, seconds):
         self.now += seconds
 
+    def simulate_http(self, receive):
+        self.enterContext(patch.object(socket.socket, "connect"))
+        self.enterContext(patch.object(socket.socket, "sendall"))
+        self.enterContext(patch.object(socket.socket, "recv_into", new=receive))
+
+    def test_silent_http_probe_uses_only_remaining_budget_and_cleans_up(self):
+        def silent(sock, *args):
+            self.advance(sock.gettimeout())
+            raise TimeoutError
+
+        self.simulate_http(silent)
+        state = State(Path(self.enterContext(TemporaryDirectory())))
+        state.initialize()
+        supervisor = Supervisor(state, Mock(), self.server)
+        for promote, seconds in ((False, 120), (True, 30)):
+            with self.subTest(promote=promote):
+                if promote:
+                    self.server._pending = Mock(master=self.master)
+                start = self.now
+                action = self.server.promote_web if promote else self.server.start_web
+                with (
+                    patch.object(supervisor, "open_current", side_effect=lambda: action(self.release)),
+                    patch.object(runtime, "_signal_group"),
+                    self.assertRaisesRegex(runtime.RuntimeFailure, f"{seconds} 秒内"),
+                ):
+                    supervisor.run(lambda: False)
+                self.assertIsNone(self.server.web)
+                self.assertIsNone(self.server._pending)
+                self.assertEqual(self.now - start, seconds)
+
+    def test_progress_does_not_reset_the_http_deadline(self):
+        parts = iter([b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+                      *(bytes([byte]) for byte in b'{"status":"ok","version":"2.7.9"}'), b""])
+
+        def trickle(sock, buffer, *args):
+            self.advance(0.125)
+            part = next(parts)
+            buffer[:len(part)] = part
+            return len(part)
+
+        self.simulate_http(trickle)
+        self.assertIsNone(runtime.health())
+        self.assertEqual(self.now, 2)
+
+    def test_idle_polls_preserve_a_slow_valid_response(self):
+        parts = iter([b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", None, None,
+                      b'{"status":"ok","version":"2.7.9"}', b""])
+
+        def receive(sock, buffer, *args):
+            part = next(parts)
+            if part is None:
+                self.advance(sock.gettimeout())
+                raise TimeoutError
+            buffer[:len(part)] = part
+            return len(part)
+
+        self.simulate_http(receive)
+        self.assertEqual(runtime.health(), self.release.name)
+        self.assertEqual(self.now, 0.5)
+
+    def test_stop_interrupts_a_stalled_http_response(self):
+        stop = Event()
+        self.server.stopping = stop.is_set
+
+        def interrupt(sock, *args):
+            stop.set()
+            self.advance(sock.gettimeout())
+            raise TimeoutError
+
+        self.simulate_http(interrupt)
+        with self.assertRaises(runtime.ShutdownRequested):
+            self.server.start_web(self.release)
+        self.assertLessEqual(self.now, 0.25)
+
     def test_preload_can_take_more_than_thirty_seconds(self):
-        def probe():
+        def probe(**kwargs):
             self.advance(2)
             return self.release.name if self.now > 35 else None
 
@@ -40,7 +114,7 @@ class WebReadinessTests(unittest.TestCase):
         self.assertGreater(self.now, 35)
 
     def test_wrong_version_and_late_success_never_pass(self):
-        def probe():
+        def probe(**kwargs):
             self.advance(2)
             return self.release.name if self.now >= runtime.WEB_START_SECONDS else "2.7.8"
 
@@ -49,7 +123,7 @@ class WebReadinessTests(unittest.TestCase):
         self.assertLess(self.now, runtime.WEB_START_SECONDS + 3)
 
     def test_master_exit_during_probe_rejects_success(self):
-        def probe():
+        def probe(**kwargs):
             self.master.poll.return_value = 1
             return self.release.name
 
@@ -152,7 +226,7 @@ class WebReadinessTests(unittest.TestCase):
         stop = Event()
         self.server.stopping = stop.is_set
 
-        def interrupt():
+        def interrupt(**kwargs):
             stop.set()
             return self.release.name
 

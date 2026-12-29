@@ -8,13 +8,13 @@ import socket
 import subprocess
 import sys
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from time import monotonic, sleep
-from urllib.request import ProxyHandler, build_opener
+from urllib.parse import urlsplit
 
 HEALTH_URL = "http://127.0.0.1:2000/deployment-health/"
 WEB_ADDRESS = ("0.0.0.0", 2000)
@@ -55,10 +55,49 @@ def _signal_group(process: subprocess.Popen, sig: signal.Signals) -> None:
             os.killpg(process.pid, sig)
 
 
-def health() -> str | None:
+class _HealthSocket(socket.socket):
+    """HTTP 头和正文的每次读取共用一个截止时间，间歇到达的数据不能续期。"""
+
+    def __init__(self, deadline: float, stopping: Callable[[], bool] | None):
+        super().__init__()
+        self.deadline = deadline
+        self.stopping = stopping
+
+    def arm(self) -> None:
+        if self.stopping and self.stopping():
+            raise ShutdownRequested
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        self.settimeout(min(0.25, remaining))
+
+    def recv_into(self, *args, **kwargs):
+        # 在 SocketIO 标记读取失败前检查停机，仍有时间则继续等同一响应。
+        while True:
+            self.arm()
+            try:
+                return super().recv_into(*args, **kwargs)
+            except TimeoutError:
+                continue
+
+
+def health(*, deadline: float | None = None, stopping: Callable[[], bool] | None = None) -> str | None:
+    limit = monotonic() + 2
+    target = urlsplit(HEALTH_URL)
     try:
-        with build_opener(ProxyHandler({})).open(HEALTH_URL, timeout=2) as response:
-            result = json.load(response)
+        with (
+            _HealthSocket(limit if deadline is None else min(deadline, limit), stopping) as probe,
+            closing(HTTPConnection(target.netloc)) as client,
+        ):
+            probe.arm()
+            probe.connect((client.host, client.port))
+            client.sock = probe
+            probe.arm()
+            client.request("GET", target.path, headers={"Connection": "close"})
+            with client.getresponse() as response:
+                if response.status != 200:
+                    return None
+                result = json.load(response)
             if isinstance(result, dict) and result.get("status") == "ok" and isinstance(result.get("version"), str):
                 return result["version"]
     except (HTTPException, OSError, ValueError):
@@ -252,17 +291,22 @@ class Runtime:
 
     def _wait_web(self, release: Path, *, timeout: int) -> None:
         deadline = monotonic() + timeout
-        while monotonic() < deadline:
+        while True:
             if self.stopping():
                 raise ShutdownRequested
+            if monotonic() >= deadline:
+                break
             if self.web is None or self.web.poll() is not None:
                 raise RuntimeFailure("目标 Web 进程在 HTTP 健康检查完成前退出。")
-            version = health()
+            version = health(deadline=deadline, stopping=self.stopping)
             if self.stopping():
                 raise ShutdownRequested
-            if version == release.name and self.web.poll() is None and monotonic() < deadline:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            if version == release.name and self.web.poll() is None:
                 return
-            sleep(0.25)
+            sleep(min(0.25, remaining))
         raise RuntimeFailure(f"目标版本未在 {timeout} 秒内通过 HTTP 健康检查。")
 
     def prepare_web(self, release: Path, previous: str) -> None:

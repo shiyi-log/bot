@@ -296,6 +296,12 @@ esac
         self.assertIn("信息 [启动器] 正在停止本次启动的服务。", result.stdout)
         self.assertEqual(Path(self.env["CLEANUP_TRACE"]).read_text(encoding="utf-8"), "django-stopped\n")
 
+    def _launch_until_signal(self):
+        return subprocess.run(
+            ["bash", "-c", 'export LAUNCHER_PID=$$; exec bash "$@"', "bash", str(self.script), "--debug"],
+            env=self.env, capture_output=True, encoding="utf-8", timeout=10,
+        )
+
     def test_sigterm_waits_for_the_vite_process_on_ipv6(self):
         root = self.script.parents[1]
         self.env.update(BACKEND_HOST="::1", FRONTEND_HOST="[::1]", BOT_RUNTIME_LOG_FORMAT="structured")
@@ -337,10 +343,7 @@ done
 for i in {1..60}; do sleep 0.05; done
 exit 8
 """)
-        result = subprocess.run(
-            ["bash", "-c", 'export LAUNCHER_PID=$$; exec bash "$@"', "bash", str(self.script), "--debug"],
-            env=self.env, capture_output=True, encoding="utf-8", timeout=10,
-        )
+        result = self._launch_until_signal()
         self.assertEqual(result.returncode, 143, result.stdout + result.stderr)
         trace = self.env["CLEANUP_TRACE"]
         pid = Path(f"{trace}.vite").read_text().strip()
@@ -353,6 +356,36 @@ exit 8
         self.assertTrue(Path(f"{trace}.vite-stopped").is_file())
         self.assertTrue(Path(f"{trace}.compiler-alive").is_file(), "Vite 关闭前不应终止编译器")
         self.assertTrue(Path(f"{trace}.compiler-stopped").is_file(), "Vite 退出后应清理残留的编译器")
+
+    def test_interrupt_stops_a_stuck_vite_and_compiler_even_without_ps(self):
+        root = self.script.parents[1]
+        self._fake_executable(root / "bin/ps", "exit 126")
+        self._fake_executable(root / "frontend/node_modules/.bin/vite", """
+trap '' TERM HUP
+(
+  touch "$CLEANUP_TRACE.compiler-ready"
+  sleep 6
+  touch "$CLEANUP_TRACE.compiler-survived"
+) &
+for i in {1..60}; do
+  if [[ -f "$CLEANUP_TRACE.compiler-ready" && -f "$CLEANUP_TRACE.ready" && -f "$CLEANUP_TRACE.supervisor-ready" ]]; then
+    kill -INT "$LAUNCHER_PID"
+    # 即使启动器回归，替身也会自行结束。
+    sleep 6
+    touch "$CLEANUP_TRACE.vite-survived"
+    exit 8
+  fi
+  sleep 0.05
+done
+exit 9
+""")
+        result = self._launch_until_signal()
+        self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
+        trace = self.env["CLEANUP_TRACE"]
+        self.assertFalse(Path(f"{trace}.vite-survived").exists())
+        self.assertFalse(Path(f"{trace}.compiler-survived").exists())
+        self.assertIn("django-stopped", Path(trace).read_text())
+        self.assertTrue(Path(f"{trace}.supervisor-stopped").is_file())
 
     def test_cleanup_stops_direct_children_even_without_a_process_listing(self):
         trace = Path(self.env["CLEANUP_TRACE"])
