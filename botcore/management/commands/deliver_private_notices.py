@@ -29,6 +29,7 @@ class Command(BaseCommand):
         write_runtime_event(stream, "botcore.telegram", level, f"private_notice.{event}", message, **fields)
 
     def handle(self, *args, once, prune_only, local_launcher, **options):
+        # 单次运行也要擦除过期正文。_run 清理后复核模块，停用时不调用 deliver_due。
         if not once and not prune_only and not network_enabled():
             if local_launcher:
                 return

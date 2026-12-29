@@ -37,6 +37,27 @@ class AlwaysOnlineTests(TestCase):
         self.client.force_login(get_user_model().objects.create_superuser("network-admin"))
         self.enterContext(patch.dict(os.environ, {f"ENABLE_{k.upper()}_NETWORK": "0" for k in NETWORKS}))
 
+    def test_personal_account_and_bot_polling_have_independent_top_level_switches(self):
+        ModuleSwitch.objects.create(key="accounts", enabled=True, version=3)
+        # 只有账号记录时，未写入的机器人模块仍按默认值生成状态。
+        snapshot = network_snapshot()
+        self.assertEqual(snapshot["telegram"], (True, 0))
+        self.assertEqual(snapshot["telegram_account"], (True, 3))
+        report = self.client.get("/api/runtime-status/").json()
+        self.assertEqual({service["key"] for service in report["services"]}, set(NETWORKS))
+        self.assertFalse(ModuleSwitch.objects.filter(pk="telegram").exists())
+
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
+        self.assertNotIn("run_bot", worker_commands())
+        self.assertFalse(network_enabled_strict("telegram"))
+        self.assertTrue(network_enabled_strict("telegram_account"))
+        self.assertTrue(self.client.get("/api/telegram-accounts/runtime-status/").json()["network_enabled"])
+        self.assertTrue(set_module("accounts", enabled=False, version=3))
+        self.assertFalse(network_enabled_strict("telegram_account"))
+        self.assertTrue(set_module("telegram", enabled=True, version=1))
+        self.assertIn("run_bot", worker_commands())
+        self.assertEqual(network_snapshot()["telegram_account"], (False, 4))
+
     def test_unconfigured_modules_use_the_same_defaults_after_a_legacy_network_pause(self):
         # 全部历史环境值已在 setUp 中关闭。升级不再继承旧许可，但保留业务模块的独立默认值。
         routes = set(NETWORKS) - {"aws_lightsail"}

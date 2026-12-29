@@ -35,6 +35,7 @@ class Command(BaseCommand):
             write_runtime_event(stream, "botcore.bark", level, event, message, **fields)
 
     def handle(self, *args, once, local_launcher, **options):
+        # 单次运行保留过期清理。_loop 在每条通道投递前检查模块，停用时只做清理。
         if not once and not network_enabled("bark"):
             if local_launcher:
                 return

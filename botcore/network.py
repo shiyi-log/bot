@@ -23,7 +23,7 @@ SERVICE_MODULES = {"telegram_account": "accounts", "private_notice": "private_no
 
 
 def network_snapshot(states: dict | None = None) -> dict[str, tuple[bool, int]]:
-    """用业务模块版本识别旧心跳，不读取历史网络开关或旧部署环境。"""
+    """使用 module_states() 的完整结果，含未写入数据库的模块默认值和版本零。"""
     if states is None:
         states = {row["key"]: row for row in module_states()}
     result = {}
