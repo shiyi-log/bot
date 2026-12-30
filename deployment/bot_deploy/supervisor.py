@@ -151,6 +151,9 @@ class Supervisor:
             self.runtime.migrate(target, "install")
             print("迁移完成，等待 Web 进程通过 HTTP 健康检查。", flush=True)
             self.runtime.start_web(target)
+            # 首次安装在探测成功后才提交版本指针。最终进程检查期间仍可能收到停机请求。
+            if self.runtime.stopping():
+                raise ShutdownRequested
             self.state.activate(release.version)
             version = release.version
         elif job is not None and job.status == "switching" and version == job.target_version:
@@ -171,6 +174,8 @@ class Supervisor:
             self.runtime.start_web(self.state.releases / version, self.state.previous_version())
             if job is not None and job.status == "switching":
                 self.state.mark(job, "failed", "切换中断，原版本仍在运行。")
+        if self.runtime.stopping():
+            raise ShutdownRequested
         self.runtime.start_workers(self.state.releases / version)
         print(f"Bot {version} 已通过 HTTP 健康检查。", flush=True)
 

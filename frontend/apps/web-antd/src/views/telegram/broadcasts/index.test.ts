@@ -85,6 +85,12 @@ function editor() {
   return document.querySelector<HTMLTextAreaElement>('#broadcast-text');
 }
 
+async function flushLateResponse() {
+  // 旧响应先经过请求适配器和页面回调，再等待 Vue 更新视图。
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await nextTick();
+}
+
 async function edit(value: string) {
   const area = await vi.waitFor(() => {
     const field = editor();
@@ -284,11 +290,12 @@ it('暂停立即收起编辑器，旧历史请求即使晚到也不能写回待�
     .mockResolvedValueOnce(page());
   await mount();
   await edit(draft.text);
+  expect(request.mock.calls[1]?.[0].url).toBe('/broadcasts/');
   disabledModules.value = ['broadcasts'];
   await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
   expect(request.mock.calls[2]?.[0].url).toBe('/broadcasts/pending/');
   complete(page([job]));
-  await nextTick();
+  await flushLateResponse();
   expect(editor()).toBeNull();
   expect(document.body.textContent).not.toContain('第一行');
   expect(button('取消剩余')).toBeUndefined();
@@ -403,7 +410,7 @@ it('修改正文后忽略迟到的预览，零人和名单变化均保留草稿'
   await click('预览群发');
   await edit(draft.text);
   resolve({ data: { ...preview, text: '原草稿' } });
-  await nextTick();
+  await flushLateResponse();
   expect(button('确认发送')).toBeUndefined();
   await click('预览群发');
   await vi.waitFor(() =>
@@ -435,7 +442,7 @@ it('切换机器人后旧响应不能覆盖新选择，无效链接不能回落�
     expect(document.body.textContent).toContain('请先启用机器人'),
   );
   resolve({ data: bot });
-  await nextTick();
+  await flushLateResponse();
   expect(editor()).toBeNull();
   expect(request.mock.calls[2]?.[0].params.bot).toBe(4);
   await router.replace({ path, query: { bot: 'bad' } });

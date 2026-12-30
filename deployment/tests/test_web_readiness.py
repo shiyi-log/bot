@@ -233,6 +233,41 @@ class WebReadinessTests(unittest.TestCase):
         with patch.object(runtime, "health", side_effect=interrupt), self.assertRaises(runtime.ShutdownRequested):
             self.server.start_web(self.release)
 
+    def test_first_start_honors_shutdown_after_http_and_before_starting_workers(self):
+        for during_activation in (False, True):
+            with self.subTest(during_activation=during_activation), TemporaryDirectory() as root:
+                state = State(Path(root))
+                state.initialize()
+                source = Mock()
+                source.latest.return_value.version = self.release.name
+                supervisor = Supervisor(state, source, self.server)
+                stop = Event()
+
+                def health(**kwargs):
+                    if not during_activation:
+                        # 健康检查已成功，等最后一次确认 Web 进程存活时再请求停止。
+                        self.master.poll.side_effect = stop.set
+                    return self.release.name
+
+                self.master.poll.side_effect = None
+                with (
+                    patch.dict(os.environ, BOT_INITIAL_VERSION=""),
+                    patch.object(supervisor, "prepare", return_value=self.release),
+                    patch.object(self.server, "migrate"),
+                    patch.object(runtime, "health", side_effect=health) as probe,
+                    patch.object(state, "activate", side_effect=lambda version: stop.set()) as activate,
+                    patch.object(self.server, "start_workers") as start_workers,
+                    patch.object(self.server, "_stop_processes"),
+                ):
+                    supervisor.run(stop.is_set)
+                probe.assert_called_once()
+                if during_activation:
+                    activate.assert_called_once_with(self.release.name)
+                else:
+                    activate.assert_not_called()
+                start_workers.assert_not_called()
+                self.assertIsNone(self.server.web)
+
     def test_smoke_allows_both_jobs_in_round_trips(self):
         for scenario in ("switch", "rollback-retry"):
             self.assertGreater(docker_smoke.browser_timeout(scenario), 2 * docker_smoke.JOB_TIMEOUT_SECONDS)
