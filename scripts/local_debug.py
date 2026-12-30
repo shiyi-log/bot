@@ -21,21 +21,24 @@ from botcore.services.staff import DEBUG_OPERATOR_MARKER, DEBUG_OPERATOR_NAME, i
 logger = logging.getLogger(__name__)
 
 
-def _local_sqlite() -> bool:
+def _sqlite_identity() -> tuple[int, int] | str | None:
     if connection.is_in_memory_db():
         # 仅允许真正的进程内存库，不能只根据文件名里的参数判断。
         with connection.cursor() as cursor:
             cursor.execute("PRAGMA database_list")
-            return any(name == "main" and not path for _, name, path in cursor.fetchall())
+            if any(name == "main" and not path for _, name, path in cursor.fetchall()):
+                return ":memory:"
+            return None
     expected = settings.BASE_DIR / "db.sqlite3"
     path = Path(connection.settings_dict["NAME"])
     if path != expected or path.resolve(strict=True) != expected or not path.is_file():
-        return False
+        return None
     info = path.stat()
-    return (
-        info.st_nlink == 1 and info.st_dev == settings.BASE_DIR.stat().st_dev
-        and (not hasattr(os, "getuid") or info.st_uid == os.getuid())
-    )
+    if info.st_nlink != 1 or info.st_dev != settings.BASE_DIR.stat().st_dev:
+        return None
+    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+        return None
+    return info.st_dev, info.st_ino
 
 
 class _MySQLInstance:
@@ -100,10 +103,10 @@ def _registered_mysql() -> bool:
         return False
 
 
-def _local_database(instance=None) -> bool:
+def _local_database(instance=None, *, sqlite_identity=None) -> bool:
     try:
         if connection.vendor == "sqlite":
-            return instance is None and _local_sqlite()
+            return instance is None and sqlite_identity is not None and sqlite_identity == _sqlite_identity()
         if connection.vendor != "mysql" or instance is None or not _registered_mysql():
             return False
         # 请求连接必须能看到启动时的同一把锁。断线或切换数据库后不能自动重新绑定。
@@ -129,14 +132,18 @@ class DebugAdminMiddleware:
             raise MiddlewareNotUsed
         self.actor_id = None
         self.mysql_instance = None
+        self.sqlite_identity = None
         try:
-            if connection.vendor == "mysql" and _registered_mysql():
+            if connection.vendor == "sqlite":
+                # 同一路径可能已被备份文件替换。只在启动时记录一次文件身份。
+                self.sqlite_identity = _sqlite_identity()
+            elif connection.vendor == "mysql" and _registered_mysql():
                 self.mysql_instance = _MySQLInstance()
         except (DjangoDatabaseError, OSError, RuntimeError, ValueError):
             return
         # 启动时绑定一次主键。同名账号、停用或撤权都不能触发覆盖、提权或借用。
         try:
-            if not _local_database(self.mysql_instance):
+            if not _local_database(self.mysql_instance, sqlite_identity=self.sqlite_identity):
                 return
             actor, _ = get_user_model().objects.get_or_create(
                 username=DEBUG_OPERATOR_NAME,
@@ -156,7 +163,7 @@ class DebugAdminMiddleware:
     def __call__(self, request):
         if request.path_info.startswith("/api/") and is_local_launcher_request(request):
             # 启动和处理请求可能使用不同的数据库连接。拒绝后也不能退回受限免登录身份。
-            if not self.actor_id or not _local_database(self.mysql_instance):
+            if not self.actor_id or not _local_database(self.mysql_instance, sqlite_identity=self.sqlite_identity):
                 request._bot_local_identity_blocked = True
                 return self.get_response(request)
             # 登录、退出始终交给 Django 原本的会话流程。
@@ -168,6 +175,10 @@ class DebugAdminMiddleware:
                 actor = get_user_model().objects.get(pk=self.actor_id)
             except (get_user_model().DoesNotExist, DjangoDatabaseError):
                 return JsonResponse({"detail": "调试身份不可用，请核对本机开发库。"}, status=503)
+            # 查询员工时可能首次打开请求连接。文件在此期间变化也不能授予调试身份。
+            if isinstance(self.sqlite_identity, tuple) and not _local_database(sqlite_identity=self.sqlite_identity):
+                request._bot_local_identity_blocked = True
+                return self.get_response(request)
             if not is_debug_operator(actor) or not is_named_staff_admin(actor):
                 return JsonResponse({"detail": "调试身份已变更，请重新启动本机调试。"}, status=403)
             # 只替换当前请求的用户，不调用 login，不写入可带离回环地址的会话。

@@ -408,6 +408,66 @@ class LocalDebugAdminTests(TestCase):
             self.assertTrue(request._bot_local_identity_blocked)
             self.assertFalse(hasattr(request, "_bot_debug_actor_id"))
 
+    def test_sqlite_debug_binding_survives_reconnect_but_rejects_replacement(self):
+        from botcore.services.staff import DEBUG_OPERATOR_MARKER, DEBUG_OPERATOR_NAME
+
+        project = Path(self.enterContext(TemporaryDirectory())).resolve()
+        database = project / "db.sqlite3"
+        replacement = project / "replacement.sqlite3"
+        database.touch()
+        replacement.touch()
+        databases = ConnectionHandler({"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": database}})
+        self.addCleanup(databases.close_all)
+        db = databases["default"]
+        self.enterContext(override_settings(BASE_DIR=project))
+        self.enterContext(patch("scripts.local_debug.connection", db))
+
+        # 两份文件均无表。仅用未保存的合成对象模拟启动绑定和员工查询。
+        actor = get_user_model()(
+            pk=17, username=DEBUG_OPERATOR_NAME, password=DEBUG_OPERATOR_MARKER,
+            is_active=True, is_staff=True, is_superuser=True,
+        )
+        model = self.enterContext(patch("scripts.local_debug.get_user_model"))
+        employees = model.return_value.objects
+        employees.get_or_create.return_value = (actor, False)
+        employees.get.return_value = actor
+        db.ensure_connection()
+        middleware = DebugAdminMiddleware(lambda request: request)
+        self.assertEqual(middleware.actor_id, actor.pk)
+
+        def visit():
+            db.close()
+            db.ensure_connection()
+            request = RequestFactory().get(SESSION, **LOCAL)
+            request.session = {}
+            request.user = AnonymousUser()
+            return middleware(request)
+
+        self.assertEqual(visit()._bot_debug_actor_id, actor.pk)
+        employees.get_or_create.assert_called_once()
+        employees.get.assert_called_once_with(pk=actor.pk)
+
+        def replace_during_lookup(*, pk):
+            self.assertEqual(pk, actor.pk)
+            db.close()
+            replacement.replace(database)
+            return actor
+
+        def assert_blocked(request):
+            self.assertTrue(getattr(request, "_bot_local_identity_blocked", False))
+            self.assertFalse(request.user.is_authenticated)
+            self.assertFalse(hasattr(request, "_bot_debug_actor_id"))
+            self.assertFalse(is_local_backoffice_request(request))
+
+        employees.get.side_effect = replace_during_lookup
+        assert_blocked(visit())
+        employees.reset_mock()
+        employees.get.side_effect = None
+        # 相同员工数据不能使后面的请求在新文件上自动重绑。
+        for _ in range(2):
+            assert_blocked(visit())
+        self.assertEqual(employees.mock_calls, [])
+
     def test_sqlite_only_accepts_the_project_file_and_rejects_links_and_external_paths(self):
         from scripts.local_debug import _local_database
 
@@ -422,7 +482,9 @@ class LocalDebugAdminTests(TestCase):
             databases = ConnectionHandler({"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": path}})
             try:
                 with override_settings(BASE_DIR=project), patch("scripts.local_debug.connection", databases["default"]):
-                    self.assertEqual(_local_database(), expected)
+                    info = path.stat() if path.exists() else None
+                    identity = (info.st_dev, info.st_ino) if info else (0, 0)
+                    self.assertEqual(_local_database(sqlite_identity=identity), expected)
                     if not expected:
                         state = Client(**LOCAL).get(SESSION).json()
                         self.assertEqual(state["capabilities"], [])
