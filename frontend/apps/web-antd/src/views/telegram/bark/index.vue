@@ -198,7 +198,11 @@ onDeactivated(() => {
         class="mt-4"
         type="warning"
         show-icon
-        message="机器人轮询与投递已关闭。若需通过私聊管理设备，请先在模块管理中开启，再核对机器人状态。"
+        :message="
+          auth.can('modules.manage')
+            ? '机器人轮询与投递已关闭。若需通过私聊管理设备，请先在模块管理中开启，再核对机器人状态。'
+            : '机器人轮询与投递已关闭。若需通过私聊管理设备，请联系管理员开启机器人轮询与投递并核对机器人状态。'
+        "
       />
       <section v-else class="bark-steps" aria-label="Bark 设置步骤">
         <p>1. 打开 Bot 私聊，发送 <code>/bark</code>，点击「设置设备密钥」。</p>

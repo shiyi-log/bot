@@ -1,7 +1,7 @@
 import type { PrivateNoticeOverview } from '#/api/private-notices';
 import type { TelegramBot } from '#/api/telegram-bots';
 
-import { createApp, nextTick } from 'vue';
+import { createApp, nextTick, ref } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { afterEach, expect, it, vi } from 'vitest';
@@ -120,6 +120,10 @@ it('旧目录开关不限制 Bark 私聊入口、Bot 链接和脱敏投递状态
 });
 
 it('关闭机器人轮询时隐藏私聊命令和直达链接，保留后台管理和独立投递状态', async () => {
+  const canManage = ref(false);
+  auth.can.mockImplementation(
+    (key) => key !== 'modules.manage' || canManage.value,
+  );
   auth.moduleEnabled.mockImplementation((key) => key !== 'telegram');
   request.mockImplementation(({ url }) => {
     if (url === '/bark/runtime-status/') return { data: runtime };
@@ -129,6 +133,12 @@ it('关闭机器人轮询时隐藏私聊命令和直达链接，保留后台管�
   const host = mountPage();
   await vi.waitFor(() => expect(host.textContent).toContain('个人投递运行中'));
   expect(host.textContent).toContain('机器人轮询与投递已关闭');
+  expect(host.textContent).toContain('请联系管理员开启机器人轮询与投递');
+  expect(host.textContent).not.toContain('请先在模块管理中开启');
+  canManage.value = true;
+  await nextTick();
+  expect(host.textContent).toContain('请先在模块管理中开启');
+  expect(host.textContent).not.toContain('请联系管理员开启机器人轮询与投递');
   expect(host.querySelector('.bark-command')).toBeNull();
   expect(host.querySelector('.bark-bot-list')).toBeNull();
   expect(host.querySelector('[aria-label="选择机器人"]')).not.toBeNull();

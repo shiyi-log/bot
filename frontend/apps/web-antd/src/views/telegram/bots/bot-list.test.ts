@@ -396,6 +396,9 @@ it('按单机显示轮询证据与阻断，缺少字段及异常回执均不冒�
   expect(rows[2]?.querySelector('a')?.getAttribute('href')).toBe(
     '/admin/modules',
   );
+  expect(host.querySelector('.bot-runtime-note')?.textContent).toContain(
+    '请在模块管理开启机器人轮询与投递',
+  );
   expect(rows[3]?.textContent).toContain('状态未知');
   expect(rows[4]?.textContent).toContain('状态未知');
   expect(host.textContent).not.toContain('synthetic-private-message');
@@ -422,6 +425,10 @@ it('无管理权限时给出阻断处理路径，不暴露设置链接或令牌�
   const editor = await openEditor(host);
   expect(host.querySelector('tbody')?.textContent).toContain('请联系管理员');
   expect(host.querySelector('tbody a')).toBeNull();
+  const note = host.querySelector('.bot-runtime-note')?.textContent;
+  expect(note).toContain('请联系管理员');
+  expect(note).not.toContain('请在模块管理');
+  expect(note).not.toContain('并核对令牌');
   expect(editor.querySelector('input[type="password"]')).toBeNull();
 });
 
