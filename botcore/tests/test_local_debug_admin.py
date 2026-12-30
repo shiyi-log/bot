@@ -24,12 +24,15 @@ DEBUG_MIDDLEWARE = [*settings.MIDDLEWARE, "scripts.local_debug.DebugAdminMiddlew
 
 
 @override_settings(
-    BOT_BACKOFFICE_REQUIRE_AUTH=False, DEBUG=True, BOT_LOCAL_SUPPORT_SETTINGS=True,
+    BOT_BACKOFFICE_REQUIRE_AUTH=False, DEBUG=True, BOT_LOCAL_SUPPORT_SETTINGS=True, DJANGO_ENV="",
     ALLOWED_HOSTS=["127.0.0.1", "[::1]", "other.example.test", "testserver"],
     MIDDLEWARE=DEBUG_MIDDLEWARE,
 )
 class LocalDebugAdminTests(TestCase):
     def setUp(self):
+        # 本组默认模拟开发启动器。生产和托管拒绝场景由各自的用例单独开启。
+        env = self.enterContext(patch.dict("os.environ", DJANGO_ENV=""))
+        env.pop("BOT_DEPLOY_ROOT", None)
         self.browser = Client(enforce_csrf_checks=True, **LOCAL)
         if connection.vendor == "mysql":
             with connection.cursor() as cursor:
@@ -414,7 +417,6 @@ class LocalDebugAdminTests(TestCase):
         database = project / "db.sqlite3"
         other = root / "shared.sqlite3"
         other.touch()
-        database.touch()
 
         def check(path, expected):
             databases = ConnectionHandler({"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": path}})
@@ -428,6 +430,9 @@ class LocalDebugAdminTests(TestCase):
             finally:
                 databases.close_all()
 
+        check(database, False)
+        self.assertFalse(database.exists())
+        database.touch()
         check(database, True)
         check(other, False)
         database.unlink()

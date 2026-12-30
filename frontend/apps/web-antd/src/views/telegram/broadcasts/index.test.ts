@@ -1,6 +1,9 @@
+import type { Broadcast } from '#/api/broadcasts';
+
 import { createApp, nextTick, shallowRef } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
+import { message } from 'ant-design-vue';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { createAccessMenus } from '#/router/access';
@@ -55,9 +58,22 @@ const job = {
   failed: 0,
   unknown: 0,
   cancelled: 0,
+  cancelled_at: null,
+  retry_at: null,
   sending: 0,
   created_at: '2026-12-17T12:30:00Z',
-};
+} satisfies Broadcast;
+
+function cancelledBatch(batch: Broadcast): Broadcast {
+  return {
+    ...batch,
+    cancelled_at: '2026-12-17T12:31:00Z',
+    cancelled: batch.cancelled + batch.pending,
+    pending: 0,
+    retry_at: null,
+  };
+}
+
 const page = (results: unknown[] = []) => ({
   data: { count: results.length, next: null, previous: null, results },
 });
@@ -110,6 +126,8 @@ afterEach(() => {
   canViewNetwork.value = false;
   network.mockReset();
   request.mockReset();
+  vi.restoreAllMocks();
+  message.destroy();
   document.body.replaceChildren();
 });
 
@@ -159,11 +177,12 @@ it.each([
 );
 
 it('暂停后只读取待发群发，取消无需恢复投递，也不发起预览', async () => {
+  const success = vi.spyOn(message, 'success');
   disabledModules.value = ['telegram', 'broadcasts'];
   request
     .mockResolvedValueOnce({ data: bot })
     .mockResolvedValueOnce(page([job]))
-    .mockResolvedValueOnce({ data: { ...job, cancelled: 6, pending: 0 } })
+    .mockResolvedValueOnce({ data: cancelledBatch(job) })
     .mockResolvedValueOnce(page());
   await mount();
   await vi.waitFor(() => expect(button('取消剩余')).toBeDefined());
@@ -173,6 +192,7 @@ it('暂停后只读取待发群发，取消无需恢复投递，也不发起预�
   await click('取消剩余');
   await click('确认取消');
   await vi.waitFor(() => expect(button('取消剩余')).toBeUndefined());
+  expect(success).toHaveBeenCalledExactlyOnceWith('已取消剩余发送。');
   expect(request.mock.calls.map(([config]) => config.url)).toEqual([
     '/bots/101/',
     '/broadcasts/pending/',
@@ -183,15 +203,35 @@ it('暂停后只读取待发群发，取消无需恢复投递，也不发起预�
   expect(network).not.toHaveBeenCalled();
 });
 
+it('暂停期间确认取消前已全部送达，提示无需取消并刷新待发队列', async () => {
+  const success = vi.spyOn(message, 'success');
+  disabledModules.value = ['telegram', 'broadcasts'];
+  request
+    .mockResolvedValueOnce({ data: bot })
+    .mockResolvedValueOnce(page([job]))
+    .mockResolvedValueOnce({ data: { ...job, pending: 0, sent: job.total } })
+    .mockResolvedValueOnce(page());
+  await mount();
+  await click('取消剩余');
+  await click('确认取消');
+  await vi.waitFor(() => expect(button('取消剩余')).toBeUndefined());
+  expect(success).toHaveBeenCalledExactlyOnceWith('任务已结束，无需取消。');
+  expect(request.mock.calls[2]?.[0]).toMatchObject({
+    url: '/broadcasts/job1/cancel/',
+    method: 'POST',
+    data: { bot: job.bot },
+  });
+  expect(request.mock.calls[3]?.[0].url).toBe('/broadcasts/pending/');
+});
+
 it('只剩在途请求时允许停止重试，提示消息仍可能送达', async () => {
+  const success = vi.spyOn(message, 'success');
   disabledModules.value = ['telegram', 'broadcasts'];
   const sending = { ...job, pending: 0, sending: 1, sent: 6 };
   request
     .mockResolvedValueOnce({ data: bot })
     .mockResolvedValueOnce(page([sending]))
-    .mockResolvedValueOnce({
-      data: { ...sending, cancelled_at: '2026-12-17T12:31:00Z' },
-    })
+    .mockResolvedValueOnce({ data: cancelledBatch(sending) })
     .mockResolvedValueOnce(page());
   await mount();
   await vi.waitFor(() => expect(button('停止重试')).toBeDefined());
@@ -202,6 +242,9 @@ it('只剩在途请求时允许停止重试，提示消息仍可能送达', asyn
   );
   await click('确认停止');
   await vi.waitFor(() => expect(button('停止重试')).toBeUndefined());
+  expect(success).toHaveBeenCalledExactlyOnceWith(
+    '已停止后续重试，已发出的请求仍可能送达。',
+  );
   expect(request.mock.calls.map(([config]) => config.url)).toEqual([
     '/bots/101/',
     '/broadcasts/pending/',
@@ -214,12 +257,7 @@ it('只剩在途请求时允许停止重试，提示消息仍可能送达', asyn
 
 it('混合批次取消后优先显示已停止重试，在途请求结束后才显示已取消', async () => {
   const mixed = { ...job, pending: 5, sending: 1 };
-  const stopped = {
-    ...mixed,
-    cancelled_at: '2026-12-17T12:31:00Z',
-    pending: 0,
-    cancelled: 5,
-  };
+  const stopped = cancelledBatch(mixed);
   request
     .mockResolvedValueOnce({ data: bot })
     .mockResolvedValueOnce(page([mixed]))
@@ -238,6 +276,7 @@ it('混合批次取消后优先显示已停止重试，在途请求结束后才�
 });
 
 it('取消末页最后一个批次后保留机器人和暂停范围，自动回到有效队列', async () => {
+  const success = vi.spyOn(message, 'success');
   disabledModules.value = ['telegram', 'broadcasts'];
   const first = Array.from({ length: 20 }, (_, i) => ({
     ...job,
@@ -249,7 +288,7 @@ it('取消末页最后一个批次后保留机器人和暂停范围，自动回�
     .mockResolvedValueOnce({ data: bot })
     .mockResolvedValueOnce({ data: { ...page(first).data, count: 21 } })
     .mockResolvedValueOnce({ data: { ...page([last]).data, count: 21 } })
-    .mockResolvedValueOnce({ data: { ...last, cancelled: 6, pending: 0 } })
+    .mockResolvedValueOnce({ data: cancelledBatch(last) })
     .mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } })
     .mockResolvedValueOnce(page(first));
   await mount();
@@ -264,6 +303,7 @@ it('取消末页最后一个批次后保留机器人和暂停范围，自动回�
   await click('取消剩余');
   await click('确认取消');
   await vi.waitFor(() => expect(rows()).toContain('剩余批次 0'));
+  expect(success).toHaveBeenCalledExactlyOnceWith('已取消剩余发送。');
   expect(request.mock.calls.slice(-2).map(([config]) => config.params)).toEqual(
     [
       { bot: bot.id, page: 2, page_size: 20 },
@@ -305,12 +345,7 @@ it('暂停立即收起编辑器，旧历史请求即使晚到也不能写回待�
 });
 
 it('精确选择第 101 台机器人，超时重试保留确认凭证，成功后刷新并取消剩余发送', async () => {
-  const cancelled = {
-    ...job,
-    cancelled_at: '2026-12-17T12:31:00Z',
-    cancelled: 6,
-    pending: 0,
-  };
+  const cancelled = cancelledBatch(job);
   request
     .mockResolvedValueOnce({ data: bot })
     .mockResolvedValueOnce(page())
