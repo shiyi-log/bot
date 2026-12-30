@@ -97,7 +97,7 @@ watch(
             @load-more="bots.loadMore"
           />
           <span v-if="current" class="text-sm text-muted-foreground">
-            {{ current.username ? '@' + current.username + ' · ' : '' }}
+            {{ current.username ? `@${current.username} · ` : '' }}
             Telegram ID {{ current.telegram_id ?? '未同步' }}
           </span>
         </div>
@@ -112,9 +112,9 @@ watch(
           type="error"
           show-icon
         >
-          <template #action
-            ><Button size="small" @click="restore">重新加载</Button></template
-          >
+          <template #action>
+            <Button size="small" @click="restore">重新加载</Button>
+          </template>
         </Alert>
         <template v-else-if="current && !paused">
           <BroadcastEditor
@@ -134,9 +134,9 @@ watch(
             message="请先启用机器人、配置令牌并等待轮询同步身份，再刷新此页。"
             show-icon
           >
-            <template #action
-              ><Button size="small" @click="restore">刷新</Button></template
-            >
+            <template #action>
+              <Button size="small" @click="restore">刷新</Button>
+            </template>
           </Alert>
         </template>
         <p
@@ -155,7 +155,7 @@ watch(
       </Card>
       <BroadcastHistory
         v-if="current"
-        :key="`${current.id}:${paused}`"
+        :key="`${auth.session?.user?.id ?? 'local'}:${current.id}`"
         ref="history"
         :bot="current.id"
         :pending-only="paused"

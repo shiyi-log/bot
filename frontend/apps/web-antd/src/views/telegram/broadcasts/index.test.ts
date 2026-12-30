@@ -1,6 +1,6 @@
 import type { Broadcast } from '#/api/broadcasts';
 
-import { createApp, nextTick, shallowRef } from 'vue';
+import { createApp, nextTick, reactive, shallowRef } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { message } from 'ant-design-vue';
@@ -9,11 +9,16 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createAccessMenus } from '#/router/access';
 import { accessRoutes, routes } from '#/router/routes';
 
-import { button, click } from '../commerce/commerce-test-helpers';
+import {
+  button,
+  click,
+  pendingRequest,
+} from '../commerce/commerce-test-helpers';
 import BroadcastPage from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const allowed = shallowRef(true);
+const operator = reactive({ id: '7' });
 const disabledModules = shallowRef<readonly string[]>([]);
 const canViewNetwork = shallowRef(false);
 const network = vi.hoisted(() => vi.fn());
@@ -27,7 +32,7 @@ vi.mock('#/store', () => ({
       (key === 'broadcasts.manage' ||
         (key === 'settings.manage' && canViewNetwork.value)),
     moduleEnabled: (key: string) => !disabledModules.value.includes(key),
-    session: { user: { id: '7' } },
+    session: { user: operator },
   }),
 }));
 
@@ -122,6 +127,7 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   allowed.value = true;
+  operator.id = '7';
   disabledModules.value = [];
   canViewNetwork.value = false;
   network.mockReset();
@@ -320,6 +326,118 @@ it('取消末页最后一个批次后保留机器人和暂停范围，自动回�
   ]);
   expect(document.querySelector('.ant-pagination-item-2')).toBeNull();
 });
+
+it.each([
+  ['暂停', true, false],
+  ['恢复投递', false, false],
+  ['暂停后取消失败', true, true],
+] as const)(
+  '取消请求未完成时%s，保持禁用并在回执后刷新当前列表',
+  async (_, paused, failed) => {
+    const success = vi.spyOn(message, 'success');
+    const cancel = pendingRequest<{ data: Broadcast }>();
+    const refreshed = pendingRequest<ReturnType<typeof page>>();
+    const url = paused ? '/broadcasts/pending/' : '/broadcasts/';
+    disabledModules.value = paused ? [] : ['broadcasts'];
+    request
+      .mockResolvedValueOnce({ data: bot })
+      .mockResolvedValueOnce(page([job]))
+      .mockReturnValueOnce(cancel.promise)
+      .mockResolvedValueOnce(page([job]))
+      .mockReturnValueOnce(refreshed.promise);
+    await mount();
+    await click('取消剩余');
+    await click('确认取消');
+    disabledModules.value = paused ? ['broadcasts'] : [];
+    await vi.waitFor(() => expect(request.mock.calls[3]?.[0].url).toBe(url));
+    await flushLateResponse();
+    expect(button('取消剩余')?.disabled).toBe(true);
+
+    if (failed) cancel.reject(new Error('连接中断'));
+    else cancel.resolve({ data: cancelledBatch(job) });
+    await vi.waitFor(() => expect(request.mock.calls[4]?.[0].url).toBe(url));
+    expect(button('取消剩余')?.disabled).toBe(true);
+    const cancelledRows = paused ? [] : [cancelledBatch(job)];
+    refreshed.resolve(page(failed ? [job] : cancelledRows));
+    await flushLateResponse();
+    expect(request).toHaveBeenCalledTimes(5);
+    if (failed) {
+      expect(success).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain('无法确认取消结果');
+      expect(button('取消剩余')?.disabled).toBe(false);
+    } else {
+      expect(success).toHaveBeenCalledExactlyOnceWith('已取消剩余发送。');
+      expect(button('取消剩余')).toBeUndefined();
+      if (paused) expect(document.body.textContent).not.toContain('第一行');
+      else
+        expect(document.querySelector('tbody .ant-tag')?.textContent).toBe(
+          '已取消',
+        );
+    }
+  },
+);
+
+it('切换到待发队列时关闭未提交的确认框，清空旧行并从第一页重查', async () => {
+  const pending = pendingRequest<ReturnType<typeof page>>();
+  const first = Array.from({ length: 20 }, (_, index) => ({
+    ...job,
+    request_id: `early-${index}`,
+  }));
+  request
+    .mockResolvedValueOnce({ data: bot })
+    .mockResolvedValueOnce({ data: { ...page(first).data, count: 21 } })
+    .mockResolvedValueOnce({ data: { ...page([job]).data, count: 21 } })
+    .mockReturnValueOnce(pending.promise);
+  await mount();
+  const second = await vi.waitFor(() => {
+    const el = document.querySelector<HTMLElement>('.ant-pagination-item-2');
+    if (!el) throw new Error('未显示第二页');
+    return el;
+  });
+  second.click();
+  await vi.waitFor(() =>
+    expect(document.querySelectorAll('tbody tr[data-row-key]')).toHaveLength(1),
+  );
+  await click('取消剩余');
+  await vi.waitFor(() => expect(button('确认取消')).toBeDefined());
+  disabledModules.value = ['broadcasts'];
+  await vi.waitFor(() => expect(button('确认取消')).toBeUndefined());
+  expect(document.body.textContent).not.toContain('第一行');
+  expect(request.mock.calls[3]?.[0]).toMatchObject({
+    url: '/broadcasts/pending/',
+    params: { bot: job.bot, page: 1, page_size: 20 },
+  });
+  pending.resolve(page([job]));
+  await flushLateResponse();
+  expect(button('确认取消')).toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
+it.each(['切换机器人', '切换操作者', '撤销权限'])(
+  '%s后旧取消回执不提示也不刷新',
+  async (change) => {
+    const success = vi.spyOn(message, 'success');
+    const cancel = pendingRequest<{ data: Broadcast }>();
+    const switchingBot = change === '切换机器人';
+    request
+      .mockResolvedValueOnce({ data: bot })
+      .mockResolvedValueOnce(page([job]))
+      .mockReturnValueOnce(cancel.promise)
+      .mockResolvedValueOnce({ data: switchingBot ? { ...bot, id: 4 } : bot })
+      .mockResolvedValueOnce(page());
+    const router = await mount();
+    await click('取消剩余');
+    await click('确认取消');
+    if (switchingBot) await router.replace({ path, query: { bot: '4' } });
+    else if (change === '切换操作者') operator.id = '8';
+    else allowed.value = false;
+    await vi.waitFor(() => expect(button('取消剩余')).toBeUndefined());
+    cancel.resolve({ data: cancelledBatch(job) });
+    await flushLateResponse();
+    expect(success).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(allowed.value ? 5 : 3);
+  },
+);
 
 it('暂停立即收起编辑器，旧历史请求即使晚到也不能写回待发队列', async () => {
   let complete!: (response: ReturnType<typeof page>) => void;
