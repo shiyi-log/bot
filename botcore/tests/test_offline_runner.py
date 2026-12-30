@@ -160,6 +160,7 @@ class OfflineRunnerTests(SimpleTestCase):
                 with (
                     self.subTest(family=family, method=name),
                     patch.object(socket, "getaddrinfo") as lookup,
+                    patch.object(socket, "gethostbyaddr") as reverse,
                     patch.object(socket.socket, name) as native,
                     _offline_sockets(),
                 ):
@@ -169,9 +170,13 @@ class OfflineRunnerTests(SimpleTestCase):
                             connect(sock, (denied, 2001))
                     native.assert_not_called()
                     rest = (2001, 0, 0) if family == socket.AF_INET6 else (2001,)
-                    for host in ("localhost", b"localhost", loopback):
+                    # 回环反查得到的名称重新用于连接时，也必须在系统调用前固定为数字地址。
+                    host_name, _, _ = socket.gethostbyaddr(loopback)
+                    self.assertEqual(host_name, "localhost")
+                    for host in (host_name, b"localhost", loopback):
                         connect(sock, (host, *rest))
                         native.assert_called_with(sock, (loopback, *rest))
+                    reverse.assert_not_called()
                     lookup.assert_not_called()
 
     def test_create_connection_rejects_nonlocal_results_before_connecting(self):

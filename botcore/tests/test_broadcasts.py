@@ -691,9 +691,14 @@ class BroadcastWorkerTests(TestCase):
         self.send.assert_called_once_with(102, "合成消息")
 
     def test_command_gate_module_and_stop_between_sends(self):
-        with patch("botcore.management.commands.process_private_messages._current_lanes", return_value=()):
-            call_command("process_private_messages", "--once", stdout=StringIO())
         with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="1"):
+            self.assertTrue(set_module("telegram", enabled=False, version=0))
+            errors = StringIO()
+            call_command("process_private_messages", "--once", stdout=StringIO(), stderr=errors)
+            self.assertIn("模块管理", errors.getvalue())
+            self.transport.assert_not_called()
+            self.assertEqual(self.statuses(), ["pending"] * 3)
+            self.assertTrue(set_module("telegram", enabled=True, version=1))
             self.assertTrue(set_module("broadcasts", enabled=False, version=0))
             call_command("process_private_messages", "--once", stdout=StringIO())
             self.transport.assert_not_called()

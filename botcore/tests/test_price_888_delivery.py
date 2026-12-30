@@ -17,6 +17,7 @@ from botcore.bot.transport import (
 )
 from botcore.crypto import encrypt_text
 from botcore.models import ModuleSwitch, Price888Watch, TelegramBot, TelegramUser
+from botcore.modules import set_module
 from botcore.services.fragment_prices import Listing, Market, MarketUnavailable
 
 
@@ -312,16 +313,27 @@ class Price888DeliveryTests(TransactionTestCase):
         self.transport.get_me.side_effect = None
         self.assertEqual(self.batch()["sent"], 2)
 
-    def test_management_command_network_gate_and_sanitized_report(self):
-        self.watch()
-        with patch("botcore.management.commands.process_private_messages._current_lanes", return_value=()):
-            call_command("process_private_messages", "--once", stdout=StringIO())
+    def test_command_preserves_due_watch_during_telegram_pause_and_sanitizes_report(self):
+        watch = self.watch()
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
+        errors = StringIO()
+        call_command("process_private_messages", "--once", stdout=StringIO(), stderr=errors)
+        self.assertIn("模块管理", errors.getvalue())
         self.fetch.assert_not_called()
+        self.factory.assert_not_called()
+        watch.refresh_from_db()
+        self.assertEqual((watch.triggered, watch.lease_id, watch.next_check_at), (False, None, self.now))
+
+        self.assertTrue(set_module("telegram", enabled=True, version=1))
         output = StringIO()
-        with patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1", ENABLE_TRON_NETWORK="0"):
+        with patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="0", ENABLE_TRON_NETWORK="0"):
             call_command("process_private_messages", "--once", stdout=output)
         self.assertIn("队列=+888 地板价", output.getvalue())
         self.assertIn("已发送=1", output.getvalue())
         for private in ("88800000004", str(self.user.telegram_id), "synthetic"):
             self.assertNotIn(private, output.getvalue())
+        self.fetch.assert_called_once()
         self.transport.send_message.assert_called_once()
+        watch.refresh_from_db()
+        self.assertTrue(watch.triggered)
+        self.assertIsNone(watch.lease_id)
