@@ -13,6 +13,11 @@ from django.test import SimpleTestCase
 from botcore.tests.runner import OfflineRunner, _offline_sockets
 
 
+# 保留真实套接字的方法绑定，模拟地址族、对端及底层发送，不依赖内核启用 IPv6。
+DATAGRAM_ADDRESSES = (
+    (socket.AF_INET, ("127.0.0.1", 2001), ("192.0.2.1", 2001)),
+    (socket.AF_INET6, ("::1", 2001, 0, 0), ("2001:db8::1", 2001, 0, 0)),
+)
 NUMERIC = socket.NI_NUMERICHOST | socket.NI_NUMERICSERV
 LOOKUPS = {
     "gethostbyname": ([("outside.invalid",)], [("127.0.0.1",)]),
@@ -183,20 +188,59 @@ class OfflineRunnerTests(SimpleTestCase):
             connect.assert_not_called()
             connect_ex.assert_not_called()
 
+    def test_connected_datagrams_check_sendto_destination_and_inherited_send_peer(self):
+        for family, local, remote in DATAGRAM_ADDRESSES:
+            with (
+                self.subTest(family=family),
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
+                patch.object(socket.socket, "family", family),
+                patch.object(socket.socket, "getpeername", return_value=local) as peer,
+                patch.object(socket.socket, "sendto") as sendto,
+                patch.object(socket.socket, "send") as send,
+                _offline_sockets(),
+            ):
+                for flags in ((), (0,)):
+                    with self.assertRaisesMessage(AssertionError, "离线测试"):
+                        sock.sendto(b"x", *flags, remote)
+                    sendto.assert_not_called()
+                    sock.sendto(b"x", *flags, local)
+                    sendto.assert_called_once_with(sock, b"x", *flags, local)
+                    sendto.reset_mock()
+                peer.return_value = remote
+                with self.assertRaisesMessage(AssertionError, "离线测试"):
+                    sock.send(b"x")
+                send.assert_not_called()
+                peer.return_value = local
+                sock.send(b"x")
+                send.assert_called_once_with(sock, b"x")
+
     @skipUnless(hasattr(socket.socket, "sendmsg"), "此平台没有 sendmsg")
-    def test_datagram_address_is_checked_before_sending(self):
-        with (
-            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
-            patch.object(socket.socket, "sendmsg", return_value=1) as send,
-            _offline_sockets(),
-        ):
-            with self.assertRaisesMessage(AssertionError, "离线测试"):
-                sock.sendmsg([b"x"], [], 0, ("192.0.2.1", 2001))
-            with self.assertRaisesMessage(AssertionError, "离线测试"):
-                sock.sendmsg([b"x"], address=("192.0.2.1", 2001))
-            send.assert_not_called()
-            self.assertEqual(sock.sendmsg([b"x"], [], 0, ("127.0.0.1", 2001)), 1)
-            send.assert_called_once()
+    def test_datagram_sendmsg_checks_positional_keyword_and_inherited_destinations(self):
+        for family, local, remote in DATAGRAM_ADDRESSES:
+            with (
+                self.subTest(family=family),
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
+                patch.object(socket.socket, "family", family),
+                patch.object(socket.socket, "getpeername", return_value=local) as peer,
+                patch.object(socket.socket, "sendmsg", return_value=1) as send,
+                _offline_sockets(),
+            ):
+                with self.assertRaisesMessage(AssertionError, "离线测试"):
+                    sock.sendmsg([b"x"], [], 0, remote)
+                with self.assertRaisesMessage(AssertionError, "离线测试"):
+                    sock.sendmsg([b"x"], address=remote)
+                peer.return_value = remote
+                with self.assertRaisesMessage(AssertionError, "离线测试"):
+                    sock.sendmsg([b"x"])
+                send.assert_not_called()
+                peer.return_value = local
+                self.assertEqual(sock.sendmsg([b"x"], [], 0, local), 1)
+                send.assert_called_once_with(sock, [b"x"], [], 0, local)
+                # 只验证包装层透传，原生 sendmsg 在部分平台不支持关键字。
+                sock.sendmsg([b"x"], address=local)
+                send.assert_called_with(sock, [b"x"], address=local)
+                sock.sendmsg([b"x"])
+                send.assert_called_with(sock, [b"x"])
 
     def test_connected_sends_check_the_current_peer_before_writing(self):
         # 使用替身模拟测试启动前已有的连接，不连接真实目标。

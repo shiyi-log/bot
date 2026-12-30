@@ -19,6 +19,7 @@ import {
 } from 'ant-design-vue';
 
 import { getBotSettingsApi, updateBotSettingsApi } from '#/api/bot-settings';
+import { useAuthStore } from '#/store';
 
 import { changedFields } from '../changed-fields';
 import ManagementPage from '../components/management-page.vue';
@@ -56,6 +57,12 @@ const thresholdRules: FormItemProps['rules'] = [
 
 type Section = 'telegram' | 'tron';
 
+const auth = useAuthStore();
+const scanStatusHint = computed(() =>
+  auth.can('modules.manage') && auth.can('settings.manage')
+    ? '扫块任务状态可在模块管理中查看。'
+    : '请联系管理员核对扫块任务状态。',
+);
 const loading = ref(false);
 const savedId = ref('');
 const savedTron = shallowRef<ReturnType<typeof tronSettings>>();
@@ -293,7 +300,7 @@ onMounted(loadSettings);
               class="settings-monitor-toggle"
               label="启用 TRON 地址监控"
               name="tron_monitor_enabled"
-              extra="仅控制定时资源采样。扫块任务状态可在模块管理中查看。"
+              :extra="`仅控制定时资源采样。${scanStatusHint}`"
             >
               <Switch
                 v-model:checked="form.tron_monitor_enabled"

@@ -119,6 +119,29 @@ it('旧书签直接显示运行设置，页面不提供联网开关，也不调�
   expect(request).not.toHaveBeenCalled();
 });
 
+it('仅在同时具备运行设置和模块管理权限时引导到模块管理核对扫块任务', async () => {
+  const permissions = reactive(new Set(['settings.manage']));
+  auth.can.mockImplementation((key) => permissions.has(key));
+  general.mockResolvedValue(baseSettings());
+  await mount();
+  const hint = () =>
+    document.querySelector('.settings-monitor-toggle')?.textContent;
+  expect(hint()).toContain('仅控制定时资源采样');
+  expect(hint()).not.toContain('模块管理');
+  expect(hint()).toContain('请联系管理员核对扫块任务状态');
+
+  permissions.add('modules.manage');
+  await nextTick();
+  expect(hint()).toContain('仅控制定时资源采样');
+  expect(hint()).toContain('扫块任务状态可在模块管理中查看');
+  expect(hint()).not.toContain('请联系管理员');
+
+  permissions.delete('settings.manage');
+  await nextTick();
+  expect(hint()).not.toContain('模块管理');
+  expect(hint()).toContain('请联系管理员核对扫块任务状态');
+});
+
 it('缓存路由离开时销毁 SMTP 草稿并取消读取，返回后重新加载且不自动提交', async () => {
   general.mockResolvedValue(baseSettings());
   const router = await mount();

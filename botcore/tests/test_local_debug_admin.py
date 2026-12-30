@@ -261,6 +261,7 @@ class LocalDebugAdminTests(TestCase):
         from scripts.local_debug import _local_database
 
         instance = Mock(owner_id=17)
+        instance.check_owner.return_value = True
         instance.name = "test-binding"
         with (
             patch.dict("os.environ", BOT_LOCAL_DEBUG_MYSQL_ID="same-db/dev"),
@@ -277,6 +278,7 @@ class LocalDebugAdminTests(TestCase):
                     self.assertEqual(cursor.execute.call_args.args[1], [instance.name])
             db.settings_dict["HOST"] = "192.0.2.1"
             self.assertFalse(_local_database(instance))
+            instance.check_owner.assert_called_once_with()
 
     def test_successful_mysql_binding_has_an_exit_hook_and_closes_when_middleware_is_released(self):
         with (
@@ -287,6 +289,7 @@ class LocalDebugAdminTests(TestCase):
             db.settings_dict = {"HOST": "127.0.0.1", "NAME": "dev"}
             owner = db.copy.return_value
             owner.cursor.return_value.__enter__.return_value.fetchone.return_value = (1, 17)
+            owner.connection.cursor.return_value.__enter__.return_value.fetchone.return_value = (17, 17)
             db.cursor.return_value.__enter__.return_value.fetchone.return_value = ("same-db", "dev", 17)
             middleware = DebugAdminMiddleware(lambda request: request)
             self.assertIsNotNone(middleware.actor_id)
@@ -297,6 +300,24 @@ class LocalDebugAdminTests(TestCase):
             gc.collect()
             self.assertFalse(cleanup.alive)
             owner.close.assert_called_once_with()
+
+    def test_mysql_owner_check_never_reconnects_or_reacquires_a_lost_lock(self):
+        from scripts.local_debug import _MySQLInstance
+
+        for result in ((18, 17), (17, None), InterfaceError("disconnected")):
+            with self.subTest(result=result), patch("scripts.local_debug.connection") as db:
+                owner = db.copy.return_value
+                startup = owner.cursor.return_value.__enter__.return_value
+                startup.fetchone.return_value = (1, 17)
+                instance = _MySQLInstance()
+                cursor = owner.connection.cursor.return_value.__enter__.return_value
+                cursor.fetchone.side_effect = [result]
+                self.assertFalse(instance.check_owner())
+                self.assertFalse(instance.check_owner())
+                startup.execute.assert_called_once_with("SELECT GET_LOCK(%s, 0), CONNECTION_ID()", [instance.name])
+                cursor.execute.assert_called_once_with("SELECT CONNECTION_ID(), IS_USED_LOCK(%s)", [instance.name])
+                owner.cursor.assert_called_once_with()
+                owner.close.assert_called_once_with()
 
     def test_mysql_close_error_does_not_break_normal_login_or_log_connection_details(self):
         with (
@@ -317,6 +338,42 @@ class LocalDebugAdminTests(TestCase):
             request = RequestFactory().get("/admin/login/")
             self.assertIs(middleware(request), request)
         self.assertNotIn("synthetic-connection-details", str(messages.output))
+
+    @skipUnless(connection.vendor == "mysql", "需要两个独立的 MySQL 会话")
+    def test_active_mysql_debug_requests_keep_only_the_original_session_alive(self):
+        owner = connection.copy()
+        self.addCleanup(owner.close)
+        with owner.cursor() as cursor:
+            cursor.execute("SET SESSION wait_timeout = 3")
+            cursor.execute("SELECT CONNECTION_ID()")
+            original = cursor.fetchone()[0]
+        with patch.object(connection, "copy", return_value=owner):
+            middleware = DebugAdminMiddleware(lambda request: request)
+        self.addCleanup(middleware.mysql_instance.close)
+        self.assertEqual(middleware.mysql_instance.owner_id, original)
+        self.assertIsNotNone(middleware.actor_id)
+
+        def visit():
+            request = RequestFactory().get(SESSION, **LOCAL)
+            request.session = {}
+            request.user = AnonymousUser()
+            return middleware(request)
+
+        # 只缩短持锁会话的空闲期限。持续访问超过一个期限，随后模拟该会话断开。
+        deadline = monotonic() + 4
+        with patch.object(owner, "connect", wraps=owner.connect) as reconnect:
+            while True:
+                request = visit()
+                self.assertEqual(getattr(request, "_bot_debug_actor_id", None), middleware.actor_id)
+                if monotonic() >= deadline:
+                    break
+                sleep(0.25)
+            owner.close()
+            for _ in range(2):
+                request = visit()
+                self.assertTrue(request._bot_local_identity_blocked)
+                self.assertFalse(hasattr(request, "_bot_debug_actor_id"))
+            reconnect.assert_not_called()
 
     @skipUnless(connection.vendor == "mysql", "需要两个独立的 MySQL 会话")
     def test_mysql_binding_loss_blocks_the_existing_middleware(self):

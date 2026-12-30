@@ -97,6 +97,23 @@ class AlwaysOnlineTests(TestCase):
         self.assertFalse(network_enabled_strict("telegram"))
         self.assertEqual(NetworkSwitch.objects.filter(enabled=False, version=6).count(), len(NETWORKS))
 
+    @override_settings(ENABLE_PRICE_888_NETWORK=False, ENABLE_AWS_LIGHTSAIL_NETWORK=False)
+    def test_legacy_settings_and_environment_cannot_override_business_modules(self):
+        # setUp 同时关闭了旧环境变量。这里还模拟 Django 已加载旧设置的情况。
+        self.assertTrue(network_enabled("price_888"))
+        self.assertFalse(network_enabled("aws_lightsail"))
+        self.assertTrue(set_module("lightsail", enabled=True, version=0))
+        self.assertTrue(network_enabled("aws_lightsail"))
+        self.assertTrue(set_module("price_888", enabled=False, version=0))
+        self.assertTrue(set_module("lightsail", enabled=False, version=1))
+        # 反向验证旧配置也不能重新打开已停用的业务模块。
+        with (
+            override_settings(ENABLE_PRICE_888_NETWORK=True, ENABLE_AWS_LIGHTSAIL_NETWORK=True),
+            patch.dict(os.environ, ENABLE_PRICE_888_NETWORK="1", ENABLE_AWS_LIGHTSAIL_NETWORK="1"),
+        ):
+            self.assertFalse(network_enabled("price_888"))
+            self.assertFalse(network_enabled("aws_lightsail"))
+
     def test_lost_connection_does_not_fall_back_to_default_enabled(self):
         with patch.object(ModuleSwitch.objects, "filter", side_effect=InterfaceError("unavailable")):
             self.assertFalse(network_enabled("telegram"))

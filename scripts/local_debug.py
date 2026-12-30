@@ -4,6 +4,7 @@ import logging
 import os
 from ipaddress import ip_address
 from pathlib import Path
+from threading import RLock
 from uuid import uuid4
 from weakref import finalize
 
@@ -43,10 +44,12 @@ class _MySQLInstance:
     def __init__(self):
         self.name = f"bot.debug.{uuid4().hex}"
         owner = connection.copy()
-        # 中间件可能在另一个线程销毁。请求线程只读取锁持有者，不共用该连接。
+        # 仅在本机调试时共用独立的持锁会话，串行执行核验和清理。
         owner.inc_thread_sharing()
+        self._owner = owner
+        self._mutex = RLock()
         # finalize 在持有者回收或解释器正常退出时关闭一次，回调不持有 self。
-        self.close = finalize(self, self._close_owner, owner)
+        self.close = finalize(self, self._close_owner, owner, self._mutex)
         try:
             with owner.cursor() as cursor:
                 cursor.execute("SELECT GET_LOCK(%s, 0), CONNECTION_ID()", [self.name])
@@ -57,10 +60,28 @@ class _MySQLInstance:
             self.close()
             raise
 
+    def check_owner(self) -> bool:
+        # 访问期间刷新持锁会话的空闲计时。只用原生连接，避免 Django 在断线后重连。
+        with self._mutex:
+            session = self._owner.connection
+            if not self.close.alive or session is None:
+                return False
+            try:
+                with self._owner.wrap_database_errors, session.cursor() as cursor:
+                    cursor.execute("SELECT CONNECTION_ID(), IS_USED_LOCK(%s)", [self.name])
+                    current, holder = cursor.fetchone()
+                if current == holder == self.owner_id:
+                    return True
+            except (DjangoDatabaseError, OSError, RuntimeError, ValueError):
+                pass
+            self.close()
+            return False
+
     @staticmethod
-    def _close_owner(owner):
+    def _close_owner(owner, mutex):
         try:
-            owner.close()
+            with mutex:
+                owner.close()
         except (DjangoDatabaseError, OSError, RuntimeError):
             # 清理失败不影响普通登录，也不将连接信息写入日志。
             logger.warning("关闭本机调试数据库连接失败。")
@@ -92,7 +113,7 @@ def _local_database(instance=None) -> bool:
             server, schema, owner_id = cursor.fetchone()
         return bool(
             owner_id == instance.owner_id and server and schema and expected == f"{server}/{schema}"
-            and schema == connection.settings_dict["NAME"]
+            and schema == connection.settings_dict["NAME"] and instance.check_owner()
         )
     except (DjangoDatabaseError, OSError, RuntimeError, ValueError):
         return False
