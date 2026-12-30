@@ -127,6 +127,31 @@ class ScannerConnectionTests(TransactionTestCase):
         scan.assert_called_once()
         wait.assert_called_once_with(15)
 
+    def test_local_launcher_rechecks_module_after_failed_startup_probe_before_configuring_provider(self):
+        checks = [OperationalError("startup"), OperationalError("retry"), True]
+        wait = Mock(return_value=False)
+
+        @contextmanager
+        def lock(worker, stop_event, on_wait):
+            with patch.object(stop_event, "wait", wait):
+                yield True
+
+        with (
+            patch.object(scan_tron_blocks, "local_database_process_lock", new=lock),
+            patch.object(scan_tron_blocks, "generation", return_value="revision-1"),
+            patch.object(scan_tron_blocks, "network_enabled_strict", side_effect=checks) as enabled,
+            patch.object(scan_tron_blocks, "disabled_modules", return_value=frozenset()),
+            patch.object(scan_tron_blocks, "pulse"),
+            patch.object(scan_tron_blocks, "RechargeWorker"),
+            patch.object(scan_tron_blocks, "configure_tron_provider", side_effect=KeyboardInterrupt) as configure,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            call_command("scan_tron_blocks", "--local-launcher", stdout=StringIO(), stderr=StringIO())
+
+        self.assertEqual(enabled.call_args_list, [call("tron")] * 3)
+        wait.assert_called_once_with(scan_tron_blocks.RETRY_SECONDS)
+        configure.assert_called_once_with(strict_network=True)
+
     def test_one_shot_network_switch_database_error_fails_without_waiting(self):
         command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
         with (

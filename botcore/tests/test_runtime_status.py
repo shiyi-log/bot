@@ -401,15 +401,20 @@ class RetiredNetworkConcurrencyTests(TransactionTestCase):
             client.force_login(get_user_model().objects.create_superuser(f"operator-{i}"))
         barrier = Barrier(2, timeout=15)
 
-        def write(client):
+        def write(client, enabled):
             try:
                 barrier.wait()
-                return client.patch("/api/network-controls/bark/", {"enabled": True, "version": 0}, format="json").status_code
+                return client.patch(
+                    "/api/network-controls/bark/", {"enabled": enabled, "version": 0}, format="json",
+                ).status_code
             finally:
                 connections.close_all()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            statuses = sorted(pool.map(write, clients))
-        self.assertEqual(statuses, [404, 404])
-        self.assertFalse(NetworkSwitch.objects.exists())
-        self.assertFalse(LogEntry.objects.exists())
+            for enabled in (False, True):
+                with self.subTest(enabled=enabled):
+                    statuses = list(pool.map(write, clients, (enabled, enabled)))
+                    self.assertEqual(statuses, [404, 404])
+                    self.assertFalse(ModuleSwitch.objects.exists())
+                    self.assertFalse(NetworkSwitch.objects.exists())
+                    self.assertFalse(LogEntry.objects.exists())
